@@ -16,6 +16,7 @@ import boids
 import life
 import fireflies
 import clock_face
+import sch_complete
 
 n2(v: float) -> string { return fixed(v, 2) }
 
@@ -224,6 +225,26 @@ clock() {
     print_drawing()
 }
 
+complete() {
+    names = ["text-draw-centered", "window-content-size", "head:split-window",
+        "head:window-split", "*scratch*", "set-window-title!", "move-window!",
+        "resize-window!", "window-title", "window-box", "windows",
+        "set-theme!", "set-palette!", "theme", "tile-windows!",
+        "toggle-maximize!", "Text-Width", "text-widest", "string->number",
+        "number->string", "list->string", "call-with-values",
+        "with-translation", "make-gpu-buffer", "a-b-a-b", "aa-a-b", "x",
+        "car", "cadr", "cdr", "cons", "cons*", "caddr", "vector-ref",
+        "vector-set!", "define-window-style", "wcs-of", "cs-w-s"]
+    for q in ["tdc", "wcs", ":sp", "*", "st", "sw", "swt", "w!", "t", "te", "win",
+        "str>n", "n>s", "ab", "aab", "c", "cd", "vs", "mw!", "TW", "x", "zz",
+        "-w", "a-b", "split", "tm", "rw"] {
+        line = "${q}:"
+        for n in sch_complete.rank(q, names) { line = "${line} ${n}" }
+        println(line)
+        println("shared ${sch_complete.shared_start(q, sch_complete.rank(q, names))}")
+    }
+}
+
 palettes() {
     for p in ["tokyo-night", "adwaita-dark", "adwaita", "catppuccin",
               "crayons", "forest", "genera", "gruvbox", "interlisp", "neon",
@@ -253,6 +274,7 @@ main() {
         "life" -> { life_run() }
         "fireflies" -> { fireflies_game() }
         "clock" -> { clock() }
+        "complete" -> { complete() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")
                exit(2) }

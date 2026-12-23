@@ -1,0 +1,245 @@
+// spec_desktop: the desktop driven as a person would, over AetherUIDriver,
+// on the real program: presses and drags where a spine's buttons are, and
+// real keys. tests/run.sh starts `schevana Clock REPL` for it. What is
+// checked is what is on the screen: where the windows are, which one a
+// point is on, and what the REPL says.
+import std.spec
+import std.string
+import std.json
+import std.url
+import uidriver
+
+f(id: int, name: string) -> int { return uidriver.widget_int_field_by_id(id, name) }
+
+settle() { sleep(200) }
+
+// The widget whose accessible name is `label`, the last one made if there
+// are several, or 0.
+named(label: string) -> int {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    found = 0
+    for (i = 0; i < json.json_array_size(v); i++) {
+        w = json.json_array_get_raw(v, i)
+        if uidriver.field_str(w, "a11y_name") == label { found = uidriver.field_int(w, "id") }
+    }
+    json.json_free(v)
+    return found
+}
+
+// The window titled so: what holds its spine's row. 0 if there is none.
+pane(title: string) -> int {
+    spine = named("Spine of ${title}")
+    return if spine == 0 { 0 } else { f(f(spine, "parent"), "parent") }
+}
+
+// How many windows are open: each has a spine.
+windows_open() -> int {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    n = 0
+    for (i = 0; i < json.json_array_size(v); i++) {
+        w = json.json_array_get_raw(v, i)
+        if string.starts_with(uidriver.field_str(w, "a11y_name"), "Spine of ") == 1 { n = n + 1 }
+    }
+    json.json_free(v)
+    return n
+}
+
+box(id: int) -> string { return "${f(id, "x")} ${f(id, "y")} ${f(id, "w")} ${f(id, "h")}" }
+
+// Presses the spine of the window titled so at height y, and lets go dx, dy
+// further on.
+on_spine(title: string, y: int, dx: int, dy: int) {
+    id = named("Spine of ${title}")
+    uidriver.post_ok("/widget/${id}/drag?x=14&y=${y}&dx=${dx}&dy=${dy}", "drag ${title}'s spine")
+    settle()
+}
+
+const CLOSE: int = 14
+const MINIMIZE: int = 34
+const MAXIMIZE: int = 54
+const TITLE: int = 120
+
+// A real key, as the keyboard sends it.
+press(combo: string) {
+    uidriver.post_ok("/window/key?combo=${combo}&real=1", "press ${combo}")
+    sleep(120)
+}
+
+// The REPL's two texts: what was said, which is only read, and the form.
+text_area(read_only: int) -> int {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    found = 0
+    for (i = 0; i < json.json_array_size(v); i++) {
+        w = json.json_array_get_raw(v, i)
+        is_text = uidriver.field_str(w, "type") == "textarea"
+        if is_text && field_flag(w, "read_only") == read_only { found = uidriver.field_int(w, "id") }
+    }
+    json.json_free(v)
+    return found
+}
+
+field_flag(w: ptr, name: string) -> int {
+    x = json.json_object_get_raw(w, name)
+    return if x == null { -1 } else { json.json_get_bool(x) }
+}
+
+// Puts a form in the REPL's box, and presses a real Enter there.
+run_form(form: string) {
+    id = text_area(0)
+    uidriver.focus_widget(id)
+    uidriver.post_ok("/widget/${id}/set_text?v=${url.encode(form)}", "type ${form}")
+    press("Return")
+    settle()
+}
+
+said() -> string { return uidriver.widget_text_by_id(text_area(1)) }
+typed() -> string { return uidriver.widget_text_by_id(text_area(0)) }
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(700)
+
+    spec.describe(fw, "a window's spine") {
+        spec.it("moves the window as it is dragged by its title") callback {
+            clock = pane("Clock")
+            x = f(clock, "x")
+            y = f(clock, "y")
+            on_spine("Clock", TITLE, 640, 200)
+            spec.assert_eq(f(clock, "x"), x + 640, "right")
+            spec.assert_eq(f(clock, "y"), y + 200, "and down")
+        }
+        spec.it("maximizes it and puts it back") callback {
+            clock = pane("Clock")
+            was = box(clock)
+            on_spine("Clock", MAXIMIZE, 0, 0)
+            spec.assert_eq(f(clock, "w"), 1200, "as wide as the desktop")
+            on_spine("Clock", MAXIMIZE, 0, 0)
+            spec.assert_str_eq(box(clock), was, "back where it was")
+        }
+        spec.it("does nothing when the press ends off the button") callback {
+            on_spine("Clock", CLOSE, 0, 60)
+            spec.assert_true(pane("Clock") != 0, "it is still open")
+        }
+        spec.it("minimizes it, and the taskbar brings it back") callback {
+            on_spine("Clock", MINIMIZE, 0, 0)
+            spec.assert_eq(uidriver.widget_bool_by_id(pane("Clock"), "visible"), 0, "away")
+            uidriver.post_ok("/canvas/3/click?x=40&y=20", "its button")
+            settle()
+            spec.assert_eq(uidriver.widget_bool_by_id(pane("Clock"), "visible"), 1, "and back")
+        }
+    }
+
+    spec.describe(fw, "a window's edges") {
+        spec.it("resize it by the corner, and what it holds with it") callback {
+            clock = pane("Clock")
+            w = f(clock, "w")
+            // the corner is the fourth canvas of a pane, after its spine
+            // and its right and bottom edges
+            corner = named("Spine of Clock") + 4
+            uidriver.post_ok("/widget/${corner}/drag?x=5&y=5&dx=60&dy=40", "drag the corner")
+            settle()
+            spec.assert_eq(f(clock, "w"), w + 60, "wider")
+            spec.assert_eq(f(corner + 1, "w"), w + 60 - 30, "its face too")
+        }
+    }
+
+    spec.describe(fw, "the REPL") {
+        spec.it("says a form's value") callback {
+            run_form("(map (lambda (x) (* x x)) '(1 2 3))")
+            spec.assert_contains(said(), "(1 4 9)", "squares")
+            spec.assert_str_eq(typed(), "", "and is ready for another")
+        }
+        spec.it("says what went wrong, and goes on") callback {
+            run_form("(car 5)")
+            spec.assert_contains(said(), "car: 5 is not a pair", "why")
+            run_form("(+ 40 2)")
+            spec.assert_contains(said(), "42", "still there")
+        }
+        spec.it("has the last form back on Up") callback {
+            uidriver.focus_widget(text_area(0))
+            press("Up")
+            spec.assert_str_eq(typed(), "(+ 40 2)", "the last")
+            press("Up")
+            spec.assert_str_eq(typed(), "(car 5)", "the one before")
+            press("Down")
+            press("Down")
+            spec.assert_str_eq(typed(), "", "and none after the last")
+        }
+        spec.it("completes a name by its parts on Tab") callback {
+            id = text_area(0)
+            uidriver.post_ok("/widget/${id}/set_text?v=${url.encode("(swt")}", "type")
+            uidriver.focus_widget(id)
+            press("End")
+            press("Tab")
+            spec.assert_str_eq(typed(), "(set-window-title!", "the only one")
+        }
+        spec.it("moves and tiles the windows it is among") callback {
+            run_form("(move-window! (find-window 'clock) 500 40)")
+            spec.assert_eq(f(pane("Clock"), "x"), 500, "where it was told")
+            run_form("(tile-windows!)")
+            spec.assert_eq(f(pane("Clock"), "x"), 8, "tiled")
+            spec.assert_eq(f(pane("Clock"), "h"), f(pane("REPL — /"), "h"), "as tall as the other")
+        }
+        spec.it("recolors the world") callback {
+            before = uidriver.widget_str_field_by_id(pane("Clock"), "bg")
+            run_form("(set-palette! 'sakura)")
+            after = uidriver.widget_str_field_by_id(pane("Clock"), "bg")
+            spec.assert_str_eq(before, "#1a1b26", "Tokyo Night")
+            spec.assert_true(after != before, "Sakura: ${after}")
+            run_form("(set-palette! 'tokyo-night)")
+        }
+        spec.it("opens an app by its name") callback {
+            n = windows_open()
+            run_form("(sketch)")
+            spec.assert_eq(windows_open(), n + 1, "one more")
+            spec.assert_true(pane("Sketch") != 0, "Sketch")
+        }
+    }
+
+    spec.describe(fw, "the keys") {
+        spec.it("go round the windows on Ctrl+Tab") callback {
+            press("Ctrl%2BTab")
+            // the clock was at the bottom, and is now where it can be hit
+            clock = pane("Clock")
+            x = f(clock, "x") + 100
+            y = f(clock, "y") + 100
+            body = uidriver.get_body("/window/pick?x=${x}&y=${y}")
+            face = named("Spine of Clock") + 5
+            spec.assert_contains(body, "\"handle\":${face},", "the clock's face is on top")
+        }
+        spec.it("close the window that has the keyboard on Ctrl+Shift+W") callback {
+            n = windows_open()
+            press("Ctrl%2BShift%2BW")
+            settle()
+            spec.assert_eq(windows_open(), n - 1, "one fewer")
+            spec.assert_eq(pane("Clock"), 0, "the clock")
+        }
+        spec.it("open the launcher on F1, which finds an app and opens it") callback {
+            press("F1")
+            settle()
+            id = named("Search apps")
+            spec.assert_true(id != 0, "the launcher is open")
+            uidriver.post_ok("/widget/${id}/set_text?v=ring", "type ring")
+            settle()
+            spec.assert_true(uidriver.widget_id_of("button", "Rings") != 0, "Rings is found")
+            spec.assert_eq(uidriver.widget_id_of("button", "Life"), 0, "and Life is not")
+            // Springies has "ring" in it too, but no part of it starts so
+            spec.assert_eq(uidriver.widget_id_of("button", "Springies"), 0, "nor Springies")
+            uidriver.focus_widget(id)
+            press("Return")
+            settle()
+            spec.assert_true(pane("Rings") != 0, "it opened")
+            spec.assert_eq(named("Search apps"), 0, "and the launcher went")
+        }
+    }
+
+    spec.describe(fw, "closing") {
+        spec.it("takes the window away by its spine's button") callback {
+            on_spine("Rings", CLOSE, 0, 0)
+            spec.assert_eq(pane("Rings"), 0, "gone")
+            spec.assert_true(pane("REPL — /") != 0, "and only it")
+        }
+    }
+    return spec.run_summary(fw)
+}

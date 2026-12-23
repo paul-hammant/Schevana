@@ -380,6 +380,47 @@
         (draw-clock-face '(10 24 16) 230.0 260.0)
         (draw-clock-face '(0 0 0) 230.0 260.0)
         (draw-clock-face '(23 59 59) 500.0 140.0)))
+    (complete .
+     ,(lambda ()
+        (eval '(import (only (schevana base) filter-map string-prefix?)))
+        (eval '(define-syntax define-made
+                 (syntax-rules () [(_ n v) (define n v)])))
+        (take-library! "schevana/kits/complete.sls")
+        (eval '(define *complete-sources*
+                 (make-hashtable string-hash string=?)))
+        (let ([names '("text-draw-centered" "window-content-size"
+                       "head:split-window" "head:window-split"
+                       "*scratch*" "set-window-title!"
+                       "move-window!" "resize-window!"
+                       "window-title" "window-box"
+                       "windows" "set-theme!"
+                       "set-palette!" "theme"
+                       "tile-windows!" "toggle-maximize!"
+                       "Text-Width" "text-widest"
+                       "string->number" "number->string"
+                       "list->string" "call-with-values"
+                       "with-translation" "make-gpu-buffer"
+                       "a-b-a-b" "aa-a-b"
+                       "x" "car"
+                       "cadr" "cdr"
+                       "cons" "cons*"
+                       "caddr" "vector-ref"
+                       "vector-set!" "define-window-style"
+                       "wcs-of" "cs-w-s")])
+          (for-each
+           (lambda (q)
+             (let ([ranked (vector->list
+                            (complete-rank q (map (lambda (n) (cons n 'name))
+                                                  names)
+                                           (lambda (n) #f)))])
+               (printf "~a:~{ ~a~}\n" q (map car ranked))
+               (printf "shared ~a\n"
+                       (complete-shared q (list->vector ranked)))))
+           '("tdc" "wcs" ":sp" "*" "st" "sw"
+             "swt" "w!" "t" "te" "win" "str>n"
+             "n>s" "ab" "aab" "c" "cd" "vs"
+             "mw!" "TW" "x" "zz" "-w" "a-b"
+             "split" "tm" "rw")))))
     (palettes .
      ,(lambda ()
         (for-each

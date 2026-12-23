@@ -49,6 +49,7 @@ import sch_theme
 import sch_wm
 import sch_clock
 import sch_icons
+import sch_complete
 
 const SPINE: int = 28
 const CELL: int = 20
@@ -303,6 +304,8 @@ desktop_key(d: *Desktop, key: string, mods: int) {
         toggle_launcher(d)
     } else if k == "escape" && launcher_open(d) {
         close_launcher(d)
+    } else if k == "return" && launcher_open(d) {
+        launch_first(d)
     } else if k == "tab" && (held & CTRL) != 0 {
         next_pane(d)
     } else if held == (SHIFT | CTRL) {
@@ -405,6 +408,7 @@ launch(d: *Desktop, name: string) -> *Pane {
             call(open, p)
             show(d)
             settle(p)
+            take_keyboard(d)
             return p
         }
     }
@@ -451,10 +455,24 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     p.corner = edge_strip(p, "nwse-resize", 1, 1)
     wire_spine(p)
     dress(p)
+    name_pane(p)
     _r = ui.on_click(p.root) callback { focus_pane(p) }
+    // typing in a window, or a press that a widget of its own takes, brings
+    // it forward as a press on it does
+    _k = ui.on_focus_change(p.root) callback |inside: int| {
+        if inside != 0 && still_open(d, p) { focus_pane(p) }
+    }
     d.panes.push(p as ptr)
     settle(p)
     return p
+}
+
+// A canvas says nothing to a screen reader, so what is drawn on a spine is
+// said of it too.
+name_pane(p: *Pane) {
+    ui.a11y_role(p.root, "group")
+    ui.a11y_label(p.root, p.win.title)
+    ui.a11y_label(ui.canvas_widget(p.spine), "Spine of ${p.win.title}")
 }
 
 // The colors a pane's own widgets stand on.
@@ -585,17 +603,29 @@ focus_pane(p: *Pane) {
     close_launcher(p.shell)
     sch_wm.focus_win(p.shell.desk, p.win.id)
     show(p.shell)
+    take_keyboard(p.shell)
+}
+
+// The window in front has the keyboard: a field in another one gives it up.
+// A window of widgets says for itself which of them is typed in.
+take_keyboard(d: *Desktop) {
+    p = focused_pane(d)
+    if p == null || !p.paints { return }
+    face = ui.canvas_widget(p.canvas)
+    ui.set_focusable(face, 1)
+    ui.focus(face)
 }
 
 close_pane(p: *Pane) {
     d = p.shell
-    for id in sch_wm.close_win(d.desk, p.win.id) { forget(d, id) }
+    if sch_wm.close_win(d.desk, p.win.id).len > 0 { forget_closed(d) }
     show(d)
+    take_keyboard(d)
 }
 
-// Takes a closed window's pane away. Its window is gone already, so it is
-// known by the pane that no longer finds one.
-forget(d: *Desktop, _id: int) {
+// Takes away the panes whose windows are closed: those that no longer find
+// one.
+forget_closed(d: *Desktop) {
     kept = make([]ptr, 0)
     for q in d.panes {
         p = q as *Pane
@@ -655,10 +685,12 @@ cascade_panes(d: *Desktop) {
 next_pane(d: *Desktop) {
     sch_wm.cycle(d.desk)
     show(d)
+    take_keyboard(d)
 }
 
 set_title(p: *Pane, title: string) {
     p.win.title = title
+    name_pane(p)
     paint_spine(p)
     paint_bars(p.shell)
 }
@@ -1099,32 +1131,30 @@ open_launcher(d: *Desktop, x: int, y: int) {
     paint_top(d)
 }
 
-matches(a: App, filter: string) -> bool {
-    return filter == "" ||
-        string.contains(string.to_lower(a.title), string.to_lower(filter)) == 1
+// The apps' titles that what is typed finds, the best first (by the parts of
+// a name, as the REPL completes); all of them, in their own order, before
+// anything is typed.
+found_apps(d: *Desktop) -> string[] {
+    titles = make([]string, 0)
+    for a in d.apps { titles.push(a.title) }
+    if d.filter == "" { return titles }
+    return sch_complete.rank(d.filter, titles)
 }
 
 fill_launcher(d: *Desktop) {
     ui.clear_children(d.list)
-    for a in d.apps {
-        if matches(a, d.filter) {
-            name = a.name
-            item = btn(d.list as int, a.title) callback {
-                _p = launch(d, name)
-            }
-            ui.style_flat(item)
-            ui.fill_width(item)
-            t = ink("text")
-            ui.style_text_color(item, t.r, t.g, t.b)
-        }
+    for title in found_apps(d) {
+        name = name_of(title)
+        item = btn(d.list as int, title) callback { _p = launch(d, name) }
+        ui.style_flat(item)
+        ui.fill_width(item)
+        t = ink("text")
+        ui.style_text_color(item, t.r, t.g, t.b)
     }
 }
 
 launch_first(d: *Desktop) {
-    for a in d.apps {
-        if matches(a, d.filter) {
-            _p = launch(d, a.name)
-            return
-        }
-    }
+    if !launcher_open(d) { return }
+    found = found_apps(d)
+    if found.len > 0 { _p = launch(d, name_of(found[0])) }
 }
