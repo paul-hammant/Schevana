@@ -13,6 +13,9 @@ import prism_relay
 import rings
 import springies
 import boids
+import boids3d
+import flight
+import flock_rules (*)
 import life
 import fireflies
 import clock_face
@@ -85,6 +88,82 @@ rings_paints() {
             pixel(rings.fire(x, y, 210, 180, 1.5))
         }
     }
+}
+
+say_all(name: string, v: float[]) {
+    for (i = 0; i < v.len; i++) { println("${name} ${i} ${n2(1000.0 * v[i])}") }
+}
+
+boids3d_look(flock: float[], yaw: float, pitch: float, distance: float,
+             left: float) {
+    eye = boids3d.camera(yaw, pitch, distance)
+    shapes = flight.place_flock(flock, eye, 320, 224)
+    say_all("shape", shapes)
+    tiles, across = flight.tiles_for(320, 224)
+    flight.bin_flock(shapes, tiles, across)
+    for (i = 0; i < 20 * 14; i++) {
+        println("tile ${i} ${tiles[i * 49]} ${tiles[i * 49 + 1]}")
+    }
+    for (j = 0; j < 224 / 7; j++) {
+        for (i = 0; i < 320 / 7; i++) {
+            pixel(boids3d.view(i * 7, j * 7, shapes, tiles, across, 48, 16, 224,
+                0xff22385f as int, 0xff6f88aa as int, 0xffe7bb93 as int,
+                0xff17161d as int, left, 1.0 / (224 * 1.07), 3.7, 12.5,
+                boids3d.horizon(pitch)))
+        }
+    }
+}
+
+boids3d_flock() {
+    flock = make([]float, 120 * 8)
+    for (i = 0; i < flock.len; i++) {
+        r = random_float(1.0)
+        kind = i % 8 / 3
+        flock[i] = match kind {
+            0 -> 260.0 * (r - 0.5)
+            1 -> 4.0 * (r - 0.5)
+            _ -> if i % 8 == 6 { 6.0 * r } else { 0.0 }
+        }
+    }
+    for (i = 0; i < 12; i++) {
+        dt = if i % 2 == 1 { 1.0 } else { 1.6 }
+        flock = flight.step_flock(flock, boids3d.default_rules(), dt)
+    }
+    say_all("bird", flock)
+    boids3d_look(flock, 0.6, -0.17, 420.0, 0.7)
+    rules = boids3d.default_rules()
+    rules = plist_set(rules, "cohesion", 0.01)
+    rules = plist_set(rules, "cohesion-radius", 90.0)
+    rules = plist_set(rules, "alignment", 0.1)
+    rules = plist_set(rules, "alignment-radius", 60.0)
+    rules = plist_set(rules, "separation", 0.2)
+    rules = plist_set(rules, "separation-radius", 30.0)
+    rules = plist_set(rules, "view-angle", 360.0)
+    rules = plist_set(rules, "clear-view", 0.1)
+    rules = plist_set(rules, "back-off", 0.05)
+    rules = plist_set(rules, "blocker-radius", 50.0)
+    rules = plist_set(rules, "blocker-cone", 60.0)
+    rules = plist_set(rules, "home", 0.02)
+    rules = plist_set(rules, "min-speed", 1.0)
+    rules = plist_set(rules, "max-speed", 6.0)
+    for (i = 0; i < 12; i++) { flock = flight.step_flock(flock, rules, 1.0) }
+    say_all("bird", flock)
+    boids3d_look(flock, 2.9, 0.5, 260.0, 5.9)
+}
+
+say_rules(rules: Plist) {
+    for (i = 0; i < rules.keys.len; i++) {
+        println("${rules.keys[i]} ${n2(100.0 * rules.values[i])}")
+    }
+}
+
+flocking_rules() {
+    usual = boids3d.default_rules()
+    for (i = 0; i < 5; i++) { say_rules(random_rules(usual)) }
+    say_rules(set_rule(usual, "min-speed", 4.5))
+    say_rules(set_rule(usual, "max-speed", 0.75))
+    say_rules(set_rule(usual, "min-speed", 2.0))
+    say_rules(set_rule(usual, "cohesion", 0.15))
 }
 
 springies_models() {
@@ -268,6 +347,8 @@ main() {
     match os.args_get(1) {
         "prism" -> { prism() }
         "glass" -> { glass() }
+        "boids3d" -> { boids3d_flock() }
+        "rules" -> { flocking_rules() }
         "rings" -> { rings_paints() }
         "springies" -> { springies_models() }
         "boids" -> { flocks() }

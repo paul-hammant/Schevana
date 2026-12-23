@@ -38,7 +38,8 @@
    (lambda (x)
      (when (and (pair? x)
                 (memq (car x) '(define define-worklet define-record-type
-                                define-paint define-shader-helpers
+                                define-paint define-compute-shader
+                                define-shader-helpers
                                 define-shader-constant)))
        (eval x)))
    (library-forms path)))
@@ -59,10 +60,17 @@
       (syntax-rules ()
         [(_ (name x y) ([p t] ...) body ...)
          (define (name x y p ...) body ...)]))
+    (define-syntax define-compute-shader
+      (syntax-rules ()
+        [(_ (name i j) ([p t . how] ...) body ...)
+         (define (name i j p ...) body ...)]))
     (define-syntax do-bounded
       (syntax-rules () [(_ n rest ...) (do rest ...)]))
     (define (clamp01 v) (flmax 0.0 (flmin 1.0 v)))
-    (define (fx-ref v i) (fxvector-ref v i))))
+    (define (fx-ref v i) (fxvector-ref v i))
+    (define (fx-set! v i x) (fxvector-set! v i x))
+    (define (fl-ref v i) (flvector-ref v i))
+    (define (fl-set! v i x) (flvector-set! v i x))))
 
 ;; A shader's whole numbers are words of 32 bits, which wrap.
 (define (words-of-32!)
@@ -253,6 +261,91 @@
                   (pixel (rings-metaballs x y 210 180 1.5 60.0 70.0))
                   (pixel (rings-cells x y 210 180 1.5))
                   (pixel (rings-fire x y 210 180 1.5)))))))))
+    (boids3d .
+     ,(lambda ()
+        (words-of-32!)
+        (for-each take-library! '("demo/boids3d/shaders.sls"
+                                  "demo/boids3d/rules.sls"
+                                  "demo/boids3d/view.sls"))
+        (let ([n 120] [across 20] [down 14] [w 320] [h 224])
+          (define flock (make-flvector (* n 8) 0.0))
+          (define shapes (make-flvector (* n 24) 0.0))
+          (define tiles (make-fxvector (* across down 49) 0))
+          (define (say-all name v m)
+            (upto m (lambda (i)
+                      (printf "~a ~a ~a\n" name i
+                              (n2 (* 1000.0 (flvector-ref v i)))))))
+          (define (step! rules dt)
+            (let ([next (make-flvector (* n 8) 0.0)])
+              (upto n (lambda (i)
+                        (apply boids3d-steer i 0 flock next n
+                               (append (boids3d-steering rules)
+                                       (list boids3d-space dt)))))
+              (set! flock next)))
+          ;; Everything the field shows of the flock, in every seventh pixel.
+          (define (look! yaw pitch distance left)
+            (upto n (lambda (i)
+                      (apply boids3d-place i 0 flock shapes
+                             (append (boids3d-camera yaw pitch distance)
+                                     (list (* h 1.07) (/ w 2.0) (/ h 2.0)
+                                           boids3d-span boids3d-haze)))))
+            (say-all "shape" shapes (* n 24))
+            (fxvector-fill! tiles 0)
+            (upto down
+              (lambda (j)
+                (upto across
+                  (lambda (i)
+                    (boids3d-bin i j shapes tiles n across 48 16.0)))))
+            (upto (* across down)
+              (lambda (i)
+                (printf "tile ~a ~a ~a\n" i (fxvector-ref tiles (* i 49))
+                        (fxvector-ref tiles (+ 1 (* i 49))))))
+            (upto (quotient h 7)
+              (lambda (j)
+                (upto (quotient w 7)
+                  (lambda (i)
+                    (pixel (boids3d-view (* i 7) (* j 7) shapes tiles across
+                                         48 16 h #xff22385f #xff6f88aa
+                                         #xffe7bb93 #xff17161d left
+                                         (/ 1.0 (* h 1.07)) 3.7 12.5
+                                         (boids3d-horizon pitch))))))))
+          (upto (* n 8)
+            (lambda (i)
+              (flvector-set! flock i
+                (let ([r (random 1.0)])
+                  (case (quotient (mod i 8) 3)
+                    [(0) (* 260.0 (- r 0.5))]
+                    [(1) (* 4.0 (- r 0.5))]
+                    [else (if (= (mod i 8) 6) (* 6.0 r) 0.0)])))))
+          (upto 12 (lambda (i)
+                     (step! boids3d-default-rules (if (odd? i) 1.0 1.6))))
+          (say-all "bird" flock (* n 8))
+          (look! 0.6 -0.17 420.0 0.7)
+          (upto 12
+            (lambda (i)
+              (step! '(cohesion 0.01 cohesion-radius 90.0 alignment 0.1
+                       alignment-radius 60.0 separation 0.2
+                       separation-radius 30.0 view-angle 360.0
+                       clear-view 0.1 back-off 0.05 blocker-radius 50.0
+                       blocker-cone 60.0 home 0.02 min-speed 1.0
+                       max-speed 6.0)
+                     1.0)))
+          (say-all "bird" flock (* n 8))
+          (look! 2.9 0.5 260.0 5.9))))
+    (rules .
+     ,(lambda ()
+        (take-library! "demo/boids3d/rules.sls")
+        (let ()
+          (define (say rules)
+            (let loop ([r rules])
+              (unless (null? r)
+                (printf "~a ~a\n" (car r) (n2 (* 100.0 (cadr r))))
+                (loop (cddr r)))))
+          (upto 5 (lambda (i) (say (boids3d-random-rules))))
+          (for-each (lambda (key v)
+                      (say (boids3d-set-rule boids3d-default-rules key v)))
+                    '(min-speed max-speed min-speed cohesion)
+                    '(4.5 0.75 2.0 0.15)))))
     (springies .
      ,(lambda ()
         (take-library! "demo/springies.sls")

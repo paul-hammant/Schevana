@@ -18,6 +18,7 @@ exports (
     fill_box, stroke_box, fill_circle, stroke_circle, draw_line,
     draw_polyline, fill_polygon, draw_text, draw_text_turned,
     text_draw_centered, fill_glow, draw_picture,
+    Picture, fit_picture,
     record_drawing, recorded, recording_done, drawn_count, only_first,
     hour_of, minute_of, second_of, moment
 )
@@ -485,6 +486,18 @@ fill_polygon(ps: Pt[], c: Ink) {
 
 fill_glow(x: float, y: float, r: float, c: Ink) {
     fill_circle(x, y, r, radial_gradient(x, y, r).stop(c).stop(faint(c, 0.0)))
+}
+
+// A picture's bytes, kept from one frame to the next: the canvas reads them
+// when it is shown.
+struct Picture { bytes: byte[], w: int, h: int }
+
+// Gives a picture w x h pixels, new ones when its size changes.
+fit_picture(p: *Picture, w: int, h: int) {
+    if p.w == w && p.h == h { return }
+    p.bytes = make([]byte, 4 * w * h)
+    p.w = w
+    p.h = h
 }
 
 // The picture pix, across x down pixels of RGBA, over a box. Its bytes are

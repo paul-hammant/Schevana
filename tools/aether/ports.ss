@@ -127,6 +127,21 @@
           (life-ms float)
           (life-status-text int bool int int float)))
 
+(port! 'boids3d
+  '(from "demo/boids3d/shaders.sls" "demo/boids3d/rules.sls"
+         "demo/boids3d/view.sls")
+  '(says "Boids 3D's shaders: a step of the flock, each bird's place on the"
+         "screen, the birds each tile lists, and the evening they fly in.")
+  '(strip "boids3d-")
+  '(values boids3d-default-rules boids3d-span boids3d-haze boids3d-words
+           boids3d-shape-words boids3d-tile boids3d-tile-most boids3d-space)
+  '(extern (boids3d-rule (plist symbol) keyed () "plist_ref"))
+  '(imports sch_core)
+  '(roots (boids3d-steer) (boids3d-place) (boids3d-bin) (boids3d-view)
+          (boids3d-steering plist)
+          (boids3d-camera float float float)
+          (boids3d-horizon float)))
+
 (port! 'rings
   '(from "demo/rings.sls")
   '(says "Rings: six paints of the shader language. A paint is a function of"

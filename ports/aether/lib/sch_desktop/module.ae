@@ -61,6 +61,7 @@ const EDGE: int = 6
 struct App { name: string, title: string, w: int, h: int, open: fn }
 
 struct Desktop {
+    rest: long          // when the next frame may begin, in ns
     desk: *sch_wm.Desk
     apps: App[]
     panes: ptr[]
@@ -330,6 +331,7 @@ desktop_key(d: *Desktop, key: string, mods: int) {
 
 frame(d: *Desktop) {
     start = os.now_monotonic_ns()
+    if start < d.rest { return }
     for q in copy_of(d.panes) {
         p = q as *Pane
         if p.frames && sch_wm.is_visible(p.win) { call(p.frame) }
@@ -341,7 +343,12 @@ frame(d: *Desktop) {
             paint_pane(p)
         }
     }
-    spent = (os.now_monotonic_ns() - start) as float / 1000000.0
+    end = os.now_monotonic_ns()
+    // As long a rest as the work took: frames come before everything that
+    // the window does when idle, such as laying itself out, and windows whose
+    // frames are heavy would leave it no time for that.
+    d.rest = end + (end - start)
+    spent = (end - start) as float / 1000000.0
     d.busy = fmax(0.98 * d.busy, spent)
     now = sch_clock.here()
     if now.at.second != d.second {

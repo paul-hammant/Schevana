@@ -4,8 +4,6 @@
 exports (open)
 
 import std.heap
-import std.math
-import std.string
 import std.os
 import ui
 import ui (hstack, vstack, spacer)
@@ -13,87 +11,20 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
+import flock_rules (*)
 import boids
 
 struct Flock {
     birds: float[]
-    rules: Plist
+    book: *RuleBook
     running: bool
     last: long
     step_ms: float
     rules_pane: *Pane
     pane: *Pane
-    rows: Slide[]
 }
 
 const BAR: float = 26.0
-
-// A rule's slider: its key, its range, and whether it is a weight, whose
-// useful values span orders of magnitude.
-struct Range { key: string, lo: float, hi: float, weight: bool }
-
-ranges() -> Range[] {
-    out = make([]Range, 0)
-    out.push(Range { key: "cohesion", lo: 0.0, hi: 0.2, weight: true })
-    out.push(Range { key: "cohesion-radius", lo: 0.0, hi: 200.0, weight: false })
-    out.push(Range { key: "alignment", lo: 0.0, hi: 1.0, weight: true })
-    out.push(Range { key: "alignment-radius", lo: 0.0, hi: 200.0, weight: false })
-    out.push(Range { key: "separation", lo: 0.0, hi: 1.0, weight: true })
-    out.push(Range { key: "separation-radius", lo: 0.0, hi: 50.0, weight: false })
-    out.push(Range { key: "view-angle", lo: 0.0, hi: 360.0, weight: false })
-    out.push(Range { key: "clear-view", lo: 0.0, hi: 1.0, weight: true })
-    out.push(Range { key: "back-off", lo: 0.0, hi: 1.0, weight: true })
-    out.push(Range { key: "blocker-radius", lo: 0.0, hi: 100.0, weight: false })
-    out.push(Range { key: "blocker-cone", lo: 0.0, hi: 180.0, weight: false })
-    out.push(Range { key: "min-speed", lo: 0.0, hi: 5.0, weight: false })
-    out.push(Range { key: "max-speed", lo: 0.5, hi: 10.0, weight: false })
-    return out
-}
-
-cube_root(v: float) -> float { return math.pow(fmax(v, 0.0), 1.0 / 3.0) }
-
-// A weight's slider follows a cube, so that the small weights, which matter,
-// get most of it.
-slider_of(r: Range, v: float) -> float {
-    t = (v - r.lo) / (r.hi - r.lo)
-    return if r.weight { cube_root(t) } else { t }
-}
-value_of(r: Range, t: float) -> float {
-    return r.lo + (r.hi - r.lo) * (if r.weight { t * t * t } else { t })
-}
-
-shown(r: Range, v: float) -> string {
-    if r.key == "min-speed" || r.key == "max-speed" { return fixed(v, 1) }
-    if r.key == "view-angle" || r.key == "blocker-cone" {
-        return "${fixed(v, 0)}°"
-    }
-    return fixed(v, if r.weight { 4 } else { 0 })
-}
-
-// Rules with key set to v; the least and the most speed push each other
-// along rather than cross.
-set_rule(rules: Plist, key: string, v: float) -> Plist {
-    out = plist_set(rules, key, v)
-    if key == "min-speed" && v > plist_ref(rules, "max-speed") {
-        return plist_set(out, "max-speed", v)
-    }
-    if key == "max-speed" && v < plist_ref(rules, "min-speed") {
-        return plist_set(out, "min-speed", v)
-    }
-    return out
-}
-
-random_rules(rules: Plist) -> Plist {
-    out = rules
-    for r in ranges() {
-        t = random_float(1.0)
-        lo = if r.key == "max-speed" { fmax(r.lo, plist_ref(out, "min-speed")) }
-             else { r.lo }
-        out = plist_set(out, r.key,
-                        lo + (if r.weight { t * t * t } else { t }) * (r.hi - lo))
-    }
-    return out
-}
 
 field(p: *Pane) -> (float, float) {
     w, h = pane_size(p)
@@ -104,27 +35,12 @@ step(f: *Flock) {
     w, h = field(f.pane)
     start = os.now_monotonic_ns()
     next = make([]float, f.birds.len)
-    boids.steer(0, boids.size(f.birds), f.birds, next, boids.steering(f.rules))
-    boids.keep_on_screen(next, plist_ref(f.rules, "min-speed"),
-                         plist_ref(f.rules, "max-speed"), w, h)
+    boids.steer(0, boids.size(f.birds), f.birds, next, boids.steering(f.book.rules))
+    boids.keep_on_screen(next, plist_ref(f.book.rules, "min-speed"),
+                         plist_ref(f.book.rules, "max-speed"), w, h)
     f.birds = next
     took = (os.now_monotonic_ns() - start) as float / 1000000.0
     f.step_ms = 0.95 * f.step_ms + 0.05 * took
-}
-
-show_rules(f: *Flock) {
-    rs = ranges()
-    if f.rules_pane == null || f.rows.len < rs.len { return }
-    for (i = 0; i < rs.len; i++) {
-        v = plist_ref(f.rules, rs[i].key)
-        slide_set(f.rows[i], slider_of(rs[i], v))
-        slide_shows(f.rows[i], shown(rs[i], v))
-    }
-}
-
-new_rules(f: *Flock, rules: Plist) {
-    f.rules = rules
-    show_rules(f)
 }
 
 scatter(f: *Flock) {
@@ -138,8 +54,8 @@ toggle_rules(f: *Flock) {
 
 key(f: *Flock, k: string) {
     match k {
-        "r" -> { new_rules(f, random_rules(f.rules)) }
-        "d" -> { new_rules(f, boids.default_rules()) }
+        "r" -> { book_shuffle(f.book) }
+        "d" -> { book_set(f.book, boids.default_rules()) }
         "s" -> { scatter(f) }
         "h" -> { toggle_rules(f) }
         " " -> { f.running = !f.running }
@@ -152,7 +68,7 @@ open(p: *Pane) {
     f = heap.new(Flock)
     f.pane = p
     f.birds = boids.scatter(boids.count, 760.0, 494.0)
-    f.rules = boids.default_rules()
+    f.book = rule_book(boids.default_rules())
     f.running = true
     content(p) {
         surface() callback |w: float, h: float| {
@@ -181,7 +97,6 @@ open(p: *Pane) {
 }
 
 fill_rules(f: *Flock, q: *Pane) {
-    f.rows = make([]Slide, 0)
     panel(body(q)) {
         n = boids.size(f.birds)
         count = slide("boids", 10.0, 1500.0, n as float) callback |v: float| {
@@ -194,35 +109,21 @@ fill_rules(f: *Flock, q: *Pane) {
             press("Defaults (D)") callback { key(f, "d") }
             press("Scatter (S)") callback { key(f, "s") }
         }
-        for r in ranges() {
-            rule = r
-            at = slider_of(r, plist_ref(f.rules, r.key))
-            row = slide(string.replace_all(r.key, "-", " "), 0.0, 1.0, at) callback |t: float| {
-                moved(f, rule, t)
-            }
-            f.rows.push(row)
-        }
+        rule_slides(f.book)
         faintly("h hides this window · space pauses")
     }
-    show_rules(f)
-}
-
-moved(f: *Flock, r: Range, t: float) {
-    // a slider that is only being shown a rule says nothing new
-    if fabs_of(t - slider_of(r, plist_ref(f.rules, r.key))) < 0.000001 {
-        return
-    }
-    f.rules = set_rule(f.rules, r.key, value_of(r, t))
-    show_rules(f)
 }
 
 open_rules(f: *Flock) {
-    q = open_beside(f.pane, "Boids — Rules", 410, 650)
+    q = open_beside(f.pane, "Boids — Rules", 380, 620)
     f.rules_pane = q
     fill_rules(f, q)
     content(q) {
         on_keys() callback |k: string| { key(f, k) }
-        on_closed() callback { f.rules_pane = null }
+        on_closed() callback {
+            f.rules_pane = null
+            book_shut(f.book)
+        }
         on_look() callback {
             ui.clear_children(body(q) as ui.Widget)
             fill_rules(f, q)

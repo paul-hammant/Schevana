@@ -1,0 +1,62 @@
+// flight: Boids 3D's flock on the CPU: its translated shaders, each called
+// for every cell that Schevana's GPU would run it on. It draws nothing on the
+// screen, so that a test can hold it to Schevana's.
+
+exports (birds_in, step_flock, place_flock, bin_flock, tiles_for)
+
+import sch_core (*)
+import sch_crew (*)
+import boids3d
+
+birds_in(flock: float[]) -> int { return flock.len / boids3d.words }
+
+// How many tiles a line of `pixels` takes.
+tiles_along(pixels: int) -> int {
+    return (pixels + boids3d.tile - 1) / boids3d.tile
+}
+
+// The tiles of a picture of w x h pixels, and how many are in a row.
+tiles_for(w: int, h: int) -> (int[], int) {
+    across = tiles_along(w)
+    room = across * tiles_along(h) * (boids3d.tile_most + 1)
+    return (make([]int, room), across)
+}
+
+// Returns the flock dt of a step later, steered by the rules.
+step_flock(flock: float[], rules: Plist, dt: float) -> float[] {
+    next = make([]float, flock.len)
+    r = boids3d.steering(rules)
+    n = birds_in(flock)
+    crew_shares(n) callback |from: int, to: int| {
+        for (i = from; i < to; i++) {
+            boids3d.steer(i, 0, flock, next, n, r[0], r[1], r[2], r[3], r[4],
+                          r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12],
+                          r[13], r[14], boids3d.space, dt)
+        }
+    }
+    return next
+}
+
+// Returns where each bird is on a picture of w x h pixels, seen by the
+// camera eye.
+place_flock(flock: float[], eye: float[], w: int, h: int) -> float[] {
+    n = birds_in(flock)
+    shapes = make([]float, n * boids3d.shape_words)
+    for (i = 0; i < n; i++) {
+        boids3d.place(i, 0, flock, shapes, eye[0], eye[1], eye[2], eye[3],
+                      eye[4], eye[5], eye[6], eye[7], eye[8], eye[9], eye[10],
+                      eye[11], h * 1.07, w / 2.0, h / 2.0, boids3d.span,
+                      boids3d.haze)
+    }
+    return shapes
+}
+
+// Lists in each tile the birds that touch it.
+bin_flock(shapes: float[], tiles: int[], across: int) {
+    room = boids3d.tile_most + 1
+    for (k = 0; k < tiles.len / room; k++) {
+        boids3d.bin(k % across, k / across, shapes, tiles,
+                    shapes.len / boids3d.shape_words, across,
+                    boids3d.tile_most, boids3d.tile as float)
+    }
+}

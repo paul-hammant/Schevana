@@ -1,0 +1,151 @@
+// flock_rules: a flock's rules and their sliders, which Boids and Boids 3D
+// share: each rule's range, rules picked at random, one rule changed, and the
+// rows of a rules window. The values are a plist, as in Schevana.
+
+exports (RuleBook, rule_book, rule_slides, book_set, book_shuffle, book_shut,
+         random_rules, set_rule)
+
+import std.heap
+import std.math
+import std.string
+import sch_core (*)
+import sch_kit (*)
+
+// The rules a flock flies by, and the sliders that show them while their
+// window is open.
+struct RuleBook {
+    rules: Plist
+    rows: Slide[]
+}
+
+// A rule's slider: its key, its range, and whether it is a weight, whose
+// useful values span orders of magnitude.
+struct Range { key: string, lo: float, hi: float, weight: bool }
+
+all_ranges() -> Range[] {
+    out = make([]Range, 0)
+    out.push(Range { key: "cohesion", lo: 0.0, hi: 0.2, weight: true })
+    out.push(Range { key: "cohesion-radius", lo: 0.0, hi: 200.0, weight: false })
+    out.push(Range { key: "alignment", lo: 0.0, hi: 1.0, weight: true })
+    out.push(Range { key: "alignment-radius", lo: 0.0, hi: 200.0, weight: false })
+    out.push(Range { key: "separation", lo: 0.0, hi: 1.0, weight: true })
+    out.push(Range { key: "separation-radius", lo: 0.0, hi: 50.0, weight: false })
+    out.push(Range { key: "view-angle", lo: 0.0, hi: 360.0, weight: false })
+    out.push(Range { key: "clear-view", lo: 0.0, hi: 1.0, weight: true })
+    out.push(Range { key: "back-off", lo: 0.0, hi: 1.0, weight: true })
+    out.push(Range { key: "blocker-radius", lo: 0.0, hi: 100.0, weight: false })
+    out.push(Range { key: "blocker-cone", lo: 0.0, hi: 180.0, weight: false })
+    out.push(Range { key: "home", lo: 0.0, hi: 0.1, weight: true })
+    out.push(Range { key: "min-speed", lo: 0.0, hi: 5.0, weight: false })
+    out.push(Range { key: "max-speed", lo: 0.5, hi: 10.0, weight: false })
+    return out
+}
+
+has_rule(rules: Plist, key: string) -> bool {
+    for k in rules.keys { if k == key { return true } }
+    return false
+}
+
+// The ranges of the rules that a flock has: only Boids 3D's birds go home.
+ranges(rules: Plist) -> Range[] {
+    out = make([]Range, 0)
+    for r in all_ranges() { if has_rule(rules, r.key) { out.push(r) } }
+    return out
+}
+
+cube_root(v: float) -> float { return math.pow(fmax(v, 0.0), 1.0 / 3.0) }
+
+// A weight's slider follows a cube, so that the small weights, which matter,
+// get most of it.
+slider_of(r: Range, v: float) -> float {
+    t = (v - r.lo) / (r.hi - r.lo)
+    return if r.weight { cube_root(t) } else { t }
+}
+value_of(r: Range, t: float) -> float {
+    return r.lo + (r.hi - r.lo) * (if r.weight { t * t * t } else { t })
+}
+
+shown(r: Range, v: float) -> string {
+    if r.key == "min-speed" || r.key == "max-speed" { return fixed(v, 1) }
+    if r.key == "view-angle" || r.key == "blocker-cone" {
+        return "${fixed(v, 0)}°"
+    }
+    return fixed(v, if r.weight { 4 } else { 0 })
+}
+
+// Rules with key set to v; the least and the most speed push each other
+// along rather than cross.
+set_rule(rules: Plist, key: string, v: float) -> Plist {
+    out = plist_set(rules, key, v)
+    if key == "min-speed" && v > plist_ref(rules, "max-speed") {
+        return plist_set(out, "max-speed", v)
+    }
+    if key == "max-speed" && v < plist_ref(rules, "min-speed") {
+        return plist_set(out, "min-speed", v)
+    }
+    return out
+}
+
+random_rules(rules: Plist) -> Plist {
+    out = rules
+    for r in ranges(rules) {
+        t = random_float(1.0)
+        lo = if r.key == "max-speed" { fmax(r.lo, plist_ref(out, "min-speed")) }
+             else { r.lo }
+        out = plist_set(out, r.key,
+                        lo + (if r.weight { t * t * t } else { t }) * (r.hi - lo))
+    }
+    return out
+}
+
+rule_book(rules: Plist) -> *RuleBook {
+    b = heap.new(RuleBook)
+    b.rules = rules
+    b.rows = make([]Slide, 0)
+    return b
+}
+
+show_book(b: *RuleBook) {
+    if b.rows.len == 0 { return }
+    i = 0
+    for r in ranges(b.rules) {
+        v = plist_ref(b.rules, r.key)
+        slide_set(b.rows[i], slider_of(r, v))
+        slide_shows(b.rows[i], shown(r, v))
+        i++
+    }
+}
+
+book_set(b: *RuleBook, rules: Plist) {
+    b.rules = rules
+    show_book(b)
+}
+
+book_shuffle(b: *RuleBook) { book_set(b, random_rules(b.rules)) }
+
+// The sliders' window is gone, and its sliders with it.
+book_shut(b: *RuleBook) { b.rows = make([]Slide, 0) }
+
+moved(b: *RuleBook, r: Range, t: float) {
+    // a slider that is only being shown a rule says nothing new
+    if fabs_of(t - slider_of(r, plist_ref(b.rules, r.key))) < 0.000001 {
+        return
+    }
+    book_set(b, set_rule(b.rules, r.key, value_of(r, t)))
+}
+
+// A slider for each rule of the book.
+rule_slides(_ctx: ptr, b: *RuleBook) {
+    rows = make([]Slide, 0)
+    for r in ranges(b.rules) {
+        rule = r
+        at = slider_of(r, plist_ref(b.rules, r.key))
+        name = string.replace_all(r.key, "-", " ")
+        row = slide(_ctx, name, 0.0, 1.0, at) callback |t: float| {
+            moved(b, rule, t)
+        }
+        rows.push(row)
+    }
+    b.rows = rows
+    show_book(b)
+}

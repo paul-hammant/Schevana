@@ -1,0 +1,35 @@
+// spec_crew: a loop's shares cover it once each, however they are cut.
+import std.spec
+import sch_crew (*)
+
+// How often each of n cells was visited, as text.
+visits(n: int) -> string {
+    seen = make([]int, n)
+    crew_shares(n) callback |from: int, to: int| {
+        for (i = from; i < to; i++) { seen[i] = seen[i] + 1 }
+    }
+    out = ""
+    for v in seen { out = "${out}${v}" }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a crew's shares") {
+        spec.it("visit every cell once") callback {
+            spec.assert_str_eq(visits(10), "1111111111", "ten cells")
+        }
+        spec.it("may be fewer than the crew's hands") callback {
+            spec.assert_str_eq(visits(2), "11", "two cells")
+            spec.assert_str_eq(visits(0), "", "and none at all")
+        }
+        spec.it("are all done when the caller goes on, time after time") callback {
+            short = 0
+            for (k = 0; k < 500; k++) {
+                if visits(7) != "1111111" { short = short + 1 }
+            }
+            spec.assert_eq(short, 0, "rounds that came back too soon")
+        }
+    }
+    return spec.run_summary(fw)
+}

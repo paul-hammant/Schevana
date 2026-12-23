@@ -10,6 +10,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_clock
+import sch_crew (*)
 import rings
 
 struct Show {
@@ -33,20 +34,6 @@ name_of(i: int) -> string {
     }
 }
 
-// A picture's bytes, kept from one frame to the next: the canvas reads them
-// when it is shown.
-struct Picture { bytes: byte[], w: int, h: int }
-
-picture(s: *Show, i: int, w: int, h: int) -> *Picture {
-    p = s.pix[i] as *Picture
-    if p.w != w || p.h != h {
-        p.bytes = make([]byte, 4 * w * h)
-        p.w = w
-        p.h = h
-    }
-    return p
-}
-
 // The paint i over a box, t seconds in. The pointer moves the ripples'
 // second source and a ball while it is over the box, and else a point that
 // goes round does.
@@ -58,14 +45,17 @@ tile(s: *Show, i: int, x: float, y: float, w: float, h: float, t: float) {
         pw * (0.5 + 0.3 * math.cos(0.7 * t)) }
     my = if over { (s.mouse_y - y) / FINE } else {
         ph * (0.5 + 0.3 * math.sin(0.9 * t)) }
-    p = picture(s, i, pw, ph)
-    match i {
-        0 -> { rings.paint_ripples(p.bytes, pw, 0, ph, pw, ph, t, mx, my) }
-        1 -> { rings.paint_plasma(p.bytes, pw, 0, ph, pw, ph, t) }
-        2 -> { rings.paint_julia(p.bytes, pw, 0, ph, pw, ph, t) }
-        3 -> { rings.paint_metaballs(p.bytes, pw, 0, ph, pw, ph, t, mx, my) }
-        4 -> { rings.paint_cells(p.bytes, pw, 0, ph, pw, ph, t) }
-        _ -> { rings.paint_fire(p.bytes, pw, 0, ph, pw, ph, t) }
+    p = s.pix[i] as *Picture
+    fit_picture(p, pw, ph)
+    crew_shares(ph) callback |from: int, to: int| {
+        match i {
+            0 -> { rings.paint_ripples(p.bytes, pw, from, to, pw, ph, t, mx, my) }
+            1 -> { rings.paint_plasma(p.bytes, pw, from, to, pw, ph, t) }
+            2 -> { rings.paint_julia(p.bytes, pw, from, to, pw, ph, t) }
+            3 -> { rings.paint_metaballs(p.bytes, pw, from, to, pw, ph, t, mx, my) }
+            4 -> { rings.paint_cells(p.bytes, pw, from, to, pw, ph, t) }
+            _ -> { rings.paint_fire(p.bytes, pw, from, to, pw, ph, t) }
+        }
     }
     draw_picture(p.bytes, pw, ph, x, y, w, h)
     bold = font_of("sans-serif", 14, "bold")

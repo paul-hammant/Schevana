@@ -1,0 +1,234 @@
+// app_boids3d: Boids 3D, from (demo boids3d): a flock in space against an
+// evening sky, whose shaders are the translated ones. Schevana runs them on
+// the GPU; here a crew of threads does, over a picture of half the size.
+
+exports (open)
+
+import std.heap
+import std.math
+import std.os
+import ui
+import ui (hstack, vstack, spacer)
+import sch_core (*)
+import sch_draw (*)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_crew (*)
+import sch_clock
+import flock_rules (*)
+import boids3d
+import flight
+
+const BAR: float = 26.0
+const STEP_MS: float = 15.0
+const COUNT: int = 1000
+const MOST: int = 2000
+const FINE: int = 2
+const TURN: float = 6.283185307179586
+
+// The evening sky's colors, from its top to the horizon, and the birds'
+// ink: the scene's own colors, which no palette sets.
+const SKY_TOP: int = 0x22385f
+const SKY_MIDDLE: int = 0x6f88aa
+const SKY_LOW: int = 0xe7bb93
+const BIRD: int = 0x17161d
+
+struct Flock {
+    pane: *Pane
+    rules_pane: *Pane
+    birds: float[]
+    book: *RuleBook
+    picture: *Picture
+    running: bool
+    on_timer: bool
+    stepped: long
+    // the camera, and where the scene's shore lies
+    yaw: float
+    pitch: float
+    bearing: float
+    // where a drag began, and what the camera was then
+    dragging: bool
+    from_x: float
+    from_y: float
+    from_yaw: float
+    from_pitch: float
+    from_bearing: float
+}
+
+// A point picked evenly in the ball of radius r.
+random_in_ball(r: float) -> (float, float, float) {
+    x = 1.0
+    y = 1.0
+    z = 1.0
+    while x * x + y * y + z * z > 1.0 {
+        x = random_float(2.0) - 1.0
+        y = random_float(2.0) - 1.0
+        z = random_float(2.0) - 1.0
+    }
+    return (r * x, r * y, r * z)
+}
+
+// A flock of n birds: those of `birds` first, then newcomers, placed in the
+// ball, heading anywhere, their wings anywhere in a beat.
+flock_of(birds: float[], n: int) -> float[] {
+    out = make([]float, 0)
+    kept = imin(n, flight.birds_in(birds))
+    for (i = 0; i < kept * boids3d.words; i++) { out.push(birds[i]) }
+    for (i = kept; i < n; i++) {
+        x, y, z = random_in_ball(0.8 * boids3d.space)
+        vx, vy, vz = random_in_ball(2.0)
+        for v in [x, y, z, vx, vy, vz, random_float(TURN), 0.0] { out.push(v) }
+    }
+    return out
+}
+
+scatter(f: *Flock) {
+    f.birds = flock_of(make([]float, 0), flight.birds_in(f.birds))
+}
+
+// Moves the flock and the camera as far as the time since the last call, at
+// most three steps' worth, so that a flock seen again goes on rather than
+// jumping ahead.
+fly(f: *Flock) {
+    now = os.now_monotonic_ms()
+    k = fmin(3.0, (now - f.stepped) as float / STEP_MS)
+    f.stepped = now
+    if !f.running || k <= 0.0 { return }
+    f.birds = flight.step_flock(f.birds, f.book.rules, k)
+    if !f.dragging { f.yaw = f.yaw + k * 0.0015 }
+    repaint(f.pane)
+}
+
+// What is left of v once whole turns of m are taken off.
+within(v: float, m: float) -> float { return v - m * math.floor(v / m) }
+
+draw_field(f: *Flock, w: float, h: float) {
+    pw = imax(1, w as int / FINE)
+    ph = imax(1, h as int / FINE)
+    fit_picture(f.picture, pw, ph)
+    pix = f.picture.bytes
+    eye = boids3d.camera(f.yaw, f.pitch, 760.0)
+    shapes = flight.place_flock(f.birds, eye, pw, ph)
+    tiles, across = flight.tiles_for(pw, ph)
+    flight.bin_flock(shapes, tiles, across)
+    // 50 degrees from the field's top to its bottom
+    focal = ph * 1.07
+    left = within(f.bearing - pw / 2.0 / focal, TURN)
+    ms = sch_clock.ms_now()
+    // a cloud cell drifts by in 150 s, with 20 cells around the sky
+    drift = within(ms as float / 150000.0, 20.0)
+    seconds = (ms % 1000000) as float / 1000.0
+    horizon = boids3d.horizon(f.pitch)
+    crew_shares(ph) callback |from: int, to: int| {
+        boids3d.paint_view(pix, pw, from, to, shapes, tiles, across,
+                           boids3d.tile_most, boids3d.tile, ph, SKY_TOP,
+                           SKY_MIDDLE, SKY_LOW, BIRD, left, 1.0 / focal, drift,
+                           seconds, horizon)
+    }
+    draw_picture(pix, pw, ph, 0.0, 0.0, w, h)
+}
+
+status_text(f: *Flock) -> string {
+    paused = if f.running { "" } else { "paused   " }
+    return "${flight.birds_in(f.birds)} birds   ${paused}r random · d defaults · s scatter · h rules · drag to turn · space pause"
+}
+
+toggle_rules(f: *Flock) {
+    if f.rules_pane != null { close_pane(f.rules_pane) } else { open_rules(f) }
+}
+
+key(f: *Flock, k: string) {
+    match k {
+        "r" -> { book_shuffle(f.book) }
+        "d" -> { book_set(f.book, boids3d.default_rules()) }
+        "s" -> { scatter(f) }
+        "h" -> { toggle_rules(f) }
+        " " -> { f.running = !f.running }
+        _ -> { }
+    }
+    repaint(f.pane)
+}
+
+begin_drag(f: *Flock, x: float, y: float) {
+    f.dragging = true
+    f.from_x = x
+    f.from_y = y
+    f.from_yaw = f.yaw
+    f.from_pitch = f.pitch
+    f.from_bearing = f.bearing
+}
+
+// The camera and the scene turn together; only the camera goes on circling.
+drag_to(f: *Flock, x: float, y: float) {
+    if !f.dragging { return }
+    f.yaw = f.from_yaw - 0.01 * (x - f.from_x)
+    f.bearing = f.from_bearing - 0.01 * (x - f.from_x)
+    f.pitch = fmax(-1.4, fmin(1.4, f.from_pitch + 0.01 * (y - f.from_y)))
+    repaint(f.pane)
+}
+
+open(p: *Pane) {
+    f = heap.new(Flock)
+    f.pane = p
+    f.birds = flock_of(make([]float, 0), COUNT)
+    f.book = rule_book(boids3d.default_rules())
+    f.picture = heap.new(Picture)
+    f.running = true
+    f.stepped = os.now_monotonic_ms()
+    f.yaw = 0.6
+    f.pitch = -0.17     // from below, the sky behind the flock
+    f.bearing = 1.39    // the shore ahead, the sun to the left
+    content(p) {
+        surface() callback |w: float, h: float| {
+            draw_field(f, w, h - BAR)
+            fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
+            draw_text(10.0, h - BAR + 5.0, status_text(f), ink("text-faint"),
+                      font("ui-small"))
+        }
+        each_frame() callback { if !f.on_timer { fly(f) } }
+        each(15) callback { if f.on_timer { fly(f) } }
+        on_press() callback |x: float, y: float| { begin_drag(f, x, y) }
+        on_move() callback |x: float, y: float| { drag_to(f, x, y) }
+        on_release() callback |_x: float, _y: float| { f.dragging = false }
+        on_keys() callback |k: string| { key(f, k) }
+    }
+    open_rules(f)
+    focus_pane(p)
+}
+
+fill_rules(f: *Flock, q: *Pane) {
+    panel(body(q)) {
+        n = flight.birds_in(f.birds)
+        count = slide("birds", 10.0, MOST as float, n as float) callback |v: float| {
+            f.birds = flock_of(f.birds, v as int)
+        }
+        slide_shows(count, "to ${MOST}")
+        hstack(8) {
+            press("Randomize (R)") callback { key(f, "r") }
+            press("Defaults (D)") callback { key(f, "d") }
+            press("Scatter (S)") callback { key(f, "s") }
+        }
+        switch_row("Fly on while hidden", f.on_timer) callback |on: int| {
+            f.on_timer = on != 0
+        }
+        rule_slides(f.book)
+        faintly("h hides this window · space pauses")
+    }
+}
+
+open_rules(f: *Flock) {
+    q = open_beside(f.pane, "Boids 3D — Rules", 380, 684)
+    f.rules_pane = q
+    fill_rules(f, q)
+    content(q) {
+        on_keys() callback |k: string| { key(f, k) }
+        on_closed() callback {
+            f.rules_pane = null
+            book_shut(f.book)
+        }
+        on_look() callback {
+            ui.clear_children(body(q) as ui.Widget)
+            fill_rules(f, q)
+        }
+    }
+}

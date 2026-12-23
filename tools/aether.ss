@@ -143,6 +143,7 @@
            (keep! (cadr x) 'value))]
       [(define-shader-constant) (keep! (cadr x) 'value)]
       [(define-paint) (keep! (caadr x) 'paint)]
+      [(define-compute-shader) (keep! (caadr x) 'compute)]
       [(define-shader-helpers)
        (for-each (lambda (d) (take-definition! '() d)) (cddr x))]
       [(define-record-type) (take-record! comment x)]
@@ -643,7 +644,7 @@
 (define (function-of name)
   (or (hashtable-ref functions name #f)
       (let ([d (hashtable-ref globals name #f)])
-        (and d (or (memq (car d) '(procedure paint)) (clause-of name))
+        (and d (or (memq (car d) '(procedure paint compute)) (clause-of name))
              (let ([f (new-fun name #f (comment-of d))])
                (hashtable-set! functions name f)
                (set! at-work (cons name at-work))
@@ -653,7 +654,7 @@
                     => (lambda (n)
                          (let ([c (list-ref (cdr (caddr x)) n)])
                            (parse-function! f (car c) (cdr c) '())))]
-                   [(eq? (car d) 'paint)
+                   [(memq (car d) '(paint compute))
                     (let ([typed (caddr x)])
                       (parse-function! f (append (cdadr x) (map car typed))
                                        (cdddr x) '())
@@ -664,6 +665,9 @@
                                                (cdr (assq (cadr p)
                                                  '((fixnum . int)
                                                    (flonum . float)
+                                                   (color . int)
+                                                   (fl-buffer
+                                                    . (slice float))
                                                    (fx-buffer
                                                     . (slice int))))))
                                              typed))))]
@@ -1184,7 +1188,8 @@
                                  args)))))
 
 ;; Vectors and lists are slices.
-(define-prim (vector-ref fxvector-ref flvector-ref fx-ref list-ref unbox)
+(define-prim (vector-ref fxvector-ref flvector-ref fx-ref fl-ref list-ref
+              unbox)
   (lambda (args ts) (element (car ts)))
   (lambda (args)
     (cons (format "~a[~a]" (tight-plain (car args))
@@ -1195,7 +1200,7 @@
     (cons (format "~a[~a] as int" (tight-plain (car args))
                   (plain (cadr args)))
           12)))
-(define-prim (vector-set! fxvector-set! flvector-set!)
+(define-prim (vector-set! fxvector-set! flvector-set! fx-set! fl-set!)
   (lambda (args ts)
     (grow-elements! (car args) (caddr ts)) 'void)
   (lambda (args)
@@ -1932,7 +1937,7 @@
             [(list) (null? (cddr e))]
             [(vector flvector box make-vector make-fxvector make-flvector
               make-bytevector reverse append apply-append apply-flvector
-              errorf vector-set! string-set! set-box! void)
+              errorf vector-set! string-set! set-box! fx-set! fl-set! void)
              #f]
             [else #t]))]
     [else #f]))
@@ -2565,15 +2570,15 @@
                    "across")
            (format "// ~a's paint." (fun-out f)))
      (wrapped
-      (format "paint_~a(pix: byte[], across: int, from: int, to: int~a) {"
+      (format "paint_~a(pix: byte[], pixels: int, from: int, to: int~a) {"
               (fun-out f)
               (apply string-append
                      (map (lambda (p)
                             (format ", ~a: ~a" (car p) (cdr p)))
                           ps))))
      (list "    for (py = from; py < to; py++) {"
-           "        for (px = 0; px < across; px++) {"
-           (format "            put_pixel(pix, 4 * (py * across + px), ~a(~a))"
+           "        for (px = 0; px < pixels; px++) {"
+           (format "            put_pixel(pix, 4 * (py * pixels + px), ~a(~a))"
                    (fun-out f) (join-strings (cons* "px" "py" names) ", "))
            "        }" "    }" "}" ""))))
 
