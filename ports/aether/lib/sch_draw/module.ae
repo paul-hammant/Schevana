@@ -1,0 +1,517 @@
+// sch_draw: the core's drawing, by the names Schevana gives it, on an
+// aether-ui canvas. A drawing procedure draws on whatever is being painted,
+// as it does in Schevana: painting(canvas) { ... } says what that is.
+//
+// A color is an Ink: a palette's color by its name, ink("accent"); one of
+// its own, rgb(0xff9e64); either of them fainter, faint(c, 0.5), or mixed;
+// or a gradient, linear_gradient(x0, y0, x1, y1).stop(a).stop(b).
+//
+// Instead of a canvas, the drawing may go to a list of what was drawn,
+// record_drawing(), which the tests hold to what Schevana draws.
+
+exports (
+    Ink, Pt, Font, Moment,
+    ink, rgb, faint, blend, linear_gradient, radial_gradient, stop,
+    readable_on, points,
+    font, font_of, font_line_height, text_width, text_fit, font_ascent,
+    painting, paint_on, push_shift, push_scale, pop_frame, push_clip,
+    fill_box, stroke_box, fill_circle, stroke_circle, draw_line,
+    draw_polyline, fill_polygon, draw_text, draw_text_turned,
+    text_draw_centered, fill_glow, draw_picture,
+    record_drawing, recorded, recording_done, drawn_count,
+    hour_of, minute_of, second_of, moment
+)
+
+import std.math
+import std.string
+import std.floatarr
+import ui
+import vg
+import vg.geom.polypath
+import sch_core (*)
+import sch_theme (theme_color, theme_font_size)
+
+struct Pt { x: float, y: float }
+
+// A solid color, or a gradient: from (x0, y0) to (x1, y1), or around
+// (x0, y0) as far as x1. Its stops are five floats each: none for solid.
+struct Ink {
+    r: float, g: float, b: float, a: float
+    around: bool
+    x0: float, y0: float, x1: float, y1: float
+    stops: float[]
+}
+
+struct Font { family: string, size: float, flags: int }
+
+struct Moment { hour: int, minute: int, second: int }
+
+moment(hour: int, minute: int, second: int) -> Moment {
+    return Moment { hour: hour, minute: minute, second: second }
+}
+hour_of(m: Moment) -> int { return m.hour }
+minute_of(m: Moment) -> int { return m.minute }
+second_of(m: Moment) -> int { return m.second }
+
+// ---- colors
+
+solid(r: float, g: float, b: float, a: float) -> Ink {
+    return Ink { r: r, g: g, b: b, a: a, around: false, x0: 0.0, y0: 0.0,
+                 x1: 0.0, y1: 0.0, stops: [] }
+}
+
+rgb(c: int) -> Ink {
+    return solid(((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0,
+                 (c & 255) / 255.0, 1.0)
+}
+
+ink(name: string) -> Ink { return rgb(theme_color(name)) }
+
+faint(c: Ink, a: float) -> Ink {
+    out = c
+    out.a = c.a * a
+    return out
+}
+
+// c1 at t = 0, c2 at t = 1.
+blend(c1: Ink, c2: Ink, t: float) -> Ink {
+    return solid(level(c1.r + t * (c2.r - c1.r)) / 255.0,
+                 level(c1.g + t * (c2.g - c1.g)) / 255.0,
+                 level(c1.b + t * (c2.b - c1.b)) / 255.0, 1.0)
+}
+
+linear_gradient(x0: float, y0: float, x1: float, y1: float) -> Ink {
+    return Ink { r: 0.0, g: 0.0, b: 0.0, a: 1.0, around: false, x0: x0,
+                 y0: y0, x1: x1, y1: y1, stops: make([]float, 0) }
+}
+
+radial_gradient(cx: float, cy: float, r: float) -> Ink {
+    return Ink { r: 0.0, g: 0.0, b: 0.0, a: 1.0, around: true, x0: cx, y0: cy,
+                 x1: r, y1: 0.0, stops: make([]float, 0) }
+}
+
+// g with another color after those it has, all of them evenly spaced.
+stop(g: Ink, c: Ink) -> Ink {
+    stops = make([]float, 0)
+    for s in g.stops { stops.push(s) }
+    stops.push(c.r)
+    stops.push(c.g)
+    stops.push(c.b)
+    stops.push(c.a)
+    out = g
+    out.stops = stops
+    return out
+}
+
+// Near black or near white, whichever reads better on c.
+readable_on(c: Ink) -> Ink {
+    light = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
+    return if light > 0.45 { rgb(0x111111) } else { rgb(0xf4f4f4) }
+}
+
+points(ps: Pt[]) -> Pt[] {
+    out = make([]Pt, 0)
+    for p in ps { out.push(p) }
+    return out
+}
+
+// ---- fonts: a role of the theme's, or a face of the caller's
+
+const MONO: int = 1
+const BOLD: int = 2
+
+font(role: string) -> Font {
+    ui_size = theme_font_size("ui")
+    mono_size = theme_font_size("mono")
+    return match role {
+        "ui-small" -> Font { family: "", size: ui_size - 2.0, flags: 0 }
+        "ui-bold" -> Font { family: "", size: ui_size, flags: BOLD }
+        "title" -> Font { family: "", size: ui_size, flags: BOLD }
+        "heading" -> Font { family: "", size: ui_size + 5.0, flags: BOLD }
+        "big" -> Font { family: "", size: 2.0 * ui_size, flags: BOLD }
+        "huge" -> Font { family: "serif", size: 360.0, flags: BOLD }
+        "mono" -> Font { family: "", size: mono_size, flags: MONO }
+        "mono-small" -> Font { family: "", size: mono_size - 2.0, flags: MONO }
+        "mono-bold" -> Font { family: "", size: mono_size, flags: MONO | BOLD }
+        _ -> Font { family: "", size: ui_size, flags: 0 }
+    }
+}
+
+font_of(family: string, size: int, weight: string) -> Font {
+    return Font { family: if family == "sans-serif" { "" } else { family },
+                  size: size as float,
+                  flags: if weight == "bold" { BOLD } else { 0 } }
+}
+
+// While the drawing is recorded, a character is three fifths of its size
+// wide and a line six fifths high, there as here, whatever fonts there are.
+var recording: bool = false
+var record: string[] = []
+var drawn: int = 0
+
+font_line_height(f: Font) -> float {
+    if recording { return 1.2 * f.size }
+    return math.ceil(vg.font_height(f.size))
+}
+
+font_ascent(f: Font) -> float {
+    return vg.font_ascent(f.size)
+}
+
+// The toolkit measures its plain face: a bold one is some 7% wider, and a
+// fixed one has one width for all.
+text_width(s: string, f: Font) -> float {
+    if recording { return 0.6 * f.size * letters(s) }
+    if (f.flags & MONO) != 0 {
+        return 0.602 * f.size * letters(s)
+    }
+    w = vg.text_width(f.size, s)
+    return if (f.flags & BOLD) != 0 { 1.07 * w } else { w }
+}
+
+// s, cut with an ellipsis to fit in w.
+text_fit(s: string, w: float, f: Font) -> string {
+    if text_width(s, f) <= w { return s }
+    n = letters(s)
+    while n > 0 {
+        n = n - 1
+        cut = "${first_letters(s, n)}…"
+        if text_width(cut, f) <= w { return cut }
+    }
+    return "…"
+}
+
+// ---- what is painted, and where its corner is
+
+var canvas: int = 0
+var at_x: float = 0.0
+var at_y: float = 0.0
+var scale: float = 1.0
+var frames: float[] = []
+
+paint_on(id: int) {
+    canvas = id
+    at_x = 0.0
+    at_y = 0.0
+    scale = 1.0
+    frames = make([]float, 0)
+}
+
+// The canvas from now on, for the drawing in the block after it.
+painting(id: int) -> int {
+    paint_on(id)
+    ui.canvas_clear(id)
+    return id
+}
+
+keep_frame(kind: float) {
+    frames.push(at_x)
+    frames.push(at_y)
+    frames.push(scale)
+    frames.push(kind)
+}
+
+push_shift(x: float, y: float) {
+    keep_frame(0.0)
+    at_x = at_x + scale * x
+    at_y = at_y + scale * y
+}
+
+push_scale(k: float) {
+    keep_frame(0.0)
+    scale = scale * k
+}
+
+push_clip(x: float, y: float, w: float, h: float, r: float = 0.0) {
+    keep_frame(1.0)
+    ui.canvas_group_begin(canvas)
+    if r > 0.0 {
+        box_path(sx(x), sy(y), scale * w, scale * h, scale * r)
+        ui.canvas_clip_path(canvas, 0)
+    } else {
+        ui.canvas_clip_rect(canvas, sx(x), sy(y), scale * w, scale * h)
+    }
+}
+
+pop_frame() {
+    n = frames.len - 4
+    at_x = frames[n]
+    at_y = frames[n + 1]
+    scale = frames[n + 2]
+    if frames[n + 3] == 1.0 { ui.canvas_group_end(canvas, 1.0) }
+    kept = make([]float, 0)
+    for (i = 0; i < n; i++) { kept.push(frames[i]) }
+    frames = kept
+}
+
+sx(x: float) -> float { return at_x + scale * x }
+sy(y: float) -> float { return at_y + scale * y }
+
+// ---- the record of what is drawn
+
+record_drawing() {
+    recording = true
+    record = make([]string, 0)
+}
+recorded() -> string[] { return record }
+recording_done() { recording = false }
+drawn_count() -> int { return drawn }
+
+n2(v: float) -> string { return fixed(v, 2) }
+level(v: float) -> int { return round_even(255.0 * clamp01(v)) as int }
+
+ink_text(c: Ink) -> string {
+    if c.stops.len == 0 {
+        return "${level(c.r)},${level(c.g)},${level(c.b)},${level(c.a)}"
+    }
+    text = if c.around { "radial" } else { "linear" }
+    text = "${text} ${n2(sx(c.x0))} ${n2(sy(c.y0))}"
+    text = if c.around { "${text} ${n2(scale * c.x1)}" } else {
+        "${text} ${n2(sx(c.x1))} ${n2(sy(c.y1))}" }
+    for (i = 0; i < c.stops.len; i += 4) {
+        s = solid(c.stops[i], c.stops[i + 1], c.stops[i + 2], c.stops[i + 3])
+        text = "${text} ${ink_text(s)}"
+    }
+    return text
+}
+
+// Counts a shape, and notes it when the drawing is recorded: true if there
+// is nothing more to do.
+noted(what: string, numbers: float[], c: Ink) -> bool {
+    drawn = drawn + 1
+    if !recording { return false }
+    line = what
+    for v in numbers { line = "${line} ${n2(v)}" }
+    record.push("${line} ${ink_text(c)}")
+    return true
+}
+
+// ---- shapes
+
+box_path(x: float, y: float, w: float, h: float, r0: float) {
+    r = fmin(r0, fmin(w, h) / 2.0)
+    ui.canvas_begin_path(canvas)
+    if r <= 0.0 {
+        ui.canvas_move_to(canvas, x, y)
+        ui.canvas_line_to(canvas, x + w, y)
+        ui.canvas_line_to(canvas, x + w, y + h)
+        ui.canvas_line_to(canvas, x, y + h)
+        ui.canvas_close_path(canvas)
+        return
+    }
+    ui.canvas_move_to(canvas, x + r, y)
+    ui.canvas_line_to(canvas, x + w - r, y)
+    ui.canvas_arc(canvas, x + w - r, y + r, r, -PI / 2.0, 0.0)
+    ui.canvas_line_to(canvas, x + w, y + h - r)
+    ui.canvas_arc(canvas, x + w - r, y + h - r, r, 0.0, PI / 2.0)
+    ui.canvas_line_to(canvas, x + r, y + h)
+    ui.canvas_arc(canvas, x + r, y + h - r, r, PI / 2.0, PI)
+    ui.canvas_line_to(canvas, x, y + r)
+    ui.canvas_arc(canvas, x + r, y + r, r, PI, 1.5 * PI)
+    ui.canvas_close_path(canvas)
+}
+
+// Fills the path at hand.
+fill_path(c: Ink) {
+    if c.stops.len == 0 {
+        ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
+        return
+    }
+    n = c.stops.len / 4
+    offsets = floatarr.floatarr_new_raw(n)
+    colors = floatarr.floatarr_new_raw(4 * n)
+    for (i = 0; i < n; i++) {
+        floatarr.floatarr_set_raw(offsets, i, (i as float) / imax(1, n - 1))
+    }
+    for (i = 0; i < 4 * n; i++) {
+        floatarr.floatarr_set_raw(colors, i, c.stops[i])
+    }
+    x0 = sx(c.x0)
+    y0 = sy(c.y0)
+    at = floatarr.floatarr_data(offsets) as ptr
+    of = floatarr.floatarr_data(colors) as ptr
+    if c.around {
+        r = scale * c.x1
+        ui.canvas_fill_radial_gradient(canvas, x0, y0, r, x0, y0, n, at, of,
+                                       0.0, 0, 0, 0, r, r, 0.0)
+    } else {
+        ui.canvas_fill_linear_gradient(canvas, x0, y0, sx(c.x1), sy(c.y1), n,
+                                       at, of, 0.0, 0, 0, 0)
+    }
+    floatarr.floatarr_free(offsets)
+    floatarr.floatarr_free(colors)
+}
+
+fill_box(x: float, y: float, w: float, h: float, c: Ink, r: float = 0.0) {
+    if noted("box", [sx(x), sy(y), scale * w, scale * h, scale * r], c) {
+        return
+    }
+    if w <= 0.0 || h <= 0.0 { return }
+    if r <= 0.0 && c.stops.len == 0 {
+        ui.canvas_fill_rect(canvas, sx(x), sy(y), scale * w, scale * h, c.r,
+                            c.g, c.b, c.a)
+        return
+    }
+    box_path(sx(x), sy(y), scale * w, scale * h, scale * r)
+    fill_path(c)
+}
+
+// A border inside the box's edge.
+stroke_box(x: float, y: float, w: float, h: float, c: Ink, width: float = 1.0,
+        r: float = 0.0) {
+    if noted("border", [sx(x), sy(y), scale * w, scale * h, scale * width,
+                        scale * r], c) { return }
+    k = scale * width
+    box_path(sx(x) + k / 2.0, sy(y) + k / 2.0, scale * w - k, scale * h - k,
+             scale * r - k / 2.0)
+    ui.canvas_stroke(canvas, c.r, c.g, c.b, c.a, k)
+}
+
+circle_path(x: float, y: float, r: float) {
+    ui.canvas_begin_path(canvas)
+    ui.canvas_arc(canvas, sx(x), sy(y), scale * r, 0.0, 2.0 * PI)
+    ui.canvas_close_path(canvas)
+}
+
+fill_circle(x: float, y: float, r: float, c: Ink) {
+    if noted("disc", [sx(x), sy(y), scale * r], c) { return }
+    circle_path(x, y, r)
+    fill_path(c)
+}
+
+stroke_circle(x: float, y: float, r: float, c: Ink, width: float = 1.0) {
+    if noted("ring", [sx(x), sy(y), scale * r, scale * width], c) { return }
+    circle_path(x, y, r)
+    ui.canvas_stroke(canvas, c.r, c.g, c.b, c.a, scale * width)
+}
+
+draw_line(x0: float, y0: float, x1: float, y1: float, c: Ink,
+        width: float = 1.0) {
+    if noted("line", [sx(x0), sy(y0), sx(x1), sy(y1), scale * width], c) {
+        return
+    }
+    ui.canvas_begin_path(canvas)
+    ui.canvas_move_to(canvas, sx(x0), sy(y0))
+    ui.canvas_line_to(canvas, sx(x1), sy(y1))
+    ui.canvas_stroke_cj(canvas, c.r, c.g, c.b, c.a, scale * width, 1, 1)
+}
+
+trace_points(ps: Pt[]) {
+    ui.canvas_begin_path(canvas)
+    for (i = 0; i < ps.len; i++) {
+        if i == 0 {
+            ui.canvas_move_to(canvas, sx(ps[i].x), sy(ps[i].y))
+        } else {
+            ui.canvas_line_to(canvas, sx(ps[i].x), sy(ps[i].y))
+        }
+    }
+}
+
+flat(ps: Pt[], width: float) -> float[] {
+    out = make([]float, 0)
+    for p in ps {
+        out.push(sx(p.x))
+        out.push(sy(p.y))
+    }
+    if width > 0.0 { out.push(scale * width) }
+    return out
+}
+
+draw_polyline(ps: Pt[], c: Ink, width: float = 1.0) {
+    if ps.len == 0 { return }
+    if recording {
+        _n = noted("polyline", flat(ps, width), c)
+        return
+    }
+    drawn = drawn + 1
+    trace_points(ps)
+    // one point alone is a dot
+    if ps.len == 1 {
+        ui.canvas_line_to(canvas, sx(ps[0].x) + 0.01, sy(ps[0].y))
+    }
+    ui.canvas_stroke_cj(canvas, c.r, c.g, c.b, c.a, scale * width, 1, 1)
+}
+
+fill_polygon(ps: Pt[], c: Ink) {
+    if ps.len < 3 { return }
+    if recording {
+        _n = noted("polygon", flat(ps, 0.0), c)
+        return
+    }
+    drawn = drawn + 1
+    trace_points(ps)
+    ui.canvas_close_path(canvas)
+    fill_path(c)
+}
+
+fill_glow(x: float, y: float, r: float, c: Ink) {
+    fill_circle(x, y, r, radial_gradient(x, y, r).stop(c).stop(faint(c, 0.0)))
+}
+
+// The picture pix, across x down pixels of RGBA, over a box. Its bytes are
+// read when the canvas is painted, so they stay the caller's until then.
+draw_picture(pix: byte[], across: int, down: int, x: float, y: float,
+        w: float, h: float, smooth: bool = true) {
+    drawn = drawn + 1
+    if recording { return }
+    ui.canvas_image_smoothing(canvas, if smooth { 1 } else { 0 })
+    ui.canvas_draw_image_scaled_borrowed_ptr(canvas, sx(x), sy(y), scale * w,
+        scale * h, across, down, pix as ptr, 4 * across * down)
+}
+
+// ---- text: its top left corner is at (x, y)
+
+draw_text(x: float, y: float, s: string, c: Ink, f: Font) {
+    if recording {
+        _n = noted("text ${s} |", [sx(x), sy(y), scale * f.size], c)
+        return
+    }
+    drawn = drawn + 1
+    ui.canvas_fill_text(canvas, s, sx(x),
+                        sy(y) + vg.font_ascent(scale * f.size),
+                        scale * f.size, f.flags, f.family, c.r, c.g, c.b, c.a)
+}
+
+text_draw_centered(x: float, y: float, w: float, h: float, s: string, c: Ink,
+        f: Font) {
+    draw_text(x + (w - text_width(s, f)) / 2.0,
+              y + (h - font_line_height(f)) / 2.0, s, c, f)
+}
+
+// s reading upward, a quarter turn to the left: its baseline's start is at
+// (x, y). The letters are their outlines, turned a point at a time, since a
+// canvas has no turned text.
+draw_text_turned(x: float, y: float, s: string, c: Ink, f: Font) {
+    if recording {
+        _n = noted("turned ${s} |", [sx(x), sy(y), scale * f.size], c)
+        return
+    }
+    drawn = drawn + 1
+    pp = vg.text_polypath(s, 0.0, 0.0, scale * f.size)
+    turned_path(pp, sx(x), sy(y))
+    ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
+}
+
+// Lays the outline pp as the canvas's path, turned a quarter to the left
+// about its origin, which goes to (x, y).
+turned_path(pp: ptr, x: float, y: float) {
+    ui.canvas_begin_path(canvas)
+    i = 0
+    for (c = 0; c < polypath.pp_nctrs(pp); c++) {
+        last = polypath.pp_ctr_end(pp, c)
+        first = true
+        while i <= last {
+            px = x + polypath.pp_y(pp, i)
+            py = y - polypath.pp_x(pp, i)
+            if first {
+                ui.canvas_move_to(canvas, px, py)
+            } else {
+                ui.canvas_line_to(canvas, px, py)
+            }
+            first = false
+            i = i + 1
+        }
+        ui.canvas_close_path(canvas)
+    }
+    polypath.pp_free(pp)
+}

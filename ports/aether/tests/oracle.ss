@@ -1,0 +1,416 @@
+;;; ports/aether/tests/oracle.ss — what Schevana's own libraries compute and
+;;; draw, for the ports to be held to.
+;;;
+;;;   scheme --script ports/aether/tests/oracle.ss <name>   from the root
+;;;
+;;; It reads a library's forms as tools/aether.ss does and evaluates them in
+;;; Chez beside the real core, then runs a scenario and prints a line for
+;;; each thing it did. Only what would need a screen stands in: a drawing
+;;; procedure prints what it is asked to draw, and text is measured by its
+;;; length. Random numbers come from the port's own generator, so that both
+;;; draw the same ones. ports/aether/tests/trace.ae runs the same scenarios
+;;; on the ports, and compare.ss holds one list to the other.
+
+(import (chezscheme))
+(library-directories '((".". ".cache/oracle")))
+
+(eval '(import (schevana core)))
+
+;; The palettes and a style register themselves as they are run.
+(define palette-names
+  '(tokyo-night adwaita-dark adwaita catppuccin crayons forest genera gruvbox
+    interlisp neon nord open-look p4 paper phosphor sakura sunset terracotta))
+(invoke-library '(schevana styles spine))
+(for-each (lambda (p) (invoke-library (list 'schevana 'palettes p)))
+          palette-names)
+
+(define (library-forms path)
+  (cddddr (call-with-input-file path
+            (lambda (p)
+              (let loop ()
+                (let ([x (read p)])
+                  (if (and (pair? x) (eq? (car x) 'library)) x (loop))))))))
+
+;; Evaluates the definitions of the library at path here; what registers an
+;; app or a setting is left.
+(define (take-library! path)
+  (for-each
+   (lambda (x)
+     (when (and (pair? x)
+                (memq (car x) '(define define-worklet define-record-type
+                                define-paint define-shader-helpers
+                                define-shader-constant)))
+       (eval x)))
+   (library-forms path)))
+
+;;; ---------------------------------------------------- the shader language
+
+(eval
+ '(begin
+    (define-syntax define-worklet
+      (syntax-rules () [(_ head body ...) (define head body ...)]))
+    (define-syntax define-shader-constant
+      (syntax-rules () [(_ name v) (define name v)]))
+    (define-syntax define-shader-helpers
+      (syntax-rules () [(_ name d ...) (begin d ...)]))
+    (define-syntax use-shader-helpers
+      (syntax-rules () [(_ name) (define unused 0)]))
+    (define-syntax define-paint
+      (syntax-rules ()
+        [(_ (name x y) ([p t] ...) body ...)
+         (define (name x y p ...) body ...)]))
+    (define-syntax do-bounded
+      (syntax-rules () [(_ n rest ...) (do rest ...)]))
+    (define (clamp01 v) (flmax 0.0 (flmin 1.0 v)))
+    (define (fx-ref v i) (fxvector-ref v i))))
+
+;; A shader's whole numbers are words of 32 bits, which wrap.
+(define (words-of-32!)
+  (eval
+   '(begin
+      (define (wrap n)
+        (let ([m (logand n #xffffffff)])
+          (if (>= m #x80000000) (- m #x100000000) m)))
+      (define (fx* . xs) (wrap (apply * xs)))
+      (define (fx+ . xs) (wrap (apply + xs)))
+      (define (fxsrl a n) (ash (logand a #xffffffff) (- n)))
+      (define (fxsll a n) (wrap (ash a n)))
+      (define (fxxor a b) (logxor a b))
+      (define (fxand a b) (logand a b))
+      (define (fxior . xs) (apply logor xs)))))
+
+;;; -------------------------------------------------------- random numbers
+
+(define random-state 20261223)
+(define (seed! s) (set! random-state s))
+(define (step!)
+  (set! random-state (mod (* random-state 48271) 2147483647))
+  random-state)
+(define (random x)
+  (if (flonum? x)
+      (/ (* x (inexact (- (step!) 1))) 2147483646.0)
+      (mod (step!) x)))
+
+;;; --------------------------------------------------------------- drawing
+
+(define (n2 v)
+  (let* ([v (inexact v)] [s (exact (floor (+ 0.5 (* 100 (abs v)))))])
+    (format "~a~a.~a~a" (if (and (< v 0) (> s 0)) "-" "") (quotient s 100)
+            (quotient (mod s 100) 10) (mod s 10))))
+
+(define (stroke-round v) (exact (round (* 255 (max 0.0 (min 1.0 v))))))
+
+(define shifts '((0.0 0.0 1.0)))   ; where drawing is: (x y scale), inner first
+(define (sx x) (+ (car (car shifts)) (* (caddr (car shifts)) x)))
+(define (sy y) (+ (cadr (car shifts)) (* (caddr (car shifts)) y)))
+(define (sk k) (* (caddr (car shifts)) k))
+
+(define (ink-text c)
+  (cond
+    [(and (pair? c) (memq (car c) '(linear-gradient radial-gradient)))
+     (let* ([linear? (eq? (car c) 'linear-gradient)] [n (if linear? 4 3)]
+            [at (list-head (cdr c) n)] [colors (list-tail (cdr c) n)])
+       (format "~a~a~a" (if linear? "linear" "radial")
+               (apply string-append
+                      (map (lambda (v f) (format " ~a" (n2 (f v)))) at
+                           (if linear? (list sx sy sx sy) (list sx sy sk))))
+               (apply string-append
+                      (map (lambda (c) (format " ~a" (ink-text c)))
+                           colors))))]
+    [else
+     (let-values ([(r g b a) (core-color-rgba c)])
+       (format "~a,~a,~a,~a" (stroke-round r) (stroke-round g)
+               (stroke-round b) (stroke-round a)))]))
+(define (shape what numbers c)
+  (printf "~a~a ~a\n" what
+          (apply string-append
+                 (map (lambda (v) (format " ~a" (n2 v))) numbers))
+          (ink-text c)))
+
+(define core-color-rgba (eval 'color-rgba))
+(define (size-of f)   ; a font's size: a role of the theme's, or its own
+  (cond [(symbol? f)
+         (case f
+           [(ui-small) 11] [(big) 26] [(mono) 14] [(heading) 18] [else 13])]
+        [else (cadr f)]))
+
+(define (flat ps)
+  (apply append (map (lambda (p) (list (sx (car p)) (sy (cdr p)))) ps)))
+
+(define fill-box
+  (case-lambda
+    [(x y w h c) (fill-box x y w h c 0)]
+    [(x y w h c r) (shape "box" (list (sx x) (sy y) (sk w) (sk h) (sk r)) c)]))
+(define stroke-box
+  (case-lambda
+    [(x y w h c) (stroke-box x y w h c 1 0)]
+    [(x y w h c k) (stroke-box x y w h c k 0)]
+    [(x y w h c k r)
+     (shape "border" (list (sx x) (sy y) (sk w) (sk h) (sk k) (sk r)) c)]))
+(define (fill-circle x y r c) (shape "disc" (list (sx x) (sy y) (sk r)) c))
+(define stroke-circle
+  (case-lambda
+    [(x y r c) (stroke-circle x y r c 1)]
+    [(x y r c k) (shape "ring" (list (sx x) (sy y) (sk r) (sk k)) c)]))
+(define draw-line
+  (case-lambda
+    [(a b c d ink) (draw-line a b c d ink 1)]
+    [(a b c d ink k)
+     (shape "line" (list (sx a) (sy b) (sx c) (sy d) (sk k)) ink)]))
+(define draw-polyline
+  (case-lambda
+    [(ps c) (draw-polyline ps c 1)]
+    [(ps c k) (shape "polyline" (append (flat ps) (list (sk k))) c)]))
+(define (fill-polygon ps c) (shape "polygon" (flat ps) c))
+(define (draw-text x y s c f)
+  (shape (format "text ~a |" s) (list (sx x) (sy y) (sk (size-of f))) c))
+(define (font family size . more) (list family size))
+(define (font-line-height f) (* 1.2 (size-of f)))
+(define (text-width s f) (* 0.6 (size-of f) (string-length s)))
+(define (text-draw-centered x y w h s c f)
+  (draw-text (+ x (/ (- w (text-width s f)) 2))
+             (+ y (/ (- h (font-line-height f)) 2)) s c f))
+(define (fill-glow x y r c)
+  (fill-circle x y r ((eval 'radial-gradient) x y r c
+                      ((eval 'alpha) c 0))))
+
+;;; ------------------------------------------------------------- scenarios
+
+(define (say . xs)
+  (for-each (lambda (x)
+              (printf "~a " (cond [(flonum? x) (n2 x)]
+                                  [(boolean? x) (if x "true" "false")]
+                                  [else x])))
+            xs)
+  (newline))
+
+(define (upto n f) (do ([i 0 (+ i 1)]) ((= i n)) (f i)))
+
+(define scenarios
+  `((prism .
+     ,(lambda ()
+        (for-each take-library!
+                  '("games/prism-relay/board.sls"
+                    "games/prism-relay/solver.sls"
+                    "games/prism-relay/generator.sls"))
+        (upto 16
+          (lambda (n)
+            (let* ([c (prism-generate n)] [b (prism-chamber-start c)]
+                   [cols (prism-chamber-cols c)]
+                   [turned (string-copy b)])
+              (say n cols (prism-chamber-rows c) b (prism-chamber-par c)
+                   (prism-chamber-routes c))
+              (for-each (lambda (i) (say "turn" i)
+                          (string-set! turned i
+                                       (prism-turned (string-ref turned i))))
+                        (prism-chamber-solution c))
+              (let ([rays (prism-trace turned cols)])
+                (say "solved" (prism-solved? turned rays)
+                     (or (prism-ring-at b) -1))
+                (vector-for-each
+                 (lambda (w) (say "ray" (fxand w #xffffff) (fxsrl w 24)))
+                 (list->vector (fxvector->list rays))))
+              (upto (string-length b)
+                (lambda (i)
+                  (say "near" i (or (prism-next-optic b i 1) -1)
+                       (or (prism-next-optic b i -1) -1)
+                       (or (prism-optic-toward b cols i 0) -1)
+                       (or (prism-optic-toward b cols i 1) -1)
+                       (or (prism-optic-toward b cols i 2) -1)
+                       (or (prism-optic-toward b cols i 3) -1)))))))))
+    (glass .
+     ,(lambda ()
+        (for-each take-library! '("games/prism-relay/board.sls"
+                                  "games/prism-relay/solver.sls"
+                                  "games/prism-relay/generator.sls"))
+        (let* ([c (prism-generate 9)]
+               [rays (prism-trace (prism-chamber-start c)
+                                  (prism-chamber-cols c))])
+          (words-of-32!)
+          (take-library! "games/prism-relay/glass.sls")
+          (say "ease" (prism-swing-ease 0.25) (prism-swing-ease 0.9))
+          (for-each
+           (lambda (solved surge burst swing)
+             (upto 40
+               (lambda (j)
+                 (upto 40
+                   (lambda (i)
+                     (pixel (prism-glass (* i 5) (* j 3) rays 7 5 30.0 3 5 1.25
+                                         4 swing surge solved 20 burst)))))))
+           '(0 1 1) '(-1.0 3.0 12.0) '(-1.0 -1.0 0.3) '(0.0 0.4 1.0)))))
+    (rings .
+     ,(lambda ()
+        (words-of-32!)
+        (take-library! "demo/rings.sls")
+        (upto 30
+          (lambda (j)
+            (upto 30
+              (lambda (i)
+                (let ([x (* i 7)] [y (* j 6)])
+                  (pixel (rings-ripples x y 210 180 1.5 60.0 70.0))
+                  (pixel (rings-plasma x y 210 180 1.5))
+                  (pixel (rings-julia x y 210 180 1.5))
+                  (pixel (rings-metaballs x y 210 180 1.5 60.0 70.0))
+                  (pixel (rings-cells x y 210 180 1.5))
+                  (pixel (rings-fire x y 210 180 1.5)))))))))
+    (springies .
+     ,(lambda ()
+        (take-library! "demo/springies.sls")
+        (for-each
+         (lambda (name)
+           (let* ([m (springies-build name 760.0 520.0)]
+                  [springs (springies-model-springs m)])
+             (for-each (lambda (s) (say "spring" (spring-a s) (spring-b s)
+                                        (spring-stiffness s)
+                                        (spring-damping s)
+                                        (spring-rest-length s)))
+                       springs)
+             (let loop ([ps (springies-model-particles m)] [n 0])
+               (when (= 0 (mod n 20))
+                 (vector-for-each
+                  (lambda (p) (say "at" (pt-x (particle-position p))
+                                   (pt-y (particle-position p))
+                                   (pt-x (particle-velocity p))
+                                   (pt-y (particle-velocity p))))
+                  ps))
+               (let ([t (springies-pointer-tether 3 (make-pt 300.0 400.0))])
+                 (if (= n 100)
+                     (begin
+                       (say "nearest"
+                            (or (springies-nearest ps (make-pt 300.0 200.0)
+                                                   500.0)
+                                -1)
+                            (or (springies-nearest ps (make-pt -900.0 0.0)
+                                                   50.0)
+                                -1))
+                       (draw-springies ps springs t 520.0)
+                       (printf "~a\n" (springies-status-text name ps springs
+                                                            #f 1.25 #t)))
+                     (loop (springies-frame ps (if (< 40 n 60) (cons t springs)
+                                                   springs)
+                                            (springies-model-settings m)
+                                            760.0 520.0)
+                           (+ n 1)))))))
+         '(ball tire))))
+    (boids .
+     ,(lambda ()
+        (take-library! "demo/boids.sls")
+        (let ([w 400.0] [h 300.0])
+          (let run ([rules boids-default-rules] [again? #t])
+            (seed! 77)
+            (let loop ([f (boids-scatter 60 w h)] [n 0])
+              (when (= 0 (mod n 10))
+                (upto 60 (lambda (i) (say (boid-x f i) (boid-y f i)
+                                          (boid-vx f i) (boid-vy f i)))))
+              (if (= n 60)
+                  (begin
+                    (upto 60 (lambda (i) (draw-boid f i)))
+                    (say (boids-size (boids-resize f 20 w h)))
+                    (printf "~a\n" (boids-status-text 60 0.35 #t)))
+                  (let ([next (make-flvector 240)])
+                    (boids-steer! 0 60 f next (boids-steering rules))
+                    (boids-keep-on-screen! next
+                                           (boids-rule rules 'min-speed)
+                                           (boids-rule rules 'max-speed) w h)
+                    (loop next (+ n 1)))))
+            (when again?
+              (run '(cohesion 0.03 cohesion-radius 80.0 alignment 0.2
+                     alignment-radius 60.0 separation 0.05
+                     separation-radius 12.0 view-angle 270.0 clear-view 0.1
+                     back-off 0.08 blocker-radius 40.0 blocker-cone 90.0
+                     min-speed 1.0 max-speed 4.0)
+                   #f))))))
+    (life .
+     ,(lambda ()
+        (take-library! "demo/life.sls")
+        (let* ([cols 37] [rows 23] [n (* cols rows)] [g (make-bytevector n 0)]
+               [next (make-bytevector n 0)] [pix (make-bytevector (* 4 n) 0)]
+               [colors (make-fxvector rows)] [seeds (make-fxvector rows)])
+          (upto rows (lambda (y)
+                       (fxvector-set! colors y (+ #xff000000 (* 1000 y)))
+                       (fxvector-set! seeds y (* 1234567 (+ y 1)))))
+          (life-seed-rows! 0 rows g seeds cols)
+          (let loop ([g g] [next next] [k 0])
+            (upto rows
+              (lambda (y)
+                (upto cols (lambda (x)
+                             (printf "~a" (bytevector-u8-ref
+                                           g (+ x (* y cols))))))
+                (newline)))
+            (unless (= k 12)
+              (life-step-rows! 0 11 pix g next colors #xff000001 cols rows)
+              (life-step-rows! 11 rows pix g next colors #xff000001 cols rows)
+              (loop next g (+ k 1))))
+          (upto n (lambda (i)
+                    (pixel (bytevector-u32-native-ref pix (* 4 i)))))
+          (life-paint-rows! 0 rows pix g colors #xff000002 cols)
+          (upto n (lambda (i)
+                    (pixel (bytevector-u32-native-ref pix (* 4 i))))))
+        (for-each (lambda (v) (say (life-amount v)))
+                  '(12.0 1234.0 5678901.0 2.5e9))
+        (for-each (lambda (c) (say (life-chunk-rows c) (life-nearest-stop c)))
+                  '(1 7 11 80 9000))
+        (printf "~a\n" (life-status-text 12 #t 72 44 12.5))))
+    (fireflies .
+     ,(lambda ()
+        (take-library! "games/fireflies.sls")
+        (let ([g (fireflies-new 640.0 480.0 1)])
+          (upto 1500
+            (lambda (i)
+              (let ([b (fireflies-nearest-lit g)])
+                (when (and b (< i 1100))
+                  (fireflies-head! g (fireflies-bug-x b) (fireflies-bug-y b)))
+                (when (> i 1100) (fireflies-key! g 'left)))
+              (fireflies-step! g (/ 1.0 60))
+              (when (= 0 (mod i 100))
+                (say i (fireflies-state-score g) (fireflies-state-lives g)
+                     (fireflies-state-level g) (fireflies-state-x g)
+                     (fireflies-state-y g) (length (fireflies-state-bugs g)))
+                (fireflies-draw-field g 640.0 480.0))))
+          (fireflies-click! g 10.0 10.0)
+          (fireflies-key! g 'return)
+          (fireflies-resize! g 300.0 260.0)
+          (fireflies-draw-field g 300.0 260.0))))
+    (clock .
+     ,(lambda ()
+        (eval '(define (date-hour d) (car d)))
+        (eval '(define (date-minute d) (cadr d)))
+        (eval '(define (date-second d) (caddr d)))
+        (take-library! "schevana/apps/clock.sls")
+        (draw-clock-face '(10 24 16) 230.0 260.0)
+        (draw-clock-face '(0 0 0) 230.0 260.0)
+        (draw-clock-face '(23 59 59) 500.0 140.0)))
+    (palettes .
+     ,(lambda ()
+        (for-each
+         (lambda (p)
+           (core-set-palette! p)
+           (for-each (lambda (k)
+                       (let ([c (core-theme k)])
+                         (say p k (if (fixnum? c) c
+                                      (let-values ([(r g b a) (core-color-rgba c)])
+                                        (ink-text c))))))
+                     '(bg-0 bg-1 bg-2 bg-3 text text-dim text-faint accent
+                       accent-2 red orange yellow green cyan teal magenta
+                       desktop-top desktop-bottom watermark panel selection
+                       panel-text panel-dim panel-hover window-bg
+                       window-border window-border-focus title-bg
+                       title-bg-focus title-text title-text-dim button-close
+                       button-min button-max button-idle)))
+         palette-names)))))
+
+;; A pixel's three channels: a paint's own rounding may go either way by one.
+(define (pixel c)
+  (say "px" (fxand 255 (fxarithmetic-shift-right (exact c) 16))
+       (fxand 255 (fxarithmetic-shift-right (exact c) 8))
+       (fxand 255 (exact c))))
+
+(define core-set-palette! (eval 'set-palette!))
+(define core-theme (eval 'theme))
+(eval '(set-style! 'spine))
+
+(let ([s (assq (string->symbol (cadr (command-line))) scenarios)])
+  (unless s (format (current-error-port) "no scenario ~a\n"
+                    (cadr (command-line)))
+    (exit 2))
+  ((cdr s)))

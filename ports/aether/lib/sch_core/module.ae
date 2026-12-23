@@ -1,0 +1,262 @@
+// sch_core: the arithmetic, the text and the random numbers of Scheme that
+// Aether has no word of its own for, as tools/aether.ss writes them. It is
+// pure but for the random numbers' seed.
+
+exports (
+    PI, INFINITE,
+    imod, fmod, lmod, imin, imax, fmin, fmax, lmin, lmax, most_of,
+    iabs_of, fabs_of, clamp01, round_even, shr,
+    seed_random, random_int, random_float,
+    text_of, text_copy, text_from, text_string, titlecase, letters, first_letters, fixed, pad2,
+    ints, floats, strings, has_int, same_ints, same_int_lists, iota, chez_order, fill_floats, put_pixel,
+    Plist, plist, plist_ref, plist_set
+)
+
+import std.math
+import std.string
+import std.strbuilder
+
+const PI: float = 3.141592653589793
+const INFINITE: float = 1.0e308
+
+// Scheme's mod: what is left is never below zero for a divisor above it.
+imod(a: int, b: int) -> int {
+    r = a % b
+    return if r < 0 { if b < 0 { r - b } else { r + b } } else { r }
+}
+
+lmod(a: long, b: long) -> long {
+    r = a % b
+    return if r < 0 { if b < 0 { r - b } else { r + b } } else { r }
+}
+
+fmod(a: float, b: float) -> float {
+    return a - b * math.floor(a / b)
+}
+
+imin(a: int, b: int) -> int { return if a < b { a } else { b } }
+imax(a: int, b: int) -> int { return if a > b { a } else { b } }
+lmin(a: long, b: long) -> long { return if a < b { a } else { b } }
+lmax(a: long, b: long) -> long { return if a > b { a } else { b } }
+fmin(a: float, b: float) -> float { return if a < b { a } else { b } }
+fmax(a: float, b: float) -> float { return if a > b { a } else { b } }
+
+most_of(xs: float[]) -> float {
+    best = xs[0]
+    for x in xs { best = fmax(best, x) }
+    return best
+}
+
+iabs_of(a: int) -> int { return if a < 0 { -a } else { a } }
+fabs_of(a: float) -> float { return if a < 0.0 { -a } else { a } }
+clamp01(v: float) -> float { return fmax(0.0, fmin(1.0, v)) }
+
+// Scheme's round goes to the even neighbor from halfway between two.
+round_even(v: float) -> float {
+    low = math.floor(v)
+    over = v - low
+    if over < 0.5 { return low }
+    if over > 0.5 { return low + 1.0 }
+    return if low / 2.0 == math.floor(low / 2.0) { low } else { low + 1.0 }
+}
+
+// Shifts a word of 32 bits right, zeros coming in at the top.
+shr(word: int, by: int) -> int {
+    if by == 0 { return word }
+    return (word >> by) & ((1 << (32 - by)) - 1)
+}
+
+// ---- random numbers: Park and Miller's generator, whose state is a seed,
+// so that a seed gives the same run on every machine
+
+var random_state: long = 20261223
+
+seed_random(seed: long) {
+    s = seed % 2147483646
+    random_state = if s <= 0 { s + 2147483646 } else { s }
+}
+
+random_step() -> long {
+    random_state = random_state * 48271 % 2147483647
+    return random_state
+}
+
+// A whole number in [0, n).
+random_int(n: int) -> int { return (random_step() % n) as int }
+
+// A number in [0, x).
+random_float(x: float) -> float {
+    return x * ((random_step() - 1) as float) / 2147483646.0
+}
+
+// ---- text that is changed: its bytes
+
+text_of(n: int, c: int) -> byte[] {
+    t = make([]byte, n)
+    for (i = 0; i < n; i++) { t[i] = c }
+    return t
+}
+
+text_copy(from: byte[]) -> byte[] {
+    t = make([]byte, from.len)
+    for (i = 0; i < from.len; i++) { t[i] = from[i] }
+    return t
+}
+
+text_from(s: string) -> byte[] {
+    n = string.length(s)
+    t = make([]byte, n)
+    for (i = 0; i < n; i++) { t[i] = s[i] }
+    return t
+}
+
+text_string(t: byte[]) -> string {
+    b = strbuilder.new(t.len + 1)
+    for (i = 0; i < t.len; i++) { strbuilder.append_byte(b, t[i] as int) }
+    return strbuilder.finish(b)
+}
+
+// How many characters s has: its bytes but those that go on with one.
+letters(s: string) -> int {
+    n = 0
+    for (i = 0; i < string.length(s); i++) {
+        if (s[i] & 192) != 128 { n = n + 1 }
+    }
+    return n
+}
+
+// The first n characters of s.
+first_letters(s: string, n: int) -> string {
+    seen = 0
+    for (i = 0; i < string.length(s); i++) {
+        if (s[i] & 192) != 128 {
+            if seen == n { return string.substring(s, 0, i) }
+            seen = seen + 1
+        }
+    }
+    return s
+}
+
+titlecase(s: string) -> string {
+    if string.length(s) == 0 { return "" }
+    first = string.to_upper(string.substring(s, 0, 1))
+    return "${first}${string.substring(s, 1, string.length(s))}"
+}
+
+// v with n places after the point, as (format "~,nf" v) writes it.
+fixed(v: float, n: int) -> string {
+    scale = 1
+    for (i = 0; i < n; i++) { scale = scale * 10 }
+    a = fabs_of(v)
+    much = a * scale
+    whole = math.floor(much + 0.5) as long
+    // halfway only because the product was rounded: it is a little less
+    if much + 0.5 == whole as float && math.math_fma(a, scale as float, -much) < 0.0 {
+        whole = whole - 1
+    }
+    sign = if v < 0.0 && whole > 0 { "-" } else { "" }
+    if n == 0 { return "${sign}${whole}" }
+    part = "${whole % scale}"
+    while string.length(part) < n { part = "0${part}" }
+    return "${sign}${whole / scale}.${part}"
+}
+
+pad2(n: int) -> string { return if n < 10 { "0${n}" } else { "${n}" } }
+
+// ---- lists
+
+// Lists of their own, from the elements written out.
+ints(xs: int[]) -> int[] {
+    out = make([]int, xs.len)
+    for (i = 0; i < xs.len; i++) { out[i] = xs[i] }
+    return out
+}
+
+floats(xs: float[]) -> float[] {
+    out = make([]float, xs.len)
+    for (i = 0; i < xs.len; i++) { out[i] = xs[i] }
+    return out
+}
+
+strings(xs: string[]) -> string[] {
+    out = make([]string, xs.len)
+    for (i = 0; i < xs.len; i++) { out[i] = xs[i] }
+    return out
+}
+
+has_int(x: int, xs: int[]) -> bool {
+    for y in xs { if x == y { return true } }
+    return false
+}
+
+same_ints(a: int[], b: int[]) -> bool {
+    if a.len != b.len { return false }
+    for (i = 0; i < a.len; i++) { if a[i] != b[i] { return false } }
+    return true
+}
+
+same_int_lists(a: int[][], b: int[][]) -> bool {
+    if a.len != b.len { return false }
+    for (i = 0; i < a.len; i++) {
+        if !same_ints(a[i], b[i]) { return false }
+    }
+    return true
+}
+
+iota(n: int) -> int[] {
+    xs = make([]int, n)
+    for (i = 0; i < n; i++) { xs[i] = i }
+    return xs
+}
+
+// The order Chez Scheme's map and filter go through a list of n: two at a
+// time, from the end. Scheme leaves it open, but a program that draws a
+// random number for each item gets its numbers in it.
+chez_order(n: int) -> int[] {
+    order = make([]int, 0)
+    for (i = (n - 1) / 2 * 2; i >= 0; i -= 2) {
+        if i < n { order.push(i) }
+        if i + 1 < n { order.push(i + 1) }
+    }
+    return order
+}
+
+fill_floats(xs: float[], v: float) {
+    for (i = 0; i < xs.len; i++) { xs[i] = v }
+}
+
+// Writes the pixel 0xAARRGGBB at byte `at` of a picture's RGBA bytes.
+put_pixel(pix: byte[], at: int, argb: int) {
+    pix[at] = (argb >> 16) & 255
+    pix[at + 1] = (argb >> 8) & 255
+    pix[at + 2] = argb & 255
+    pix[at + 3] = 255
+}
+
+// ---- settings: Scheme's (key value key value ...), all of them numbers
+
+struct Plist { keys: string[], values: float[] }
+
+plist(keys: string[], values: float[]) -> Plist {
+    ks = make([]string, 0)
+    vs = make([]float, 0)
+    for k in keys { ks.push(k) }
+    for v in values { vs.push(v) }
+    return Plist { keys: ks, values: vs }
+}
+
+plist_ref(p: Plist, key: string) -> float {
+    for (i = 0; i < p.keys.len; i++) {
+        if p.keys[i] == key { return p.values[i] }
+    }
+    panic("no setting ${key}")
+}
+
+// p with key set to v and the others as they were, in their order.
+plist_set(p: Plist, key: string, v: float) -> Plist {
+    out = plist(p.keys, p.values)
+    for (i = 0; i < p.keys.len; i++) {
+        if p.keys[i] == key { out.values[i] = v }
+    }
+    return out
+}

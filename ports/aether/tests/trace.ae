@@ -1,0 +1,260 @@
+// tests/trace.ae: runs a scenario on a port and prints a line for each
+// thing it did, as oracle.ss does with Schevana's own library.
+//
+//   trace <name>
+
+import std.os
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_theme
+import sch_palettes
+import prism_relay
+import rings
+import springies
+import boids
+import life
+import fireflies
+import clock_face
+
+n2(v: float) -> string { return fixed(v, 2) }
+
+pixel(c: int) {
+    println("px ${(c >> 16) & 255} ${(c >> 8) & 255} ${c & 255}")
+}
+
+print_drawing() {
+    for s in recorded() { println(s) }
+    record_drawing()
+}
+
+prism() {
+    for (n = 0; n < 16; n++) {
+        c = prism_relay.generate(n)
+        cols = c.cols
+        b = c.start
+        println("${n} ${cols} ${c.rows} ${text_string(b)} ${c.par} ${c.routes}")
+        turned = text_copy(b)
+        for i in c.solution {
+            println("turn ${i}")
+            turned[i] = prism_relay.turned(turned[i])
+        }
+        rays = prism_relay.trace(turned, cols)
+        println("solved ${prism_relay.is_solved(turned, rays)} ${prism_relay.ring_at(b) ?? -1}")
+        for w in rays { println("ray ${w & 0xffffff} ${shr(w, 24)}") }
+        for (i = 0; i < b.len; i++) {
+            line = "near ${i} ${prism_relay.next_optic(b, i, 1) ?? -1}"
+            line = "${line} ${prism_relay.next_optic(b, i, -1) ?? -1}"
+            for (d = 0; d < 4; d++) {
+                line = "${line} ${prism_relay.optic_toward(b, cols, i, d) ?? -1}"
+            }
+            println(line)
+        }
+    }
+}
+
+glass() {
+    c = prism_relay.generate(9)
+    rays = prism_relay.trace(c.start, c.cols)
+    println("ease ${n2(prism_relay.swing_ease(0.25))} ${n2(prism_relay.swing_ease(0.9))}")
+    solved = [0, 1, 1]
+    surge = [-1.0, 3.0, 12.0]
+    burst = [-1.0, -1.0, 0.3]
+    swing = [0.0, 0.4, 1.0]
+    for (k = 0; k < 3; k++) {
+        for (j = 0; j < 40; j++) {
+            for (i = 0; i < 40; i++) {
+                pixel(prism_relay.glass(i * 5, j * 3, rays, 7, 5, 30.0, 3, 5,
+                    1.25, 4, swing[k], surge[k], solved[k], 20, burst[k]))
+            }
+        }
+    }
+}
+
+rings_paints() {
+    for (j = 0; j < 30; j++) {
+        for (i = 0; i < 30; i++) {
+            x = i * 7
+            y = j * 6
+            pixel(rings.ripples(x, y, 210, 180, 1.5, 60.0, 70.0))
+            pixel(rings.plasma(x, y, 210, 180, 1.5))
+            pixel(rings.julia(x, y, 210, 180, 1.5))
+            pixel(rings.metaballs(x, y, 210, 180, 1.5, 60.0, 70.0))
+            pixel(rings.cells(x, y, 210, 180, 1.5))
+            pixel(rings.fire(x, y, 210, 180, 1.5))
+        }
+    }
+}
+
+springies_models() {
+    for name in ["ball", "tire"] {
+        m = springies.build(name, 760.0, 520.0)
+        for s in m.springs {
+            println("spring ${s.a} ${s.b} ${n2(s.stiffness)} ${n2(s.damping)} ${n2(s.rest_length)}")
+        }
+        ps = m.particles
+        t = springies.pointer_tether(3, springies.Vec { x: 300.0, y: 400.0 })
+        held = make([]springies.Spring, 0)
+        held.push(t)
+        for s in m.springs { held.push(s) }
+        for (n = 0; n <= 100; n++) {
+            if n % 20 == 0 {
+                for p in ps {
+                    println("at ${n2(p.position.x)} ${n2(p.position.y)} ${n2(p.velocity.x)} ${n2(p.velocity.y)}")
+                }
+            }
+            if n < 100 {
+                ps = springies.frame(ps, if n > 40 && n < 60 { held } else { m.springs },
+                                     m.settings, 760.0, 520.0)
+            }
+        }
+        near = springies.nearest(ps, springies.Vec { x: 300.0, y: 200.0 }, 500.0) ?? -1
+        far = springies.nearest(ps, springies.Vec { x: -900.0, y: 0.0 }, 50.0) ?? -1
+        println("nearest ${near} ${far}")
+        record_drawing()
+        springies.draw(ps, m.springs, t, 520.0)
+        print_drawing()
+        println(springies.status_text(name, ps, m.springs, false, 1.25, true))
+    }
+}
+
+flock_run(rules: Plist) {
+    w = 400.0
+    h = 300.0
+    seed_random(77)
+    f = boids.scatter(60, w, h)
+    for (n = 0; n <= 60; n++) {
+        if n % 10 == 0 {
+            for (i = 0; i < 60; i++) {
+                println("${n2(f[4 * i])} ${n2(f[4 * i + 1])} ${n2(f[4 * i + 2])} ${n2(f[4 * i + 3])}")
+            }
+        }
+        if n < 60 {
+            next = make([]float, 240)
+            boids.steer(0, 60, f, next, boids.steering(rules))
+            boids.keep_on_screen(next, plist_ref(rules, "min-speed"),
+                                 plist_ref(rules, "max-speed"), w, h)
+            f = next
+        }
+    }
+    record_drawing()
+    for (i = 0; i < 60; i++) { boids.draw_boid(f, i) }
+    print_drawing()
+    println("${boids.size(boids.resize(f, 20, w, h))}")
+    println(boids.status_text(60, 0.35, true))
+}
+
+flocks() {
+    flock_run(boids.default_rules())
+    flock_run(plist(["cohesion", "cohesion-radius", "alignment",
+        "alignment-radius", "separation", "separation-radius", "view-angle",
+        "clear-view", "back-off", "blocker-radius", "blocker-cone",
+        "min-speed", "max-speed"], [0.03, 80.0, 0.2, 60.0, 0.05, 12.0, 270.0,
+        0.1, 0.08, 40.0, 90.0, 1.0, 4.0]))
+}
+
+life_run() {
+    cols = 37
+    rows = 23
+    n = cols * rows
+    g = make([]byte, n)
+    next = make([]byte, n)
+    pix = make([]byte, 4 * n)
+    colors = make([]int, rows)
+    seeds = make([]long, rows)
+    for (y = 0; y < rows; y++) {
+        colors[y] = -16777216 + 1000 * y
+        seeds[y] = (1234567 as long) * (y + 1)
+    }
+    life.seed_rows(0, rows, g, seeds, cols)
+    for (k = 0; k <= 12; k++) {
+        for (y = 0; y < rows; y++) {
+            line = ""
+            for (x = 0; x < cols; x++) { line = "${line}${g[x + y * cols] as int}" }
+            println(line)
+        }
+        if k < 12 {
+            life.step_rows(0, 11, pix, g, next, colors, -16777215, cols, rows)
+            life.step_rows(11, rows, pix, g, next, colors, -16777215, cols, rows)
+            t = g
+            g = next
+            next = t
+        }
+    }
+    for (i = 0; i < n; i++) {
+        println("px ${pix[4 * i] as int} ${pix[4 * i + 1] as int} ${pix[4 * i + 2] as int}")
+    }
+    life.paint_rows(0, rows, pix, g, colors, -16777214, cols)
+    for (i = 0; i < n; i++) {
+        println("px ${pix[4 * i] as int} ${pix[4 * i + 1] as int} ${pix[4 * i + 2] as int}")
+    }
+    for v in [12.0, 1234.0, 5678901.0, 2500000000.0] { println(life.amount(v)) }
+    for c in [1, 7, 11, 80, 9000] {
+        println("${life.chunk_rows(c)} ${life.nearest_stop(c)}")
+    }
+    println(life.status_text(12, true, 72, 44, 12.5))
+}
+
+fireflies_game() {
+    g = fireflies.start(640.0, 480.0, 1)
+    record_drawing()
+    for (i = 0; i < 1500; i++) {
+        b = fireflies.nearest_lit(g)
+        if b != null && i < 1100 { fireflies.head(g, b.x, b.y) }
+        if i > 1100 { fireflies.key(g, "left") }
+        fireflies.step(g, 1.0 / 60.0)
+        if i % 100 == 0 {
+            println("${i} ${g.score} ${g.lives} ${g.level} ${n2(g.x)} ${n2(g.y)} ${g.bugs.len}")
+            fireflies.draw_field(g, 640.0, 480.0)
+            print_drawing()
+        }
+    }
+    fireflies.click(g, 10.0, 10.0)
+    fireflies.key(g, "return")
+    fireflies.resize(g, 300.0, 260.0)
+    fireflies.draw_field(g, 300.0, 260.0)
+    print_drawing()
+}
+
+clock() {
+    record_drawing()
+    clock_face.draw(moment(10, 24, 16), 230.0, 260.0)
+    clock_face.draw(moment(0, 0, 0), 230.0, 260.0)
+    clock_face.draw(moment(23, 59, 59), 500.0, 140.0)
+    print_drawing()
+}
+
+palettes() {
+    for p in ["tokyo-night", "adwaita-dark", "adwaita", "catppuccin",
+              "crayons", "forest", "genera", "gruvbox", "interlisp", "neon",
+              "nord", "open-look", "p4", "paper", "phosphor", "sakura",
+              "sunset", "terracotta"] {
+        if !sch_theme.set_palette(p) { println("no palette ${p}") }
+        for k in ["bg-0", "bg-1", "bg-2", "bg-3", "text", "text-dim",
+                  "text-faint", "accent", "accent-2", "red", "orange",
+                  "yellow", "green", "cyan", "teal", "magenta", "desktop-top",
+                  "desktop-bottom", "watermark", "panel", "selection",
+                  "panel-text", "panel-dim", "panel-hover", "window-bg",
+                  "window-border", "window-border-focus", "title-bg",
+                  "title-bg-focus", "title-text", "title-text-dim",
+                  "button-close", "button-min", "button-max", "button-idle"] {
+            println("${p} ${k} ${sch_theme.theme_color(k)}")
+        }
+    }
+}
+
+main() {
+    match os.args_get(1) {
+        "prism" -> { prism() }
+        "glass" -> { glass() }
+        "rings" -> { rings_paints() }
+        "springies" -> { springies_models() }
+        "boids" -> { flocks() }
+        "life" -> { life_run() }
+        "fireflies" -> { fireflies_game() }
+        "clock" -> { clock() }
+        "palettes" -> { palettes() }
+        _ -> { println("no scenario")
+               exit(2) }
+    }
+}

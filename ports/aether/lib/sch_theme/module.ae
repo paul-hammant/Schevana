@@ -1,0 +1,115 @@
+// sch_theme: the look in use, as live settings: the palette, your own
+// changes over it, and the sizes of the text. A color is asked for by its
+// name each time it is drawn, so a change shows at the next painting.
+
+exports (
+    theme_color, theme_palette, set_palette, set_color, clear_colors,
+    color_changed, theme_font_size, set_font_size, theme_version, is_color,
+    is_dark
+)
+
+import std.map
+import sch_palettes
+import sch_core (*)
+
+var palette: string = "tokyo-night"
+var ui_size: float = 13.0
+var mono_size: float = 14.0
+var version: int = 0
+var changed_keys: string[] = []
+var changed_colors: int[] = []
+
+// Goes up at each change, for whoever wants to know of one.
+theme_version() -> int { return version }
+
+theme_palette() -> string { return palette }
+
+// Chooses the palette named; false if there is none.
+set_palette(name: string) -> bool {
+    for p in sch_palettes.palette_names() {
+        if p == name {
+            palette = name
+            version = version + 1
+            return true
+        }
+    }
+    return false
+}
+
+// Your own color for key, over every palette's.
+set_color(key: string, color: int) {
+    version = version + 1
+    for (i = 0; i < changed_keys.len; i++) {
+        if changed_keys[i] == key {
+            changed_colors[i] = color
+            return
+        }
+    }
+    changed_keys.push(key)
+    changed_colors.push(color)
+}
+
+clear_colors() {
+    changed_keys = make([]string, 0)
+    changed_colors = make([]int, 0)
+    version = version + 1
+}
+
+color_changed(key: string) -> bool {
+    for k in changed_keys { if k == key { return true } }
+    return false
+}
+
+is_color(key: string) -> bool {
+    return color_changed(key) || key == "panel-accent" ||
+        sch_palettes.palette_color(palette, key) >= 0 ||
+        sch_palettes.color_rule(key).from != ""
+}
+
+channel(c: int, by: int) -> int { return (c >> by) & 255 }
+
+mixed(a: int, b: int, t: float) -> int {
+    out = 0
+    for (by = 16; by >= 0; by -= 8) {
+        x = channel(a, by) / 255.0
+        y = channel(b, by) / 255.0
+        out = out | (round_even(255.0 * (x + t * (y - x))) as int) << by
+    }
+    return out
+}
+
+light(c: int) -> float {
+    return (0.299 * channel(c, 16) + 0.587 * channel(c, 8) +
+        0.114 * channel(c, 0)) / 255.0
+}
+
+is_dark() -> bool { return light(theme_color("bg-0")) < 0.5 }
+
+// The color of key, as 0xRRGGBB: yours, the palette's, or the one made from
+// those by its rule.
+theme_color(key: string) -> int {
+    for (i = 0; i < changed_keys.len; i++) {
+        if changed_keys[i] == key { return changed_colors[i] }
+    }
+    c = sch_palettes.palette_color(palette, key)
+    if c >= 0 { return c }
+    // the accent on the panels, or their text's color where it would vanish
+    if key == "panel-accent" {
+        far = light(theme_color("accent")) - light(theme_color("panel"))
+        return theme_color(if fabs_of(far) < 0.2 { "panel-text" }
+                           else { "accent" })
+    }
+    rule = sch_palettes.color_rule(key)
+    if rule.from == "" { panic("no color ${key}") }
+    if rule.t == 0.0 { return theme_color(rule.from) }
+    return mixed(theme_color(rule.from), theme_color(rule.into), rule.t)
+}
+
+theme_font_size(face: string) -> float {
+    return if face == "mono" { mono_size } else { ui_size }
+}
+
+set_font_size(face: string, size: float) {
+    if face == "mono" { mono_size = size } else { ui_size = size }
+    version = version + 1
+}
