@@ -1,0 +1,117 @@
+// app_settings: Settings: the palettes, your own accent, and the sizes of
+// the text. A change shows at once, everywhere.
+
+exports (open)
+
+import ui
+import ui (Widget, vstack, hstack, scrollview, grid, weight, spacer)
+import sch_core (*)
+import sch_draw (*)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_palettes
+import sch_theme
+
+changed() { look_changed(shell()) }
+
+open(p: *Pane) {
+    build(p)
+    content(p) {
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            build(p)
+        }
+    }
+}
+
+// The color key has in the palette named, whichever is in use.
+color_in(palette: string, key: string) -> Ink {
+    return rgb(sch_palettes.palette_color(palette, key))
+}
+
+// A palette, as a small window in its colors.
+draw_preview(name: string, w: float, h: float) {
+    fill_box(0.0, 0.0, w, h, linear_gradient(0.0, 0.0, 0.0, h)
+        .stop(color_in(name, "desktop-top"))
+        .stop(color_in(name, "desktop-bottom")), 6.0)
+    fill_box(12.0, 9.0, w - 24.0, h - 18.0, color_in(name, "bg-1"), 5.0)
+    fill_box(12.0, 9.0, 12.0, h - 18.0, color_in(name, "accent"), 3.0)
+    fill_box(32.0, 17.0, w - 68.0, 4.0, color_in(name, "text"), 2.0)
+    fill_box(32.0, 26.0, w - 90.0, 3.0, color_in(name, "text-dim"), 1.5)
+    keys = ["red", "orange", "yellow", "green", "cyan", "accent-2"]
+    for (i = 0; i < 6; i++) {
+        fill_circle(36.0 + 13.0 * i, h - 19.0, 4.0, color_in(name, keys[i]))
+    }
+}
+
+palette_card(_ctx: ptr, name: string) {
+    palette = name
+    now = sch_theme.theme_palette() == name
+    c = card(_ctx)
+    cid = 0
+    vstack(c as int, 4) {
+        cid = ui.canvas_create(132, 62)
+        ui.canvas_size(cid, 132, 62)
+        _p = painting(cid)
+        draw_preview(name, 132.0, 62.0)
+        ui.canvas_redraw(cid)
+        title = says(sch_palettes.palette_title(name))
+        if now { ui.style_font_bold(title) }
+    }
+    ui.canvas_on_click(cid) callback |_x: float, _y: float| {
+        _s = sch_theme.set_palette(palette)
+        changed()
+    }
+    if now {
+        e = ink("accent")
+        _b = ui.style_border(c, 2.0, e.r, e.g, e.b)
+    }
+}
+
+build(p: *Pane) {
+    scrollview(body(p)) {
+        weight(1)
+        panel() {
+            heading("Palette")
+            faintly("Pick one: every window, bar and mark takes its colors.")
+            grid(4, 8, 8) {
+                for name in sch_palettes.palette_names() { palette_card(name) }
+            }
+            heading("Accent")
+            hstack(6) {
+                for c in [0x7aa2f7, 0xbb9af7, 0xf7768e, 0xff9e64, 0xe0af68,
+                          0x9ece6a, 0x73daca] {
+                    color = c
+                    b = press("      ") callback {
+                        sch_theme.set_color("accent", color)
+                        changed()
+                    }
+                    _g = ground(b, rgb(c), 6.0)
+                    ui.a11y_label(b, "Accent ${color}")
+                }
+                press("The palette's own") callback {
+                    sch_theme.clear_colors()
+                    changed()
+                }
+            }
+            heading("Text")
+            size = slide("Size", 9.0, 20.0, sch_theme.theme_font_size("ui")) callback |v: float| {
+                v = round_even(v)
+                if v != sch_theme.theme_font_size("ui") {
+                    sch_theme.set_font_size("ui", v)
+                    look_soon()
+                }
+            }
+            slide_shows(size, "${fixed(sch_theme.theme_font_size("ui"), 0)} px")
+        }
+    }
+}
+
+// A moment later, so that the slider being dragged is not made anew under
+// the pointer.
+var asked: int = 0
+look_soon() {
+    asked = asked + 1
+    mine = asked
+    _t = ui.timer_once(400) callback { if mine == asked { changed() } }
+}

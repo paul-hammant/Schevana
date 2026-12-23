@@ -1,0 +1,159 @@
+// app_pipeline: the Pipeline: what a window draws, as the list it is. Every
+// shape is a record; the tape shows them by kind in the order they are
+// drawn, and dragging along it plays the picture up to there.
+
+exports (open)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget, vstack, hstack, scrollview, weight, width, spacer)
+import sch_core (*)
+import sch_draw (*)
+import sch_desktop (*)
+import sch_kit (*)
+
+struct Tape { pane: *Pane, of: int, records: string[], upto: int,
+              preview: int, tape: int, list: Widget, says: Widget,
+              seen: string, tall: int }
+
+const PREVIEW: int = 400
+const LONG: int = 720
+
+open(p: *Pane) {
+    t = heap.new(Tape)
+    t.pane = p
+    t.upto = -1
+    t.seen = ""
+    t.records = make([]string, 0)
+    for q in panes(shell()) {
+        if drawn_pane(q as *Pane) { t.of = pane_id(q as *Pane) }
+    }
+    build(t)
+    content(p) {
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            build(t)
+        }
+    }
+}
+
+// Whether a window is a picture, rather than widgets.
+drawn_pane(p: *Pane) -> bool { return surface_id(p) != 0 }
+
+kinds() -> string[] {
+    return strings(["box", "border", "disc", "ring", "line", "polyline",
+                    "polygon", "text", "picture"])
+}
+kind_of(record: string) -> string {
+    i = 0
+    while i < string.length(record) && record[i] != 32 { i = i + 1 }
+    return string.substring(record, 0, i)
+}
+kind_ink(kind: string) -> Ink {
+    colors = ["accent", "accent-2", "yellow", "orange", "teal", "green",
+              "magenta", "text", "red"]
+    all = kinds()
+    for (i = 0; i < all.len; i++) { if all[i] == kind { return ink(colors[i]) } }
+    return ink("text-dim")
+}
+
+build(t: *Tape) {
+    panel(body(t.pane)) {
+        hstack(6) {
+            faintly("Window")
+            for q in panes(shell()) {
+                p = q as *Pane
+                id = pane_id(p)
+                if drawn_pane(p) {
+                    b = press(pane_title(p)) callback {
+                        t.of = id
+                        t.upto = -1
+                        _l = ui.timer_once(1) callback { rebuild(t) }
+                    }
+                    _c = chosen(b, id == t.of)
+                }
+            }
+            spacer()
+            press("Take it again") callback {
+                _l = ui.timer_once(1) callback { rebuild(t) }
+            }
+        }
+        t.says = says("")
+        t.tape = ui.canvas_create(LONG, 40)
+        ui.canvas_size(t.tape, LONG, 40)
+        hstack(12) {
+            weight(1)
+            vstack(4) {
+                t.preview = ui.canvas_create(PREVIEW, 300)
+                ui.canvas_size(t.preview, PREVIEW, 300)
+            }
+            t.list = ui.textarea("") callback |_s: string| { }
+        }
+    }
+    ui.style_weight(t.list, 1)
+    _r = ui.textarea_read_only(t.list, true)
+    _w = ui.textarea_wrap(t.list, false)
+    _f = ui.textarea_font(t.list, "monospace", 8.0)
+    _g = tint(ground(t.list, ink("bg-0"), 0.0), ink("text-dim"))
+    ui.canvas_on_click(t.tape) callback |x: float, _y: float| { play_to(t, x) }
+    ui.canvas_on_move(t.tape) callback |x: float, _y: float| { play_to(t, x) }
+    take(t)
+}
+
+rebuild(t: *Tape) {
+    ui.clear_children(body(t.pane) as Widget)
+    build(t)
+}
+
+take(t: *Tape) {
+    p = find_pane(shell(), t.of)
+    if p == null || !drawn_pane(p) {
+        ui.set_text(t.says, "Open a window that draws, as the Clock, and take it.")
+        return
+    }
+    t.records = records_of(p)
+    text = ""
+    for (i = 0; i < imin(400, t.records.len); i++) {
+        text = "${text}${i + 1}  ${t.records[i]}\n"
+    }
+    ui.textarea_set_text(t.list, text)
+    show(t)
+}
+
+show(t: *Tape) {
+    n = t.records.len
+    upto = if t.upto < 0 { n } else { imin(n, t.upto) }
+    counts = ""
+    for k in kinds() {
+        c = 0
+        for r in t.records { if kind_of(r) == k { c = c + 1 } }
+        if c > 0 { counts = "${counts}   ${c} ${k}" }
+    }
+    ui.set_text(t.says, "${upto} of ${n} records drawn ·${counts}")
+    _c = painting(t.tape)
+    fill_box(0.0, 0.0, LONG as float, 40.0, ink("bg-0"), 4.0)
+    if n > 0 {
+        step = (LONG as float) / n
+        for (i = 0; i < n; i++) {
+            c = kind_ink(kind_of(t.records[i]))
+            fill_box(step * i, 6.0, fmax(1.0, step - 0.5), 28.0,
+                     faint(c, if i < upto { 1.0 } else { 0.25 }))
+        }
+        fill_box(step * upto - 1.0, 2.0, 2.0, 36.0, ink("text"))
+    }
+    ui.canvas_redraw(t.tape)
+    p = find_pane(shell(), t.of)
+    if p != null { paint_first(p, t.preview, PREVIEW as float, upto) }
+}
+
+play_to(t: *Tape, x: float) {
+    n = t.records.len
+    if n == 0 { return }
+    k = imax(1, imin(n, ((x / LONG) * n) as int + 1))
+    if k != t.upto {
+        t.upto = k
+        show(t)
+        if k <= 400 { _s = ui.textarea_scroll_to(t.list, k - 1) }
+    }
+}

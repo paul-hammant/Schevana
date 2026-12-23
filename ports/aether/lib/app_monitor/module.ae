@@ -1,0 +1,179 @@
+// app_monitor: Monitor: how the desktop does. Its overview, the last frames
+// as a chart, and the open windows, a click on one of which focuses it.
+
+exports (open)
+
+import std.heap
+import std.os
+import ui
+import ui (Widget, vstack, hstack, spacer, weight, width)
+import sch_core (*)
+import sch_draw (*)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_theme
+import sch_palettes
+
+struct Watch {
+    pane: *Pane
+    began: long
+    frames: int
+    last: long
+    times: float[]
+    chart: int
+    list: Widget
+    numbers: Widget[]
+    shown: string
+}
+
+const KEPT: int = 120
+
+open(p: *Pane) {
+    w = heap.new(Watch)
+    w.pane = p
+    w.began = os.now_monotonic_ms()
+    w.times = make([]float, 0)
+    w.shown = ""
+    build(w)
+    content(p) {
+        each_frame() callback { note_frame(w) }
+        each(500) callback { refresh(w) }
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            w.shown = ""
+            build(w)
+        }
+    }
+}
+
+// The time since the frame before, of the last ones.
+note_frame(w: *Watch) {
+    now = os.now_monotonic_ns()
+    if w.last > 0 {
+        kept = make([]float, 0)
+        for (i = imax(0, w.times.len - KEPT + 1); i < w.times.len; i++) {
+            kept.push(w.times[i])
+        }
+        kept.push((now - w.last) as float / 1000000.0)
+        w.times = kept
+    }
+    w.last = now
+    w.frames = w.frames + 1
+}
+
+facts() -> string[] {
+    return strings(["Up", "Process", "Frames", "Apps", "Palette", "Toolkit",
+                    "Platform", "Windows"])
+}
+
+fact(w: *Watch, name: string) -> string {
+    d = shell()
+    return match name {
+        "Up" -> "${(os.now_monotonic_ms() - w.began) / 1000} s"
+        "Process" -> "${fixed(process_mb(), 1)} MB"
+        "Frames" -> "${rate(w)} a second, ${w.frames} so far"
+        "Apps" -> "${app_names(d).len}"
+        "Palette" -> sch_palettes.palette_title(sch_theme.theme_palette())
+        "Toolkit" -> "aether-ui, ${ui.backend_name()}"
+        "Platform" -> "${os.platform()}, frames by ${ui.frame_source()}"
+        _ -> "${panes(d).len} open · a click focuses one"
+    }
+}
+
+rate(w: *Watch) -> int {
+    if w.times.len == 0 { return 0 }
+    sum = 0.0
+    for t in w.times { sum = sum + t }
+    return round_even(1000.0 * w.times.len / fmax(sum, 0.001)) as int
+}
+
+build(w: *Watch) {
+    w.numbers = make([]Widget, 0)
+    panel(body(w.pane)) {
+        heading("World")
+        names = facts()
+        for (i = 0; i < names.len; i += 2) {
+            hstack(8) {
+                for (k = i; k < i + 2; k++) {
+                    label = faintly(names[k])
+                    ui.style_width(label, 70)
+                    value = says("")
+                    ui.style_width(value, 250)
+                    w.numbers.push(value)
+                }
+            }
+        }
+        heading("Frames, in ms from one to the next")
+        w.chart = ui.canvas_create(600, 90)
+        ui.canvas_size(w.chart, 640, 90)
+        heading("Windows")
+        w.list = vstack(2) { weight(1) }
+    }
+    refresh(w)
+}
+
+draw_chart(w: *Watch) {
+    _c = painting(w.chart)
+    fill_box(0.0, 0.0, 640.0, 90.0, ink("bg-0"), 6.0)
+    // a line where a frame of 60 a second is, and of 30
+    for ms in [16.7, 33.3] {
+        y = 86.0 - 2.0 * ms
+        fill_box(0.0, y, 640.0, 1.0, faint(ink("text-faint"), 0.5))
+        draw_text(4.0, y - 14.0, fixed(ms, 1), ink("text-faint"),
+                  font("mono-small"))
+    }
+    step = 600.0 / KEPT
+    for (i = 0; i < w.times.len; i++) {
+        t = w.times[i]
+        high = fmin(82.0, 2.0 * t)
+        color = if t > 34.0 { "red" } else if t > 18.0 { "yellow" } else { "accent" }
+        fill_box(36.0 + step * i, 86.0 - high, step - 1.0, high, ink(color))
+    }
+    ui.canvas_redraw(w.chart)
+}
+
+refresh(w: *Watch) {
+    names = facts()
+    for (i = 0; i < names.len; i++) {
+        ui.set_text(w.numbers[i], fact(w, names[i]))
+    }
+    draw_chart(w)
+    now = "${sch_theme.theme_version()} ${shell().desk.focus}"
+    for q in panes(shell()) {
+        p = q as *Pane
+        x, y, pw, ph = pane_box(p)
+        now = "${now}|${pane_title(p)} ${pane_state(p)} ${x} ${y} ${pw} ${ph}"
+    }
+    if now == w.shown { return }
+    w.shown = now
+    ui.clear_children(w.list)
+    row(w.list as int, "Id", "Title", "State", "Size", "Position", 0, false)
+    for q in panes(shell()) {
+        p = q as *Pane
+        x, y, pw, ph = pane_box(p)
+        row(w.list as int, "${pane_id(p)}", pane_title(p), pane_state(p),
+            "${pw} × ${ph}", "${x}, ${y}", pane_id(p),
+            shell().desk.focus == pane_id(p))
+    }
+}
+
+row(_ctx: ptr, id: string, title: string, state: string, size: string,
+        place: string, pane: int, focused: bool) {
+    r = hstack(_ctx, 8) {
+        cells = [id, title, state, size, place]
+        widths = [30, 220, 90, 100, 90]
+        for (i = 0; i < 5; i++) {
+            c = if pane == 0 { faintly(cells[i]) } else { says(cells[i]) }
+            ui.text_truncate(c, "tail")
+            ui.style_width(c, widths[i])
+        }
+    }
+    ui.edge_insets(r, 3.0, 6.0, 3.0, 6.0)
+    if focused { _g = ground(r, ink("selection"), 4.0) }
+    if pane > 0 {
+        _o = ui.on_click(r) callback {
+            p = find_pane(shell(), pane)
+            if p != null { focus_pane(p) }
+        }
+    }
+}

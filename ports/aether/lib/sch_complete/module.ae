@@ -1,0 +1,191 @@
+// sch_complete: finding names by their parts, as (schevana kits complete)
+// does: "tdc" finds text-draw-centered, "wcs" window-content-size and ":sp"
+// head:split-window. What is typed aligns with a name in segments, in any
+// order; each starts where a part of the name starts, or at a separator it
+// leads with, and holds a letter or a digit unless it is at the name's own
+// start. Case is ignored.
+//
+// Written here rather than translated: the original marks the characters
+// used in one big integer. tests/oracle.ss holds its ranking to Schevana's.
+
+exports (rank, align, shared_start)
+
+import std.string
+import sch_core (*)
+
+is_separator(c: int) -> bool {
+    letter = c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 128
+    return !(letter || c >= 48 && c <= 57)
+}
+
+// Where the segments of a name may start: at its parts, then at the
+// separators past its first character that start no part.
+heads(name: string) -> int[] {
+    n = string.length(name)
+    starts = make([]int, 0)
+    leads = make([]int, 0)
+    if n > 0 { starts.push(0) }
+    for (i = 0; i < n; i++) {
+        if is_separator(name[i]) {
+            if i > 0 && starts[starts.len - 1] != i { leads.push(i) }
+            if i + 1 < n { starts.push(i + 1) }
+        }
+    }
+    for l in leads { starts.push(l) }
+    return starts
+}
+
+// How far text from `at` matches name from start, through characters not
+// yet used.
+run(text: string, at: int, name: string, start: int, used: bool[]) -> int {
+    k = 0
+    while at + k < string.length(text) && start + k < string.length(name) &&
+        !used[start + k] && text[at + k] == name[start + k] {
+        k = k + 1
+    }
+    return k
+}
+
+// The shortest run from start, of at most size, that holds a letter or a
+// digit; 0 when none does.
+shortest(name: string, start: int, size: int) -> int {
+    for (k = 0; k < size; k++) {
+        if !is_separator(name[start + k]) { return k + 1 }
+    }
+    return 0
+}
+
+mark(used: bool[], start: int, size: int, on: bool) {
+    for (k = 0; k < size; k++) { used[start + k] = on }
+}
+
+struct Way { found: bool, segments: int[] }
+
+// Aligns text from `at` on: the longest segment first, then the earliest
+// start, and back over a choice that leads nowhere.
+solve(text: string, at: int, name: string, starts: int[], used: bool[]) -> Way {
+    if at == string.length(text) {
+        return Way { found: true, segments: make([]int, 0) }
+    }
+    longest = string.length(text) - at
+    sizes = make([]int, starts.len)
+    for (i = 0; i < starts.len; i++) {
+        sizes[i] = run(text, at, name, starts[i], used)
+    }
+    for (first = longest; first > 0; first--) {
+        for (i = 0; i < starts.len; i++) {
+            start = starts[i]
+            least = if start == 0 { 1 } else { shortest(name, start, sizes[i]) }
+            if sizes[i] == first && least > 0 {
+                for (size = first; size >= least; size--) {
+                    mark(used, start, size, true)
+                    rest = solve(text, at + size, name, starts, used)
+                    mark(used, start, size, false)
+                    if rest.found {
+                        out = make([]int, 0)
+                        for v in [at, start, size] { out.push(v) }
+                        for v in rest.segments { out.push(v) }
+                        return Way { found: true, segments: out }
+                    }
+                }
+            }
+        }
+    }
+    return Way { found: false, segments: make([]int, 0) }
+}
+
+// How typed aligns with name: its segments, three numbers each (where in
+// what was typed, where in the name, how long).
+align(typed: string, name: string) -> int[]? {
+    q = string.to_lower(typed)
+    s = string.to_lower(name)
+    if string.length(q) > string.length(s) { return none }
+    for (i = 0; i < string.length(q); i++) {
+        c = string.substring(q, i, i + 1)
+        if string.contains(s, c) == 0 { return none }
+    }
+    way = solve(q, 0, s, heads(s), make([]bool, string.length(s)))
+    if !way.found { return none }
+    return way.segments
+}
+
+// How well: fewer segments, fewer pairs out of order, an earlier first
+// character, a tighter span and a shorter name rank first.
+score(segments: int[], typed: string, name: string) -> int[] {
+    out = make([]int, 0)
+    n = segments.len / 3
+    if n == 0 { return out }
+    inversions = 0
+    first = string.length(name)
+    end = 0
+    for (i = 0; i < n; i++) {
+        start = segments[3 * i + 1]
+        for (k = i + 1; k < n; k++) {
+            if start > segments[3 * k + 1] { inversions = inversions + 1 }
+        }
+        first = imin(first, start)
+        end = imax(end, start + segments[3 * i + 2])
+    }
+    for v in [n - 1, inversions, first, end - first - string.length(typed),
+              string.length(name)] { out.push(v) }
+    return out
+}
+
+is_less(a: int[], b: int[]) -> bool {
+    for (i = 0; i < a.len; i++) {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    return false
+}
+
+// The names that typed matches, the best first; ties go in alphabetical
+// order.
+rank(typed: string, names: string[]) -> string[] {
+    found = make([]string, 0)
+    scores = make([]int[], 0)
+    for name in names {
+        way = align(typed, name)
+        if way != none {
+            found.push(name)
+            scores.push(score(way!, typed, name))
+        }
+    }
+    order = iota(found.len)
+    for (i = 1; i < order.len; i++) {
+        at = order[i]
+        k = i
+        while k > 0 && comes_first(scores[at], found[at], scores[order[k - 1]],
+                                   found[order[k - 1]]) {
+            order[k] = order[k - 1]
+            k = k - 1
+        }
+        order[k] = at
+    }
+    out = make([]string, 0)
+    for o in order { out.push(found[o]) }
+    return out
+}
+
+comes_first(a: int[], name_a: string, b: int[], name_b: string) -> bool {
+    return is_less(a, b) || !is_less(b, a) && name_a < name_b
+}
+
+// What the names that start with typed all start with, or typed.
+shared_start(typed: string, names: string[]) -> string {
+    out = ""
+    any = false
+    for name in names {
+        if string.starts_with(name, typed) == 1 {
+            if !any {
+                out = name
+            } else {
+                k = 0
+                while k < string.length(out) && k < string.length(name) &&
+                    out[k] == name[k] { k = k + 1 }
+                out = string.substring(out, 0, k)
+            }
+            any = true
+        }
+    }
+    return if any { out } else { typed }
+}

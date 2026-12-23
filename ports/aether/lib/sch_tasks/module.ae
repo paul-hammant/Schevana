@@ -1,0 +1,450 @@
+// sch_tasks: a board of tasks, as data: (schevana apps tasks) without its
+// window. A task waits for others, never in a cycle; the tasks it blocks
+// are worked out when asked.
+//
+//   b = new_board()
+//   task(b, "Fix the menu") {
+//       priority("high")
+//       tagged("ui")
+//       check("Write the test")
+//       due_in(5)
+//   }
+//   waits_for(b, 12, 10)
+//   place(b, 12, "doing", 9)
+
+exports (
+    Task, Check, Board, Filter, new_board, new_task, task, status, kind,
+    priority, assignee, tagged, check, checked, about, due_in, waits_for,
+    stops_waiting, place, remove, find_task, column, statuses, kinds,
+    priorities, status_title, title_of, matches, any_filter, blockers, blocks,
+    open_blockers, cycle_of, names, tags, tag_of, words_of, due_label,
+    is_overdue, checks_done, label_of, set_status, toggle_check, board_order,
+    today, neighbor, rank
+)
+
+import std.heap
+import std.string
+import ui.civildate
+import sch_core (*)
+import sch_clock
+
+struct Check { text: string, done: bool }
+
+struct Task {
+    id: int
+    title: string
+    about: string
+    status: string
+    kind: string
+    priority: string
+    assignee: string
+    tags: string[]
+    due: int
+    checks: Check[]
+    waits: int[]
+}
+
+// The tasks, in board order within each column. An id is never used again.
+struct Board { tasks: ptr[], next_id: int }
+
+const NO_DATE: int = -2147483647
+
+new_board() -> *Board {
+    b = heap.new(Board)
+    b.tasks = make([]ptr, 0)
+    b.next_id = 1
+    return b
+}
+
+// ---- a task, and what is said of it in its block
+
+new_task(b: *Board, title: string) -> *Task {
+    t = heap.new(Task)
+    t.id = b.next_id
+    b.next_id = b.next_id + 1
+    t.title = title
+    t.about = ""
+    t.status = "todo"
+    t.kind = "feature"
+    t.priority = "normal"
+    t.assignee = ""
+    t.tags = make([]string, 0)
+    t.checks = make([]Check, 0)
+    t.waits = make([]int, 0)
+    t.due = NO_DATE
+    b.tasks.push(t as ptr)
+    return t
+}
+
+task(b: *Board, title: string) -> ptr { return new_task(b, title) as ptr }
+
+status(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.status = one_of(statuses(), s, "status")
+}
+kind(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.kind = one_of(kinds(), s, "kind")
+}
+priority(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.priority = one_of(priorities(), s, "priority")
+}
+assignee(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.assignee = string.trim(s)
+}
+// A tag, once however often it is said.
+tagged(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    tag = tag_of(s)
+    if tag != "" && !has_text(tag, t.tags) && t.tags.len < 64 {
+        t.tags.push(tag)
+    }
+}
+about(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.about = s
+}
+check(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.checks.push(Check { text: s, done: false })
+}
+checked(_ctx: ptr, s: string) {
+    t = _ctx as *Task
+    t.checks.push(Check { text: s, done: true })
+}
+due_in(_ctx: ptr, days: int) {
+    t = _ctx as *Task
+    t.due = today() + days
+}
+
+one_of(choices: string[], s: string, what: string) -> string {
+    if !has_text(s, choices) { panic("${s} is no ${what}") }
+    return s
+}
+
+statuses() -> string[] { return strings(["todo", "doing", "review", "done"]) }
+kinds() -> string[] { return strings(["bug", "feature", "chore"]) }
+priorities() -> string[] {
+    return strings(["urgent", "high", "normal", "low"])
+}
+
+status_title(s: string) -> string {
+    return match s {
+        "todo" -> "To do"
+        "doing" -> "In progress"
+        "review" -> "Review"
+        _ -> "Done"
+    }
+}
+
+title_of(t: *Task) -> string { return if t.title == "" { "Untitled" } else { t.title } }
+label_of(t: *Task) -> string { return "TASK-${t.id}" }
+
+rank(choices: string[], s: string) -> int {
+    for (i = 0; i < choices.len; i++) { if choices[i] == s { return i } }
+    return -1
+}
+
+today() -> int {
+    now = sch_clock.here()
+    return civildate.date_of(now.year, now.month, now.day)
+}
+
+// s as a tag: trimmed and lowercase, its spaces turned to -, its commas
+// dropped, at most 24 letters and never ending in one of those -.
+tag_of(s: string) -> string {
+    out = string.replace_all(string.to_lower(string.trim(s)), ",", "")
+    out = string.replace_all(string.replace_all(out, "\t", "-"), " ", "-")
+    if letters(out) <= 24 { return out }
+    out = first_letters(out, 24)
+    while string.ends_with(out, "-") == 1 {
+        out = string.substring(out, 0, string.length(out) - 1)
+    }
+    return out
+}
+
+// ---- the board
+
+find_task(b: *Board, id: int) -> *Task {
+    for p in b.tasks { if (p as *Task).id == id { return p as *Task } }
+    return null
+}
+
+column(b: *Board, s: string) -> ptr[] {
+    out = make([]ptr, 0)
+    for p in b.tasks { if (p as *Task).status == s { out.push(p) } }
+    return out
+}
+
+// Every task: each column's in turn.
+board_order(b: *Board) -> ptr[] {
+    out = make([]ptr, 0)
+    for s in statuses() { for p in column(b, s) { out.push(p) } }
+    return out
+}
+
+// Moves the task to column s, before the task `before`, or to the column's
+// end for 0.
+place(b: *Board, id: int, s: string, before: int) {
+    t = find_task(b, id)
+    if t == null || id == before { return }
+    t.status = one_of(statuses(), s, "status")
+    rest = make([]ptr, 0)
+    for p in b.tasks { if (p as *Task).id != id { rest.push(p) } }
+    at = rest.len
+    last = -1
+    for (i = 0; i < rest.len; i++) {
+        q = rest[i] as *Task
+        if q.id == before { at = i }
+        if q.status == s { last = i }
+    }
+    if at == rest.len && last >= 0 { at = last + 1 }
+    out = make([]ptr, 0)
+    for (i = 0; i < rest.len; i++) {
+        if i == at { out.push(t as ptr) }
+        out.push(rest[i])
+    }
+    if at == rest.len { out.push(t as ptr) }
+    b.tasks = out
+}
+
+set_status(b: *Board, id: int, s: string) {
+    t = find_task(b, id)
+    if t != null && t.status != s { place(b, id, s, 0) }
+}
+
+// Takes the task away; it blocks nothing any more.
+remove(b: *Board, id: int) {
+    gone = find_task(b, id)
+    if gone == null { return }
+    kept = make([]ptr, 0)
+    for p in b.tasks {
+        if p != gone as ptr {
+            kept.push(p)
+            stops_waiting(b, (p as *Task).id, id)
+        }
+    }
+    b.tasks = kept
+    heap.free(gone)
+}
+
+toggle_check(t: *Task, i: int) {
+    c = t.checks[i]
+    c.done = !c.done
+    t.checks[i] = c
+}
+
+checks_done(t: *Task) -> int {
+    n = 0
+    for c in t.checks { if c.done { n = n + 1 } }
+    return n
+}
+
+// The task next to id in its column, by steps down (or up for -1), or null.
+neighbor(b: *Board, id: int, by: int) -> *Task {
+    t = find_task(b, id)
+    if t == null { return null }
+    col = column(b, t.status)
+    for (i = 0; i < col.len; i++) {
+        if (col[i] as *Task).id == id && i + by >= 0 && i + by < col.len {
+            return col[i + by] as *Task
+        }
+    }
+    return null
+}
+
+// ---- what waits for what
+
+// The ids from `from` to `goal`, each waiting for the next; empty if from
+// doesn't wait for it, however far. It ends because no task ever waits for
+// itself.
+path_to(b: *Board, from: int, goal: int) -> int[] {
+    out = make([]int, 0)
+    if from == goal {
+        out.push(from)
+        return out
+    }
+    t = find_task(b, from)
+    if t == null { return out }
+    for w in t.waits {
+        rest = path_to(b, w, goal)
+        if rest.len > 0 {
+            out.push(from)
+            for r in rest { out.push(r) }
+            return out
+        }
+    }
+    return out
+}
+
+// The cycle that there would be if id waited for other: id, then each task
+// that waits for the next, back to id. Empty if there would be none.
+cycle_of(b: *Board, id: int, other: int) -> int[] {
+    out = make([]int, 0)
+    path = path_to(b, other, id)
+    if path.len == 0 { return out }
+    out.push(id)
+    for p in path { out.push(p) }
+    return out
+}
+
+// Makes id wait for other. Gives "", or why it can't.
+waits_for(b: *Board, id: int, other: int) -> string {
+    t = find_task(b, id)
+    if t == null || find_task(b, other) == null { return "no such task" }
+    cycle = cycle_of(b, id, other)
+    if cycle.len > 0 {
+        says = ""
+        for c in cycle { says = if says == "" { "TASK-${c}" } else { "${says} → TASK-${c}" } }
+        return "TASK-${id} would wait for itself: ${says}"
+    }
+    if !has_int(other, t.waits) { t.waits.push(other) }
+    return ""
+}
+
+stops_waiting(b: *Board, id: int, other: int) {
+    t = find_task(b, id)
+    if t == null { return }
+    kept = make([]int, 0)
+    for w in t.waits { if w != other { kept.push(w) } }
+    t.waits = kept
+}
+
+// The tasks t waits for.
+blockers(b: *Board, t: *Task) -> ptr[] {
+    out = make([]ptr, 0)
+    for w in t.waits {
+        q = find_task(b, w)
+        if q != null { out.push(q as ptr) }
+    }
+    return out
+}
+
+open_blockers(b: *Board, t: *Task) -> int {
+    n = 0
+    for p in blockers(b, t) { if (p as *Task).status != "done" { n = n + 1 } }
+    return n
+}
+
+// The tasks that wait for t.
+blocks(b: *Board, t: *Task) -> ptr[] {
+    out = make([]ptr, 0)
+    for p in b.tasks {
+        if has_int(t.id, (p as *Task).waits) { out.push(p) }
+    }
+    return out
+}
+
+// ---- finding
+
+// What is shown: "" for any kind, priority, assignee or tag. The assignee
+// "none" is of a task that has none.
+struct Filter {
+    words: string
+    kind: string
+    priority: string
+    assignee: string
+    tag: string
+    done: bool
+}
+
+any_filter() -> Filter {
+    return Filter { words: "", kind: "", priority: "", assignee: "", tag: "",
+                    done: true }
+}
+
+// The search's words, lowercase, each once.
+words_of(query: string) -> string[] {
+    out = make([]string, 0)
+    word = ""
+    q = "${string.to_lower(query)} "
+    for (i = 0; i < string.length(q); i++) {
+        c = string.substring(q, i, i + 1)
+        if c == " " {
+            if word != "" && !has_text(word, out) && out.len < 16 {
+                out.push(word)
+            }
+            word = ""
+        } else {
+            word = "${word}${c}"
+        }
+    }
+    return out
+}
+
+holds(text: string, word: string) -> bool {
+    return string.contains(string.to_lower(text), word) == 1
+}
+
+found(t: *Task, word: string) -> bool {
+    if holds(label_of(t), word) || holds(t.title, word) { return true }
+    if holds(t.about, word) || holds(t.assignee, word) { return true }
+    for g in t.tags { if holds(g, word) { return true } }
+    return false
+}
+
+matches(t: *Task, f: Filter) -> bool {
+    if !f.done && t.status == "done" { return false }
+    if f.kind != "" && t.kind != f.kind { return false }
+    if f.priority != "" && t.priority != f.priority { return false }
+    if f.assignee == "none" && t.assignee != "" { return false }
+    if f.assignee != "" && f.assignee != "none" &&
+        string.to_lower(t.assignee) != string.to_lower(f.assignee) {
+        return false
+    }
+    if f.tag != "" && !has_text(f.tag, t.tags) { return false }
+    for w in words_of(f.words) { if !found(t, w) { return false } }
+    return true
+}
+
+sorted(xs: string[]) -> string[] {
+    for (i = 1; i < xs.len; i++) {
+        for (k = i; k > 0 && xs[k] < xs[k - 1]; k--) {
+            t = xs[k]
+            xs[k] = xs[k - 1]
+            xs[k - 1] = t
+        }
+    }
+    return xs
+}
+
+// Everyone with a task, and every tag, each once and in order.
+names(b: *Board) -> string[] {
+    out = make([]string, 0)
+    for p in b.tasks {
+        a = (p as *Task).assignee
+        if a != "" && !has_text(a, out) { out.push(a) }
+    }
+    return sorted(out)
+}
+tags(b: *Board) -> string[] {
+    out = make([]string, 0)
+    for p in b.tasks {
+        for g in (p as *Task).tags { if !has_text(g, out) { out.push(g) } }
+    }
+    return sorted(out)
+}
+
+// ---- dates
+
+const MONTHS[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
+                  "Sep", "Oct", "Nov", "Dec"]
+
+is_overdue(t: *Task, now: int) -> bool {
+    return t.due != NO_DATE && t.status != "done" && t.due < now
+}
+
+// "Today", "Tomorrow", "Yesterday", "Nov 15", or "Nov 15, 2027" in another
+// year; "" for a task without a date.
+due_label(t: *Task, now: int) -> string {
+    if t.due == NO_DATE { return "" }
+    if t.due == now { return "Today" }
+    if t.due == now + 1 { return "Tomorrow" }
+    if t.due == now - 1 { return "Yesterday" }
+    y, m, d = civildate.date_ymd(t.due)
+    same = y == civildate.date_year(now)
+    return if same { "${MONTHS[m - 1]} ${d}" } else {
+        "${MONTHS[m - 1]} ${d}, ${y}" }
+}

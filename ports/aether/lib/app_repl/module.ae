@@ -1,0 +1,195 @@
+// app_repl: the REPL's window. Above is what was said; below, the form
+// being typed: Enter runs it once it is whole, and Shift+Enter adds a line.
+// Up and Down go through the history, and Tab completes a name by its
+// parts. What runs is sch_lisp's Scheme, in the world of sch_world.
+
+exports (open)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget, vstack, hstack, height, weight)
+import sch_core (*)
+import sch_draw (Ink, ink, font)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_complete
+import sch_lisp
+import sch_lisp (Env)
+import sch_world
+
+struct Run { start: int, end: int, color: string }
+
+struct Session {
+    pane: *Pane
+    env: *Env
+    said: Widget
+    typed: Widget
+    offers: Widget
+    text: string
+    runs: Run[]
+    history: string[]
+    at: int
+}
+
+const HELLO: string = "Schevana — a world made of Scheme, in Aether.\n"
+const HINTS: string = "Every window, color and task here is a live value. Try:\n   (clock)                         ; an app is a procedure\n   (set-theme! 'accent #xff9e64)   ; recolor the world\n   (set-palette! 'nord)            ; or all of it\n   (map window-title (windows))    ; the windows, as data\nF1 apps · Ctrl+Shift+R a new REPL · (repl 'private) to try things apart\nEnter runs a form · Shift+Enter newline · ↑↓ history\nTab completes by parts (mw!: move-window!) · Ctrl+L clears\n"
+
+open(p: *Pane) {
+    s = heap.new(Session)
+    s.pane = p
+    s.env = sch_world.take_env()
+    s.text = ""
+    s.runs = make([]Run, 0)
+    s.history = make([]string, 0)
+    set_title(p, "REPL — ${sch_lisp.env_path(s.env)}")
+    say(s, HELLO, "accent")
+    say(s, HINTS, "text-faint")
+    build(s)
+    content(p) {
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            build(s)
+        }
+    }
+}
+
+build(s: *Session) {
+    size = font("mono").size * 0.75
+    vstack(body(s.pane), 0) {
+        weight(1)
+        s.said = ui.textarea("") callback |_t: string| { }
+        s.typed = ui.textarea("a form, as (+ 1 2)") callback |_t: string| { }
+        s.offers = faintly("")
+    }
+    ui.style_weight(s.said, 1)
+    ui.style_height(s.typed, 76)
+    _r = ui.textarea_read_only(s.said, true)
+    _f = ui.textarea_font(s.said, "monospace", size)
+    _g = ui.textarea_font(s.typed, "monospace", size)
+    ui.a11y_label(s.said, "What was said")
+    ui.a11y_label(s.typed, "A form to run")
+    _a = tint(ground(s.said, ink("bg-0"), 0.0), ink("text"))
+    _b = tint(ground(s.typed, ink("bg-2"), 0.0), ink("text"))
+    ui.edge_insets(s.offers, 3.0, 8.0, 5.0, 8.0)
+    ui.textarea_on_key(s.typed) callback |key: string, mods: int| {
+        return press_key(s, key, mods)
+    }
+    show(s)
+    ui.focus(s.typed)
+}
+
+// Adds to what was said, in a color of the theme's.
+say(s: *Session, what: string, color: string) {
+    start = string.length(s.text)
+    s.text = "${s.text}${what}"
+    s.runs.push(Run { start: start, end: string.length(s.text), color: color })
+}
+
+show(s: *Session) {
+    ui.textarea_set_text(s.said, s.text)
+    for r in s.runs {
+        c = ink(r.color)
+        _c = ui.textarea_color(s.said, r.start, r.end, c.r, c.g, c.b)
+    }
+    _s = ui.textarea_set_caret(s.said, string.length(s.text))
+    _l = ui.textarea_scroll_to(s.said, ui.textarea_line_count(s.said))
+}
+
+evaluate(s: *Session, form: string) {
+    if string.trim(form) == "" { return }
+    s.history.push(form)
+    s.at = s.history.len
+    say(s, "\nλ> ", "accent")
+    say(s, "${form}\n", "text")
+    r = sch_world.run(s.env, form)
+    if r.printed != "" { say(s, r.printed, "text-dim") }
+    if r.error != "" {
+        say(s, "${r.error}\n", "red")
+    } else if r.value.kind != sch_lisp.NOTHING {
+        say(s, "${sch_lisp.show_val(r.value)}\n", "green")
+    }
+    // the form may have closed its own window
+    if find_pane(shell(), pane_id_of(s)) != null {
+        ui.textarea_set_text(s.typed, "")
+        ui.set_text(s.offers, "")
+        show(s)
+    }
+}
+
+pane_id_of(s: *Session) -> int {
+    for q in panes(shell()) { if q == s.pane as ptr { return pane_id(s.pane) } }
+    return -1
+}
+
+recall(s: *Session, by: int) {
+    if s.history.len == 0 { return }
+    s.at = imax(0, imin(s.history.len, s.at + by))
+    form = if s.at < s.history.len { s.history[s.at] } else { "" }
+    ui.textarea_set_text(s.typed, form)
+    _c = ui.textarea_set_caret(s.typed, string.length(form))
+}
+
+// Where the name that ends at `end` starts.
+name_start(text: string, end: int) -> int {
+    i = end
+    while i > 0 && !ends_name(text[i - 1]) { i = i - 1 }
+    return i
+}
+ends_name(c: int) -> bool {
+    return c == 32 || c == 10 || c == 40 || c == 41 || c == 91 || c == 93 ||
+        c == 39 || c == 34
+}
+
+// Tab: the name grows to what the names that start with it share; the only
+// one that matches goes in, and else the best are offered.
+complete(s: *Session) {
+    text = ui.textarea_get_text(s.typed)
+    end = ui.textarea_caret(s.typed)
+    start = name_start(text, end)
+    word = string.substring(text, start, end)
+    if word == "" { return }
+    names = sch_complete.rank(word, sch_lisp.names_of(s.env))
+    if names.len == 0 {
+        ui.set_text(s.offers, "No completions")
+        return
+    }
+    shared = sch_complete.shared_start(word, names)
+    grown = if names.len == 1 { names[0] } else { shared }
+    if grown != word {
+        _r = ui.textarea_replace(s.typed, start, end, grown)
+    }
+    offers = ""
+    for (i = 0; i < imin(7, names.len); i++) {
+        offers = if i == 0 { names[0] } else { "${offers}   ${names[i]}" }
+    }
+    ui.set_text(s.offers, if names.len == 1 { "Sole completion" } else { offers })
+}
+
+press_key(s: *Session, key: string, mods: int) -> int {
+    shift = (mods & 1) != 0
+    ctrl = (mods & 2) != 0
+    if key == "Return" && !shift {
+        form = ui.textarea_get_text(s.typed)
+        if !sch_lisp.is_complete(form) { return 0 }
+        evaluate(s, form)
+        return 1
+    }
+    if key == "Tab" && !ctrl {
+        complete(s)
+        return 1
+    }
+    if key == "Up" || key == "Down" {
+        // in a form of several lines the arrows move among them
+        if string.contains(ui.textarea_get_text(s.typed), "\n") == 1 { return 0 }
+        recall(s, if key == "Up" { -1 } else { 1 })
+        return 1
+    }
+    if ctrl && key == "l" {
+        s.text = ""
+        s.runs = make([]Run, 0)
+        show(s)
+        return 1
+    }
+    return 0
+}

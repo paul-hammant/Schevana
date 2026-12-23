@@ -32,7 +32,8 @@ exports (
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb, field_bg,
-    pane_box, say_status, surface_id
+    pane_box, say_status, surface_id, typing,
+    records_of, paint_first, pane_id
 )
 
 import std.heap
@@ -282,6 +283,17 @@ key_name(key: string) -> string {
     }
 }
 
+var fields: int[] = []
+
+// Notes that w is typed in: while it has the keyboard, a letter is its own
+// and not its window's.
+typing(w: Widget) -> Widget {
+    fields.push(w as int)
+    return w
+}
+
+is_typing() -> bool { return has_int(ui.focused_widget() as int, fields) }
+
 // The desktop's keys, and whatever else goes to the window that has the
 // keyboard.
 desktop_key(d: *Desktop, key: string, mods: int) {
@@ -305,7 +317,9 @@ desktop_key(d: *Desktop, key: string, mods: int) {
         }
     } else if (held & CTRL) == 0 && !launcher_open(d) {
         p = focused_pane(d)
-        if p != null && p.keys { call(p.key, k) }
+        if p != null && p.keys && !(is_typing() && k != "escape") {
+            call(p.key, k)
+        }
     }
 }
 
@@ -756,6 +770,35 @@ paint_pane(p: *Pane) {
     ui.canvas_redraw(p.canvas)
 }
 
+pane_id(p: *Pane) -> int { return p.win.id }
+
+// What a window draws, a line for each shape in the order they are drawn:
+// a surface's paint is run again, and noted instead of shown.
+records_of(p: *Pane) -> string[] {
+    out = make([]string, 0)
+    if !p.paints { return out }
+    paint_on(p.canvas)
+    record_drawing()
+    draw = p.paint
+    call(draw, p.cw, p.ch)
+    for s in recorded() { out.push(s) }
+    recording_done()
+    return out
+}
+
+// Draws the first k shapes of a window on another canvas, w wide.
+paint_first(p: *Pane, canvas: int, w: float, k: int) {
+    _c = painting(canvas)
+    if !p.paints { return }
+    push_scale(w / p.cw)
+    only_first(k)
+    draw = p.paint
+    call(draw, p.cw, p.ch)
+    only_first(-1)
+    pop_frame()
+    ui.canvas_redraw(canvas)
+}
+
 paint_all(d: *Desktop) {
     for q in d.panes { paint_spine(q as *Pane) }
     paint_bars(d)
@@ -1034,7 +1077,7 @@ open_launcher(d: *Desktop, x: int, y: int) {
             d.filter = s
             fill_launcher(d)
         }
-        _f = field_bg(search)
+        _f = typing(field_bg(search))
         ui.on_submit(search) callback |_s: string| { launch_first(d) }
         ui.a11y_label(search, "Search apps")
         d.list = vstack(0) { spacer() }

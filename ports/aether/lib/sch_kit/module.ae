@@ -9,7 +9,7 @@
 //   }
 
 exports (
-    panel, card, heading, says, faintly, mono, press, chosen, primary,
+    panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
     slide_set, line_of, pill
 )
@@ -17,6 +17,7 @@ exports (
 import std.heap
 import ui
 import ui (Widget, vstack, hstack, text, btn, spacer, width, weight, slider)
+import sch_desktop (typing)
 import sch_draw (Ink, ink, faint, blend, readable_on, font)
 
 tint(w: Widget, c: Ink) -> Widget {
@@ -52,13 +53,14 @@ card(_ctx: ptr) -> Widget {
 
 line_of(_ctx: ptr, size: float, s: string, c: Ink) -> Widget {
     w = text(_ctx, s)
-    ui.style_font_size(w, size)
+    // the theme's sizes are pixels, and a widget's points
+    ui.style_font_size(w, 0.75 * size)
     ui.text_anchor(w, "start")
     return tint(w, c)
 }
 
 heading(_ctx: ptr, s: string) -> Widget {
-    w = line_of(_ctx, 15.0, s, ink("text"))
+    w = line_of(_ctx, 17.0, s, ink("text"))
     ui.style_font_bold(w)
     return w
 }
@@ -73,6 +75,9 @@ mono(_ctx: ptr, s: string) -> Widget {
     ui.style_font_family(w, "monospace")
     return w
 }
+
+// A picker, in the colors of a button.
+choices(w: Widget) -> Widget { return dressed(w, ink("bg-3"), ink("text")) }
 
 dressed(w: Widget, back: Ink, front: Ink) -> Widget {
     _g = ground(w, back, 6.0)
@@ -99,13 +104,16 @@ chosen(w: Widget, on: bool) -> Widget {
 
 // A small rounded label, tinted.
 pill(_ctx: ptr, s: string, c: Ink) -> Widget {
-    w = line_of(_ctx, 10.0, s, ink("text"))
+    w = line_of(_ctx, 11.0, s, ink("text"))
     _g = ground(w, blend(ink("bg-2"), c, 0.35), 8.0)
     ui.edge_insets(w, 2.0, 8.0, 2.0, 8.0)
     return w
 }
 
-entry(w: Widget) -> Widget { return dressed(w, ink("bg-0"), ink("text")) }
+// A field to type in.
+entry(w: Widget) -> Widget {
+    return typing(dressed(w, ink("bg-0"), ink("text")))
+}
 
 // A row of a label, a slider and what the slider says.
 struct Slide { bar: Widget, readout: Widget }

@@ -1,0 +1,554 @@
+// app_tasks: Tasks' window, from (schevana apps tasks): the tasks as a
+// board, a list or a tree of what waits for what, with a search, filters
+// and the chosen task's details. The tasks and their rules are sch_tasks'.
+
+exports (open, the_tasks, tasks_changed)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget, NO_WIDGET, vstack, hstack, scrollview, spacer, weight,
+    width, height, btn)
+import sch_core (*)
+import sch_draw (Ink, ink, faint, blend, readable_on, font)
+import sch_desktop (*)
+import sch_kit
+import sch_kit (*)
+import sch_tasks
+import sch_tasks (Board, Task, Filter)
+import sch_backlog
+
+struct View {
+    pane: *Pane
+    board: *Board
+    filter: Filter
+    shows: string
+    selected: int
+    stale: bool
+    region: Widget
+    side: Widget
+    count: Widget
+    search: Widget
+    title: Widget
+    tabs: Widget[]
+    says: string
+}
+
+// The tasks outlive the window: they are there when it is opened again.
+var the_board: ptr = null
+var the_view: ptr = null
+
+the_tasks() -> *Board {
+    if the_board == null {
+        b = sch_tasks.new_board()
+        sch_backlog.fill(b)
+        the_board = b as ptr
+    }
+    return the_board as *Board
+}
+
+// Shows the board as it is now, whoever changed it.
+tasks_changed() {
+    if the_view != null { (the_view as *View).stale = true }
+}
+
+open(p: *Pane) {
+    v = heap.new(View)
+    v.pane = p
+    v.board = the_tasks()
+    v.filter = sch_tasks.any_filter()
+    v.shows = "Board"
+    v.says = ""
+    the_view = v as ptr
+    build(v)
+    content(p) {
+        each_frame() callback {
+            if v.stale {
+                v.stale = false
+                show(v)
+            }
+        }
+        on_keys() callback |k: string| { key(v, k) }
+        on_closed() callback { the_view = null }
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            build(v)
+        }
+    }
+}
+
+build(v: *View) {
+    v.tabs = make([]Widget, 0)
+    v.search = NO_WIDGET
+    vstack(body(v.pane), 0) {
+        weight(1)
+        bar = hstack(8) {
+            _n = primary("+ New task") callback { add(v, "todo") }
+            for name in ["Board", "List", "Tree"] {
+                which = name
+                v.tabs.push(press(name) callback {
+                    v.shows = which
+                    v.stale = true
+                })
+            }
+            v.search = ui.textfield("Search") callback |s: string| {
+                v.filter.words = s
+                v.stale = true
+            }
+            _s = entry(v.search)
+            ui.style_width(v.search, 130)
+            choose(v, "Kind", sch_tasks.kinds())
+            choose(v, "Priority", sch_tasks.priorities())
+            choose(v, "Assignee", sch_tasks.names(v.board))
+            choose(v, "Tag", sch_tasks.tags(v.board))
+            switch_row("Done", v.filter.done) callback |on: int| {
+                v.filter.done = on != 0
+                v.stale = true
+            }
+            v.count = faintly("")
+        }
+        ui.edge_insets(bar, 8.0, 10.0, 8.0, 10.0)
+        _g = ground(bar, ink("bg-1"), 0.0)
+        hstack(0) {
+            weight(1)
+            v.region = hstack(8) { weight(1) }
+            v.side = vstack(6) { width(270) }
+        }
+    }
+    ui.edge_insets(v.region, 0.0, 8.0, 8.0, 8.0)
+    ui.edge_insets(v.side, 10.0, 12.0, 10.0, 12.0)
+    _e = ground(v.side, ink("bg-2"), 0.0)
+    show(v)
+}
+
+// A filter: the first choice is any.
+choose(_ctx: ptr, v: *View, what: string, named: string[]) {
+    all = named
+    p = ui.picker(_ctx) callback |i: int| {
+        pick = if i <= 0 || i > all.len { "" } else { all[i - 1] }
+        match what {
+            "Kind" -> { v.filter.kind = pick }
+            "Priority" -> { v.filter.priority = pick }
+            "Assignee" -> { v.filter.assignee = pick }
+            _ -> { v.filter.tag = pick }
+        }
+        v.stale = true
+    }
+    ui.picker_add(p as int, p, what)
+    for c in named { ui.picker_add(p as int, p, c) }
+    ui.style_width(p, 100)
+    _c = choices(p)
+    ui.a11y_label(p, "Filter by ${what}")
+}
+
+show(v: *View) {
+    ui.clear_children(v.region)
+    for (i = 0; i < 3; i++) {
+        name = ["Board", "List", "Tree"][i]
+        _c = chosen(v.tabs[i], name == v.shows)
+    }
+    if sch_tasks.find_task(v.board, v.selected) == null { v.selected = 0 }
+    match v.shows {
+        "Board" -> { show_board(v) }
+        "List" -> { show_list(v) }
+        _ -> { show_tree(v) }
+    }
+    n = shown(v).len
+    ui.set_text(v.count, if n == 1 { "1 task" } else { "${n} tasks" })
+    show_side(v)
+}
+
+shown(v: *View) -> ptr[] {
+    out = make([]ptr, 0)
+    for p in sch_tasks.board_order(v.board) {
+        if sch_tasks.matches(p as *Task, v.filter) { out.push(p) }
+    }
+    return out
+}
+
+select(v: *View, id: int) {
+    v.selected = id
+    v.says = ""
+    v.stale = true
+}
+
+add(v: *View, status: string) {
+    t = sch_tasks.new_task(v.board, "")
+    sch_tasks.set_status(v.board, t.id, status)
+    select(v, t.id)
+}
+
+// ---- the board: a column for each status, a card for each task
+
+status_ink(s: string) -> Ink {
+    return match s {
+        "todo" -> ink("text-faint")
+        "doing" -> ink("accent")
+        "review" -> ink("magenta")
+        _ -> ink("green")
+    }
+}
+
+priority_ink(p: string) -> Ink {
+    return match p {
+        "urgent" -> ink("red")
+        "high" -> ink("orange")
+        "normal" -> ink("text-dim")
+        _ -> ink("text-faint")
+    }
+}
+
+kind_mark(kind: string) -> string {
+    return match kind {
+        "bug" -> "●"
+        "feature" -> "◆"
+        _ -> "■"
+    }
+}
+kind_ink(kind: string) -> Ink {
+    return match kind {
+        "bug" -> ink("red")
+        "feature" -> ink("accent")
+        _ -> ink("text-dim")
+    }
+}
+
+show_board(v: *View) {
+    for s in sch_tasks.statuses() {
+        status = s
+        col = vstack(v.region as int, 6) {
+            weight(1)
+            hstack(6) {
+                _d = tint(says("●"), status_ink(s))
+                title = says(sch_tasks.status_title(s))
+                ui.style_font_bold(title)
+                _n = faintly("${filtered(v, s).len}")
+                spacer()
+                more = btn("+") callback { add(v, status) }
+                ui.style_flat(more)
+                _t = tint(more, ink("text-dim"))
+                ui.a11y_label(more, "New task in ${sch_tasks.status_title(s)}")
+            }
+            scrollview() {
+                weight(1)
+                vstack(8) {
+                    for p in filtered(v, s) { show_card(v, p as *Task) }
+                }
+            }
+        }
+        _g = ground(col, ink("bg-0"), 8.0)
+        ui.edge_insets(col, 6.0, 8.0, 6.0, 8.0)
+    }
+}
+
+filtered(v: *View, s: string) -> ptr[] {
+    out = make([]ptr, 0)
+    for p in sch_tasks.column(v.board, s) {
+        if sch_tasks.matches(p as *Task, v.filter) { out.push(p) }
+    }
+    return out
+}
+
+show_card(_ctx: ptr, v: *View, t: *Task) {
+    id = t.id
+    now = sch_tasks.today()
+    c = card(_ctx)
+    vstack(c as int, 4) {
+        hstack(5) {
+            _p = tint(says("▮"), priority_ink(t.priority))
+            _k = tint(says(kind_mark(t.kind)), kind_ink(t.kind))
+            _l = faintly(sch_tasks.label_of(t))
+            if sch_tasks.open_blockers(v.board, t) > 0 {
+                _b = tint(says("⊖"), ink("orange"))
+            }
+            spacer()
+            if t.assignee != "" {
+                _a = pill(first_letters(t.assignee, 1),
+                          if t.assignee == "Claude" { ink("green") } else {
+                              ink("yellow") })
+            }
+        }
+        title = ui.text_wrapped(sch_tasks.title_of(t), 140)
+        _t = tint(title, if t.status == "done" { ink("text-dim") } else {
+            ink("text") })
+        ui.style_font_size(title, 9.5)
+        if t.tags.len > 0 {
+            hstack(4) {
+                for (i = 0; i < imin(2, t.tags.len); i++) {
+                    _g = pill(t.tags[i], tag_ink(t.tags[i]))
+                }
+            }
+        }
+        if sch_tasks.due_label(t, now) != "" || t.checks.len > 0 {
+            hstack(4) {
+                due = faintly(sch_tasks.due_label(t, now))
+                if sch_tasks.is_overdue(t, now) { _d = tint(due, ink("red")) }
+                spacer()
+                if t.checks.len > 0 {
+                    _c = faintly("✓ ${sch_tasks.checks_done(t)}/${t.checks.len}")
+                }
+            }
+        }
+    }
+    if v.selected == id {
+        e = ink("accent")
+        _b = ui.style_border(c, 1.0, e.r, e.g, e.b)
+    }
+    _o = ui.on_click(c) callback { select(v, id) }
+}
+
+tag_ink(tag: string) -> Ink {
+    all = ["accent-2", "green", "orange", "cyan", "red", "teal", "yellow"]
+    h = 7
+    for (i = 0; i < string.length(tag); i++) { h = (h * 31 + tag[i]) % 7 }
+    return ink(all[h])
+}
+
+// ---- the list, and the tree: under each task, those it waits for
+
+show_row(_ctx: ptr, v: *View, t: *Task, depth: int) {
+    id = t.id
+    row = hstack(_ctx, 8) {
+        gap = says("")
+        ui.style_width(gap, 1 + 22 * depth)
+        _k = tint(says(kind_mark(t.kind)), kind_ink(t.kind))
+        label = faintly(sch_tasks.label_of(t))
+        ui.style_width(label, 60)
+        name = says(sch_tasks.title_of(t))
+        ui.text_truncate(name, "tail")
+        ui.style_weight(name, 1)
+        _s = pill(sch_tasks.status_title(t.status), status_ink(t.status))
+        _p = tint(says(t.priority), priority_ink(t.priority))
+        _d = faintly(sch_tasks.due_label(t, sch_tasks.today()))
+    }
+    ui.edge_insets(row, 4.0, 8.0, 4.0, 8.0)
+    if v.selected == id { _g = ground(row, ink("selection"), 4.0) }
+    _o = ui.on_click(row) callback { select(v, id) }
+}
+
+show_list(v: *View) {
+    scrollview(v.region as int) {
+        weight(1)
+        vstack(0) { for p in shown(v) { show_row(v, p as *Task, 0) } }
+    }
+}
+
+show_tree(v: *View) {
+    scrollview(v.region as int) {
+        weight(1)
+        vstack(0) {
+            for p in shown(v) {
+                // a task that others wait for shows under them
+                if sch_tasks.blocks(v.board, p as *Task).len == 0 {
+                    show_branch(v, p as *Task, 0)
+                }
+            }
+        }
+    }
+}
+
+show_branch(_ctx: ptr, v: *View, t: *Task, depth: int) {
+    show_row(_ctx, v, t, depth)
+    for w in sch_tasks.blockers(v.board, t) {
+        show_branch(_ctx, v, w as *Task, depth + 1)
+    }
+}
+
+// ---- the chosen task's details
+
+show_side(v: *View) {
+    ui.clear_children(v.side)
+    t = sch_tasks.find_task(v.board, v.selected)
+    if t == null { show_help(v) } else { show_details(v, t) }
+}
+
+show_help(v: *View) {
+    side = v.side as int
+    _h = heading(side, "No task selected")
+    _s = faintly(side, "Click a card, or use the arrow keys.")
+    keys = ["n", "/", "v", "↑ ↓ ← →", "Shift+arrows", "Enter", "Delete", "Esc"]
+    does = ["New task", "Search", "Board, List or Tree", "Move the selection",
+            "Move the task", "Edit the title", "Delete the task",
+            "Leave the task"]
+    for (i = 0; i < 8; i++) {
+        hstack(side, 8) {
+            k = mono(keys[i])
+            ui.style_width(k, 96)
+            _d = says(does[i])
+        }
+    }
+    _r = faintly(side, "FROM A REPL")
+    _a = mono(side, "(add-task! \"Fix the menu\")")
+    _b = mono(side, "(set-task! 12 'status 'review)")
+    _c = mono(side, "(move-task! 12 'done)")
+}
+
+show_details(v: *View, t: *Task) {
+    side = v.side as int
+    id = t.id
+    hstack(side, 6) {
+        _l = faintly(sch_tasks.label_of(t))
+        spacer()
+        _d = press("Delete") callback {
+            sch_tasks.remove(v.board, id)
+            v.stale = true
+        }
+    }
+    v.title = ui.textfield(side, "Title") callback |s: string| {
+        if s != t.title {
+            t.title = s
+            // the card says so once the typing stops: a new side would take
+            // the keyboard from this field
+            sketch_title(v)
+        }
+    }
+    _e = entry(v.title)
+    ui.set_text(v.title, t.title)
+    pick_row(side, "Status", sch_tasks.statuses(), t.status) callback |s: string| {
+        sch_tasks.set_status(v.board, id, s)
+        v.stale = true
+    }
+    pick_row(side, "Kind", sch_tasks.kinds(), t.kind) callback |s: string| {
+        t.kind = s
+        v.stale = true
+    }
+    pick_row(side, "Priority", sch_tasks.priorities(), t.priority) callback |s: string| {
+        t.priority = s
+        v.stale = true
+    }
+    hstack(side, 6) {
+        name = faintly("Assignee")
+        ui.style_width(name, 64)
+        who = ui.textfield("Nobody") callback |s: string| { t.assignee = s }
+        _w = entry(who)
+        ui.style_weight(who, 1)
+        ui.set_text(who, t.assignee)
+    }
+    if t.about != "" {
+        about = ui.text_wrapped(side, t.about, 236)
+        _a = tint(about, ink("text-dim"))
+        ui.style_font_size(about, 9.0)
+    }
+    for (i = 0; i < t.checks.len; i++) {
+        at = i
+        switch_row(side, t.checks[i].text, t.checks[i].done) callback |on: int| {
+            if (on != 0) != t.checks[at].done {
+                sch_tasks.toggle_check(t, at)
+                v.stale = true
+            }
+        }
+    }
+    show_links(v, side, "Waits for", sch_tasks.blockers(v.board, t))
+    show_links(v, side, "Blocks", sch_tasks.blocks(v.board, t))
+    if v.says != "" { _s = tint(says(side, v.says), ink("red")) }
+}
+
+// The titles on the cards, a moment after the last key.
+sketch_title(v: *View) {
+    _t = ui.timer_once(600) callback {
+        if the_view == v as ptr && v.shows != "" { v.stale = !ui_typing(v) }
+    }
+}
+ui_typing(v: *View) -> bool { return ui.focused_widget() == v.title }
+
+show_links(v: *View, side: int, name: string, ts: ptr[]) {
+    if ts.len == 0 { return }
+    _n = faintly(side, name)
+    for p in ts {
+        t = p as *Task
+        id = t.id
+        link = says(side, "${sch_tasks.label_of(t)}  ${sch_tasks.title_of(t)}")
+        ui.text_truncate(link, "tail")
+        _t = tint(link, if t.status == "done" { ink("text-dim") } else {
+            ink("accent") })
+        _o = ui.on_click(link) callback { select(v, id) }
+    }
+}
+
+pick_row(_ctx: ptr, name: string, named: string[], now: string, cb: @keep fn) {
+    all = named
+    hstack(_ctx, 6) {
+        label = faintly(name)
+        ui.style_width(label, 64)
+        p = ui.picker() callback |i: int| {
+            if i >= 0 && i < all.len && all[i] != now { call(cb, all[i]) }
+        }
+        for c in named { ui.picker_add(p as int, p, c) }
+        _s = ui.picker_set_selected(p, sch_tasks.rank(named, now))
+        _c = sch_kit.choices(p)
+        ui.style_weight(p, 1)
+        ui.a11y_label(p, name)
+    }
+}
+
+// ---- keys
+
+step_to(v: *View, t: *Task) { if t != null { select(v, t.id) } }
+
+// Goes to the column `by` to the right, at the same height if it can.
+across(v: *View, t: *Task, by: int) {
+    all = sch_tasks.statuses()
+    at = sch_tasks.rank(all, t.status) + by
+    if at < 0 || at >= all.len { return }
+    if (ui.modifiers() & 1) != 0 {
+        sch_tasks.set_status(v.board, t.id, all[at])
+        v.stale = true
+        return
+    }
+    col = filtered(v, all[at])
+    if col.len > 0 { step_to(v, col[0] as *Task) }
+}
+
+down(v: *View, t: *Task, by: int) {
+    next = sch_tasks.neighbor(v.board, t.id, by)
+    if next == null { return }
+    if (ui.modifiers() & 1) != 0 {
+        // before the one above, or the one below before this one
+        if by < 0 {
+            sch_tasks.place(v.board, t.id, t.status, next.id)
+        } else {
+            sch_tasks.place(v.board, next.id, t.status, t.id)
+        }
+        v.stale = true
+    } else {
+        step_to(v, next)
+    }
+}
+
+key(v: *View, k: string) {
+    t = sch_tasks.find_task(v.board, v.selected)
+    if k == "n" {
+        add(v, "todo")
+        return
+    }
+    if k == "/" {
+        ui.focus(v.search)
+        return
+    }
+    if k == "v" {
+        v.shows = if v.shows == "Board" { "List" } else if v.shows == "List" {
+            "Tree" } else { "Board" }
+        v.stale = true
+        return
+    }
+    if t == null {
+        all = shown(v)
+        if all.len > 0 && (k == "down" || k == "right") {
+            step_to(v, all[0] as *Task)
+        }
+        return
+    }
+    match k {
+        "escape" -> { select(v, 0) }
+        "down" -> { down(v, t, 1) }
+        "up" -> { down(v, t, -1) }
+        "right" -> { across(v, t, 1) }
+        "left" -> { across(v, t, -1) }
+        "return" -> { ui.focus(v.title) }
+        "delete" -> {
+            sch_tasks.remove(v.board, t.id)
+            v.stale = true
+        }
+        _ -> { }
+    }
+}

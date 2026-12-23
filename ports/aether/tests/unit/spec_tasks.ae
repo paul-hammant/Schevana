@@ -1,0 +1,151 @@
+// spec_tasks: the board's rules. The backlog's order, and what waits for
+// what in it, are what Schevana's own Tasks said of the same backlog
+// (`./desktop --headless demo`).
+import std.spec
+import sch_tasks (*)
+import sch_backlog
+
+ids(ts: ptr[]) -> string {
+    out = ""
+    for p in ts {
+        id = (p as *Task).id
+        out = if out == "" { "${id}" } else { "${out} ${id}" }
+    }
+    return out
+}
+
+backlog() -> *Board {
+    b = new_board()
+    sch_backlog.fill(b)
+    return b
+}
+
+three() -> *Board {
+    b = new_board()
+    task(b, "Plan") { status("doing")
+        tagged("Big Idea") }
+    task(b, "Build") {
+        priority("high")
+        assignee("Ada")
+        about("Of brick")
+    }
+    task(b, "Paint") { kind("chore") }
+    return b
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "Schevana's backlog") {
+        spec.it("comes out in Schevana's order, column by column") callback {
+            b = backlog()
+            spec.assert_str_eq(ids(column(b, "todo")), "16 11 12 13 31 14 22 15 17 18 19 20 21 26 23 24 27 28 29 30", "to do")
+            spec.assert_str_eq(ids(column(b, "doing")), "9 33 10", "in progress")
+            spec.assert_str_eq(ids(column(b, "review")), "7 8", "review")
+            spec.assert_str_eq(ids(column(b, "done")), "1 2 3 4 5 6 32", "done")
+        }
+        spec.it("has the same tasks waiting for the same") callback {
+            b = backlog()
+            spec.assert_str_eq(ids(blocks(b, find_task(b, 10))), "13 19 20 21", "10 blocks")
+            spec.assert_str_eq(ids(blockers(b, find_task(b, 13))), "31 10", "13 waits for")
+        }
+        spec.it("never uses the deleted task's number again") callback {
+            b = backlog()
+            spec.assert_true(find_task(b, 25) == null, "25 is gone")
+            spec.assert_eq(new_task(b, "next").id, 34, "and the next is new")
+        }
+    }
+
+    spec.describe(fw, "a task that waits") {
+        spec.it("can't wait for itself, however far round") callback {
+            b = three()
+            spec.assert_str_eq(waits_for(b, 1, 2), "", "1 for 2")
+            spec.assert_str_eq(waits_for(b, 2, 3), "", "2 for 3")
+            spec.assert_contains(waits_for(b, 3, 1), "TASK-3 → TASK-1 → TASK-2 → TASK-3", "names the cycle")
+            spec.assert_contains(waits_for(b, 2, 2), "itself", "nor directly")
+            spec.assert_eq(find_task(b, 3).waits.len, 0, "and is left as it was")
+        }
+        spec.it("waits for nothing that is deleted") callback {
+            b = three()
+            _w = waits_for(b, 1, 2)
+            remove(b, 2)
+            spec.assert_eq(find_task(b, 1).waits.len, 0, "let go")
+        }
+        spec.it("counts only blockers that aren't done") callback {
+            b = three()
+            _a = waits_for(b, 1, 2)
+            _b = waits_for(b, 1, 3)
+            set_status(b, 2, "done")
+            spec.assert_eq(open_blockers(b, find_task(b, 1)), 1, "one left")
+        }
+    }
+
+    spec.describe(fw, "moving a task") {
+        spec.it("puts it before another") callback {
+            b = three()
+            place(b, 3, "todo", 2)
+            spec.assert_str_eq(ids(column(b, "todo")), "3 2", "before 2")
+        }
+        spec.it("puts it at a column's end by its status") callback {
+            b = three()
+            set_status(b, 2, "doing")
+            spec.assert_str_eq(ids(column(b, "doing")), "1 2", "after 1")
+        }
+        spec.it("before itself changes nothing") callback {
+            b = three()
+            place(b, 2, "todo", 2)
+            spec.assert_str_eq(ids(column(b, "todo")), "2 3", "as it was")
+        }
+    }
+
+    spec.describe(fw, "finding tasks") {
+        spec.it("wants every word, anywhere, in any case") callback {
+            b = three()
+            f = any_filter()
+            f.words = "BRICK ada"
+            spec.assert_true(matches(find_task(b, 2), f), "about and assignee")
+            f.words = "brick plan"
+            spec.assert_false(matches(find_task(b, 2), f), "one is missing")
+        }
+        spec.it("finds a task by its number, and one nobody has") callback {
+            b = three()
+            f = any_filter()
+            f.words = "task-3"
+            spec.assert_true(matches(find_task(b, 3), f), "its label")
+            f = any_filter()
+            f.assignee = "none"
+            spec.assert_false(matches(find_task(b, 2), f), "Ada's")
+            spec.assert_true(matches(find_task(b, 3), f), "nobody's")
+        }
+        spec.it("leaves out what is done when asked") callback {
+            b = three()
+            set_status(b, 1, "done")
+            f = any_filter()
+            f.done = false
+            spec.assert_false(matches(find_task(b, 1), f), "done")
+        }
+    }
+
+    spec.describe(fw, "a tag") {
+        spec.it("is lowercase, with no spaces or commas, 24 letters at most") callback {
+            spec.assert_str_eq(tag_of("  Big Idea, Now "), "big-idea-now", "tidied")
+            spec.assert_str_eq(tag_of("aaaaaaaaaaaaaaaaaaaaaaa bbb"), "aaaaaaaaaaaaaaaaaaaaaaa", "cut, no - at its end")
+        }
+    }
+
+    spec.describe(fw, "a due date") {
+        spec.it("is said as people say it") callback {
+            b = new_board()
+            task(b, "t") { due_in(1) }
+            t = find_task(b, 1)
+            now = today()
+            spec.assert_str_eq(due_label(t, now), "Tomorrow", "in one day")
+            spec.assert_str_eq(due_label(t, now + 1), "Today", "on the day")
+            spec.assert_str_eq(due_label(t, now + 2), "Yesterday", "after")
+            spec.assert_true(is_overdue(t, now + 2), "and then it is late")
+            set_status(b, 1, "done")
+            spec.assert_false(is_overdue(t, now + 2), "unless it is done")
+        }
+    }
+    return spec.run_summary(fw)
+}

@@ -1,0 +1,96 @@
+// app_widgets: Widgets, after (demo widgets): the kit in the theme's colors,
+// each widget doing something, and a line that says what it did.
+
+exports (open)
+
+import std.string
+import ui
+import ui (Widget, vstack, hstack, scrollview, weight, spacer)
+import sch_core (*)
+import sch_draw (ink, font)
+import sch_desktop (*)
+import sch_kit (*)
+
+open(p: *Pane) {
+    build(p)
+    content(p) {
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            build(p)
+        }
+    }
+}
+
+build(p: *Pane) {
+    did = ui.ui_state_s("Every widget of the kit, in the palette in use")
+    scrollview(body(p)) {
+        weight(1)
+        panel() {
+            line = says("")
+            ui.bind_text(line, did)
+            heading("Buttons")
+            hstack(8) {
+                press("Press") callback { _s = ui.ui_set_s(did, "Pressed") }
+                primary("Primary") callback {
+                    _s = ui.ui_set_s(did, "The one that matters")
+                }
+                off = press("Off") callback { }
+                ui.style_enabled(off, 0)
+            }
+            heading("Switches and a slider")
+            hstack(16) {
+                switch_row("Gravity", true) callback |on: int| {
+                    _s = ui.ui_set_s(did, "Gravity ${on}")
+                }
+                switch_row("Grid", false) callback |on: int| {
+                    _s = ui.ui_set_s(did, "Grid ${on}")
+                }
+            }
+            bar = ui.progressbar(0.4)
+            s = slide("Amount", 0.0, 1.0, 0.4) callback |v: float| {
+                ui.set_progress(bar, v)
+                _s = ui.ui_set_s(did, "Amount ${fixed(v, 2)}")
+            }
+            slide_shows(s, "to 1")
+            heading("Fields")
+            hstack(8) {
+                name = ui.textfield("A name") callback |t: string| {
+                    _s = ui.ui_set_s(did, "Typed ${letters(t)} letters: ${t}")
+                }
+                _e = entry(name)
+                secret = ui.securefield("A secret") callback |t: string| {
+                    _s = ui.ui_set_s(did, "A secret of ${letters(t)} letters")
+                }
+                _f = entry(secret)
+                pick = ui.picker() callback |i: int| {
+                    _s = ui.ui_set_s(did, "Choice ${i + 1}")
+                }
+                _c = choices(pick)
+                for c in ["One", "Two", "Three"] {
+                    ui.picker_add(pick as int, pick, c)
+                }
+            }
+            heading("Marks")
+            hstack(6) {
+                for c in ["accent", "green", "orange", "red", "cyan",
+                          "magenta"] {
+                    _p = pill(c, ink(c))
+                }
+            }
+            heading("A table")
+            for r in ["Genera|1982", "Interlisp|1967", "CADR|1978"] {
+                hstack(8) {
+                    a = says(cell_of(r, 0))
+                    ui.style_width(a, 160)
+                    _b = faintly(cell_of(r, 1))
+                }
+            }
+        }
+    }
+}
+
+cell_of(r: string, i: int) -> string {
+    at = string.index_of(r, "|")
+    return if i == 0 { string.substring(r, 0, at) } else {
+        string.substring(r, at + 1, string.length(r)) }
+}

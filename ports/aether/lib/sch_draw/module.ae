@@ -18,7 +18,7 @@ exports (
     fill_box, stroke_box, fill_circle, stroke_circle, draw_line,
     draw_polyline, fill_polygon, draw_text, draw_text_turned,
     text_draw_centered, fill_glow, draw_picture,
-    record_drawing, recorded, recording_done, drawn_count,
+    record_drawing, recorded, recording_done, drawn_count, only_first,
     hour_of, minute_of, second_of, moment
 )
 
@@ -237,6 +237,10 @@ push_turn(a: float) {
 }
 
 push_clip(x: float, y: float, w: float, h: float, r: float = 0.0) {
+    if recording {
+        keep_frame(0.0)
+        return
+    }
     keep_frame(1.0)
     ui.canvas_group_begin(canvas)
     box_path(x, y, w, h, r)
@@ -293,10 +297,20 @@ ink_text(c: Ink) -> string {
     return text
 }
 
+// Draws only the first k shapes from now on, or all of them for -1: a
+// picture as it was being made.
+var first_shapes: int = -1
+only_first(k: int) {
+    drawn = 0
+    first_shapes = k
+}
+skipped() -> bool { return first_shapes >= 0 && drawn > first_shapes }
+
 // Counts a shape, and notes it when the drawing is recorded: true if there
 // is nothing more to do.
 noted(what: string, numbers: float[], c: Ink) -> bool {
     drawn = drawn + 1
+    if skipped() { return true }
     if !recording { return false }
     line = what
     for v in numbers { line = "${line} ${n2(v)}" }
@@ -447,6 +461,7 @@ draw_polyline(ps: Pt[], c: Ink, width: float = 1.0) {
         return
     }
     drawn = drawn + 1
+    if skipped() { return }
     trace_points(ps)
     // one point alone is a dot
     if ps.len == 1 {
@@ -462,6 +477,7 @@ fill_polygon(ps: Pt[], c: Ink) {
         return
     }
     drawn = drawn + 1
+    if skipped() { return }
     trace_points(ps)
     ui.canvas_close_path(canvas)
     fill_path(c)
@@ -476,7 +492,11 @@ fill_glow(x: float, y: float, r: float, c: Ink) {
 draw_picture(pix: byte[], across: int, down: int, x: float, y: float,
         w: float, h: float, smooth: bool = true) {
     drawn = drawn + 1
-    if recording { return }
+    if skipped() { return }
+    if recording {
+        record.push("picture ${n2(mx(x, y))} ${n2(my(x, y))} ${n2(w)} ${n2(h)}: ${across} by ${down}")
+        return
+    }
     ui.canvas_image_smoothing(canvas, if smooth { 1 } else { 0 })
     ui.canvas_draw_image_scaled_borrowed_ptr(canvas, mx(x, y), my(x, y), scale * w,
         scale * h, across, down, pix as ptr, 4 * across * down)
@@ -490,6 +510,7 @@ draw_text(x: float, y: float, s: string, c: Ink, f: Font) {
         return
     }
     drawn = drawn + 1
+    if skipped() { return }
     ui.canvas_fill_text(canvas, s, mx(x, y),
                         my(x, y) + vg.font_ascent(scale * f.size),
                         scale * f.size, f.flags, f.family, c.r, c.g, c.b, c.a)
@@ -510,6 +531,7 @@ draw_text_turned(x: float, y: float, s: string, c: Ink, f: Font) {
         return
     }
     drawn = drawn + 1
+    if skipped() { return }
     pp = vg.text_polypath(s, 0.0, 0.0, scale * f.size)
     turned_path(pp, mx(x, y), my(x, y))
     ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)

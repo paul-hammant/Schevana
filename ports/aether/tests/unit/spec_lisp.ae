@@ -1,0 +1,141 @@
+// spec_lisp: the REPL's Scheme. `says` is what the REPL would print for a
+// form; the answers are Chez Scheme's.
+import std.spec
+import std.string
+import sch_lisp (*)
+
+world() -> *Env {
+    e = new_env("/", null)
+    builtins(e)
+    return e
+}
+
+says(e: *Env, text: string) -> string {
+    r = eval_text(e, text)
+    if r.error != "" { return "error: ${r.error}" }
+    return "${r.printed}${show_val(r.value)}"
+}
+
+check(text: string, wants: string) {
+    spec.assert_str_eq(says(world(), text), wants, text)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "values") {
+        spec.it("are written as they are read") callback {
+            check("'(1 2.5 \"a\\\"b\" sym (x . y) ())", "(1 2.5 \"a\\\"b\" sym (x . y) ())")
+            check("''a", "'a")
+            check("#xff9e64", "16752228")
+            check("-7", "-7")
+        }
+        spec.it("stay whole until something isn't") callback {
+            check("(/ 6 3)", "2")
+            check("(/ 1 4)", "0.25")
+            check("(+ 1 2.0)", "3.0")
+            check("(sqrt 16)", "4")
+        }
+    }
+
+    spec.describe(fw, "the forms") {
+        spec.it("choose") callback {
+            check("(if #f 1)", "")
+            check("(cond [(assq 'b '((a 1) (b 2))) => cadr] [else 0])", "2")
+            check("(case 3 [(1 2) 'low] [(3 4) 'high] [else 'none])", "high")
+            check("(and 1 2 3)", "3")
+            check("(or #f 5)", "5")
+        }
+        spec.it("bind, each in its own way") callback {
+            check("(let ([x 1] [y 2]) (+ x y))", "3")
+            check("(define x 5) (let ([x 1] [y x]) (list x y))", "(1 5)")
+            check("(let* ([x 1] [y (+ x 1)]) (* x y))", "2")
+            check("(letrec ([even? (lambda (n) (if (= n 0) #t (odd? (- n 1))))] [odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))]) (even? 10))", "#t")
+        }
+        spec.it("go round") callback {
+            check("(let loop ([i 0] [s 0]) (if (= i 5) s (loop (+ i 1) (+ s i))))", "10")
+            check("(do ([i 0 (+ i 1)] [s '() (cons i s)]) ((= i 3) s))", "(2 1 0)")
+        }
+    }
+
+    spec.describe(fw, "procedures") {
+        spec.it("close over their variables, and share them") callback {
+            check("(define (counter) (let ([n 0]) (lambda () (set! n (+ n 1)) n))) (define c (counter)) (c) (c) (c)", "3")
+        }
+        spec.it("take the rest of their arguments as a list") callback {
+            check("((lambda (a . rest) (list a rest)) 1 2 3)", "(1 (2 3))")
+            check("((lambda xs xs) 1 2)", "(1 2)")
+        }
+        spec.it("are given to others") callback {
+            check("(map (lambda (x y) (+ x y)) '(1 2) '(10 20))", "(11 22)")
+            check("(fold-left + 0 (filter (lambda (x) (> x 1)) '(1 2 3)))", "5")
+            check("(apply max 1 '(7 3))", "7")
+        }
+        spec.it("may take a form's name for their own") callback {
+            check("(define (when x) (list 'mine x)) (when 1)", "(mine 1)")
+        }
+    }
+
+    spec.describe(fw, "what goes wrong") {
+        spec.it("is said, and stops the rest") callback {
+            check("(display \"a\") (car '()) (display \"b\")", "error: car: () is not a pair")
+            check("nosuch", "error: variable nosuch is not bound")
+            check("(1 2)", "error: attempt to apply non-procedure 1")
+            check("((lambda (x) x))", "error: incorrect number of arguments 0 to #<procedure>")
+            check("(+ 'a 1)", "error: +: a is not a number")
+            check("(/ 1 0)", "error: /: undefined for 0")
+        }
+        spec.it("says who was running") callback {
+            e = world()
+            _a = eval_text(e, "(define (f x) (list (g x))) (define (g x) (+ 0 (car x)))")
+            r = eval_text(e, "(f 5)")
+            spec.assert_str_eq(r.error, "car: 5 is not a pair", "why")
+            spec.assert_eq(trace_of().len, 3, "three deep")
+            spec.assert_str_eq(trace_of()[0], "#<procedure car>", "innermost first")
+            spec.assert_str_eq(trace_of()[2], "#<procedure f>", "outermost last")
+        }
+        spec.it("ends a form that never would") callback {
+            stop_after(20000)
+            check("(let loop () (loop))", "error: stopped: it ran for too long")
+            stop_after(2000000)
+        }
+        spec.it("ends one whose calls go too deep") callback {
+            check("(define (f n) (+ 1 (f n))) (f 0)", "error: the calls are too deep")
+        }
+        spec.it("but a loop may go on, for it takes no room") callback {
+            check("(let loop ([i 0]) (if (< i 100000) (loop (+ i 1)) i))", "100000")
+            check("(define (even n) (cond [(= n 0) #t] [else (odd (- n 1))])) (define (odd n) (and (> n 0) (let () (even (- n 1))))) (even 20000)", "#t")
+        }
+        spec.it("leaves the world as it was for the next form") callback {
+            e = world()
+            _a = says(e, "(define x 1) (car x)")
+            spec.assert_str_eq(says(e, "x"), "1", "x is still there")
+        }
+    }
+
+    spec.describe(fw, "a form being typed") {
+        spec.it("is whole, or wants another line") callback {
+            spec.assert_true(is_complete("(+ 1 2)"), "whole")
+            spec.assert_false(is_complete("(+ 1"), "open")
+            spec.assert_false(is_complete("\"abc"), "an open string")
+            spec.assert_true(is_complete("(a) ; (b"), "a comment is nothing")
+            spec.assert_true(is_complete(")"), "wrong, but not for want of more")
+        }
+    }
+
+    spec.describe(fw, "the tree of environments") {
+        spec.it("lets a node see what is above it, and keep its own") callback {
+            top = world()
+            mine = new_env("mine", top)
+            _a = says(top, "(define shared 1)")
+            _b = says(mine, "(define own 2) (define shared 10)")
+            spec.assert_str_eq(says(mine, "(+ shared own)"), "12", "its own first")
+            spec.assert_str_eq(says(top, "shared"), "1", "and the top is as it was")
+            spec.assert_contains(says(top, "own"), "not bound", "nor sees below")
+            spec.assert_str_eq(env_path(mine), "/mine", "its path")
+            forget(mine, "shared")
+            spec.assert_str_eq(says(mine, "shared"), "1", "the top's again")
+        }
+    }
+    return spec.run_summary(fw)
+}

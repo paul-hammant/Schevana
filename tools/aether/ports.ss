@@ -336,3 +336,63 @@
                             (number-text (cadddr r) 'float))))
       '("        _ -> Rule { from: \"\", into: \"\", t: 0.0 }" "    }" "}"))
      "\n")))
+
+;; The demos' backlog: each add-task! is a task with what is said of it in
+;; its block, then what waits for what and where each goes.
+(data-port! 'sch_backlog
+  (lambda ()
+    (define forms
+      (cdr (car (forms-of 'at-load-once '("demo/backlog.sls")))))
+    (define (text s) (format "\"~a\"" (escape s)))
+    (define (value v) (if (and (pair? v) (eq? (car v) 'quote)) (cadr v) v))
+    (define (field key v)
+      (define (say word x) (list (format "        ~a(~a)" word x)))
+      (case key
+        [(tags) (apply append (map (lambda (g) (say "tagged" (text g))) v))]
+        [(checklist)
+         (apply append
+                (map (lambda (c)
+                       (if (pair? c)
+                           (say (if (cdr c) "checked" "check") (text (car c)))
+                           (say "check" (text c))))
+                     v))]
+        [(due) (say "due_in" (cadr v))]
+        ;; a description made from the tree's own files is left out
+        [(description) (if (string? v) (say "about" (text v)) '())]
+        [else (say key (text (format "~a" v)))]))
+    (define (task x)
+      (let ([fields (pairs-of (cddr x))])
+        (if (null? fields)
+            (list (format "    _t = new_task(b, ~a)" (text (cadr x))))
+            (append
+             (list (format "    task(b, ~a) {" (text (cadr x))))
+             (apply append
+                    (map (lambda (f)
+                           (field (cadr (car f)) (value (cdr f))))
+                         fields))
+             '("    }")))))
+    (join-strings
+     (append
+      (data-header "demo/backlog.sls"
+                   "Schevana's own backlog as it once stood, for Tasks to"
+                   "show.")
+      '("" "exports (fill)" "" "import sch_tasks (*)" ""
+        "fill(b: *Board) {")
+      (apply append
+             (map (lambda (x)
+                    (case (car x)
+                      [(add-task!) (task x)]
+                      [(delete-task!)
+                       (list (format "    remove(b, ~a)" (cadr x)))]
+                      [(set-task!)
+                       (map (lambda (o)
+                              (format "    _w = waits_for(b, ~a, ~a)"
+                                      (cadr x) o))
+                            (value (cadddr x)))]
+                      [(move-task!)
+                       (list (format "    place(b, ~a, \"~a\", ~a)" (cadr x)
+                                     (value (caddr x)) (cadddr x)))]
+                      [else (fail "the backlog's ~s" x)]))
+                  forms))
+      '("}"))
+     "\n")))

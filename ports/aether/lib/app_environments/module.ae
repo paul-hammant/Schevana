@@ -1,0 +1,157 @@
+// app_environments: Environments: the tree of the REPLs' namespaces, "/" at
+// its top, and what each holds. A node may be given a REPL, or a node of
+// its own under it; a name may be forgotten.
+
+exports (open)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget, vstack, hstack, scrollview, weight, spacer, width)
+import sch_core (*)
+import sch_draw (ink)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_lisp
+import sch_lisp (Env, Val)
+import sch_world
+
+struct Look { pane: *Pane, env: *Env, find: string, stale: bool, seen: string,
+              tree: Widget, names: Widget, title: Widget }
+
+open(p: *Pane) {
+    l = heap.new(Look)
+    l.pane = p
+    l.env = sch_world.world()
+    l.find = ""
+    l.seen = ""
+    build(l)
+    content(p) {
+        // a define at a REPL shows here soon after
+        each(400) callback { refresh(l) }
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            l.seen = ""
+            build(l)
+        }
+    }
+}
+
+build(l: *Look) {
+    top = ui.NO_WIDGET
+    hstack(body(l.pane), 0) {
+        weight(1)
+        l.tree = vstack(2) { width(190) }
+        vstack(6) {
+            weight(1)
+            top = hstack(8) {
+                l.title = heading("")
+                spacer()
+                press("REPL here") callback { sch_world.open_repl_in(l.env) }
+                press("New under it") callback {
+                    n = sch_lisp.children_of(l.env).len + 1
+                    l.env = sch_lisp.new_env("env-${n}", l.env)
+                    refresh(l)
+                }
+            }
+            find = ui.textfield("Find a name") callback |s: string| {
+                l.find = s
+                l.seen = ""
+                refresh(l)
+            }
+            _f = entry(find)
+            scrollview() {
+                weight(1)
+                l.names = vstack(0) { spacer() }
+            }
+        }
+    }
+    ui.edge_insets(top, 10.0, 10.0, 4.0, 10.0)
+    ui.edge_insets(l.tree, 10.0, 8.0, 8.0, 8.0)
+    _g = ground(l.tree, ink("bg-2"), 0.0)
+    refresh(l)
+}
+
+// What shows, as one line of text: it is laid out again only when that
+// changes.
+state_of(e: *Env) -> string {
+    out = "${sch_lisp.env_path(e)} ${sch_lisp.own_names(e).len}"
+    for c in sch_lisp.children_of(e) { out = "${out} ${state_of(c as *Env)}" }
+    return out
+}
+
+refresh(l: *Look) {
+    now = "${state_of(sch_world.world())} at ${sch_lisp.env_path(l.env)} ${l.find}"
+    for n in sch_lisp.own_names(l.env) {
+        v = sch_lisp.lookup(l.env, n)
+        if v.kind != sch_lisp.PRIMITIVE {
+            now = "${now}|${n} ${sch_lisp.show_val(v)}"
+        }
+    }
+    if now == l.seen { return }
+    l.seen = now
+    ui.set_text(l.title, sch_lisp.env_path(l.env))
+    ui.clear_children(l.tree)
+    branch(l.tree as int, l, sch_world.world(), 0)
+    ui.clear_children(l.names)
+    rows = 0
+    // your own names first, then what the world was given
+    for own in [true, false] {
+        for name in sch_lisp.own_names(l.env) {
+            v = sch_lisp.lookup(l.env, name)
+            is_own = v.kind != sch_lisp.PRIMITIVE
+            hit = l.find == "" || string.contains(name, l.find) == 1
+            if is_own == own && hit && rows < 200 {
+                name_row(l.names as int, l, name, v)
+                rows = rows + 1
+            }
+        }
+    }
+    if rows == 0 {
+        _e = faintly(l.names as int, "Nothing of its own yet: (define x 1) at its REPL")
+    }
+}
+
+branch(_ctx: ptr, l: *Look, e: *Env, depth: int) {
+    env = e
+    label = if e.parent == null { "/" } else { e.name }
+    kids = sch_lisp.children_of(e)
+    row = hstack(_ctx, 6) {
+        gap = says("")
+        ui.style_width(gap, 1 + 14 * depth)
+        _n = says(label)
+        spacer()
+        _c = faintly("${sch_lisp.own_names(e).len}")
+    }
+    ui.edge_insets(row, 3.0, 6.0, 3.0, 6.0)
+    if e == l.env { _g = ground(row, ink("selection"), 4.0) }
+    _o = ui.on_click(row) callback {
+        l.env = env
+        // not from within the row's own click, which it takes away
+        _t = ui.timer_once(1) callback { refresh(l) }
+    }
+    for k in kids { branch(_ctx, l, k as *Env, depth + 1) }
+}
+
+name_row(_ctx: ptr, l: *Look, name: string, v: *Val) {
+    hstack(_ctx, 8) {
+        n = mono(name)
+        ui.style_width(n, 170)
+        ui.text_truncate(n, "tail")
+        kind = faintly(sch_lisp.kind_name(v))
+        ui.style_width(kind, 90)
+        value = says(sch_lisp.show_val(v))
+        ui.text_truncate(value, "tail")
+        ui.style_weight(value, 1)
+        if v.kind != sch_lisp.PRIMITIVE {
+            gone = ui.btn("Forget") callback {
+                _t = ui.timer_once(1) callback {
+                    sch_lisp.forget(l.env, name)
+                    refresh(l)
+                }
+            }
+            ui.style_flat(gone)
+            _i = tint(gone, ink("red"))
+        }
+    }
+}

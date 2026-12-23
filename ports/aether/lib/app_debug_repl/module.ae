@@ -1,0 +1,61 @@
+// app_debug_repl: the Debug REPL: what went wrong last at a REPL, and the
+// procedures that were running, the innermost first. Chez's inspector goes
+// into a frame's variables; this Scheme keeps the procedures' names alone.
+
+exports (open)
+
+import std.heap
+import ui
+import ui (Widget, vstack, hstack, scrollview, weight)
+import sch_draw (ink)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_world
+
+open(p: *Pane) {
+    seen = ""
+    build(p)
+    content(p) {
+        each(400) callback {
+            now = "${sch_world.last_error()} ${sch_world.last_trace().len}"
+            if now != seen {
+                seen = now
+                ui.clear_children(body(p) as Widget)
+                build(p)
+            }
+        }
+        on_look() callback { seen = "" }
+    }
+}
+
+build(p: *Pane) {
+    panel(body(p)) {
+        error = sch_world.last_error()
+        if error == "" {
+            heading("Nothing has gone wrong")
+            faintly("An error at a REPL shows here, with what was running.")
+            mono("(define (f x) (list (g x)))")
+            mono("(define (g x) (+ 1 (car x)))")
+            mono("(f 5)")
+        } else {
+            title = heading("What went wrong")
+            why = ui.text_wrapped(error, 520)
+            _m = tint(why, ink("red"))
+            faintly("Running, the innermost first")
+            scrollview() {
+                weight(1)
+                vstack(4) {
+                    n = 0
+                    for t in sch_world.last_trace() {
+                        hstack(8) {
+                            _i = faintly("${n}")
+                            _t = mono(t)
+                        }
+                        n = n + 1
+                    }
+                }
+            }
+        }
+        press("Open a REPL") callback { sch_world.open_repl_in(sch_world.world()) }
+    }
+}
