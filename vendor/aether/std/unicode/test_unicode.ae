@@ -1,0 +1,102 @@
+// std.unicode tests. Self-contained; run: ae run std/unicode/test_unicode.ae
+import std.unicode
+import std.string
+import std.io
+
+extern exit(code: int)
+
+var fails: int = 0
+
+fn check(name: string, got: string, want: string) {
+    if string.equals(got, want) == 1 { println("  ok   ${name}") }
+    else { println("  FAIL ${name}: got [${got}] want [${want}]"); fails = fails + 1 }
+}
+fn check_int(name: string, got: int, want: int) {
+    if got == want { println("  ok   ${name}") }
+    else { println("  FAIL ${name}: got ${got} want ${want}"); fails = fails + 1 }
+}
+
+main() {
+    println("=== std.unicode ===")
+
+    // "café" with a precomposed é (U+00E9) and with e + combining acute
+    // (U+0301) — NFC makes them equal, NFD makes them equal the other way.
+    precomposed = "café" // café (é = one codepoint)
+    decomposed = "café" // café (e + U+0301)
+
+    // NFC collapses the decomposed form to the precomposed bytes.
+    check("nfc(decomposed) == precomposed", unicode.nfc(decomposed), precomposed)
+    // NFD expands the precomposed form to the decomposed bytes.
+    check("nfd(precomposed) == decomposed", unicode.nfd(precomposed), decomposed)
+
+    // Accent folding strips the mark either way.
+    check("fold_accents precomposed", unicode.fold_accents(precomposed), "cafe")
+    check("fold_accents decomposed", unicode.fold_accents(decomposed), "cafe")
+    check("fold_accents plain ASCII unchanged", unicode.fold_accents("cafe"), "cafe")
+
+    // Case folding (not just lowercasing): ß folds to ss.
+    check("casefold STRASSE", unicode.casefold("STRASSE"), "strasse")
+    check("casefold sharp-s", unicode.casefold("straße"), "strasse")
+    check("casefold ascii", unicode.casefold("MixedCase"), "mixedcase")
+
+    // Caseless compare.
+    check_int("equals_ignore_case", unicode.equals_ignore_case("Straße", "STRASSE"), 1)
+    check_int("equals_ignore_case neg", unicode.equals_ignore_case("abc", "abd"), 0)
+
+    // Accent + case insensitive: "Café" matches "cafe".
+    check_int("equals_fold_accents", unicode.equals_fold_accents("Café", "cafe"), 1)
+    check_int("equals_fold_accents decomposed", unicode.equals_fold_accents(decomposed, "CAFE"), 1)
+    check_int("equals_fold_accents neg", unicode.equals_fold_accents("café", "cafo"), 0)
+
+    // Grapheme length: the decomposed café is 4 graphemes (e+accent = one).
+    check_int("grapheme_len decomposed café", unicode.grapheme_len(decomposed), 4)
+    check_int("grapheme_len precomposed café", unicode.grapheme_len(precomposed), 4)
+    check_int("grapheme_len ascii", unicode.grapheme_len("hello"), 5)
+    check_int("grapheme_len empty", unicode.grapheme_len(""), 0)
+
+    // Grapheme substring never splits the combining sequence.
+    // decomposed = c a f e+U+0301 : graphemes [c][a][f][é]
+    check("grapheme_substring [3,1) is the whole é", unicode.grapheme_substring(decomposed, 3, 1), "é")
+    check("grapheme_substring [0,3)", unicode.grapheme_substring(decomposed, 0, 3), "caf")
+    check("grapheme_substring to end (count<0)", unicode.grapheme_substring(decomposed, 3, 0 - 1), "é")
+    check("grapheme_substring past end -> empty", unicode.grapheme_substring("ab", 5, 1), "")
+
+    // Invalid UTF-8. A malformed byte ends a grapheme scan, as grapheme_len
+    // documents: the substring used to run on past it to the end.
+    bad = string.concat(string.concat("a", string.from_char(255)), "bc")
+    check_int("grapheme_substring stops at a malformed byte", string.length(unicode.grapheme_substring(bad, 0, 1)), 1)
+    check_int("grapheme_substring to end stops at a malformed byte", string.length(unicode.grapheme_substring(bad, 0, 0 - 1)), 1)
+    // The folds map each valid run and keep an invalid byte as it is. They
+    // returned "" for the whole string, so any two invalid strings compared
+    // equal and casefold("ABC\xff") lost the ABC.
+    ff = string.from_char(255)
+    fe = string.from_char(254)
+    check_int("equals_ignore_case of two different invalid bytes", unicode.equals_ignore_case(ff, fe), 0)
+    check_int("equals_ignore_case of the same invalid byte", unicode.equals_ignore_case(ff, ff), 1)
+    check_int("equals_fold_accents of an invalid byte and empty", unicode.equals_fold_accents(ff, ""), 0)
+    check_int("casefold keeps the valid run before a bad byte", string.length(unicode.casefold(string.concat("ABC", ff))), 4)
+    check_int("equals_ignore_case folds around a bad byte", unicode.equals_ignore_case(string.concat("ABC", ff), string.concat("abc", ff)), 1)
+
+    // lower: Unicode's simple lowercase mapping, one code point at a time.
+    check("lower CAFÉ", unicode.lower("CAFÉ"), "café")
+    check("lower ascii and digits", unicode.lower("Mixed Case 42"), "mixed case 42")
+    check("lower capital sharp s", unicode.lower("STRAẞE"), "straße")
+    check("lower final sigma is plain sigma (no context)", unicode.lower("ΟΔΟΣ"), "οδοσ")
+    check("lower dotted capital I is plain i (simple mapping)", unicode.lower("İstanbul"), "istanbul")
+    check("lower leaves uncased text alone", unicode.lower("日本"), "日本")
+    // T + U+0308 lowers to t + U+0308; lower does not renormalize, nfc does.
+    check("lower does not renormalize", unicode.lower("T̈"), "ẗ")
+    check("lower then nfc composes", unicode.nfc(unicode.lower("T̈")), "ẗ")
+    check_int("lower keeps an invalid byte", string.length(unicode.lower(string.concat("AB", ff))), 3)
+    check("lower lowers around an invalid byte", unicode.lower(string.concat(string.concat("A", ff), "B")), string.concat(string.concat("a", ff), "b"))
+
+    // utf8proc 2.12 (Unicode 18). U+1C89 CYRILLIC CAPITAL LETTER TJE is from
+    // Unicode 16, so 2.9 (Unicode 15.1) left it as it was.
+    check("lower knows Unicode 16 letters", unicode.lower("Ᲊ"), "ᲊ")
+    // U+11A7 is not a trailing jamo (those start at U+11A8): before 2.11.2,
+    // NFC composed it into the syllable before it.
+    check_int("nfc leaves U+11A7 beside a syllable", string.length(unicode.nfc("가ᆧ")), 6)
+
+    if fails == 0 { println("ALL PASS") }
+    else { println("${fails} FAILED"); exit(1) }
+}

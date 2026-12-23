@@ -1,0 +1,697 @@
+name: Windows Build
+
+# A change that touches only VERSION, CHANGELOG.md and new_changelogs/ is a
+# release bump, and that tree was already built and tested on main before the
+# release was cut.
+# Running the full matrix on it again gains nothing and costs twice over: the
+# runs queue behind main's, and the release PR is merged before they are given
+# a runner, so every release leaves abandoned runs recorded as failures. Every
+# release branch from v0.614.0 onward shows three of them, while the releases
+# themselves published fine.
+#
+# Skipping also frees the runners the Release workflow queues behind, which is
+# what left v0.617.0 unpublished for a quarter of an hour after its tag
+# existed. paths-ignore skips only when every changed file matches, so a commit
+# that touches code and the changelog together still runs in full.
+#
+# new_changelogs/ joined the list with the fragment system (#2002): a release
+# PR now also deletes the fragments it folds into CHANGELOG.md, so with only
+# the two files listed, every release from then on ran the whole matrix twice,
+# on the release PR and again on its merge, with nothing to test. On
+# 2026-10-05 that load, on the org's shared runner pool, held ordinary PR jobs
+# queued for up to an hour, and one was cancelled unstarted (#2440).
+on:
+  # push to main also runs so the merge build can FILL the miniaudio object
+  # cache (PR runs only read it; see the Restore/Save split below).
+  push:
+    branches: [ main ]
+    paths-ignore: [ 'CHANGELOG.md', 'VERSION', 'new_changelogs/**' ]
+  pull_request:
+    branches: [ main, develop ]
+    paths-ignore: [ 'CHANGELOG.md', 'VERSION', 'new_changelogs/**' ]
+  workflow_dispatch:
+    inputs:
+      update_grid_baseline:
+        description: "Measure the ownership grid's baseline (tests/ownership_grid/README.md) and upload it"
+        type: boolean
+        default: false
+
+# Build the Aether compiler and ae CLI on Windows using MinGW (GCC).
+# MinGW gives us the same GCC/Clang toolchain surface without an MSVC license,
+# while our aether_thread.h Win32 compat layer keeps the runtime fully native.
+#
+# Two tiers (#1592 / #1593):
+#   1. windows-cross — a FAST lane on a Linux runner: `zig cc -target
+#      x86_64-windows-gnu` cross-build of compiler + ae + stdlib, in a few
+#      minutes. Catches Windows-only COMPILE breakage (missing Win32 shims,
+#      MinGW-class portability bugs) while the author is still in the PR.
+#   2. build-mingw / headers-msvc — the real thing on windows-latest, and
+#      the only tier that RUNS anything. The actual gate.
+#
+# The slow tier `needs:` the fast one, so a cross-build failure skips ~20
+# minutes of doomed MSYS2 compute. Cost: the MSYS2 legs start a few minutes
+# later on green runs — worth it, since a compile break surfaces at minute
+# ~4 instead of ~20.
+#
+#   3. windows-wine — RUNS the tests, on a Linux runner (#1876).
+#
+# #1593 tried the Wine half and failed on one detail: it ran `ae` ITSELF
+# inside Wine. `ae` is a compile-and-run driver, so it went looking for a PE
+# gcc.exe in the prefix and tried to download 250 MB of MinGW-w64 mid-job.
+# The blocker is specific to that, and disappears when the split is drawn
+# differently: cross-build each test to a .exe on the LINUX HOST (native `ae`
+# + `zig cc -target x86_64-windows-gnu`), then let Wine merely EXECUTE the
+# finished binary. Wine never compiles anything, so no toolchain is needed in
+# the prefix and no Windows libaether.a has to live beside the native one.
+#
+# This lane does not gate build-mingw, so a green run is no slower than
+# before. What it changes is time-to-signal on Windows RUNTIME breakage:
+# behaviour that compiles fine and then differs on Windows previously had no
+# signal until the MSYS2 legs finished, ~25 minutes in.
+
+
+# Cancel a superseded run when a new commit lands on the same ref. Without
+# this, every push left the previous run's jobs racing to completion: two
+# branches accumulated 12 and 18 runs during one day's work, and a stale run
+# kept reporting failure for a commit nobody was on any more (one such run sat
+# open for six hours after its last job finished).
+#
+# Keyed by workflow + ref so different workflows and different branches never
+# cancel each other. For a PR, github.ref is refs/pull/N/merge -- stable across
+# every push to that PR, which is the accumulation case this fixes, and distinct
+# from a branch push so the two never cancel one another. NOT applied to main:
+# a push there is a merge whose result is worth recording even if another lands
+# seconds later.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Least privilege for every job that does not ask for more (#3746). The
+# repository default is read, but a workflow says so itself, so a change
+# of that default cannot widen what its jobs hold.
+permissions:
+  contents: read
+
+jobs:
+  # ============================================================
+  # FAST LANE — cross-build for Windows on a Linux runner
+  # ============================================================
+  windows-cross:
+    name: Windows / cross-build (x86_64)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+
+    # Restore on every run, save only on a main-merge miss. Zig bundles the
+    # mingw-w64 headers + CRT sources, so there is no sysroot to fetch.
+    - name: Restore zig toolchain cache
+      id: zig_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .zig
+        key: zig-only-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h') }}
+
+    - name: Provision zig
+      id: prov
+      run: |
+        ZIG="$($GITHUB_WORKSPACE/scripts/get-zig.sh "$GITHUB_WORKSPACE/.zig")"
+        test -x "$ZIG" || { echo "zig not provisioned"; exit 1; }
+        test "$("$ZIG" version)" = 0.16.0 || { echo "expected zig 0.16.0"; exit 1; }
+        echo "zig=$ZIG" >> "$GITHUB_OUTPUT"
+        "$ZIG" version
+
+    - name: Save zig toolchain cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.zig_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .zig
+        key: zig-only-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h') }}
+
+    # The fail-fast half: Windows-only -Werror breakage, MinGW __thread
+    # traps and missing Win32 shims surface here, minutes into the PR.
+    #
+    # NB warnings here are NOT fatal (this builds the plain targets, not
+    # `make ci`). zig's bundled mingw-w64 headers are not byte-identical to
+    # MSYS2's — e.g. a couple of -Wsign-compare diagnostics originate inside
+    # Winsock's own FD_SET macro, where SOCKET is unsigned. Promoting those
+    # to errors would fail the fast lane on a third-party header and train
+    # people to ignore it. Warning-as-error enforcement stays with the MSYS2
+    # legs below, against the headers Windows users actually compile with.
+    - name: Cross-build the toolchain for Windows (WINDOWS=1)
+      run: |
+        make compiler ae stdlib \
+          WINDOWS=1 \
+          ZIG="${{ steps.prov.outputs.zig }}" \
+          -j"$(nproc)"
+
+    # A cross build that silently emitted Linux binaries would prove nothing
+    # (mirrors the FreeBSD leg's `file | grep FreeBSD` guard). A cross build
+    # lands in build/.alien/<target>/ (#2321).
+    - name: Verify the artifacts really are PE
+      run: |
+        X=build/.alien/windows-x86_64
+        file $X/aetherc.exe $X/ae.exe
+        file $X/ae.exe | grep -q 'PE32+' || { echo "ae.exe is not a PE binary"; exit 1; }
+        file $X/aetherc.exe | grep -q 'PE32+' || { echo "aetherc.exe is not a PE binary"; exit 1; }
+
+    - name: Upload cross-built binaries
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aether-windows-cross-x86_64
+        path: |
+          build/.alien/windows-x86_64/aetherc.exe
+          build/.alien/windows-x86_64/ae.exe
+        retention-days: 7
+
+  # ============================================================
+  # MinGW build — primary Windows target
+  # Full CI suite: compiler (-Werror), ae, stdlib, unit tests,
+  # .ae integration tests (includes REPL tests), examples.
+  #
+  # Once per CRT: MINGW64 links msvcrt.dll, UCRT64 links the UCRT, and their
+  # export sets differ (#1494). UCRT64 runs here, MINGW64 in ci.yml's
+  # `Windows / GCC (MSYS2)` (#2673).
+  # ============================================================
+  # ============================================================
+  # RUNTIME LANE — cross-build on Linux, execute under Wine (#1876)
+  # ============================================================
+  windows-wine:
+    name: Windows / runtime under Wine (x86_64)
+    runs-on: ubuntu-26.04
+    # Dependency installation can take 20 minutes on hosted runners; leave
+    # time for the complete cross-build and runtime sweep after setup.
+    timeout-minutes: 60
+    # Deliberately NOT a dependency of build-mingw: this is extra signal, not
+    # a gate, so it must not add latency to an otherwise green run.
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      uses: ./.github/actions/apt-install
+      with:
+        packages: build-essential wine file
+        options: --no-install-recommends
+        scope: windows-wine
+
+    - name: Provision zig
+      id: prov
+      run: |
+        # Zig 0.16 renamed the archive: zig-<arch>-<os>-<ver> (was <os>-<arch>).
+        ZIG_VER=0.16.0
+        curl -fsSL "https://ziglang.org/download/${ZIG_VER}/zig-x86_64-linux-${ZIG_VER}.tar.xz" \
+          | tar -xJ -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/zig-x86_64-linux-${ZIG_VER}" >> "$GITHUB_PATH"
+
+    # The NATIVE toolchain: the cross build is driven by a host `ae`, which is
+    # exactly what keeps Wine out of the compile path.
+    - name: Build the native toolchain
+      run: make compiler ae stdlib -j"$(nproc)"
+
+    - name: Run the Windows runtime sweep under Wine
+      run: |
+        zig version
+        wine --version
+        JOBS="$(nproc)" bash tests/scripts/windows_wine_sweep.sh
+
+  build-mingw:
+    name: Build + Test (Windows / ${{ matrix.msystem }}) [${{ matrix.part }}]
+    runs-on: windows-latest
+    # Twice the slowest healthy job, so a hang outside every bound costs one
+    # cap, not GitHub's 6 hour default (#2772).
+    timeout-minutes: 35
+    # Gate on the fast lane (#1593): a cross-build or Wine failure skips
+    # ~20 minutes of doomed MSYS2 compute. `needs:`-skipped jobs report as
+    # SKIPPED, not failed — with these as required checks the PR still
+    # reads red from windows-cross's own failure, so branch protection
+    # behaves correctly.
+    needs: windows-cross
+
+    # UCRT64 only: ci.yml's `Windows / GCC (MSYS2)` runs the same `make ci`
+    # on MINGW64 for every PR and push, with Mesa, Vulkan and SQLite besides,
+    # so a MINGW64 leg here ran the half-hour suite a second time for no
+    # coverage (#2673).
+    #
+    # Three jobs (#2757), split as ci.yml's MINGW64 leg is and for the same
+    # reason (see the measurements there): [1/3] runs `make ci` with 4 of 20
+    # shares of the sweep (tests/sweep_weights_windows.txt, #3601), [2/3] and
+    # [3/3] build the same toolchain and run 8 shares each. With two jobs,
+    # [2/2] took 30 min of its 35 min cap on 2026-12-09 while [1/2] took 18.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - msystem: UCRT64
+            prefix: mingw-w64-ucrt-x86_64
+            root: ucrt64
+            part: "1/3"
+            shard: "1,2,3,4/20"
+            target: ci
+          - msystem: UCRT64
+            prefix: mingw-w64-ucrt-x86_64
+            root: ucrt64
+            part: "2/3"
+            shard: "5,6,7,8,9,10,11,12/20"
+            target: ci-sweep
+          - msystem: UCRT64
+            prefix: mingw-w64-ucrt-x86_64
+            root: ucrt64
+            part: "3/3"
+            shard: "13,14,15,16,17,18,19,20/20"
+            target: ci-sweep
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up MSYS2 / MinGW-w64
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: ${{ matrix.msystem }}
+        update: true
+        # unzip extracts the pinned SQLite amalgamation the release archive
+        # ships: `make ci` stages that archive (test-release-archive) through
+        # scripts/stage-release.sh, as release.yml does.
+        install: >-
+          ${{ matrix.prefix }}-gcc
+          ${{ matrix.prefix }}-make
+          ${{ matrix.prefix }}-openssl
+          ${{ matrix.prefix }}-ca-certificates
+          ${{ matrix.prefix }}-zlib
+          pkg-config
+          make
+          bc
+          unzip
+
+    # Cache the compiled miniaudio object — same rationale as ci.yml. The
+    # MinGW toolchain identity is folded into the Makefile stamp, and the key
+    # carries the MSYS2 environment, so the two CRT legs never share an object
+    # and neither collides with the Linux/macOS caches. Split restore/save: PR
+    # runs only RESTORE; only a push to main SAVES, and only on a cache miss
+    # (an unchanged source is a key hit, so there is nothing new to write; the
+    # key already embeds the source hash).
+    - name: Restore miniaudio object cache
+      id: audio_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-windows-${{ matrix.root }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+    - name: Run full CI suite
+      # See ci.yml::ci-windows for why SSL_CERT_FILE is exported here.
+      # Hardcoded probe paths in aether_http.c don't match the GitHub
+      # runner's MSYS2 install location.
+      # AE_SWEEP_RESOURCE_TRACE logs each shell test as it starts, so a
+      # sweep killed outright (exit code 2304, #2479) leaves the tests that
+      # were in flight named in the log. Read them 5 s before "Process
+      # completed": the runner keeps reading the step's output for 5 s after
+      # the shell is gone, while the sweep's other processes still write.
+      env:
+        AE_SWEEP_RESOURCE_TRACE: "1"
+      run: |
+        export SSL_CERT_FILE="$(cygpath -w /${{ matrix.root }}/etc/ssl/certs/ca-bundle.crt)"
+        echo "SSL_CERT_FILE=$SSL_CERT_FILE"
+        ls -la "$(cygpath -u "$SSL_CERT_FILE")"
+        AE_SWEEP_SHARD="${{ matrix.shard }}" make ${{ matrix.target }}
+
+    # The `make ci` job only (#2757): both jobs build the same object and
+    # binaries, and a second save of one cache key or upload of one artifact
+    # name fails.
+    - name: Save miniaudio object cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.audio_cache.outputs.cache-hit != 'true' && matrix.target == 'ci'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-windows-${{ matrix.root }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+    - name: Upload Windows binaries
+      if: matrix.target == 'ci'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aether-windows-${{ matrix.root }}
+        path: |
+          build/.alien/windows-x86_64/aetherc.exe
+          build/.alien/windows-x86_64/ae.exe
+        retention-days: 30
+
+  # ============================================================
+  # The release zip as a newcomer's machine uses it (#4013): no C compiler on
+  # PATH, so `ae` installs its own (WinLibs, UCRT, WINLIBS_TAG in tools/ae.c),
+  # which refuses the MSYS2 MINGW64 archive's C runtime and ships no OpenSSL
+  # or zlib. The release carries lib/ucrt/ for it: the runtime, the contrib
+  # archives, OpenSSL and zlib built by that compiler
+  # (scripts/build-windows-ucrt-deps.sh, scripts/stage-windows-ucrt.sh).
+  # This leg stages the release as release.yml does, then builds with the
+  # staged `ae` and that compiler: the UCRT archive must be the one linked,
+  # zlib and OpenSSL must be in the program, and the TLS example must build.
+  #
+  # The compiler and the two libraries are cached by their pins, so a run
+  # that changes neither builds only the toolchain and the UCRT runtime.
+  # ============================================================
+  release-zip-ucrt:
+    name: Windows / release zip with ae's own compiler
+    runs-on: windows-latest
+    timeout-minutes: 40
+    needs: windows-cross
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The packages release.yml's Windows leg builds with, and perl for
+    # OpenSSL's Configure.
+    - name: Set up MSYS2 / MinGW-w64
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: true
+        install: >-
+          mingw-w64-x86_64-gcc
+          mingw-w64-x86_64-zlib
+          mingw-w64-x86_64-openssl
+          mingw-w64-x86_64-ca-certificates
+          pkg-config
+          make
+          perl
+          zip
+          unzip
+          bc
+
+    - name: Build the toolchain (MINGW64, as the release is)
+      env:
+        YAML: vendored
+      run: make -j4 compiler ae stdlib
+
+    - name: Read the compiler pin
+      id: pins
+      run: |
+        sha="$(sed -n 's/^#define WINLIBS_SHA256 "\([0-9a-f]*\)"$/\1/p' tools/ae.c)"
+        [ -n "$sha" ] || { echo "::error::no WINLIBS_SHA256 in tools/ae.c"; exit 1; }
+        echo "winlibs=$sha" >> "$GITHUB_OUTPUT"
+        echo "deps=${{ hashFiles('scripts/build-windows-ucrt-deps.sh') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore ae's compiler
+      id: winlibs_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.aether/tools/mingw64
+        key: winlibs-${{ steps.pins.outputs.winlibs }}
+
+    # Installed the way a newcomer gets it: `ae build` with no gcc on PATH.
+    - name: Install ae's compiler
+      if: steps.winlibs_cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
+        Set-Content -Path "$env:RUNNER_TEMP\hello.ae" -Value 'main() { println("hello") }'
+        & .\build\ae.exe build "$env:RUNNER_TEMP\hello.ae" -o "$env:RUNNER_TEMP\hello.exe"
+        if (-not (Test-Path "$HOME\.aether\tools\mingw64\bin\gcc.exe")) { Write-Error "ae installed no compiler"; exit 1 }
+
+    - name: Save ae's compiler (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.winlibs_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.aether/tools/mingw64
+        key: winlibs-${{ steps.pins.outputs.winlibs }}
+
+    - name: Restore OpenSSL and zlib for UCRT
+      id: deps_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ucrt-deps
+        key: ucrt-deps-${{ steps.pins.outputs.deps }}-${{ steps.pins.outputs.winlibs }}
+
+    - name: Build OpenSSL and zlib with ae's compiler
+      run: |
+        sh scripts/build-windows-ucrt-deps.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps"
+
+    - name: Save OpenSSL and zlib for UCRT (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.deps_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ucrt-deps
+        key: ucrt-deps-${{ steps.pins.outputs.deps }}-${{ steps.pins.outputs.winlibs }}
+
+    - name: Stage the release, with its UCRT lib
+      env:
+        YAML: vendored
+      run: |
+        sh scripts/stage-release.sh build release --contrib-archives
+        sh scripts/stage-windows-ucrt.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps" release
+
+    - name: Build with ae's compiler from the staged release
+      shell: pwsh
+      run: |
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
+        $env:AETHER_HOME = (Resolve-Path release).Path
+        $ae = "$env:AETHER_HOME\bin\ae.exe"
+        $dir = "$env:RUNNER_TEMP\ucrt-check"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Set-Content -Path "$dir\features.ae" -Value @'
+        import std.cryptography
+        import std.zlib
+
+        main() {
+            println("zlib ${zlib.available()}")
+            println("openssl ${cryptography.hash_supported("sha3-256")}")
+        }
+        '@
+        $log = & $ae -v build "$dir\features.ae" -o "$dir\features.exe" 2>&1 | Out-String
+        Write-Output $log
+        if ($LASTEXITCODE -ne 0) { Write-Error "the build failed"; exit 1 }
+        if ($log -notmatch "another C runtime's archive: .*[\\/]ucrt[\\/]libaether\.a") { Write-Error "the UCRT archive was not tried"; exit 1 }
+        if ($log -notmatch "targets the same: the archive is linked") { Write-Error "the UCRT archive was not linked"; exit 1 }
+        $out = & "$dir\features.exe" | Out-String
+        Write-Output $out
+        if ($out -notmatch "zlib 1" -or $out -notmatch "openssl 1") { Write-Error "zlib or OpenSSL is missing from the program"; exit 1 }
+        & $ae build examples\03-std\06-http2-tls.ae -o "$dir\tls.exe"
+        if ($LASTEXITCODE -ne 0) { Write-Error "the TLS example did not build"; exit 1 }
+
+  # ============================================================
+  # Ownership grid (tests/ownership_grid/README.md): the regression gate of
+  # the ownership design (docs/design/ownership-model.md). Each cell is a
+  # generated program that checks the values it stored and the heap's growth,
+  # built with a poisoning allocator linked in and run as it is and poisoned;
+  # the check fails when a cell is worse than tests/ownership_grid/baseline.txt
+  # (OK became anything else, LEAK became a compile error, a crash, a wrong
+  # value or a use after free), after running such a cell a second time.
+  #
+  # Windows only: its heap count is exact (mem.heap_in_use_exact), so it is
+  # where a leak is measured at all, and its linker has the --wrap the
+  # poisoning allocator needs. The default C path only; the
+  # -DAETHER_GCC_COMPAT=0 path gave the same status for every cell.
+  #
+  # Three shards of about 650 cells, split by position as the test sweep is
+  # (OWNERSHIP_GRID_SHARD, like AE_SWEEP_SHARD). These runners build a test
+  # program in about 1.9 s of a job (the sweep's 689 builds take 320 s on 4
+  # cores), and a cell is one build and two short runs, so two shards would
+  # take about 12 minutes each with the toolchain build. With three, the
+  # first run on #2916 took 7 to 8 minutes per job, setup included, ending
+  # before build-mingw's 15.
+  # ============================================================
+  ownership-grid:
+    name: Windows / ownership grid [${{ matrix.part }}]
+    runs-on: windows-latest
+    # Twice the expected run, as for build-mingw (#2772).
+    timeout-minutes: 20
+    # A cross-build failure skips this too, as it skips build-mingw.
+    needs: windows-cross
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "1/3"
+            slot: 1
+          - part: "2/3"
+            slot: 2
+          - part: "3/3"
+            slot: 3
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # MINGW64 (msvcrt), the C runtime the baseline was measured on: a heap
+    # count is the C runtime's own.
+    - name: Set up MSYS2 / MinGW-w64
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: false
+        install: mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-openssl pkg-config make
+
+    # Each cell builds and runs a new executable; as in ci.yml's Windows leg.
+    # Best-effort: the job must never fail because Defender was not adjustable.
+    - name: Exclude the work tree from Windows Defender
+      shell: pwsh
+      continue-on-error: true
+      run: |
+        Add-MpPreference -ExclusionPath "D:\a" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:TEMP" -ErrorAction SilentlyContinue
+        foreach ($p in 'gcc.exe','cc1.exe','collect2.exe','ld.exe','as.exe','aetherc.exe','ae.exe') {
+          Add-MpPreference -ExclusionProcess $p -ErrorAction SilentlyContinue
+        }
+
+    - name: Build the toolchain
+      run: make -j4 compiler ae stdlib
+
+    # The runner is tests/ownership_grid/run.ae, which the make target builds
+    # with the toolchain above.
+    - name: Check the ownership grid against its baseline
+      timeout-minutes: 15
+      run: OWNERSHIP_GRID_SHARD="${{ matrix.part }}" make ownership-grid-check
+
+    # The report, the cells' programs and their build and run logs: what a
+    # failure is read from.
+    - name: Upload the grid's report
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ownership-grid-${{ matrix.slot }}
+        path: |
+          build/ownership_grid/report.md
+          build/ownership_grid/report.csv
+          build/ownership_grid/cells/
+          build/ownership_grid/gcc/bin/
+        if-no-files-found: ignore
+        retention-days: 14
+
+  # The grid's baseline, where it is measured: a fix that makes cells better
+  # updates baseline.txt in the same PR (tests/ownership_grid/README.md),
+  # with both C paths, over every cell. Run by hand (workflow_dispatch with
+  # update_grid_baseline); the baseline.txt it uploads is the one to commit.
+  ownership-grid-baseline:
+    name: Windows / ownership grid baseline
+    if: github.event_name == 'workflow_dispatch' && inputs.update_grid_baseline
+    runs-on: windows-latest
+    timeout-minutes: 90
+    needs: windows-cross
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Set up MSYS2 / MinGW-w64
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: false
+        install: mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-openssl pkg-config make
+    - name: Exclude the work tree from Windows Defender
+      shell: pwsh
+      continue-on-error: true
+      run: |
+        Add-MpPreference -ExclusionPath "D:\a" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:TEMP" -ErrorAction SilentlyContinue
+        foreach ($p in 'gcc.exe','cc1.exe','collect2.exe','ld.exe','as.exe','aetherc.exe','ae.exe') {
+          Add-MpPreference -ExclusionProcess $p -ErrorAction SilentlyContinue
+        }
+    - name: Build the toolchain
+      run: make -j4 compiler ae stdlib
+    - name: Check the grid and write its baseline
+      timeout-minutes: 80
+      run: make ownership-grid-check OWNERSHIP_GRID_ARGS="--mode both --update-baseline"
+    - name: Upload the baseline
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ownership-grid-baseline
+        path: |
+          tests/ownership_grid/baseline.txt
+          build/ownership_grid/report.md
+        retention-days: 14
+
+  # ============================================================
+  # MSVC compatibility check — ensure headers compile under cl.exe
+  # No full build yet (runtime needs Win32 threading wiring), but
+  # we verify that all public headers pass the MSVC parser, and that
+  # the C aetherc writes for a few programs compiles under cl.exe.
+  # ============================================================
+  headers-msvc:
+    name: Header compatibility (MSVC)
+    runs-on: windows-latest
+    needs: windows-cross
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Visual Studio developer environment
+      uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+    - name: Check portable headers compile under cl.exe
+      shell: cmd
+      run: |
+        :: Compile each portable header as a standalone translation unit.
+        :: This catches any GCC-isms that slipped through the guards.
+        :: Note: cl.exe cannot open 'nul' as a source file — use a real empty file.
+        echo. > _probe.c
+
+        cl /nologo /W3 /std:c11 /Zc:preprocessor ^
+           /I runtime /I runtime/utils /I runtime/actors ^
+           /I runtime/scheduler /I runtime/memory /I runtime/config ^
+           /FI runtime/utils/aether_compiler.h /c _probe.c ^
+           && echo "aether_compiler.h OK" || exit 1
+
+        cl /nologo /W3 /std:c11 /Zc:preprocessor ^
+           /I runtime /I runtime/utils /I runtime/actors ^
+           /I runtime/scheduler /I runtime/memory /I runtime/config ^
+           /FI runtime/utils/aether_thread.h /c _probe.c ^
+           && echo "aether_thread.h OK" || exit 1
+
+        :: The view a program's generated C gets: the thread types without
+        :: windows.h (#2673).
+        cl /nologo /W3 /std:c11 /Zc:preprocessor ^
+           /I runtime /I runtime/utils /I runtime/actors ^
+           /I runtime/scheduler /I runtime/memory /I runtime/config ^
+           /D AETHER_THREAD_TYPES_ONLY ^
+           /FI runtime/utils/aether_thread.h /c _probe.c ^
+           && echo "aether_thread.h (types only) OK" || exit 1
+
+        del _probe.c _probe.obj 2>nul
+
+    # The C a program gets on the non-GCC path (AETHER_GCC_COMPAT 0), which
+    # is the path cl.exe takes, compiled by cl.exe itself (#2725). Nothing ran
+    # tests/compiler/test_msvc_compat.sh before. The aetherc that writes the C
+    # is the one the windows-cross job built; the script runs under Git Bash,
+    # with cl.exe on PATH from msvc-dev-cmd.
+    - name: Download the cross-built aetherc
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: aether-windows-cross-x86_64
+        path: build/cross
+
+    - name: Check generated C compiles under cl.exe
+      shell: bash
+      run: AETHERC=build/cross/aetherc.exe MSVC_COMPAT_CC=cl bash tests/compiler/test_msvc_compat.sh

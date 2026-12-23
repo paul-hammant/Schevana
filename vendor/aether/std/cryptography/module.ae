@@ -1,0 +1,663 @@
+// std.cryptography - Cryptographic hash primitives + Base64 codec
+// Import with: import std.cryptography
+//
+// Pure functions: bytes in, hex digest or Base64 string out. Binary-
+// safe via explicit byte length (embedded NULs are fine; pass 0 to
+// hash or encode an empty buffer). Streaming (incremental) digests are
+// supported via the digest-context API (digest_new / digest_update /
+// digest_final_*). HMAC, key derivation, symmetric ciphers, signing,
+// URL-safe Base64, and PKCS#7 / PEM parsing remain deliberately out of
+// scope — see docs/stdlib-vs-contrib.md for the "one obvious shape"
+// criterion.
+//
+// When the Aether toolchain was built without OpenSSL — the default for a
+// Windows source build — the ONE-SHOT digests (sha256/sha224/sha384/sha512,
+// hex and bytes, plus hash_hex/hash_bytes by name) fall back to the
+// pure-Aether implementations under std.cryptography.*, so they keep working
+// and hash_supported() answers for them either way.
+//
+// No collision-broken hash is here: MD4, MD5 and SHA-1, by function and by
+// name, moved to the aether-extra-cryptography package
+// (extra.cryptography.legacy.*) after the NSA's post-quantum advisory
+// (PP-26-4956). hash_hex("sha1") and its kin refuse them, saying so, rather
+// than quietly reaching OpenSSL's.
+//
+// The STREAMING context API (digest_new / digest_update / digest_final_*)
+// falls back the same way, over the same algorithm set, so hashing a large
+// object in windows keeps working without OpenSSL too.
+//
+// Still OpenSSL-only, and still returning a non-empty error rather than
+// crashing: any algorithm without a pure implementation. Callers should check
+// the error slot.
+
+import std.string
+import std.bytes
+import std.mem
+import std.encoding
+import std.cryptography.hmac
+// Pure-Aether SHA-2, used as the fallback when the toolchain was built
+// without OpenSSL — the default for a Windows source build, where this
+// otherwise left sha256() (and therefore std.cas, and every caller that hashes)
+// permanently unavailable. Costs nothing to link: std.cryptography.hmac already
+// pulls in sha2.
+import std.cryptography.sha2
+
+exports(
+    cryptography_hash_supported_raw,
+    cryptography_get_binary_digest, cryptography_get_binary_digest_length,
+    cryptography_release_binary_digest,
+    cryptography_random_bytes_raw,
+    cryptography_get_random_bytes, cryptography_get_random_bytes_length,
+    cryptography_release_random_bytes,
+    cryptography_digest_new_raw, cryptography_digest_final_hex_raw, cryptography_digest_final_bytes_raw,
+    cryptography_digest_free_raw,
+    sha256_hex, hash_hex, hash_supported,
+    hmac_sha256_hex, hmac_sha256_bytes,
+    sha256_bytes, hash_bytes, legacy_algorithm,
+    random_bytes, random_buffer, random_hex, random_base64,
+    digest_new, digest_update, digest_final_hex, digest_final_bytes,
+    digest_free
+)
+
+// The hashing / HMAC externs below take their input as `ptr`, not `string`,
+// and are not exported (#2301): the wrappers pass a byte[] slice's raw data
+// pointer. A `string` parameter routes through the AetherString unwrap; a
+// heap string passed to a `ptr` parameter would hash its header instead.
+extern cryptography_sha256_hex_raw(data: ptr, length: int) -> string @heap
+extern cryptography_hash_hex_raw(algo: string, data: ptr, length: int) -> string @heap
+// Bound under a _raw name like its siblings. The module function below is
+// called `hash_supported`, which mangles to `cryptography_hash_supported` --
+// exactly this C symbol. The two collided, and the extern won, so every
+// addition to hash_supported() was silently discarded at the call site while
+// the source read as though it worked. Invisible until the body did more than
+// forward to the extern, which is why it survived this long.
+extern cryptography_hash_supported_raw(algo: string) -> int
+extern cryptography_hmac_sha256_hex_raw(key: ptr, key_len: int,
+    msg: ptr, msg_len: int) -> string @heap
+extern cryptography_hmac_sha256_bytes_raw(key: ptr, key_len: int,
+    msg: ptr, msg_len: int) -> int
+extern cryptography_sha256_bytes_raw(data: ptr, length: int) -> int
+extern cryptography_hash_bytes_raw(algo: string, data: ptr, length: int) -> int
+extern cryptography_get_binary_digest() -> ptr
+extern cryptography_get_binary_digest_length() -> int
+extern cryptography_release_binary_digest()
+extern cryptography_random_bytes_raw(n: int) -> int
+extern cryptography_get_random_bytes() -> ptr
+extern cryptography_get_random_bytes_length() -> int
+extern cryptography_release_random_bytes()
+
+extern cryptography_digest_new_raw(algo: string) -> ptr
+extern cryptography_digest_update_raw(handle: ptr, data: ptr, length: int) -> int
+extern cryptography_digest_final_hex_raw(handle: ptr) -> string @heap
+extern cryptography_digest_final_bytes_raw(handle: ptr) -> int
+extern cryptography_digest_free_raw(handle: ptr)
+extern malloc(size: int) -> ptr
+extern free(p: ptr)
+
+extern string_new_with_length(data: ptr, length: size_t) -> string @heap
+
+// Compute the SHA-256 hex digest of the first `length` bytes of `data`.
+// Returns (digest, "") on success, ("", error) on failure.
+sha256_hex(data: byte[]) -> {
+    if data.len < 0 { panic("cryptography.sha256_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int length = data.len
+    out = cryptography_sha256_hex_raw(data, length)
+    if out == 0 {
+        // No OpenSSL in this build: compute it in Aether instead of failing.
+        // Binary-safe, so std.cas and every other sha256 caller keeps
+        // working without OpenSSL.
+        pure = sha2.sha256_hex(data)
+        if string.length(pure) == 0 {
+            return "", "sha256 unavailable"
+        }
+        return pure, ""
+    }
+    return out, ""
+}
+
+// A file's SHA-256 (what `sha256sum <path>` prints) composes from two calls,
+// so this module needs no filesystem access:
+//
+//     h = cryptography.sha256_hex(fs.read_bytes(path)!)!
+//
+// (sha256_file(path), which did that read here, was removed: it was the
+// only reason std.cryptography imported std.fs, so every --emit=lib build
+// using any of std.cryptography needed --with=fs.)
+
+// Algorithm-by-name digest dispatch. `algo` is a string like "sha256"
+// or "sha384" — useful when the algorithm is config-driven rather
+// than compile-time. Returns the same lowercase-hex shape as
+// sha256_hex, or ("", error) when:
+//   - OpenSSL isn't linked
+//   - the algorithm name is unknown ("unknown algorithm")
+//   - the algorithm is a legacy one std no longer computes (see
+//     legacy_algorithm)
+//   - the digest computation itself fails
+//
+// Whatever names libcrypto recognizes work here ("sha384",
+// "sha512", "sha3-256", ...), but the supported set may vary by
+// OpenSSL build. Use hash_supported() to check before passing
+// user-supplied names.
+// Pure-Aether dispatch for the algorithms std.cryptography.sha2 implements.
+// Returns "" for anything else, which the callers below read as "no pure
+// fallback for this name". Private: the public surface stays hash_hex /
+// hash_supported, which answer the same way with or without OpenSSL for
+// these four.
+pure_hash_hex(algo: string, data: byte[]) -> string {
+    if data.len < 0 { panic("cryptography.pure_hash_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if algo == "sha256" { return sha2.sha256_hex(data) }
+    if algo == "sha224" { return sha2.sha224_hex(data) }
+    if algo == "sha384" { return sha2.sha384_hex(data) }
+    if algo == "sha512" { return sha2.sha512_hex(data) }
+    return ""
+}
+
+// 1 when `algo` names a hash std.cryptography no longer computes because it
+// is broken: MD2, MD4, MD5, SHA-1, RIPEMD, Whirlpool, MDC-2 and OpenSSL's
+// md5-sha1 pair, in any case. hash_hex, hash_bytes, digest_new and
+// hash_supported refuse these with LEGACY_HASH; the aether-extra-cryptography
+// package has them (extra.cryptography.legacy.*, its `digest` module by name).
+legacy_algorithm(algo: string) -> int {
+    a = string.to_lower(algo)
+    if a == "md2" || a == "md4" || a == "md5" || a == "md5-sha1" || a == "mdc2" { return 1 }
+    if a == "sha1" || a == "sha-1" || a == "ssl3-sha1" || a == "ssl3-md5" { return 1 }
+    if string.starts_with(a, "ripemd") == 1 || string.starts_with(a, "rmd") == 1 { return 1 }
+    if a == "whirlpool" { return 1 }
+    return 0
+}
+
+const LEGACY_HASH = "a legacy hash std.cryptography no longer computes; add the aether-extra-cryptography package and use extra.cryptography.legacy"
+
+hash_hex(algo: string, data: byte[]) -> {
+    if data.len < 0 { panic("cryptography.hash_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int length = data.len
+    if legacy_algorithm(algo) == 1 { return "", LEGACY_HASH }
+    out = cryptography_hash_hex_raw(algo, data, length)
+    if out == 0 {
+        // Try the pure implementation BEFORE consulting
+        // cryptography_hash_supported: without OpenSSL that probe answers 0
+        // for everything, so the old order reported a perfectly valid
+        // "sha256" as an *unknown algorithm* rather than an absent backend.
+        pure = pure_hash_hex(algo, data)
+        if string.length(pure) > 0 {
+            return pure, ""
+        }
+        if cryptography_hash_supported_raw(algo) == 0 {
+            return "", "unknown algorithm"
+        }
+        return "", "openssl unavailable"
+    }
+    return out, ""
+}
+
+// Probe whether this build can compute `algo`. Returns 1 (yes) or 0
+// (no). Always succeeds — never errors. Use this at config time to
+// validate user-supplied algorithm names before they get written
+// somewhere persistent.
+hash_supported(algo: string) -> int {
+    if legacy_algorithm(algo) == 1 { return 0 }
+    if cryptography_hash_supported_raw(algo) == 1 {
+        return 1
+    }
+    // The four with a pure implementation are supported whether or not
+    // OpenSSL is linked, and this must agree with hash_hex — a probe that
+    // says "no" for a name hash_hex then computes is worse than either
+    // answer alone, and callers are told to use this to validate names
+    // before persisting them.
+    if algo == "sha256" { return 1 }
+    if algo == "sha224" { return 1 }
+    if algo == "sha384" { return 1 }
+    if algo == "sha512" { return 1 }
+    return 0
+}
+
+// Base64 now lives in std.encoding (its correct home — it is an encoding,
+// not cryptography). Use `encoding.base64_encode` / `_padded` / `_decode`.
+// `random_base64` below still offers a crypto-random-bytes-to-base64
+// convenience, now built on encoding.base64_encode.
+
+// HMAC-SHA256 hex digest (RFC 2104 + FIPS 198-1, RFC 4231 test
+// vectors). The hex form is the natural shape for opaque token
+// signing and bearer-token derivation; for SigV4-style chained
+// key derivation (each round's output keys the next), use the raw
+// bytes form `hmac_sha256_bytes` so intermediate steps don't
+// round-trip through hex.
+hmac_sha256_hex(key: byte[], msg: byte[]) -> {
+    if key.len < 0 { panic("cryptography.hmac_sha256_hex: the `key` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if msg.len < 0 { panic("cryptography.hmac_sha256_hex: the `msg` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    // Delegate to the PURE-AETHER HMAC (std.cryptography.hmac): it needs no
+    // libcrypto and produces a byte-identical digest, so HMAC works on every
+    // target — including cross builds without an OpenSSL sysroot. This closes
+    // the fail-open where the openssl-backed path stubbed to "" on cross,
+    // making a wrong/empty MAC compare equal in auth checks.
+    out = hmac.sha256_hex(key, msg)
+    if out == "" {
+        return "", "hmac failed"
+    }
+    return out, ""
+}
+
+// HMAC-SHA256 raw 32-byte digest. Returns (bytes, length, "")
+// on success — `bytes` is an owned AetherString preserving every
+// digest byte including embedded NULs. Use this for chained key
+// derivation (SigV4, HKDF-shaped flows) where each round's output
+// keys the next.
+hmac_sha256_bytes(key: byte[], msg: byte[]) -> {
+    if key.len < 0 { panic("cryptography.hmac_sha256_bytes: the `key` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if msg.len < 0 { panic("cryptography.hmac_sha256_bytes: the `msg` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    // Pure-Aether HMAC (see hmac_sha256_hex) — works on every target, no
+    // libcrypto. Returns the raw 32-byte digest as a length-preserving
+    // AetherString so embedded NULs survive (SigV4/HKDF chaining).
+    digest = hmac.sha256(key, msg)
+    if digest == null {
+        return "", 0, "hmac failed"
+    }
+    n = bytes.length(digest)
+    // bytes.finish hands the buffer off to a length-preserving AetherString
+    // (binary-safe, embedded NULs intact) and consumes the buffer.
+    owned = bytes.finish(digest, n)
+    return owned, n, ""
+}
+
+sha256_bytes(data: byte[]) -> {
+    if data.len < 0 { panic("cryptography.sha256_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int length = data.len
+    ok = cryptography_sha256_bytes_raw(data, length)
+    if ok == 0 {
+        // Same pure fallback as sha256_hex. Both variants must agree: a build
+        // where sha256_hex() works and sha256_bytes() reports "unavailable"
+        // is a worse API than one where neither does, and callers reasonably
+        // assume the pair share a backend.
+        pure = sha2.sha256_bytes(data)
+        if pure == null {
+            return "", 0, "sha256 unavailable"
+        }
+        return bytes.finish(pure, 32), 32, ""
+    }
+    raw = cryptography_get_binary_digest()
+    n = cryptography_get_binary_digest_length()
+    owned = string_new_with_length(raw, n)
+    cryptography_release_binary_digest()
+    return owned, n, ""
+}
+
+// Algorithm-by-name binary digest. Same dispatcher rules as
+// hash_hex — useful when the algorithm is config-driven. Returns
+// ("", 0, error) when:
+//   - OpenSSL isn't linked
+//   - the algorithm name is unknown ("unknown algorithm")
+//   - the digest computation fails
+hash_bytes(algo: string, data: byte[]) -> {
+    if data.len < 0 { panic("cryptography.hash_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int length = data.len
+    if legacy_algorithm(algo) == 1 { return "", 0, LEGACY_HASH }
+    ok = cryptography_hash_bytes_raw(algo, data, length)
+    if ok == 0 {
+        // Pure fallback first, for the same reason as hash_hex: without
+        // OpenSSL the hash_supported probe answers 0 for everything, so
+        // checking it first mislabels a valid "sha256" as unknown.
+        if algo == "sha256" {
+            p2 = sha2.sha256_bytes(data)
+            if p2 != null { return bytes.finish(p2, 32), 32, "" }
+        }
+        if algo == "sha224" {
+            p3 = sha2.sha224_bytes(data)
+            if p3 != null { return bytes.finish(p3, 28), 28, "" }
+        }
+        if algo == "sha384" {
+            p4 = sha2.sha384_bytes(data)
+            if p4 != null { return bytes.finish(p4, 48), 48, "" }
+        }
+        if algo == "sha512" {
+            p5 = sha2.sha512_bytes(data)
+            if p5 != null { return bytes.finish(p5, 64), 64, "" }
+        }
+        if cryptography_hash_supported_raw(algo) == 0 {
+            return "", 0, "unknown algorithm"
+        }
+        return "", 0, "openssl unavailable"
+    }
+    raw = cryptography_get_binary_digest()
+    n = cryptography_get_binary_digest_length()
+    owned = string_new_with_length(raw, n)
+    cryptography_release_binary_digest()
+    return owned, n, ""
+}
+
+// Draw `n` cryptographically-secure random bytes from the OS CSPRNG.
+// Returns (bytes, length, "") on success — `bytes` is an owned
+// AetherString preserving every byte including embedded NULs. Returns
+// ("", 0, error) on failure (n < 0, allocation failure, syscall
+// failure). The OS sources are:
+//   - Linux:    getrandom(2) → /dev/urandom fallback
+//   - macOS/BSD: arc4random_buf(3)
+//   - Windows:  BCryptGenRandom (CNG)
+//
+// std.math.random_int / random_float are SEEDABLE PRNGs (fine for
+// sampling, NOT for secrets). When the value is unpredictability —
+// bearer tokens, session keys, opaque storage filenames — this is the
+// right primitive. n == 0 succeeds with a length-0 result.
+random_bytes(n: int) -> {
+    ok = cryptography_random_bytes_raw(n)
+    if ok == 0 {
+        return "", 0, "random_bytes failed"
+    }
+    raw = cryptography_get_random_bytes()
+    out_n = cryptography_get_random_bytes_length()
+    owned = string_new_with_length(raw, out_n)
+    cryptography_release_random_bytes()
+    return owned, out_n, ""
+}
+
+// Draw `n` cryptographically-secure random bytes into a fresh std.bytes
+// buffer of length n (caller frees). Returns (null, error) on failure,
+// never a buffer of zeros. Same OS sources as random_bytes.
+//
+// This is the shape for key material: the bytes go from the OS straight
+// into the buffer. Copying random_bytes' string into a buffer with
+// bytes.copy_from_string makes its C side ask whether the source is a
+// string by reading the source's first bytes, the key's own: a branch on
+// the secret, and a misread when they look like a string header.
+random_buffer(n: int) -> (ptr, string) {
+    if n < 0 {
+        return null, "random_buffer: negative length"
+    }
+    ok = cryptography_random_bytes_raw(n)
+    if ok == 0 {
+        return null, "random_bytes failed"
+    }
+    raw = cryptography_get_random_bytes()
+    out_n = cryptography_get_random_bytes_length()
+    if out_n != n {
+        cryptography_release_random_bytes()
+        return null, "random_bytes returned short"
+    }
+    b = bytes.from_ptr(raw, n)
+    cryptography_release_random_bytes()
+    if b == null {
+        return null, "random_buffer: allocation failed"
+    }
+    return b, ""
+}
+
+// Draw `n` cryptographically-secure random bytes and return them as a
+// lowercase-hex string (2*`n` chars). Returns ("", err) on failure.
+// Composes random_bytes + per-byte hex emission; same OS-CSPRNG source
+// and same caveat: NOT std.math. The motivating shape is opaque-bearer-
+// token / API-key minting, where callers want a printable secret and
+// don't want to hand-roll the byte→hex loop.
+random_hex(n: int) -> {
+    raw, raw_n, err = random_bytes(n)
+    if err != "" {
+        return "", err
+    }
+    if n == 0 {
+        return "", ""
+    }
+    // Two ASCII chars per byte. Build into a bytes buffer to avoid
+    // O(n^2) string.concat; finish() hands off to a refcounted string.
+    out = bytes.new(raw_n * 2)
+    i = 0
+    while i < raw_n {
+        b = string.char_at_n(raw, raw_n, i)
+        hi = (b >> 4) & 15
+        lo = b & 15
+        c_hi = 48 + hi
+        if hi >= 10 {
+            c_hi = 87 + hi
+        }
+        c_lo = 48 + lo
+        if lo >= 10 {
+            c_lo = 87 + lo
+        }
+        bytes.set(out, i * 2, c_hi)
+        bytes.set(out, i * 2 + 1, c_lo)
+        i = i + 1
+    }
+    return bytes.finish(out, raw_n * 2), ""
+}
+
+// Draw `n` cryptographically-secure random bytes and return them as
+// RFC 4648 §4 standard-alphabet Base64 (unpadded — same shape as
+// base64_encode). Returns ("", err) on failure. Useful when the wire
+// format prefers a denser printable encoding than hex (~33% shorter).
+// n == 0 yields "".
+random_base64(n: int) -> {
+    raw, raw_n, err = random_bytes(n)
+    if err != "" {
+        return "", err
+    }
+    if n == 0 {
+        return "", ""
+    }
+    return encoding.base64_encode(string.bytes(raw)[0..raw_n]), ""
+}
+
+// ---- Incremental (streaming) digest context ----
+//
+// Hash data that arrives in pieces — without ever holding it whole.
+// The motivating shape is a blob store streaming an upload to disk in
+// fixed windows: open a context, feed each window as it lands, then
+// finalize to get the ETag, instead of reading the stored object back
+// off disk purely to hash it. (S3's ETag is an MD5, a legacy hash: its
+// stream is extra.cryptography.legacy.md5's new / update / final_hex.)
+//
+//   ctx, err = cryptography.digest_new("sha256")
+//   // inside the window loop:
+//   ok, uerr = cryptography.digest_update(ctx, chunk, n)
+//   // after the loop:
+//   sum, ferr = cryptography.digest_final_hex(ctx)    // ctx now freed
+//
+// The two final() variants free the context, so the success path needs
+// no explicit free; call digest_free only when bailing out before
+// finalizing (e.g. an aborted upload).
+
+// A digest handle carries its backend, because there are two and the caller
+// must not have to care which one answered. `inner` is an OpenSSL EVP context
+// or a pure-Aether streaming context; `kind` says whose it is so update and
+// final can dispatch. Wrapping BOTH backends keeps the handle opaque exactly
+// as documented, rather than making the pure path a special case a caller
+// could stumble into.
+struct DigestCtx {
+    kind: int
+    inner: ptr
+    dlen: int
+}
+
+// Backend tags. 0 is OpenSSL; the rest name the pure module that owns `inner`.
+// Kept as ints rather than strings so dispatch is a compare, not a strcmp, on
+// a path that runs once per chunk.
+
+// Open a pure streaming context for `algo`. Returns (kind, ctx, "") on
+// success and (0, null, err) when no pure implementation covers `algo`.
+// The set matches pure_hash_hex deliberately: an algorithm you can one-shot
+// without OpenSSL is one you can stream without OpenSSL.
+pure_digest_new(algo: string) -> {
+    if algo == "sha256" {
+        c, e = sha2.new(algo)
+        if e != "" { return 0, null, 0, e }
+        return 2, c, 32, ""
+    }
+    if algo == "sha224" {
+        c, e = sha2.new(algo)
+        if e != "" { return 0, null, 0, e }
+        return 2, c, 28, ""
+    }
+    if algo == "sha384" {
+        c, e = sha2.new(algo)
+        if e != "" { return 0, null, 0, e }
+        return 2, c, 48, ""
+    }
+    if algo == "sha512" {
+        c, e = sha2.new(algo)
+        if e != "" { return 0, null, 0, e }
+        return 2, c, 64, ""
+    }
+    return 0, null, 0, "unknown algorithm"
+}
+
+// Wrap a backend handle so update / final can dispatch on it.
+digest_wrap(kind: int, inner: @keep ptr, dlen: int) -> ptr {
+    w = malloc(sizeof(DigestCtx)) as *DigestCtx
+    if w == null {
+        return null
+    }
+    w.kind = kind
+    w.inner = inner
+    w.dlen = dlen
+    return w as ptr
+}
+
+// Release a pure context that will never be finalized (the bail-out path).
+// The pure final_* calls free their own context, so this is only for
+// abandonment, exactly like digest_free is for the OpenSSL handle.
+pure_digest_free(kind: int, inner: ptr) {
+    if inner == null {
+        return
+    }
+    if kind == 2 { sha2.free_ctx(inner) }
+}
+
+// Create a streaming digest context for `algo` ("sha256", "sha384", or any
+// name OpenSSL's by-name lookup recognizes but a legacy one — same rules as
+// hash_hex). Returns (ctx, "") on success, (null, error) on unknown or
+// legacy algorithm / OOM / no OpenSSL. The returned handle is
+// opaque; thread it through digest_update / digest_final_*.
+digest_new(algo: string) -> {
+    if legacy_algorithm(algo) == 1 { return null, LEGACY_HASH }
+    ctx = cryptography_digest_new_raw(algo)
+    if ctx != null {
+        w = digest_wrap(0, ctx, 0)
+        if w == null {
+            cryptography_digest_free_raw(ctx)
+            return null, "allocation failed"
+        }
+        return w, ""
+    }
+    // No OpenSSL in this build, or OpenSSL does not carry this algorithm:
+    // stream it in Aether instead of failing. The one-shot digests already
+    // fall back this way; a caller hashing a 4GB upload in windows is exactly
+    // the one who cannot switch to the one-shot form as a workaround.
+    kind, inner, dlen, perr = pure_digest_new(algo)
+    if perr != "" {
+        return null, perr
+    }
+    w = digest_wrap(kind, inner, dlen)
+    if w == null {
+        pure_digest_free(kind, inner)
+        return null, "allocation failed"
+    }
+    return w, ""
+}
+
+// Feed `length` bytes of `data` into the context. Binary-safe (`data`
+// may be an owned AetherString from fs.pread / a window buffer; embedded
+// NULs survive). Returns (1, "") on success, (0, error) on failure.
+// Feeding 0 bytes is a no-op success. Does NOT free the context.
+digest_update(ctx: ptr, data: byte[]) -> {
+    if data.len < 0 { panic("cryptography.digest_update: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int length = data.len
+    if ctx == null {
+        return 0, "digest update failed"
+    }
+    w = ctx as *DigestCtx
+    if w.kind == 0 {
+        ok = cryptography_digest_update_raw(w.inner, data, length)
+        if ok == 0 {
+            return 0, "digest update failed"
+        }
+        return 1, ""
+    }
+    if w.kind == 2 { sha2.update(w.inner, data) }
+    return 1, ""
+}
+
+// Finalize the context and return the digest as lowercase hex (64 chars
+// for sha256, 96 for sha384). The context is FREED by this
+// call — do not reuse or free it again. Returns (hex, "") on success,
+// ("", error) on failure.
+digest_final_hex(ctx: ptr) -> {
+    if ctx == null {
+        return "", "digest finalize failed"
+    }
+    w = ctx as *DigestCtx
+    kind = w.kind
+    inner = w.inner
+    if kind == 0 {
+        out = cryptography_digest_final_hex_raw(inner)
+        mem.wipe(ctx, sizeof(DigestCtx))
+        free(ctx)
+        if out == 0 {
+            return "", "digest finalize failed"
+        }
+        return out, ""
+    }
+    // The pure final_hex frees the inner context, matching the OpenSSL
+    // contract that a successful final_* consumes the handle; the wrapper is
+    // this layer's to release.
+    out = ""
+    if kind == 2 { out = sha2.final_hex(inner) }
+    mem.wipe(ctx, sizeof(DigestCtx))
+    free(ctx)
+    if string.length(out) == 0 {
+        return "", "digest finalize failed"
+    }
+    return out, ""
+}
+
+// Finalize the context and return the raw digest bytes as an owned
+// AetherString (32 bytes for sha256, 48 for sha384).
+// The context is FREED by this call. Use this when the raw bytes key a
+// subsequent step (SigV4 payload hashing). Returns (bytes, length, "")
+// on success, ("", 0, error) on failure.
+digest_final_bytes(ctx: ptr) -> {
+    if ctx == null {
+        return "", 0, "digest finalize failed"
+    }
+    w = ctx as *DigestCtx
+    kind = w.kind
+    inner = w.inner
+    dlen = w.dlen
+    if kind == 0 {
+        ok = cryptography_digest_final_bytes_raw(inner)
+        mem.wipe(ctx, sizeof(DigestCtx))
+        free(ctx)
+        if ok == 0 {
+            return "", 0, "digest finalize failed"
+        }
+        raw = cryptography_get_binary_digest()
+        n = cryptography_get_binary_digest_length()
+        owned = string_new_with_length(raw, n)
+        cryptography_release_binary_digest()
+        return owned, n, ""
+    }
+    // The pure final_bytes hands back a std.bytes buffer of dlen bytes and
+    // frees the inner context; bytes.finish turns it into the owned string
+    // this API returns.
+    buf = null
+    if kind == 2 { buf = sha2.final_bytes(inner) }
+    mem.wipe(ctx, sizeof(DigestCtx))
+    free(ctx)
+    if buf == null {
+        return "", 0, "digest finalize failed"
+    }
+    return bytes.finish(buf, dlen), dlen, ""
+}
+
+// Abandon a context without finalizing — the cleanup path for an
+// aborted operation. NULL-safe; a no-op on a null handle. After a
+// successful digest_final_* the context is already freed, so this is
+// only for the bail-out-before-final case.
+digest_free(ctx: @frees ptr) {
+    if ctx == null {
+        return
+    }
+    w = ctx as *DigestCtx
+    if w.kind == 0 {
+        cryptography_digest_free_raw(w.inner)
+    } else {
+        pure_digest_free(w.kind, w.inner)
+    }
+    mem.wipe(ctx, sizeof(DigestCtx))
+    free(ctx)
+}

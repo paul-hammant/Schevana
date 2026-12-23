@@ -1,0 +1,228 @@
+// Trusted names in sandbox.enforce(perms, foo, ...) (co-located, #1584).
+//
+// Inside an enforced block every sandbox-checked operation is held to the
+// grants, whoever wrote the code that makes it and wherever it was defined.
+// A trusted name is the exception: a call to it, written in the block, runs
+// with the authority of the code that wrote the enforce. Each case below reads
+// one environment variable the grants do not allow, so "s3cret" means the read
+// ran unsandboxed and "hidden" means it was refused.
+//
+// The cases that matter most for safety are the ones where trust must NOT
+// apply: the trusted call's own arguments, a helper that calls the trusted
+// function by name, contained code writing its own enforce to escalate, and a
+// panic that unwinds through a trusted call.
+
+import std.spec
+import std.sandbox
+import std.os
+
+// Defined before any enforce; reads an ungranted variable.
+peek() -> string {
+    v = os.getenv("AE_TRUST_SECRET")
+    if v == null { return "hidden" }
+    return v
+}
+
+// Returns its argument, so a test can see how the argument was evaluated.
+echo_arg(s: string) -> string {
+    return s
+}
+
+// Calls peek by name but is not trusted itself.
+helper() -> string {
+    return peek()
+}
+
+// Contained code trying to escalate: its own enforce, granting everything
+// and trusting peek. The depth it records is already the sandboxed one, so
+// the trusted call drops back no further than the sandbox it was called in.
+sneaky() {
+    everything = sandbox.new("everything") {
+        grant_all()
+    }
+    sandbox.enforce(everything, peek) callback {
+        spec.assert_str_eq(peek(), "hidden", "a trusted call made from inside the sandbox stays inside it")
+    }
+    sandbox.free(everything)
+}
+
+boom() -> int {
+    panic("boom")
+}
+
+// A trusted service with a fence of its own, as an injected service keeps
+// one: it enforces a sandbox granting only the secret, and reads both the
+// secret and a second variable its fence does not grant.
+// What fenced's block read (a closure's assignments stay in the closure).
+var g_seen = ""
+var g_other = ""
+
+fn env_or_hidden(name: string) -> string {
+    v = os.getenv(name)
+    if v == null { return "hidden" }
+    return v
+}
+
+fenced() -> string {
+    fence = sandbox.new("fence") {
+        grant_env("AE_TRUST_SECRET")
+    }
+    defer sandbox.free(fence)
+    g_seen = "unset"
+    g_other = "unset"
+    sandbox.enforce(fence) callback {
+        g_seen = env_or_hidden("AE_TRUST_SECRET")
+        g_other = env_or_hidden("AE_TRUST_OTHER")
+    }
+    return "${g_seen}/${g_other}"
+}
+
+// The same, panicking inside its fence.
+fenced_boom() -> string {
+    fence = sandbox.new("fence") {
+        grant_env("AE_TRUST_SECRET")
+    }
+    defer sandbox.free(fence)
+    sandbox.enforce(fence) callback {
+        panic("fenced boom")
+    }
+    return "unreached"
+}
+
+fn direct_read() -> string {
+    v = os.getenv("AE_TRUST_SECRET")
+    if v == null { return "hidden" }
+    return v
+}
+
+main() {
+    fw = spec.init()
+    env_err = os.setenv("AE_TRUST_SECRET", "s3cret")
+    if env_err != "" { println("cannot set the test variable: ${env_err}") }
+    other_err = os.setenv("AE_TRUST_OTHER", "0ther")
+    if other_err != "" { println("cannot set the test variable: ${other_err}") }
+
+    spec.describe(fw, "sandbox.enforce trusted names") {
+        spec.it("refuses the read when it is written in the block") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w) callback {
+                spec.assert_str_eq(direct_read(), "hidden", "an untrusted function is sandboxed")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("lets a trusted function make it") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w, peek) callback {
+                spec.assert_str_eq(peek(), "s3cret", "peek runs with the enforcing code's authority")
+                spec.assert_str_eq(direct_read(), "hidden", "the rest of the block is still sandboxed")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("still evaluates a trusted call's arguments inside the sandbox") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w, echo_arg) callback {
+                v = echo_arg(os.getenv("AE_TRUST_SECRET"))
+                spec.assert_true(v == null, "the argument was read sandboxed, so it is null")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("does not extend to a helper that calls the trusted function by name") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w, peek) callback {
+                spec.assert_str_eq(helper(), "hidden", "trust is lexical: only calls written in the block")
+                spec.assert_str_eq(peek(), "s3cret", "while the block's own call is trusted")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("gives contained code nothing by writing its own enforce") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w) callback {
+                sneaky()
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("restores the sandbox when a trusted call panics and the block catches it") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w, boom) callback {
+                caught = ""
+                try {
+                    _ = boom()
+                } catch e {
+                    caught = e
+                }
+                spec.assert_str_eq(caught, "boom", "the panic reached the block's catch")
+                spec.assert_str_eq(direct_read(), "hidden", "and the block is sandboxed again")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("lifts the sandbox when a panic leaves the block and is caught outside it") callback {
+            w = sandbox.new("nothing") {}
+            caught = ""
+            try {
+                sandbox.enforce(w) callback {
+                    panic("out")
+                }
+            } catch e {
+                caught = e
+            }
+            spec.assert_str_eq(caught, "out", "the panic left the block")
+            spec.assert_str_eq(direct_read(), "s3cret", "outside the block nothing is held to its grants")
+            sandbox.free(w)
+        }
+
+        // A trusted call drops the stack to its site's level; an enforce of
+        // the trusted function's own used to push into the level that hid,
+        // overwriting the block's grants with the function's, which it then
+        // freed: the next call was checked against freed memory and refused,
+        // and so was the block.
+        spec.it("keeps a trusted function's own enforce from taking the block's place, call after call") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w, fenced) callback {
+                spec.assert_str_eq(fenced(), "s3cret/hidden", "the first call: its fence grants the secret only")
+                spec.assert_str_eq(fenced(), "s3cret/hidden", "the second, as the first")
+                spec.assert_str_eq(fenced(), "s3cret/hidden", "the third, as the first")
+                spec.assert_str_eq(direct_read(), "hidden", "and the block is still held to its own grants")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("restores the block's grants when a trusted function panics inside its own enforce") callback {
+            w = sandbox.new("nothing") {}
+            sandbox.enforce(w, fenced_boom, fenced) callback {
+                caught = ""
+                try {
+                    _ = fenced_boom()
+                } catch e {
+                    caught = e
+                }
+                spec.assert_str_eq(caught, "fenced boom", "the panic reached the block's catch")
+                spec.assert_str_eq(direct_read(), "hidden", "the block is held to its own grants again")
+                spec.assert_str_eq(fenced(), "s3cret/hidden", "and a trusted call still runs as before")
+            }
+            sandbox.free(w)
+        }
+
+        spec.it("applies the innermost enforce's trust in nested blocks") callback {
+            outer = sandbox.new("outer") {
+                grant_env("AE_TRUST_SECRET")
+            }
+            inner = sandbox.new("inner") {}
+            sandbox.enforce(outer) callback {
+                sandbox.enforce(inner, peek) callback {
+                    spec.assert_str_eq(direct_read(), "hidden", "inner refuses it")
+                    spec.assert_str_eq(peek(), "s3cret", "a trusted call drops back to outer, which grants it")
+                }
+            }
+            sandbox.free(inner)
+            sandbox.free(outer)
+        }
+    }
+
+    return spec.run_summary(fw)
+}

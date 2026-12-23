@@ -1,0 +1,130 @@
+// std.list unit tests (#1584) — co-located with the module.
+//
+// The module had no co-located test before this. std.list is the
+// pointer-list container the rest of std builds on, and the wrapper
+// pair (add/get) is what most callers touch.
+//
+// One case below pins behaviour that is arguably wrong rather than
+// obviously right — see "reports no error for an out-of-range index".
+// It is asserted as-is so that changing it is a deliberate, visible
+// act; the comment there says what a caller should do meanwhile.
+//
+// Items are list handles used purely as distinct heap pointers; the
+// container never dereferences them, so only identity matters, and
+// identity is compared via mem.ptr_to_long because ptr has no direct
+// equality operator.
+
+import std.spec
+import std.list
+import std.collections
+import std.mem
+
+fn same_ptr(a: ptr, b: ptr) -> int {
+    if mem.ptr_to_long(a) == mem.ptr_to_long(b) {
+        return 1
+    }
+    return 0
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "std.list add and get") {
+        spec.it("starts empty") callback {
+            l = list.new()
+            spec.assert_eq(list.size(l), 0, "new list has size 0")
+            list.free(l)
+        }
+
+        spec.it("appends in order and reads back by index") callback {
+            l = list.new()
+            a = collections.list_new()
+            b = collections.list_new()
+            spec.assert_ok(list.add(l, a), "add first succeeds")
+            spec.assert_ok(list.add(l, b), "add second succeeds")
+            spec.assert_eq(list.size(l), 2, "size is 2")
+            got_a, e1 = list.get(l, 0)
+            got_b, e2 = list.get(l, 1)
+            spec.assert_ok(e1, "get(0) succeeds")
+            spec.assert_ok(e2, "get(1) succeeds")
+            spec.assert_true(same_ptr(got_a, a), "index 0 is the first item")
+            spec.assert_true(same_ptr(got_b, b), "index 1 is the second item")
+            list.free(l)
+            collections.list_free(a)
+            collections.list_free(b)
+        }
+
+        spec.it("overwrites a slot with set") callback {
+            l = list.new()
+            a = collections.list_new()
+            b = collections.list_new()
+            list.add(l, a)
+            list.set(l, 0, b)
+            got, err = list.get(l, 0)
+            spec.assert_ok(err, "get succeeds")
+            spec.assert_true(same_ptr(got, b), "slot 0 now holds the new item")
+            spec.assert_eq(list.size(l), 1, "set does not grow the list")
+            list.free(l)
+            collections.list_free(a)
+            collections.list_free(b)
+        }
+    }
+
+    spec.describe(fw, "std.list removal") {
+        spec.it("shrinks and shifts on remove") callback {
+            l = list.new()
+            a = collections.list_new()
+            b = collections.list_new()
+            list.add(l, a)
+            list.add(l, b)
+            list.remove(l, 0)
+            spec.assert_eq(list.size(l), 1, "size drops to 1")
+            got, err = list.get(l, 0)
+            spec.assert_ok(err, "get succeeds")
+            spec.assert_true(same_ptr(got, b),
+                "the surviving item shifted down to index 0")
+            list.free(l)
+            collections.list_free(a)
+            collections.list_free(b)
+        }
+
+        spec.it("empties on clear") callback {
+            l = list.new()
+            a = collections.list_new()
+            list.add(l, a)
+            list.add(l, a)
+            list.clear(l)
+            spec.assert_eq(list.size(l), 0, "size is 0 after clear")
+            list.free(l)
+            collections.list_free(a)
+        }
+    }
+
+    spec.describe(fw, "std.list error paths") {
+        spec.it("rejects a get on a null list") callback {
+            item, err = list.get(null, 0)
+            spec.assert_err_contains(err, "null list", "get(null) says why")
+        }
+
+        spec.it("reports an out-of-range index as an error") callback {
+            // An empty error means the value is good, as everywhere in std
+            // (#2439). Both edges: one past the end, and below zero.
+            l = list.new()
+            _ = list.add(l, l)
+            item, err = list.get(l, 1)
+            spec.assert_err_contains(err, "index out of range",
+                "one past the end says why")
+            spec.assert_true(same_ptr(item, null), "and hands back null")
+            neg, nerr = list.get(l, -1)
+            spec.assert_err_contains(nerr, "index out of range",
+                "a negative index says why")
+            spec.assert_true(same_ptr(neg, null), "and hands back null")
+            last, lerr = list.get(l, 0)
+            spec.assert_ok(lerr, "the last valid index still reads")
+            spec.assert_true(same_ptr(last, l), "and returns its item")
+            list.free(l)
+        }
+    }
+
+    return spec.run_summary(fw)
+}

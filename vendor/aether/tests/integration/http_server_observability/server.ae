@@ -1,0 +1,60 @@
+// #260 Tier 3 (Phase F1+F2): access log + Prometheus metrics test driver.
+//
+// Server on port 18108. Configures:
+//   - Access log in JSON format to a file (path via env)
+//   - Per-route metrics on /metrics
+//   - One regular route /api/data and one /api/error (returns 500)
+
+import std.http
+import std.os
+
+extern exit(code: int)
+
+handle_data(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "ok")
+}
+
+handle_error(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 500)
+    http.response_set_body(res, "boom")
+}
+
+message StartSrv { raw: ptr }
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    raw = http.server_create(0)
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 { println("FAIL: server_create"); exit(1) }
+
+    log_path = os_getenv("ACCESS_LOG_PATH")
+    if log_path == 0 { log_path = "" }
+    elog = http.server_set_access_log(raw, "json", log_path)
+    if elog != "" { println("FAIL: access_log: ${elog}"); exit(1) }
+
+    em = http.server_set_metrics(raw, "/metrics")
+    if em != "" { println("FAIL: metrics: ${em}"); exit(1) }
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(raw, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(raw)}")
+
+    http.server_get(raw, "/api/data", handle_data, 0)
+    http.server_get(raw, "/api/error", handle_error, 0)
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    sleep(60000)
+    exit(0)
+}

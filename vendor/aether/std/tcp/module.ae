@@ -1,0 +1,643 @@
+// std.tcp - TCP Socket Operations (alias for std.net)
+//
+// Raw externs end in `_raw` and return NULL/int in C-style. Aether-native
+// wrappers (below) use Go-style `(value, err)` tuple returns.
+// The implementations are in std/net/aether_net.c.
+
+exports(
+    tcp_connect_raw, tcp_connect_buffered_raw, tcp_connect_timeout_raw, tcp_send_raw,
+    tcp_receive_raw, tcp_receive_n_raw, tcp_close, tcp_close_reset_raw,
+    tcp_listen_raw, tcp_listen_on_raw, tcp_accept_raw, tcp_server_close,
+    tcp_server_port_raw, tcp_server_poll_raw, tcp_set_nodelay_raw, tcp_set_read_buffer_raw,
+    tcp_available_raw, tcp_connect_unix_raw, tcp_listen_unix_raw,
+    tcp_fd_raw, tcp_server_fd_raw, tcp_poll_raw, tcp_poll2_raw,
+    tcp_send_bytes_raw, tcp_receive_into_raw, tcp_wait_writable_raw, tcp_send_some_raw,
+    connect, connect_buffered, connect_timeout, connect_unix, listen_unix, write, write_n, write_slice, write_all, read, read_n, read_into,
+    listen, listen_on, accept, fd, server_fd,
+    server_port, server_poll, set_nodelay, set_read_buffer, available, poll, poll2,
+    wait_writable, write_some,
+    close_drained, close_reset,
+    // Deadlines and cancellation (docs/design/tcp-tls-deadlines-and-cancellation.md)
+    tcp_connect_until_raw, tcp_set_deadline_raw, tcp_deadline_raw, tcp_stop_raw,
+    tcp_cancel_new_raw, tcp_cancel_raw, tcp_cancel_tripped_raw, tcp_cancel_retain_raw, tcp_cancel_free_raw,
+    connect_until, set_deadline, deadline, stopped,
+    cancel_new, cancel, cancelled, cancel_retain, cancel_free,
+    DEADLINE_EXCEEDED, CANCELLED
+)
+
+// Raw externs - escape hatch
+extern tcp_connect_raw(host: string, port: int) -> ptr
+extern tcp_connect_buffered_raw(host: string, port: int, read_buffer: int) -> ptr
+extern tcp_connect_timeout_raw(host: string, port: int, timeout_ms: int) -> (ptr, string)
+extern tcp_send_raw(sock: ptr, data: string) -> int
+// `data` is `ptr`, not `string`, and this is not exported (#2301): write_n
+// passes a byte[] slice's raw data pointer. A `string` parameter routes
+// through the AetherString unwrap, which would misread a payload beginning
+// with the header's magic bytes as a header — for a relay forwarding a
+// peer's bytes, that is the peer choosing which memory gets sent. And a
+// heap string passed to a `ptr` parameter would send its header. std.net
+// no longer declares this symbol, so the two prototypes cannot disagree.
+extern tcp_send_n_raw(sock: ptr, data: ptr, length: int) -> int
+// A fresh buffer the caller owns, as std.net declares it; a plain `-> string`
+// here took it for borrowed and leaked one buffer per read.
+extern tcp_receive_raw(sock: ptr, max_bytes: int) -> string @heap
+extern tcp_receive_n_raw(sock: ptr, max_bytes: int) -> (string @heap, int, string)
+extern tcp_send_bytes_raw(sock: ptr, data: ptr, length: int) -> int
+extern tcp_send_all_raw(sock: ptr, data: ptr, length: int) -> int
+extern tcp_receive_into_raw(sock: ptr, buf: ptr, cap: int) -> int
+extern tcp_close(sock: ptr) -> int
+extern tcp_close_reset_raw(sock: ptr) -> int
+extern tcp_listen_raw(port: int) -> ptr
+extern tcp_listen_on_raw(address: string, port: int) -> ptr
+extern tcp_server_port_raw(server: ptr) -> int
+extern tcp_server_poll_raw(server: ptr, timeout_ms: int) -> int
+extern tcp_set_nodelay_raw(sock: ptr, on: int) -> int
+extern tcp_set_read_buffer_raw(sock: ptr, bytes: int) -> int
+extern tcp_available_raw(sock: ptr) -> int
+extern tcp_accept_raw(server: ptr) -> ptr
+extern tcp_server_close(server: ptr) -> int
+extern tcp_fd_raw(sock: ptr) -> int
+extern tcp_server_fd_raw(server: ptr) -> int
+extern tcp_poll_raw(sock: ptr, timeout_ms: int) -> int
+extern tcp_poll2_raw(a: ptr, b: ptr, timeout_ms: int) -> int
+extern tcp_wait_writable_raw(sock: ptr, timeout_ms: int) -> int
+extern tcp_send_some_raw(sock: ptr, data: ptr, length: int) -> int
+extern tcp_connect_unix_raw(path: string) -> (ptr, string)
+extern tcp_listen_unix_raw(path: string) -> (ptr, string)
+extern tcp_connect_until_raw(host: string, port: int, due_ms: long, cancel: ptr) -> (ptr, string)
+extern tcp_set_deadline_raw(sock: ptr, due_ms: long, cancel: ptr) -> int
+extern tcp_deadline_raw(sock: ptr) -> long
+extern tcp_stop_raw(sock: ptr) -> int
+extern tcp_cancel_new_raw() -> (ptr, string)
+extern tcp_cancel_raw(cancel: ptr) -> int
+extern tcp_cancel_tripped_raw(cancel: ptr) -> int
+extern tcp_cancel_retain_raw(cancel: ptr) -> int
+extern tcp_cancel_free_raw(cancel: ptr)
+
+// The two errors a bound deadline or cancel ends an operation with (see
+// set_deadline), each distinct from "timeout" (the socket's own per-call
+// timeout), from a close and from every other failure. Compare with ==.
+const DEADLINE_EXCEEDED = "deadline exceeded"
+const CANCELLED = "cancelled"
+
+// Connect to host:port. Returns (socket, "") on success, (null, error)
+// on failure. Caller must tcp.close the returned socket.
+connect(host: string, port: int) -> {
+    sock = tcp_connect_raw(host, port)
+    if sock == null {
+        return null, "connect failed"
+    }
+    return sock, ""
+}
+
+// connect, with the receive buffer (SO_RCVBUF) set to `read_buffer` bytes
+// before the connection is made, so the window the connection opens with
+// is that size. A client meant to take little while it does not read (a
+// test of a server's send timeout) connects this way: set_read_buffer on a
+// connected socket shrinks the buffer, but the kernel still takes the
+// window it advertised when connecting (#3338). The size is a request: a
+// kernel may round it up (macOS holds about 300 KB for a 16 KB request on
+// loopback). Returns (socket, "") or (null, error); `read_buffer` must be
+// positive.
+connect_buffered(host: string, port: int, read_buffer: int) -> {
+    if read_buffer <= 0 {
+        return null, "read_buffer must be positive"
+    }
+    sock = tcp_connect_buffered_raw(host, port, read_buffer)
+    if sock == null {
+        return null, "connect failed"
+    }
+    return sock, ""
+}
+
+// connect, giving up after `timeout_ms` milliseconds instead of the
+// kernel's own SYN retry schedule (75 s on macOS, about two minutes on
+// Linux) when the address drops the connection attempt: a firewalled port,
+// a host that is down, a container not yet listening behind a black hole.
+// The budget covers the whole dial, every address the host resolves to.
+// Returns (socket, "") or (null, error): "connect timeout" when the budget
+// ran out, "could not resolve host", "connection failed" (refused,
+// unreachable), or the sandbox's refusal. `timeout_ms` must be positive.
+// The socket is the one `connect` returns, with the same 30 s send and
+// receive timeouts.
+connect_timeout(host: string, port: int, timeout_ms: int) -> {
+    if timeout_ms <= 0 {
+        return null, "timeout_ms must be positive"
+    }
+    sock, err = tcp_connect_timeout_raw(host, port, timeout_ms)
+    if sock == null {
+        return null, err
+    }
+    return sock, ""
+}
+
+// Connect to the Unix-domain stream socket at `path` (a local daemon's API
+// socket: Docker's /var/run/docker.sock, Podman's). Returns (socket, "") or
+// (null, error), the error naming the path: "no such socket", "connection
+// refused: nothing is listening on the socket", "permission denied", a path
+// too long for sockaddr_un (refused, never truncated), or the sandbox's
+// refusal. The socket is the handle `connect` returns, so every read,
+// write, poll and close here works on it; set_nodelay does not (no TCP).
+// In an enforce block it needs fs_write on `path`: connecting to a Unix
+// socket needs write permission on its file, the kernel's own rule.
+connect_unix(path: string) -> {
+    sock, err = tcp_connect_unix_raw(path)
+    if sock == null {
+        return null, "${path}: ${err}"
+    }
+    return sock, ""
+}
+
+// Listen on a new Unix-domain stream socket at `path`. Returns (server, "")
+// or (null, error); a file already at `path` is "address in use" (a stale
+// socket is the caller's to remove: this never deletes a file it did not
+// make). The server is the handle `listen` returns: accept, server_poll,
+// server_fd work on it, server_port is -1, and tcp_server_close removes the
+// socket file. In an enforce block it needs tcp_listen and fs_write on
+// `path`.
+listen_unix(path: string) -> {
+    server, err = tcp_listen_unix_raw(path)
+    if server == null {
+        return null, "${path}: ${err}"
+    }
+    return server, ""
+}
+
+// Write data to a socket. Returns (bytes_sent, "") on success,
+// (0, error) on failure.
+//
+// Note: named `write`/`read` (not `send`/`receive`) because `send` and
+// `receive` are reserved actor keywords in Aether. The `tcp.send_raw`
+// extern is still available under the old name for direct use.
+write(sock: ptr, data: string) -> {
+    n = tcp_send_raw(sock, data)
+    if n < 0 {
+        return 0, send_failure(sock)
+    }
+    return n, ""
+}
+
+// Why a send on `sock` failed: a bound deadline or cancel that stopped it,
+// else "send failed".
+fn send_failure(sock: ptr) -> string {
+    why = stopped(sock)
+    if why != "" {
+        return why
+    }
+    return "send failed"
+}
+
+// Length-aware socket write: sends the bytes of `data`, whose length
+// travels with the slice (#2301), so embedded NUL bytes do not truncate
+// the send. Returns the OS send(2) byte count, which may be short: a
+// caller that needs every byte delivered calls write_all. An empty slice
+// sends nothing and returns (0, "").
+//
+// For a string, send its byte view: `tcp.write_n(sock, string.bytes(s))`,
+// a prefix with `string.bytes(s)[0..n]`; for a `std.bytes` buffer,
+// `bytes.view(buf)`.
+write_n(sock: ptr, data: byte[]) -> {
+    if data.len < 0 {
+        panic("tcp.write_n: the slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`")
+    }
+    if data.len == 0 {
+        return 0, ""
+    }
+    n = tcp_send_n_raw(sock, data, data.len)
+    if n < 0 {
+        return 0, send_failure(sock)
+    }
+    return n, ""
+}
+
+// Read up to max_bytes from a socket. Returns (data, "") on success,
+// ("", error) on transport failure or connection close. The caller owns
+// the data, which keeps the length received; read_n also returns it.
+read(sock: ptr, max_bytes: int) -> {
+    data = tcp_receive_raw(sock, max_bytes)
+    if data == null {
+        why = stopped(sock)
+        if why != "" {
+            return "", why
+        }
+        return "", "connection closed or receive failed"
+    }
+    return data, ""
+}
+
+// Binary-safe read. Returns (bytes, length, "") on success, with the
+// byte buffer stored in a length-aware AetherString. The returned
+// length is authoritative; callers should pass it to length-aware
+// consumers rather than re-derive length with strlen-shaped APIs.
+//
+// Error discipline (#1092): a quiet-but-alive peer (recv-timeout /
+// would-block) returns ("", 0, "timeout") and leaves the socket
+// connected — retry or poll, do NOT treat it as a close. Only an
+// orderly FIN or a hard error returns "connection closed or receive
+// failed"; that is the terminal state. A full-duplex relay must branch
+// on the "timeout" sentinel rather than collapsing all non-empty errors
+// into "closed."
+//
+// On a socket with a deadline or a cancel bound (set_deadline), the read
+// also ends with ("", 0, DEADLINE_EXCEEDED) or ("", 0, CANCELLED), the
+// socket still connected and still its owner's to close.
+read_n(sock: ptr, max_bytes: int) -> {
+    return tcp_receive_n_raw(sock, max_bytes)
+}
+
+// A slice with no bound (`p as byte[]`, `.len` -1) has no length to send
+// or to receive into: refuse it rather than guess one (#2301).
+fn need_bound(fname: string, s: byte[]) {
+    if s.len < 0 {
+        panic("tcp.${fname}: the slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`")
+    }
+}
+
+// Write a `byte[]` slice's bytes, binary-safe: the length travels with
+// the slice (#2301). Returns (bytes_sent, "") or (0, "send failed"). The
+// count is one send(2) and may be SHORT, as with write_n: a caller that
+// needs the whole slice delivered calls write_all. An empty slice sends
+// nothing and returns (0, ""). A slice with no bound panics.
+write_slice(sock: ptr, s: byte[]) -> {
+    need_bound("write_slice", s)
+    n = tcp_send_bytes_raw(sock, s, s.len)
+    if n < 0 {
+        return 0, send_failure(sock)
+    }
+    return n, ""
+}
+
+// Write every byte of a `byte[]` slice (#3108), as many sends as it takes:
+// one send can accept fewer bytes than asked, when the socket's send
+// timeout (30 s) expires while the peer reads slowly, or a signal cuts it
+// short. Returns (data.len, "") once every byte is out, or (sent, "send
+// failed") with the bytes sent before a send failed or timed out having
+// sent nothing. An empty slice sends nothing and returns (0, ""); a slice
+// with no bound panics.
+write_all(sock: ptr, data: byte[]) -> {
+    need_bound("write_all", data)
+    n = tcp_send_all_raw(sock, data, data.len)
+    if n < data.len {
+        return n, send_failure(sock)
+    }
+    return n, ""
+}
+
+// Read into a caller-owned `byte[]` (#2301): one receive of at most
+// `buf.len` bytes, nothing allocated, never a byte past `buf.len`. Returns
+// (n, "") with the data in `buf[0..n]`, which may be fewer bytes than
+// asked. Errors follow read_n: (0, "timeout") for a quiet peer (the socket
+// stays connected: retry or poll), (0, "connection closed or receive
+// failed") for an orderly close or an error (terminal). An empty slice
+// returns (0, "receive buffer is empty") without touching the socket; a
+// slice with no bound panics.
+read_into(sock: ptr, buf: byte[]) -> {
+    need_bound("read_into", buf)
+    if buf.len == 0 {
+        return 0, "receive buffer is empty"
+    }
+    n = tcp_receive_into_raw(sock, buf, buf.len)
+    if n == -2 {
+        return 0, "timeout"
+    }
+    if n == -3 {
+        return 0, DEADLINE_EXCEEDED
+    }
+    if n == -4 {
+        return 0, CANCELLED
+    }
+    if n < 0 {
+        return 0, "connection closed or receive failed"
+    }
+    return n, ""
+}
+
+// Wait until `sock` is readable, up to timeout_ms (-1 blocks, 0 polls,
+// >0 waits that many ms). Returns (true, "") when a subsequent read_n
+// will not block, (false, "") on timeout, (false, error) if the handle
+// is closed or poll failed. Neither reads nor closes the socket — pair
+// it with read_n to build a nonblocking loop over a single direction.
+poll(sock: ptr, timeout_ms: int) -> {
+    rc = tcp_poll_raw(sock, timeout_ms)
+    if rc < 0 {
+        return false, "poll failed"
+    }
+    if rc == 0 {
+        return false, ""
+    }
+    return true, ""
+}
+
+// Wait until `sock` has room to send, up to timeout_ms (-1 blocks, 0 asks
+// without waiting, >0 waits that many ms): (true, "") when write_some will
+// take bytes, which includes a connection that has failed (write_some then
+// reports it), (false, "") on timeout, (false, error) for a closed handle
+// or a failed poll. Sends nothing. With write_some, a loop on a thread that
+// must not wait (a UI thread answering a client that has stopped reading)
+// writes what fits and comes back for the rest.
+wait_writable(sock: ptr, timeout_ms: int) -> {
+    rc = tcp_wait_writable_raw(sock, timeout_ms)
+    if rc < 0 {
+        return false, "poll failed"
+    }
+    return rc == 1, ""
+}
+
+// Send what the socket takes now of a `byte[]` slice, never waiting for
+// room: (n, "") with n from 0 (the send buffer is full: wait_writable, then
+// send the rest, `data[n..]`) to data.len, or (0, "send failed") when the
+// connection has failed. Where write, write_n and write_all wait for room
+// (up to the socket's 30 s send timeout, for each send), this returns at
+// once. An empty slice sends nothing and returns (0, ""); a slice with no
+// bound panics. On Windows and NetBSD the socket is non-blocking for the
+// one send; do not send on it from another thread at the same time.
+write_some(sock: ptr, data: byte[]) -> {
+    need_bound("write_some", data)
+    if data.len == 0 {
+        return 0, ""
+    }
+    n = tcp_send_some_raw(sock, data, data.len)
+    if n < 0 {
+        return 0, "send failed"
+    }
+    return n, ""
+}
+
+// Wait on two sockets at once — the full-duplex relay primitive. Returns
+// (a_ready, b_ready, "") where each flag is true when that side is
+// readable (both may be true); (false, false, "") on timeout;
+// (false, false, error) if both handles are closed or poll failed.
+// Service whichever side is ready with read_n, then re-poll.
+poll2(a: ptr, b: ptr, timeout_ms: int) -> {
+    rc = tcp_poll2_raw(a, b, timeout_ms)
+    if rc < 0 {
+        return false, false, "poll failed"
+    }
+    a_ready = (rc & 1) != 0
+    b_ready = (rc & 2) != 0
+    return a_ready, b_ready, ""
+}
+
+// Close `sock` with a reset instead of an orderly close: the peer's next
+// read or write fails with "connection reset" rather than seeing the end of
+// the stream, and anything still queued to send is dropped. Closing with
+// bytes unread resets on Linux, macOS and Windows but not on FreeBSD; this
+// resets everywhere. For a test peer that must fail a connection the hard
+// way; a plain close is tcp.close.
+close_reset(sock: ptr) {
+    if sock != null {
+        tcp_close_reset_raw(sock)
+    }
+}
+
+// Close `sock` once what the peer has already sent is read and dropped. A
+// socket closed with bytes unread ends with a reset, and a peer that gets
+// one may discard what it had not read yet: an alert just sent, which the
+// peer then sees as a bare close. Bounded: at most 256 KiB, and 5 ms for
+// each more to arrive. For the close after an error the peer must still
+// read (the pure TLS stack's, #3368); a plain close is tcp.close.
+close_drained(sock: ptr) {
+    if sock == null {
+        return
+    }
+    buf = make([]byte, 16384)
+    total = 0
+    going = 1
+    while going == 1 && total < 262144 {
+        if tcp_poll_raw(sock, 5) != 1 {
+            going = 0
+        } else {
+            got = tcp_receive_into_raw(sock, buf, 16384)
+            if got <= 0 {
+                going = 0
+            } else {
+                total = total + got
+            }
+        }
+    }
+    tcp_close(sock)
+}
+
+// Listen on a port. Returns (server, "") on success, (null, error) on
+// failure. Caller must tcp.server_close the returned server.
+listen(port: int) -> {
+    server = tcp_listen_raw(port)
+    if server == null {
+        return null, "listen failed"
+    }
+    return server, ""
+}
+
+// Listen on ONE address (#2136): "127.0.0.1" for a loopback-only
+// channel that the network cannot reach, "0.0.0.0" for every interface
+// (what `listen` does). Port 0 asks the OS for an ephemeral port; read it
+// back with `server_port`. Returns (server, "") or (null, error).
+listen_on(address: string, port: int) -> {
+    server = tcp_listen_on_raw(address, port)
+    if server == null {
+        return null, "listen failed"
+    }
+    return server, ""
+}
+
+// The port a server is bound to — the one the OS chose for a
+// `listen_on(addr, 0)` — or -1 for a null handle.
+server_port(server: ptr) -> int {
+    return tcp_server_port_raw(server)
+}
+
+// Wait up to timeout_ms for a connection to be waiting, so `accept` will
+// not block: 1 = a connection is queued, 0 = timeout, -1 = null handle or
+// error. A serving loop with a stop flag polls this between checks of the
+// flag instead of blocking in `accept` (closing the listener from another
+// thread does not wake `accept` on Linux).
+server_poll(server: ptr, timeout_ms: int) -> int {
+    return tcp_server_poll_raw(server, timeout_ms)
+}
+
+// TCP_NODELAY: send each write at once instead of waiting to coalesce it
+// (Nagle). Request/response lines want it on. Returns "" on success or
+// an error; `setsockopt` cannot be declared from Aether because the
+// runtime's headers already declare it with the platform's signature.
+set_nodelay(sock: ptr, on: bool) -> string {
+    flag = 0
+    if on { flag = 1 }
+    if tcp_set_nodelay_raw(sock, flag) != 0 {
+        return "set_nodelay failed"
+    }
+    return ""
+}
+
+// SO_RCVBUF: how many bytes the kernel holds for this socket before the
+// reader takes them. Setting it asks the kernel not to grow the buffer by
+// itself while data arrives, which Linux, macOS and Windows do whether the
+// program reads or not. On a connected socket the window advertised at
+// connect still stands: a client that must take little while it does not
+// read connects with connect_buffered instead. Returns "" on success or
+// an error.
+set_read_buffer(sock: ptr, bytes: int) -> string {
+    if tcp_set_read_buffer_raw(sock, bytes) != 0 {
+        return "set_read_buffer failed"
+    }
+    return ""
+}
+
+// How many received bytes are waiting on `sock`, readable without blocking,
+// or -1 on error (FIONREAD).
+available(sock: ptr) -> int {
+    return tcp_available_raw(sock)
+}
+
+// Accept an incoming connection. Returns (socket, "") on success,
+// (null, error) on failure or shutdown.
+accept(server: ptr) -> {
+    sock = tcp_accept_raw(server)
+    if sock == null {
+        return null, "accept failed"
+    }
+    return sock, ""
+}
+
+// The OS-level descriptor inside a connected socket, or -1 if the
+// handle is null/closed (#1003). Exists for capability plumbing:
+// connect through the stdlib, then narrow the descriptor with
+// capsicum.rights_limit(tcp.fd(sock), ...) before capsicum.enter().
+// The fd is owned by the handle — do not close it directly; it is
+// released by tcp.close.
+fd(sock: ptr) -> int {
+    return tcp_fd_raw(sock)
+}
+
+// The OS-level listening descriptor inside a server handle, or -1 if
+// the handle is null (#1003). Same ownership rule: released by
+// tcp.server_close, never closed directly.
+server_fd(server: ptr) -> int {
+    return tcp_server_fd_raw(server)
+}
+
+// ---- Deadlines and cancellation --------------------------------------------
+//
+// One absolute deadline and one cancel handle, bound to a connection, bound
+// every receive and send on it, however many calls they take and however
+// slowly the peer trickles: the deadline is a time, not a budget each call
+// starts again (docs/design/tcp-tls-deadlines-and-cancellation.md). Both are
+// per connection, passed explicitly; there is no process-wide setting.
+//
+//   c, err = tcp.cancel_new()                       // the host keeps c
+//   due = os.now_monotonic_ms() + 10000             // 10 s from now, for everything
+//   sock, err = tcp.connect_until("192.0.2.7", 443, due, c)
+//   ...                                             // reads and writes end by `due`
+//   tcp.cancel_retain(c)                            // a reference for the canceller,
+//   ...                                             //   taken before it is handed c
+//   tcp.cancel(c)                                   // canceller: wakes a blocked read at once
+//   tcp.cancel_free(c)                              // canceller: done with it
+//   tcp.close(sock)                                 // the owner closes, always
+//   tcp.cancel_free(c)                              // the creator's reference
+//
+// What ends: read, read_n, read_into, write, write_n, write_slice and
+// write_all, each with DEADLINE_EXCEEDED or CANCELLED. poll, poll2,
+// wait_writable and server_poll take a timeout of their own and do not
+// consult the deadline; write_some never waits. A stop leaves the socket
+// connected and still its owner's to close: neither a deadline nor a cancel
+// closes or shuts down a descriptor, so a cancel racing a close can close
+// nothing, nor a descriptor number the system has since given to something
+// else. Both are sticky: once the deadline has passed, or the handle is
+// tripped, every bounded call on the socket ends at once, before sending
+// or reading a byte. The socket's own 30 s receive and send timeouts still
+// apply under them ("timeout"), as unbound.
+
+// connect, bounded by the absolute deadline `due_ms` (os.now_monotonic_ms's
+// clock; 0 for none) and ended early by the cancel handle `cancel` (null for
+// none), every address the host resolves to; the socket comes back with both
+// bound (set_deadline), so the same deadline covers what follows. Returns
+// (socket, "") or (null, error): DEADLINE_EXCEEDED, CANCELLED, or connect's
+// and connect_timeout's errors. Resolving the name is not interrupted (the
+// system resolver cannot be): the deadline and the cancel are checked before
+// and after it, so a numeric address is the wholly bounded dial.
+connect_until(host: string, port: int, due_ms: long, cancel: ptr) -> {
+    sock, err = tcp_connect_until_raw(host, port, due_ms, cancel)
+    if sock == null {
+        return null, err
+    }
+    return sock, ""
+}
+
+// Bind the absolute deadline `due_ms` (os.now_monotonic_ms's clock, 0 for
+// none) and the cancel handle `cancel` (null for none) to `sock`, replacing
+// what was bound and clearing stopped(sock). An adopted socket, one a caller
+// connected some other way, gets its bound this way before it is handed on
+// (tls13_client.connect_socket_psk honours it). The socket holds its own
+// reference to `cancel` until it is closed or rebound. Returns "" or why
+// not (a null handle, a negative `due_ms`). Call it from the thread that
+// owns the socket, not while another thread is in a read or write on it.
+set_deadline(sock: ptr, due_ms: long, cancel: ptr) -> string {
+    if tcp_set_deadline_raw(sock, due_ms, cancel) != 0 {
+        return "set_deadline: a null socket or a negative due_ms"
+    }
+    return ""
+}
+
+// The deadline bound to `sock`, 0 for none.
+deadline(sock: ptr) -> long {
+    return tcp_deadline_raw(sock)
+}
+
+// What ended the last call that a bound deadline or cancel stopped on
+// `sock`: DEADLINE_EXCEEDED, CANCELLED, or "" when none has.
+stopped(sock: ptr) -> string {
+    k = tcp_stop_raw(sock)
+    if k == 1 {
+        return DEADLINE_EXCEEDED
+    }
+    if k == 2 {
+        return CANCELLED
+    }
+    return ""
+}
+
+// A fresh cancel handle: (handle, "") or (null, why). The creator owns it
+// and frees it with cancel_free; sockets bound to it hold references of
+// their own, so freeing it while a connection is still open is safe. It
+// holds a descriptor or two of its own (an eventfd on Linux, a pipe on
+// macOS, iOS and the BSDs, a loopback socket pair on Windows).
+cancel_new() -> {
+    c, err = tcp_cancel_new_raw()
+    if c == null {
+        return null, err
+    }
+    return c, ""
+}
+
+// Trip `c`: every socket bound to it ends what it is waiting for at once,
+// and every bounded call on it after ends before starting, with CANCELLED.
+// From any thread or actor; any number of times. It writes to the handle's
+// own descriptor and never touches a socket's: the sockets' owners close
+// them. Only while the caller holds a reference: the creator until its
+// cancel_free, any other thread from cancel_retain to its own cancel_free.
+cancel(c: ptr) {
+    tcp_cancel_raw(c)
+}
+
+// true once `c` has been tripped.
+cancelled(c: ptr) -> bool {
+    return tcp_cancel_tripped_raw(c) == 1
+}
+
+// Another reference to `c`, for a thread, task or actor that may trip it:
+// take it before handing `c` over, and that holder drops it with cancel_free
+// once it can no longer trip it. Without its own reference, a canceller's
+// trip could meet the creator's cancel_free: the last reference to drop
+// closes the descriptors the trip writes to. Returns "" or why.
+cancel_retain(c: ptr) -> string {
+    if tcp_cancel_retain_raw(c) != 0 {
+        return "cancel_retain: null handle"
+    }
+    return ""
+}
+
+// Drop one reference to `c`, the creator's or one cancel_retain took (null is
+// ignored). Its descriptors close, and the handle is freed, when the last
+// reference drops, every socket bound to it holding one until it is closed.
+cancel_free(c: ptr) {
+    tcp_cancel_free_raw(c)
+}

@@ -1,0 +1,18 @@
+// Validate std.cryptography.skein (Skein-512-512) against the Bouncy Castle
+// test vector. (Whirlpool and Tiger moved to aether-extra-cryptography.)
+import std.cryptography.skein
+import std.io
+import std.string
+
+ck(lbl: string, got: string, want: string) -> int { if got == want { println("ok   ${lbl}"); return 0 } println("FAIL ${lbl}"); println("  got:  ${got}"); println("  want: ${want}"); return 1 }
+
+main() {
+    fails = 0
+
+    // Skein-512-512 (BC SkeinDigestTest)
+    fails = fails + ck("skein512 empty", skein.skein512_hex(string.bytes("")),
+        "bc5b4c50925519c290cc634277ae3d6257212395cba733bbad37a4af0fa06af41fca7903d06564fea7a2d3730dbdb80c1f85562dfcc070334ea4d1d9e72cba7a")
+
+    if fails == 0 { println("ALL PASS"); return }
+    println("FAILURES"); exit(1)
+}

@@ -1,0 +1,176 @@
+// Regression: std.cryptography incremental (streaming) digest context.
+// The architectural primitive a blob store needs — hash data in pieces
+// without ever holding it whole — so an object's digest can be computed as
+// the upload streams to disk instead of reading the object back.
+//
+// Cases:
+//   1. sha256("abc") fed in two chunks ("a" + "bc") == the one-shot
+//      sha256_hex AND the FIPS vector
+//   2. sha384("abc") streamed == the FIPS vector
+//   3. digest_final_bytes returns the raw 32-byte sha256 digest
+//   4. empty input (new + immediate final, no update) == sha256("")
+//   5. unknown algorithm name → (null, "unknown algorithm")
+//   6. digest_free on an abandoned context doesn't crash
+//   7. a legacy hash (md5) → (null, an error naming aether-extra-cryptography)
+
+import std.cryptography
+import std.string
+
+extern exit(code: int)
+
+main() {
+    print("=== std.cryptography streaming digest context ===\n\n")
+
+    // No skip. There used to be one, because the streaming API was
+    // OpenSSL-only and a build without it could not answer at all. It now
+    // falls back to the pure-Aether streaming contexts over the same
+    // algorithm set as the one-shot digests, so there is no build left where
+    // digest_new("sha256") legitimately fails -- and a skip that can no
+    // longer fire is a test that stops running the day the fallback breaks.
+    // Every case below is expected to pass on every platform, with or
+    // without libcrypto.
+
+    // ---- Test 1: sha256("abc") in two chunks == one-shot == vector ----
+    print("Test 1: sha256 streamed in two chunks\n")
+    ctx1, e1 = cryptography.digest_new("sha256")
+    if e1 != "" {
+        println("  FAIL: digest_new(sha256): ${e1}")
+        exit(1)
+    }
+    _, ue1 = cryptography.digest_update(ctx1, string.bytes("a"))
+    if ue1 != "" {
+        println("  FAIL: update 1: ${ue1}")
+        exit(1)
+    }
+    _, ue2 = cryptography.digest_update(ctx1, string.bytes("bc"))
+    if ue2 != "" {
+        println("  FAIL: update 2: ${ue2}")
+        exit(1)
+    }
+    hex1, fe1 = cryptography.digest_final_hex(ctx1)
+    if fe1 != "" {
+        println("  FAIL: final: ${fe1}")
+        exit(1)
+    }
+    if string.equals(hex1, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != 1 {
+        println("  FAIL: sha256(abc) streamed = ${hex1}")
+        exit(1)
+    }
+    // Also equal the one-shot helper.
+    oneshot, _ = cryptography.sha256_hex(string.bytes("abc"))
+    if string.equals(hex1, oneshot) != 1 {
+        println("  FAIL: streamed ${hex1} != one-shot ${oneshot}")
+        exit(1)
+    }
+    print("  PASS\n")
+
+    // ---- Test 2: sha384("abc") streamed == FIPS vector ----
+    print("\nTest 2: sha384 streamed\n")
+    ctx2, e2 = cryptography.digest_new("sha384")
+    if e2 != "" {
+        println("  FAIL: digest_new(sha384): ${e2}")
+        exit(1)
+    }
+    _, _ = cryptography.digest_update(ctx2, string.bytes("abc"))
+    hex2, fe2 = cryptography.digest_final_hex(ctx2)
+    if fe2 != "" {
+        println("  FAIL: final: ${fe2}")
+        exit(1)
+    }
+    if string.equals(hex2, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7") != 1 {
+        println("  FAIL: sha384(abc) streamed = ${hex2}")
+        exit(1)
+    }
+    print("  PASS\n")
+
+    // ---- Test 3: digest_final_bytes → 32 raw sha256 bytes ----
+    print("\nTest 3: digest_final_bytes length\n")
+    ctx3, e3 = cryptography.digest_new("sha256")
+    if e3 != "" {
+        println("  FAIL: digest_new(sha256): ${e3}")
+        exit(1)
+    }
+    _, _ = cryptography.digest_update(ctx3, string.bytes("abc"))
+    raw, n3, fe3 = cryptography.digest_final_bytes(ctx3)
+    if fe3 != "" {
+        println("  FAIL: final_bytes: ${fe3}")
+        exit(1)
+    }
+    if n3 != 32 {
+        println("  FAIL: sha256 raw length = ${n3}, want 32")
+        exit(1)
+    }
+    // The BYTES, not just how many of them. Sixteen zero bytes have the right
+    // length and the wrong value, and a length-only check cannot tell the two
+    // apart -- which is exactly the failure a second backend could introduce.
+    // sha256("abc") = ba 78 16 bf ... b4 10 ff 61 f2 00 15 ad.
+    if string.char_at_n(raw, n3, 0) != 186 {
+        println("  FAIL: sha256 raw byte 0 = ${string.char_at_n(raw, n3, 0)}, want 186")
+        exit(1)
+    }
+    if string.char_at_n(raw, n3, 1) != 120 {
+        println("  FAIL: sha256 raw byte 1 = ${string.char_at_n(raw, n3, 1)}, want 120")
+        exit(1)
+    }
+    if string.char_at_n(raw, n3, 31) != 173 {
+        println("  FAIL: sha256 raw byte 31 = ${string.char_at_n(raw, n3, 31)}, want 173")
+        exit(1)
+    }
+    print("  PASS\n")
+
+    // ---- Test 4: empty input (no update) == sha256("") ----
+    print("\nTest 4: sha256 of empty (new + final, no update)\n")
+    ctx4, e4 = cryptography.digest_new("sha256")
+    if e4 != "" {
+        println("  FAIL: digest_new(sha256): ${e4}")
+        exit(1)
+    }
+    hex4, fe4 = cryptography.digest_final_hex(ctx4)
+    if fe4 != "" {
+        println("  FAIL: final: ${fe4}")
+        exit(1)
+    }
+    if string.equals(hex4, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") != 1 {
+        println("  FAIL: sha256(empty) = ${hex4}")
+        exit(1)
+    }
+    print("  PASS\n")
+
+    // ---- Test 5: unknown algorithm ----
+    print("\nTest 5: unknown algorithm rejected\n")
+    ctx5, e5 = cryptography.digest_new("not-a-real-algo")
+    if string.equals(e5, "unknown algorithm") != 1 {
+        println("  FAIL: expected 'unknown algorithm', got '${e5}'")
+        exit(1)
+    }
+    // And the handle is null on that path. A rejected algorithm that still
+    // handed back a context would leak it, and every caller checks the error
+    // slot rather than the pointer.
+    if ctx5 != null {
+        println("  FAIL: unknown algorithm returned a non-null context")
+        exit(1)
+    }
+    print("  PASS\n")
+
+    // ---- Test 6: digest_free abandons a context without crashing ----
+    print("\nTest 6: digest_free on abandoned context\n")
+    ctx6, e6 = cryptography.digest_new("sha256")
+    if e6 != "" {
+        println("  FAIL: digest_new(sha256): ${e6}")
+        exit(1)
+    }
+    _, _ = cryptography.digest_update(ctx6, string.bytes("partial"))
+    cryptography.digest_free(ctx6)
+    print("  PASS\n")
+
+    // ---- Test 7: a legacy hash is refused, not computed ----
+    print("\nTest 7: md5 refused as a legacy hash\n")
+    ctx7, e7 = cryptography.digest_new("md5")
+    if ctx7 != null || string.contains(e7, "aether-extra-cryptography") != 1 {
+        println("  FAIL: digest_new(md5) was not refused: '${e7}'")
+        exit(1)
+    }
+    print("  PASS\n")
+
+    print("\n=== All streaming digest tests passed ===\n")
+}

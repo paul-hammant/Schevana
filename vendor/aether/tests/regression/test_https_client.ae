@@ -1,0 +1,81 @@
+// Regression test: HTTPS client (OpenSSL-backed).
+// Hits a stable public HTTPS endpoint. Skipped when AETHER_SKIP_NETWORK
+// is set (offline CI) or when the build doesn't have OpenSSL support
+// (error mentions "no TLS backend").
+
+import std.http
+import std.string
+import std.io
+
+main() {
+    if io.getenv("AETHER_SKIP_NETWORK") != 0 {
+        println("SKIP https: AETHER_SKIP_NETWORK set")
+        return
+    }
+
+    // (Windows trust-path skip removed — PR for issue #222 wired up
+    // SSL_CTX_load_verify_locations against
+    // mingw-w64-x86_64-ca-certificates / SSL_CERT_FILE / a bundle
+    // shipped alongside ae.exe. Verification is now expected to work
+    // on every platform.)
+
+    println("Test: https://example.com/ responds with 'Example Domain'")
+    body, err = http.get("https://example.com/")
+    if err != "" {
+        // The message this matches was reworded to "…has no TLS backend: it
+        // was built without OpenSSL …" when the pure-Aether client landed, and
+        // this guard was not updated with it. "no OpenSSL support" is no
+        // longer produced anywhere, so the skip never fired and the test hard
+        // FAILED on every build without OpenSSL — which is the default for a
+        // Windows source build. Match the current wording, and keep the old
+        // string so an older runtime still skips rather than fails.
+        no_tls = string.contains(err, "no TLS backend")
+        if no_tls == 0 { no_tls = string.contains(err, "no OpenSSL support") }
+        if no_tls == 1 {
+            println("SKIP https: build has no TLS backend (${err})")
+            return
+        }
+        // Offline / DNS-blocked runner (a CI runner with no network, or a
+        // transient resolver hiccup): a live-endpoint probe must not fail the
+        // build when the host is simply unreachable. Treat resolve / connect /
+        // unreachable errors as a skip, the same posture as the OpenSSL-absent
+        // and AETHER_SKIP_NETWORK guards above.
+        net_down = string.contains(err, "resolv")
+        if net_down == 0 { net_down = string.contains(err, "unreachable") }
+        if net_down == 0 { net_down = string.contains(err, "could not connect") }
+        if net_down == 0 { net_down = string.contains(err, "Could not connect") }
+        if net_down == 0 { net_down = string.contains(err, "connection refused") }
+        if net_down == 0 { net_down = string.contains(err, "Connection refused") }
+        if net_down == 0 { net_down = string.contains(err, "timed out") }
+        if net_down == 1 {
+            println("SKIP https: network unavailable (${err})")
+            return
+        }
+        // The endpoint answered with a server error (an outage on its side,
+        // a 503 on a CI run): the handshake and the exchange worked, and
+        // what the body would show is not ours to test today.
+        if string.starts_with(err, "HTTP 5") == 1 {
+            println("SKIP https: the endpoint is unavailable (${err})")
+            return
+        }
+        println("FAIL: http.get returned error: ${err}")
+        exit(1)
+    }
+    if string.contains(body, "Example Domain") == 1 {
+        println("PASS: TLS handshake + response body OK")
+    } else {
+        println("FAIL: body did not contain 'Example Domain'")
+        exit(1)
+    }
+
+    println("Test: https:// with bad hostname returns error")
+    _, err2 = http.get("https://definitely-not-a-real-host-xyz-aether-test-12345.example/")
+    if err2 != "" {
+        println("PASS: bogus host errored (${err2})")
+    } else {
+        println("FAIL: bogus host should error")
+        exit(1)
+    }
+
+    println("=== HTTPS client tests passed ===")
+}

@@ -1,0 +1,460 @@
+# Directories whose .ae files are NOT run by the bulk `.ae` sweep in
+# `make test-ae`. Each one is driven by its own `test_*.sh` in the same
+# directory (a build/link/diagnostic check the bulk runner cannot express),
+# or is fixture input rather than a test. Matched as fixed substrings of the
+# path, so a trailing slash pins the directory.
+#
+# Adding a `test_*.sh` to a directory does NOT prune it automatically: some
+# directories run both. List it here only when the bulk sweep would
+# duplicate or break the script's own run.
+/custom_lib_dir/
+/lib/
+tests/integration/actor_alignment/
+tests/integration/actor_local_module_scope/
+tests/integration/actor_ref_after_release/
+tests/integration/actor_ref_field_reject/
+tests/integration/actor_state_base_member_reject/
+tests/integration/ae_inspect/
+tests/integration/ae_pad/
+tests/integration/ae_add_hash_pin/
+tests/integration/ae_add_release_artifact/
+tests/integration/ae_cflags_extra_env/
+tests/integration/ae_run_cflags/
+tests/integration/ae_run_ends_with_ae/
+tests/integration/fs_full_fsync/
+tests/integration/os_sigchld_ignored/
+tests/integration/sandbox_spawn_socket/
+tests/integration/server_jobs_helpers/
+tests/integration/aether_string_ffi_unwrap/
+tests/integration/threaded_dispatch/
+tests/integration/aether_string_to_c_extern/
+tests/integration/bare_fn_cross_module/
+tests/integration/bare_fn_in_closure/
+tests/integration/bin_name_lookup_and_walkup/
+tests/integration/bin_path_match/
+tests/integration/binary_import/
+tests/integration/binary_import_distinct/
+tests/integration/binary_import_distinct_quote_default/
+tests/integration/binary_import_quotable/
+tests/integration/binary_import_signatures/
+tests/integration/binary_import_shared_state/
+tests/integration/shared_runtime_from_source/
+tests/integration/module_short_name_private/
+tests/integration/binary_import_actors/
+tests/integration/binary_import_lib_dir/
+tests/integration/argument_c_pass_reject/
+tests/integration/binary_import_package/
+tests/integration/binary_import_package_structs/
+tests/integration/binary_import_builder_factory/
+tests/integration/binary_import_ctx_setter/
+tests/integration/module_extern_beside_builder/
+tests/integration/module_extern_same_name/
+tests/integration/bitset_argument_reject/
+tests/integration/bitset_word_reject/
+tests/integration/enum_argument_reject/
+tests/integration/tuple_width_reject/
+tests/integration/fn_binding_signature_reject/
+tests/integration/lib_package_unused_const/
+tests/integration/array_const_name_reject/
+tests/integration/lib_catalog_const_values/
+tests/integration/fn_typed_ptr_param_reject/
+tests/integration/bitstruct_cross_module/
+tests/integration/bitstruct_reject/
+tests/integration/card_builtin_reject/
+tests/integration/interpolation_one_expression_reject/
+tests/integration/qualified_ptr_type/
+tests/integration/module_scoped_structs/
+tests/integration/module_extern_private/
+tests/integration/build_surfaces_import_error/
+tests/integration/builder_int_factory_void_ptr_cast/
+tests/integration/bytes_finish_return_no_leak/
+tests/integration/c_callback/
+tests/integration/c_callback_call_by_name/
+tests/integration/c_callback_multi_tu/
+tests/integration/c_callback_table/
+tests/integration/c_import_const/
+tests/integration/c_import_extern_proto/
+tests/integration/c_import_struct/
+tests/integration/c_import_struct_no_typedef/
+tests/integration/c_import_struct_string_field/
+tests/integration/c_import_string_field_given_back/
+tests/integration/c_import_union/
+tests/integration/c_qualified_ptr/
+tests/integration/c_static_inline/
+tests/integration/c_struct_verify/
+tests/integration/caller_info/
+tests/integration/circular_import_diag/
+tests/integration/clause_set_import/
+tests/integration/closure_actor_state_reject/
+tests/integration/closure_actor_state_read_reject/
+tests/integration/closure_param_shadows_module_fn/
+tests/integration/closure_builder_ctx_inject_no_uaf/
+tests/integration/closure_extern_retains_no_uaf/
+tests/integration/closure_extern_noescape/
+tests/integration/closure_handback_pattern_extern/
+tests/integration/closure_ptr_cell_c_string/
+tests/integration/closure_qualified_ctx_inject_no_uaf/
+tests/integration/closure_store_through_fn_coercion_no_uaf/
+tests/integration/contract_fold_reject/
+tests/integration/cross_emit_lib/
+tests/integration/cross_freebsd_emit_lib_no_main/
+tests/integration/cross_ios/
+tests/integration/cross_lib_no_spurious_unresolved/
+tests/integration/cross_module_actor/
+tests/integration/cryptography_random_hex/
+tests/integration/cryptography_sha/
+tests/integration/cryptography_v2/
+tests/integration/default_arg_scope/
+tests/integration/default_arguments/
+tests/integration/defer_conditional_warn/
+tests/integration/derive_eq/
+tests/integration/derive_schema_cross_module/
+tests/integration/distinct_types/
+tests/integration/quote_errors/
+tests/integration/quote_helper_module/
+tests/integration/dsl_block_capture_param/
+tests/integration/dsl_receiver_program_shadows/
+tests/integration/dsl_receiver_scoping/
+tests/integration/dsl_receiver_scoping_edge/
+tests/integration/dsl_receiver_scoping_nested/
+tests/integration/effect_tags/
+tests/integration/emit_csrc/
+tests/integration/emit_csrc_cross/
+tests/integration/emit_obj_flags/
+tests/integration/emit_lib_clause_sets/
+tests/integration/emit_lib_const/
+tests/integration/emit_lib_deadline/
+# #2956: work.ae is a library with no main; the driver builds it and its C host
+# calls it under a deadline and a cancel from another thread.
+tests/integration/emit_lib_interrupt/
+# #2956: alloc.ae is a library with no main; the driver builds it and its C host
+# calls it past a memory cap and with allocations made to fail.
+tests/integration/emit_lib_alloc_failure/
+# #3377: kinds.ae is a library and outside.ae a program the driver runs with
+# allocations made to fail; the driver builds both.
+tests/integration/emit_lib_generated_alloc/
+# #2954: accts.ae is a library with no main, and app.ae imports it in binary
+# form; the driver builds them with C hosts in every runtime form.
+tests/integration/emit_lib_accounts/
+# #3392: steps.ae is a library with no main; the driver builds it into a C
+# host, on threads and (make ci-coop) on the cooperative scheduler.
+tests/integration/emit_lib_actor_step_context/
+# Task contexts: ctxlib.ae is a library with no main; the driver builds it
+# into a C host on the cooperative runtime (and tests/esp32/contexts on ESP-IDF).
+tests/integration/coop_task_contexts/
+# #3388: results.ae and words.ae are libraries with no main, and app.ae
+# imports words.ae in binary form; the driver builds them and fails an
+# allocation in each call.
+tests/integration/emit_lib_failed_result/
+tests/integration/emit_lib_keeps_main/
+tests/integration/emit_lib_net/
+tests/integration/emit_lib_typed_ptr/
+tests/integration/emit_link_requirements/
+tests/integration/emit_obj/
+# a.ae and b.ae are libraries with no main; the driver builds each with
+# --emit=obj --export and links the two objects into one C program.
+tests/integration/emit_obj_export_scope/
+tests/integration/enum_sum_cross_module/
+tests/integration/extern_annotation/
+tests/integration/extern_arity_check/
+tests/integration/extern_single_value_heap/
+tests/integration/extern_tuple_param/
+tests/integration/extern_tuple_return/
+tests/integration/extern_tuple_var_passthrough/
+tests/integration/fault_cross_module/
+tests/integration/fn_param_shadows_consumer_fn/
+tests/integration/fn_typed_local_call/
+tests/integration/fn_value_rename/
+tests/integration/fnptr_string_c_side/
+tests/integration/fs_glob_recursive_dedupe/
+tests/integration/fs_read_binary_nul/
+tests/integration/fs_write_binary_nul/
+tests/integration/glob_import_cross_module/
+tests/integration/glob_import_own_name/
+tests/integration/heap_leak_cross_fn_recursion/
+tests/integration/heap_leak_interp_as_arg/
+tests/integration/heap_new_pod/
+tests/integration/heap_tracker_nested_tuple_err_no_leak/
+tests/integration/heap_tracker_return_escape_no_leak/
+tests/integration/http_actor_mode_release/
+tests/integration/http_tls_handshake_timeout/
+tests/integration/http_server_hook_state/
+tests/integration/idirafter_program_list/
+tests/integration/http_auth/
+tests/integration/http_client_bad_status/
+tests/integration/http_client_conn_owners/
+tests/integration/http_client_custom_ca/
+tests/integration/http_tls_kx_policy/
+tests/integration/http_client_connect_proxy/
+tests/integration/http_client_dechunk/
+tests/integration/http_client_forward_proxy/
+tests/integration/http_client_insecure_tls/
+tests/integration/http_client_interim_1xx/
+tests/integration/http_client_keepalive/
+tests/integration/http_client_response_framing/
+tests/integration/http_client_redirects/
+tests/integration/http_client_request_head/
+tests/integration/http_client_split_body/
+tests/integration/http_client_stream/
+tests/integration/http_client_stream_chunked/
+tests/integration/http_client_truncated/
+tests/integration/http_header_injection/
+tests/integration/http_response_splitting/
+tests/integration/http_external_ptr/
+tests/integration/http_head_and_middleware/
+tests/integration/http_h2_concurrent_dispatch/
+tests/integration/http_middleware_d1/
+tests/integration/http_middleware_d2/
+tests/integration/http_park_idle_connections/
+tests/integration/http_redirect_cross_host/
+tests/integration/http_redirect_cross_port/
+tests/integration/http_real_ip/
+tests/integration/http_request_conn_accessors/
+tests/integration/http_request_header_iter/
+tests/integration/http_request_remote_addr/
+tests/integration/http_reverse_proxy/
+tests/integration/http_reverse_proxy_pool/
+tests/integration/http_script_gateway/
+tests/integration/http_sendfile/
+tests/integration/http_serve_and_dial/
+tests/integration/http_server_actor_dispatch/
+tests/integration/http_server_background_quiet/
+tests/integration/http_server_monitor/
+tests/integration/http_server_stop_waits/
+tests/integration/http_server_multi_accept/
+tests/integration/http_server_connect_tunnel/
+tests/integration/http_server_h2_middleware/
+tests/integration/http_server_h2_tls/
+tests/integration/http_server_chunked_request/
+tests/integration/http_server_keepalive/
+tests/integration/http_server_observability/
+tests/integration/http_server_ops/
+tests/integration/http_server_sse/
+tests/integration/https_client_handshake_timeout/
+tests/integration/https_client_response_timeout/
+tests/integration/https_pure_tls_vertical/
+tests/integration/https_client_pure_tls/
+tests/integration/https_windows_trust/
+tests/integration/https_partial_chain/
+tests/integration/https_pure_server_keys/
+tests/integration/http_server_tls/
+tests/integration/http_server_websocket/
+tests/integration/http_ipv6/
+tests/integration/sched_foreign_send_lifecycle/
+tests/integration/exit_armed_timeout/
+tests/integration/tinyweb_tls/
+tests/integration/http_stream_upload/
+tests/integration/import_error_attribution/
+tests/integration/inferred_narrowing/
+tests/integration/issue_752_struct_string_tuple/
+tests/integration/json_from_int/
+tests/integration/lib_meta/
+tests/integration/lib_meta_closures/
+tests/integration/link_directive_build/
+tests/integration/long_long_extern/
+tests/integration/malloc_literal_struct_cast_warn/
+tests/integration/match_arm_unreachable/
+tests/integration/message_field_published/
+tests/integration/message_trace/
+tests/integration/missing_return/
+tests/integration/module_fn_c_symbol/
+tests/integration/module_extern_auto_unwrap/
+tests/integration/module_import_not_transitive/
+tests/integration/module_leaf_collision/
+tests/integration/std_leaf_collision/
+tests/integration/module_name_local_shadow/
+tests/integration/module_reexport/
+tests/integration/module_token_cap/
+tests/integration/module_var_cross_import/
+tests/integration/multi_tu_import_link/
+tests/integration/mutation_testing/
+tests/integration/namespace_
+tests/integration/offsetof_module_field_name/
+tests/integration/optional_reject/
+tests/integration/never_returns/
+tests/integration/or_block_reject/
+tests/integration/os_spawn_stdio_slot/
+tests/integration/render_rule/
+tests/integration/panic_actor_step_drain/
+tests/integration/panic_categories/
+# #2955, #2956: catches.ae is built by the driver, which reads what it links.
+tests/integration/panic_link_surface/
+tests/integration/panic_stack_trace/
+tests/integration/panic_unwind_no_leak/
+tests/integration/ptr_index_diagnostic/
+tests/integration/ptr_to_array_arg_diagnostic/
+tests/integration/ptr_return_int_zero_inference/
+tests/integration/qualified_type_name/
+tests/integration/regex_crossbuild/
+tests/integration/reserved_keyword_error/
+tests/integration/result_tuple_payload_reject/
+tests/integration/result_unconsumed_reject/
+tests/integration/run_lib_path/
+tests/integration/scoped_escape/
+tests/integration/sealed_namespaces/
+tests/integration/selective_import_alias/
+tests/integration/selective_import_merge_order/
+tests/integration/selective_import_shadow/
+tests/integration/setter_in_builder_position/
+tests/integration/size_mode/
+tests/integration/source_location/
+tests/integration/source_location_default_capture/
+tests/integration/spec_assert_near/
+tests/integration/spec_format_reporting/
+tests/integration/spec_run_summary_return/
+tests/integration/spec_why_message/
+tests/integration/std_dl/
+tests/integration/std_ipc_bash_chain/
+tests/integration/std_ipc_roundtrip/
+tests/integration/std_ipc_socket/
+tests/integration/std_ipc_shared_buffer/
+tests/integration/std_guest/
+tests/integration/std_guest_invoke/
+tests/integration/std_mem_byte_access/
+tests/integration/std_strbuilder_csv/
+tests/integration/std_strbuilder_no_leak/
+tests/integration/std_testing_arms/
+tests/integration/string_interp_loop_alias/
+tests/integration/string_new_with_length_no_leak/
+tests/integration/string_plus_reject/
+tests/integration/string_substring_n_no_leak/
+tests/integration/sum_exhaustiveness/
+tests/integration/tcp_poll_fullduplex/
+tests/integration/trailing_block_return/
+tests/integration/transitive_module_import/
+tests/integration/ufcs_cross_module/
+tests/integration/uncalled_module_fn_checked/
+tests/integration/untyped_local_shadows_import/
+tests/integration/varargs_forward/
+# #3375: counter.ae is built by the driver, which runs it with and without AETHER_VERBOSE.
+tests/integration/verbose_env/
+tests/integration/wasi_panic_link/
+tests/integration/wasm_emit_lib_exports/
+tests/integration/when_in_imported_module/
+tests/integration/where_clause/
+tests/integration/worker_detached_at_exit/
+tests/integration/ws_client_loopback/
+tests/integration/ws_client_nonblocking/
+tests/integration/ws_idle_server/
+tests/integration/ws_receive_limits/
+tests/integration/ws_client_conformance/
+tests/integration/wss_client_tls/
+tests/integration/wycheproof/
+tests/integration/zlib_roundtrip/
+tests/integration/condition_continuation_pipe/
+tests/integration/self_shadowing_import/
+tests/integration/tuple_through_fn/
+tests/integration/many_namespaces_qualified_call/
+# Server halves of shell-driven tests: each binds a port, prints READY and
+# sleeps 60 s waiting for the client its test_*.sh attaches. Run standalone
+# by the sweep they proved nothing and cost 300 worker-seconds (#2132).
+tests/integration/http_handler_user_data/
+tests/integration/http_query_param_multi/
+tests/integration/http_serve_static_range/
+tests/integration/http_serve_static_junction/
+tests/integration/http_serve_static_sibling/
+tests/integration/http_server_body_limit/
+tests/integration/http_server_h2_limits/
+tests/integration/http_server_head_deadline/
+tests/integration/http_server_h2/
+tests/integration/http_sse_upgrade/
+tests/integration/slice_bounds/
+tests/integration/slice_diag_path_escape/
+tests/integration/sandbox_trusted_names/
+tests/integration/spec_describe_indent/
+tests/integration/print_format_args/
+tests/integration/extern_hidden_state_eval_order/
+tests/integration/emit_header_layout/
+# #2677: own.ae links apply.c; its driver builds them together.
+tests/integration/extern_fnptr_bare_function/
+# #2683: mainfile.ae and imported.ae must not compile; the driver checks the diagnostic.
+tests/integration/local_named_after_called_function/
+# #3113: reject_*.ae must not compile and panic_shadowed.ae must panic; the driver checks each.
+tests/integration/array_index_checked/
+# #1298, #3311, #3326: the TLS peers, servers and probes take certificates,
+# ports and a shim from their drivers, which run them against each other.
+tests/integration/crypto_ct_valgrind/
+tests/integration/crypto_tls13_peer/
+tests/integration/https_openssl_policy/
+tests/integration/https_tls_backend_select/
+# #2955: inner.ae and outer.ae are libraries its C host loads one inside the other.
+tests/integration/sandbox_nested_libraries/
+# #3336, #3352: resumepeer.ae is the scripted PSK/0-RTT server resumeclient.ae
+# connects to; the driver runs them together and against openssl s_server.
+tests/integration/crypto_tls13_resume/
+# The external-PSK client: pskpeer.ae is the scripted server pskclient.ae and
+# ownclient.ae connect to; the driver runs them, openssl s_server and Python.
+tests/integration/crypto_tls13_external_psk/
+# #2956: frames.ae is a library and app.ae its importer; the driver builds both
+# and its C host loads the library.
+tests/integration/emit_lib_execution_frame/
+# boom.ae is a library with no main; the driver builds its C twice, with and
+# without -fcf-protection, into a C host.
+tests/integration/emit_lib_panic_cf_protection/
+# #3362, #3370: server.ae and client.ae take certificates and ports from their driver.
+tests/integration/https_server_tls_pem/
+# #3371: reload.ae takes its certificates from its driver.
+tests/integration/https_tls_reload/
+# #3293: rngfail.ae (with rng_fail_shim.c) and listener.ae dial each other; test_random_failure.sh pairs them.
+tests/integration/crypto_random_failure/
+# #3376: mtls.ae takes its certificate, key and server port from its driver.
+tests/integration/crypto_tls13_mtls_signature/
+# #3382: probe.ae links probe_shim.c (aether.toml); test_key_wipe.sh builds and runs it.
+tests/integration/crypto_key_wipe/
+# #3398: probe.ae links shim.c (aether.toml); test_pointer_store_published.sh builds and runs it.
+tests/integration/pointer_store_published/
+# #3413: probe.ae links handle.c and force-includes handle.h (aether.toml); test_owned_drop_signatures.sh builds and runs it.
+tests/integration/owned_drop_signatures/
+# #2957: app.ae imports a hand-made catalog (fake_catalog.c) and abi_lib.ae is a
+# library with no main; test_abi_policy.sh builds both against each boundary.
+tests/integration/abi_policy/
+# #2957: mlib.ae is a library with no main and app.ae its importer; test_abi_matrix.sh
+# builds them with this Aether and with the release in AETHER_ABI_OLD_HOME.
+tests/integration/abi_matrix/
+# #3419: plain.ae links shim.c and cross.ae is a library for cross_host.c;
+# test_step_word.sh builds and runs both.
+tests/integration/step_word/
+# host.ae is the helper the test_stunt_*.sh beside it build and drive.
+tests/integration/contrib_host_stunt/
+# #3525: print_float.ae is the program test_print_float_locale.sh builds,
+# runs and compares the output of.
+tests/integration/print_float_locale/
+# sockclient.ae takes its mode, port and certificates from test_tls13_socket_verify_mtls.sh.
+tests/integration/crypto_tls13_socket_verify_mtls/
+# main.ae and the three error files import lib/; test_heap_new_qualified.sh runs and builds each.
+tests/integration/heap_new_qualified/
+tests/integration/posix_regex_system/
+tests/integration/sed_parity/
+# atomic.ae takes its mode and paths from its driver, which runs it under the sandbox preload.
+tests/integration/sandbox_preload_write_atomic/
+# probe.ae calls the C in bridge.c (aether.toml's extra_sources); test_closure_from_c.sh builds and runs them together.
+tests/integration/closure_from_c/
+# probe.ae calls the rounds in shim.c (--extra); test_http_server_slow_clients.sh builds and runs them together.
+tests/integration/http_server_slow_clients/
+# client.ae needs resp_server.c running (AE_TEST_PORT); test_http_client_max_response.sh runs them together.
+tests/integration/http_client_max_response/
+# probe.ae calls the host in shim.c (--extra); test_http_server_h2_drain_host.sh builds and runs them together.
+tests/integration/http_server_h2_drain_host/
+# deadline.ae runs from its driver, which also runs it with BROKEN_CANCELLER=1
+# to show the descriptor race check can fail.
+tests/integration/tcp_deadline_cancel/
+# shadowed.ae is an E0301 fixture; test_glob_import_local_named_like_fn.sh runs both.
+tests/integration/glob_import_local_named_like_fn/
+# mylib.ae is a library (no main) the driver cross-builds for macOS; test_cross_macos_dylib_identity.sh runs it.
+tests/integration/cross_macos_dylib_identity/
+# main.ae, alias.ae and trysend.ae import lib/, and three files hold one error each; test_qualified_actor_forms.sh runs and builds each.
+tests/integration/qualified_actor_forms/
+# probe.ae calls pair.c (aether.toml's extra_sources) and bad_sig.ae is refused; test_extern_fnptr_cast.sh builds both.
+tests/integration/extern_fnptr_cast/
+# main.ae, selective.ae and alias.ae import lib/, and three files hold one error each; test_pure_module_function.sh runs and builds each.
+tests/integration/pure_module_function/
+# fanout.ae calls one_cpu.c (--extra); test_fanout_one_cpu.sh builds and runs them together.
+tests/integration/fanout_one_cpu/
+# main.ae imports lib/ and two files are refused; test_pure_std_extern.sh runs and builds each.
+tests/integration/pure_std_extern/
+# app.ae, fw.ae and needs.ae import lib/ and need the test's own .pc files; test_module_build_flags.sh builds them.
+tests/integration/module_build_flags/
+# app.ae imports lib/m; test_extra_beside_module_source.sh builds it with --lib lib.
+tests/integration/extra_beside_module_source/
+# app.ae and objc.ae import lib/; objc.ae's modules are Objective-C (macOS). test_module_cflags_scope.sh builds them.
+tests/integration/module_cflags_scope/

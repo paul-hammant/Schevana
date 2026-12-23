@@ -1,0 +1,322 @@
+// Spec for example_inventory — domain logic, route registration and
+// handler behaviour, driven through simulated requests. Written against
+// std.spec.
+//
+// The handlers are called directly with map-shaped req/res rather than
+// over a socket, so this is fast and needs no port. The original called
+// exit(1) on the first failure; as specs each case reports on its own.
+
+import std.list
+import std.map
+import std.spec
+import std.string
+
+// ---- TinyWeb DSL subset (inline) ----
+
+const GET = 1
+const POST = 2
+const DELETE = 4
+
+route_entry(method: int, pp: string, handler: @keep fn) {
+    e = map_new()
+    map_put(e, "method", method)
+    map_put(e, "path", pp)
+    map_put(e, "handler", box_closure(handler))
+    return e
+}
+
+end_point(_ctx: ptr, method: int, pattern: string, handler: @keep fn) {
+    routes, _ = map.get(_ctx, "routes")
+    list.add(routes, route_entry(method, pattern, handler))
+}
+
+tw_path(_ctx: ptr, bp: string) {
+    prefix, _ = map.get_string(_ctx, "prefix")
+    sub = map_new()
+    map_put(sub, "prefix", "${prefix}${bp}")
+    routes, _ = map.get(_ctx, "routes")
+    map_put(sub, "routes", routes)
+    return sub
+}
+
+web_server(port: int) {
+    srv = map_new()
+    map_put(srv, "port", port)
+    map_put(srv, "prefix", "")
+    map_put(srv, "routes", list.new())
+    return srv
+}
+
+// Stub response/request
+response_json(res: ptr, body: string) {
+    map_put(res, "status", 200)
+    map_put(res, "body", body)
+}
+
+response_write_status(res: ptr, body: string, status: int) {
+    map_put(res, "status", status)
+    map_put(res, "body", body)
+}
+
+request_get_query_param(req: ptr, name: string) {
+    if map_has(req, name) == 1 {
+        v, _ = map.get_string(req, name)
+        return v
+    }
+    return ""
+}
+
+// ---- Domain (same as example_inventory.ae) ----
+
+inventory_lookup(inv: ptr, sku: string) {
+    if map_has(inv, sku) == 1 {
+        v, _ = map.get_string(inv, sku)
+        return v
+    }
+    return ""
+}
+
+// ---- Handlers with hide/seal (same as example_inventory.ae) ----
+
+do_cart_add(req: ptr, res: ptr, cart: ptr, inventory: ptr) {
+    hide inventory
+    sku = request_get_query_param(req, "sku")
+    list.add(cart, sku)
+    response_json(res, "{\"added\":\"${sku}\"}")
+}
+
+do_cart_list(res: ptr, cart: ptr, inventory: ptr) {
+    hide inventory
+    n = list.size(cart)
+    if n == 0 {
+        response_json(res, "[]")
+    } else {
+        out = "["
+        for (i = 0; i < n; i++) {
+            if i > 0 { out = "${out}," }
+            item, _ = list.get_string(cart, i)
+            out = "${out}\"${item}\""
+        }
+        response_json(res, "${out}]")
+    }
+}
+
+do_cart_remove(req: ptr, res: ptr, cart: ptr, inventory: ptr) {
+    hide inventory
+    list.remove(cart, 0)
+    response_json(res, "{\"removed_index\":0}")
+}
+
+do_inv_list(res: ptr, inventory: ptr) {
+    seal except res, inventory, response_json, map_has
+    if map_has(inventory, "WIDGET-1") == 1 {
+        response_json(res, "{\"has_widget\":true}")
+    } else {
+        response_json(res, "{\"has_widget\":false}")
+    }
+}
+
+do_inv_lookup(req: ptr, res: ptr, inventory: ptr) {
+    seal except req, res, inventory, response_json, response_write_status,
+    request_get_query_param, inventory_lookup, str_eq
+    sku = request_get_query_param(req, "sku")
+    info = inventory_lookup(inventory, sku)
+    if str_eq(info, "") == 1 {
+        response_write_status(res, "{\"error\":\"not found\"}", 404)
+    } else {
+        response_json(res, "{\"sku\":\"${sku}\",\"info\":\"${info}\"}")
+    }
+}
+
+// ---- Test helper ----
+
+_chk(cond: int, msg: string) {
+    spec.assert_eq(cond, 1, msg)
+}
+
+_new_inventory() {
+    inv = map_new()
+    map_put(inv, "WIDGET-1", "Widget Alpha|999")
+    map_put(inv, "WIDGET-2", "Widget Beta|1499")
+    map_put(inv, "GADGET-1", "Gadget Gamma|2500")
+    return inv
+}
+
+// ---- Specs ----
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "inventory: domain lookup") {
+        spec.it(fw, "finds a known SKU") callback {
+            inv = _new_inventory()
+            info = inventory_lookup(inv, "WIDGET-1")
+            _chk(str_eq(info, "") == 0, "not empty")
+            _chk(string.contains(info, "Widget Alpha"), "content")
+        }
+
+        // An unknown SKU yields the empty string rather than a partial or
+        // stale record — callers branch on emptiness.
+        spec.it(fw, "returns empty for an unknown SKU") callback {
+            inv = _new_inventory()
+            info = inventory_lookup(inv, "NOPE")
+            _chk(str_eq(info, ""), "empty")
+        }
+    }
+
+    spec.describe(fw, "inventory: route registration") {
+        spec.it(fw, "registers all five routes through the DSL") callback {
+            inventory = _new_inventory()
+            cart = list.new()
+            server = web_server(8080) {
+                tw_path("/api/inventory") {
+                    end_point(GET, "/list") | req: ptr, res: ptr, ctx: ptr | {
+                        do_inv_list(res, inventory)
+                    }
+                    end_point(GET, "/lookup") | req: ptr, res: ptr, ctx: ptr | {
+                        do_inv_lookup(req, res, inventory)
+                    }
+                }
+                tw_path("/api/cart") {
+                    end_point(POST, "/add") | req: ptr, res: ptr, ctx: ptr | {
+                        do_cart_add(req, res, cart, inventory)
+                    }
+                    end_point(GET, "/list") | req: ptr, res: ptr, ctx: ptr | {
+                        do_cart_list(res, cart, inventory)
+                    }
+                    end_point(DELETE, "/remove") | req: ptr, res: ptr, ctx: ptr | {
+                        do_cart_remove(req, res, cart, inventory)
+                    }
+                }
+            }
+            rts, _ = map.get(server, "routes")
+            _chk(list.size(rts) == 5, "five routes registered")
+        }
+    }
+
+    spec.describe(fw, "inventory handlers") {
+        spec.it(fw, "lists inventory with a 200") callback {
+            inv = _new_inventory()
+            res = map_new()
+            do_inv_list(res, inv)
+            st1, _ = map.get(res, "status")
+            _chk(st1 == 200, "status")
+            bd1, _ = map.get(res, "body")
+            _chk(string.contains(bd1, "has_widget"), "body")
+        }
+
+        spec.it(fw, "looks up a known SKU with a 200") callback {
+            inv = _new_inventory()
+            req = map_new()
+            map_put(req, "sku", "WIDGET-1")
+            res = map_new()
+            do_inv_lookup(req, res, inv)
+            st2, _ = map.get(res, "status")
+            _chk(st2 == 200, "status")
+            bd2, _ = map.get(res, "body")
+            _chk(string.contains(bd2, "Widget Alpha"), "body")
+        }
+
+        // A miss must be a 404, not a 200 with an empty body — the status
+        // is what a client branches on.
+        spec.it(fw, "returns 404 for an unknown SKU") callback {
+            inv = _new_inventory()
+            req = map_new()
+            map_put(req, "sku", "NOPE")
+            res = map_new()
+            do_inv_lookup(req, res, inv)
+            st3, _ = map.get(res, "status")
+            _chk(st3 == 404, "status")
+        }
+    }
+
+    spec.describe(fw, "cart handlers") {
+        spec.it(fw, "adds a SKU to the cart") callback {
+            cart = list.new()
+            inv = _new_inventory()
+            req = map_new()
+            map_put(req, "sku", "WIDGET-1")
+            res = map_new()
+            do_cart_add(req, res, cart, inv)
+            st4, _ = map.get(res, "status")
+            _chk(st4 == 200, "status")
+            _chk(list.size(cart) == 1, "cart size")
+            item0, _ = list.get(cart, 0)
+            _chk(str_eq(item0, "WIDGET-1"), "item")
+        }
+
+        // An empty cart renders as "[]" rather than an empty body, so the
+        // client always gets valid JSON.
+        spec.it(fw, "renders an empty cart as an empty array") callback {
+            cart = list.new()
+            res = map_new()
+            do_cart_list(res, cart, _new_inventory())
+            bd3, _ = map.get(res, "body")
+            _chk(str_eq(bd3, "[]"), "empty")
+        }
+
+        spec.it(fw, "renders every item in a populated cart") callback {
+            cart = list.new()
+            list.add(cart, "WIDGET-1")
+            list.add(cart, "GADGET-1")
+            res = map_new()
+            do_cart_list(res, cart, _new_inventory())
+            body, _ = map.get(res, "body")
+            _chk(string.contains(body, "WIDGET-1"), "WIDGET-1")
+            _chk(string.contains(body, "GADGET-1"), "GADGET-1")
+        }
+
+        // Remove drops the FIRST item, so the assertion checks which one
+        // survived — a remove that cleared the list would also leave a
+        // size that a count-only check might accept.
+        spec.it(fw, "removes the first item and keeps the rest") callback {
+            cart = list.new()
+            list.add(cart, "WIDGET-1")
+            list.add(cart, "GADGET-1")
+            res = map_new()
+            req = map_new()
+            do_cart_remove(req, res, cart, _new_inventory())
+            _chk(list.size(cart) == 1, "size after remove")
+            item1, _ = list.get(cart, 0)
+            _chk(str_eq(item1, "GADGET-1"), "remaining item")
+        }
+    }
+
+    // The handlers share mutable cart state, so the sequence matters: this
+    // is the only case that would catch a handler which works in isolation
+    // but corrupts the cart for the next call.
+    spec.describe(fw, "cart round-trip") {
+        spec.it(fw, "survives add, list, remove and list again") callback {
+            inv = _new_inventory()
+            cart = list.new()
+
+            req = map_new()
+            map_put(req, "sku", "WIDGET-1")
+            res = map_new()
+            do_cart_add(req, res, cart, inv)
+            req = map_new()
+            map_put(req, "sku", "GADGET-1")
+            res = map_new()
+            do_cart_add(req, res, cart, inv)
+            _chk(list.size(cart) == 2, "2 items")
+
+            res = map_new()
+            do_cart_list(res, cart, inv)
+            bd4, _ = map.get(res, "body")
+            _chk(string.contains(bd4, "WIDGET-1"), "has W1")
+            _chk(string.contains(bd4, "GADGET-1"), "has G1")
+
+            req = map_new()
+            res = map_new()
+            do_cart_remove(req, res, cart, inv)
+            _chk(list.size(cart) == 1, "1 item")
+
+            res = map_new()
+            do_cart_list(res, cart, inv)
+            bd6, _ = map.get(res, "body")
+            _chk(string.contains(bd6, "GADGET-1"), "G1 remains")
+        }
+    }
+
+    return spec.run_summary(fw)
+}

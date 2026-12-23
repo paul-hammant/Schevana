@@ -1,0 +1,1544 @@
+// MIT License (https://opensource.org/licenses/MIT)
+// Portions copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org)
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.cryptography.mlkem — ML-KEM (FIPS 203, the standardized CRYSTALS-Kyber
+// key-encapsulation mechanism) in pure Aether, ported from Bouncy Castle's
+// Org.BouncyCastle.Crypto.Kems.MLKem engine. NO externs to OpenSSL or any C
+// crypto; all SHA-3/SHAKE primitives come from std.cryptography.sha3.
+//
+// ML-KEM is a Module-LWE KEM over the ring R_q = Z_q[X]/(X^256 + 1) with
+// q = 3329, n = 256. Three parameter sets:
+//   ML-KEM-512  : k=2, eta1=3, eta2=2, du=10, dv=4   (ek 800,  dk 1632, ct 768)
+//   ML-KEM-768  : k=3, eta1=2, eta2=2, du=10, dv=4   (ek 1184, dk 2400, ct 1088)
+//   ML-KEM-1024 : k=4, eta1=2, eta2=2, du=11, dv=5   (ek 1568, dk 3168, ct 1568)
+// Shared secret K is always 32 bytes; seeds d, z, m are each 32 bytes.
+//
+// Import with:  import std.cryptography.mlkem
+//
+//   mlkem768_keygen()          -> (ek, dk, err)  // seeds from the OS CSPRNG
+//   mlkem768_encaps(ek)        -> (ct, K, err)   // m from the OS CSPRNG
+//   mlkem768_decaps(dk, ct)    -> (K, err)       // 32-byte shared secret
+//   (and the 512_* / 1024_* equivalents)
+//
+// Every call checks its inputs as FIPS 203 requires and returns an error
+// (and null outputs) instead of a key when a check fails (#2482):
+//   encaps: the §7.2 encapsulation-key check, length 384k + 32 and every
+//           decoded coefficient below q (the modulus check);
+//   decaps: the §7.3 checks, ciphertext length, decapsulation-key length
+//           768k + 96, and the hash check (the H(ek) stored in dk is the
+//           hash of the ek stored in dk).
+// A tampered ciphertext of the right length is not an error: decaps then
+// returns the implicit-rejection secret J(z || c), as FIPS 203 specifies.
+//
+// Testing only (known-answer and Wycheproof vectors):
+//   mlkem768_keygen_derand(d, z)   -> (ek, dk, err)  // d, z: 32 bytes each
+//   mlkem768_encaps_derand(ek, m)  -> (ct, K, err)   // m: 32 bytes
+// These are FIPS 203's ML-KEM.KeyGen_internal / Encaps_internal with the
+// caller supplying the randomness, which §3.3 says should not be made
+// available to applications other than for testing. They run the same input
+// checks as the randomized calls, plus the 32-byte length of d, z and m.
+//
+// All inputs/outputs are std.bytes buffers (ptr); read with bytes.get, hand
+// off / free with bytes.free. Outputs are null whenever err is non-empty.
+//
+// Sizes: mlkem_ek_bytes(k), mlkem_dk_bytes(k), mlkem_ct_bytes(k) for k = 2,
+// 3, 4 (ML-KEM-512, -768, -1024), 0 for any other k; mlkem_ss_bytes() is 32.
+//
+// Aether-specific care:
+//   * BC works in `short` (signed 16-bit) coefficients; the NTT/reduction
+//     arithmetic depends on that 16-bit wraparound. Here coefficients are
+//     `int`, and every BC `(short)` cast is reproduced by s16() (sign-extend
+//     the low 16 bits). Montgomery/Barrett reduction is exact this way.
+//   * `>>` is arithmetic in Aether (matches C# signed `>>`); logical shifts
+//     for the bit-packing use std.bits.lsr32.
+//   * Left shifts in the d_u/d_v compression packing widen to int first;
+//     masked-byte LEFT shifts past bit 7 would otherwise be 32-bit-unsafe.
+//   * G = SHA3-512, H = SHA3-256, PRF/XOF/J = SHAKE256/SHAKE128 — all from
+//     std.cryptography.sha3. The one-shot wrappers there free their own ctx;
+//     we never double-free.
+
+import std.bits
+import std.bytes
+import std.cryptography
+import std.cryptography.sha3
+import std.mem
+
+exports(
+    mlkem512_keygen, mlkem512_encaps, mlkem512_decaps,
+    mlkem768_keygen, mlkem768_encaps, mlkem768_decaps,
+    mlkem1024_keygen, mlkem1024_encaps, mlkem1024_decaps,
+    mlkem512_keygen_derand, mlkem512_encaps_derand,
+    mlkem768_keygen_derand, mlkem768_encaps_derand,
+    mlkem1024_keygen_derand, mlkem1024_encaps_derand,
+    mlkem_ek_bytes, mlkem_dk_bytes, mlkem_ct_bytes, mlkem_ss_bytes
+)
+
+// ---- Constants ----
+
+const Q: int = 3329
+const QINV: int = 62209
+const N: int = 256
+const SYM: int = 32 // SymBytes
+const POLY_BYTES: int = 384 // 12-bit packed NTT poly = 256*12/8
+
+// NTT zeta tables (Montgomery domain), Kyber-r3 layout as used by BC.
+const ZETAS: int[128] = [
+    2285, 2571, 2970, 1812, 1493, 1422, 287, 202, 3158, 622, 1577, 182, 962,
+    2127, 1855, 1468, 573, 2004, 264, 383, 2500, 1458, 1727, 3199, 2648, 1017,
+    732, 608, 1787, 411, 3124, 1758, 1223, 652, 2777, 1015, 2036, 1491, 3047,
+    1785, 516, 3321, 3009, 2663, 1711, 2167, 126, 1469, 2476, 3239, 3058, 830,
+    107, 1908, 3082, 2378, 2931, 961, 1821, 2604, 448, 2264, 677, 2054, 2226,
+    430, 555, 843, 2078, 871, 1550, 105, 422, 587, 177, 3094, 3038, 2869, 1574,
+    1653, 3083, 778, 1159, 3182, 2552, 1483, 2727, 1119, 1739, 644, 2457, 349,
+    418, 329, 3173, 3254, 817, 1097, 603, 610, 1322, 2044, 1864, 384, 2114, 3193,
+    1218, 1994, 2455, 220, 2142, 1670, 2144, 1799, 2051, 794, 1819, 2475, 2459,
+    478, 3221, 3021, 996, 991, 958, 1869, 1522, 1628
+]
+
+const ZETAS_INV: int[128] = [
+    1701, 1807, 1460, 2371, 2338, 2333, 308, 108, 2851, 870, 854, 1510, 2535,
+    1278, 1530, 1185, 1659, 1187, 3109, 874, 1335, 2111, 136, 1215, 2945, 1465,
+    1285, 2007, 2719, 2726, 2232, 2512, 75, 156, 3000, 2911, 2980, 872, 2685,
+    1590, 2210, 602, 1846, 777, 147, 2170, 2551, 246, 1676, 1755, 460, 291, 235,
+    3152, 2742, 2907, 3224, 1779, 2458, 1251, 2486, 2774, 2899, 1103, 1275, 2652,
+    1065, 2881, 725, 1508, 2368, 398, 951, 247, 1421, 3222, 2499, 271, 90, 853,
+    1860, 3203, 1162, 1618, 666, 320, 8, 2813, 1544, 282, 1838, 1293, 2314, 552,
+    2677, 2106, 1571, 205, 2918, 1542, 2721, 2597, 2312, 681, 130, 1602, 1871,
+    829, 2946, 3065, 1325, 2756, 1861, 1474, 1202, 2367, 3147, 1752, 2707, 171,
+    3127, 3042, 1907, 1836, 1517, 359, 758, 1441
+]
+
+// ---- Parameter bundle ----
+
+struct MlkemParams {
+    k: int
+    eta1: int
+    poly_compressed: int // dv bytes per poly  (128 for dv=4, 160 for dv=5)
+    polyvec_compressed: int // du bytes for whole vector (k*320 du=10, k*352 du=11)
+    polyvec_bytes: int // k * 384
+    indcpa_pk: int // polyvec_bytes + 32
+    indcpa_sk: int // polyvec_bytes
+    ek_bytes: int // = indcpa_pk
+    dk_bytes: int // indcpa_sk + indcpa_pk + 2*32
+    ct_bytes: int // polyvec_compressed + poly_compressed
+}
+
+// The parameter set k, by value: k is 2, 3 or 4 (ML-KEM-512, -768, -1024).
+// Only the per-variant entry points call this, with one of those; the public
+// size helpers check k themselves first. A value rather than a heap struct:
+// it is ten ints, and the old malloc'd one went unchecked and had to be freed
+// on every path (#2508).
+params(k: int) -> MlkemParams {
+    p = MlkemParams {}
+    p.k = k
+    p.eta1 = 2
+    p.poly_compressed = 128 // dv = 4
+    p.polyvec_compressed = k * 320 // du = 10
+    if k == 2 {
+        p.eta1 = 3
+    }
+    if k == 4 {
+        p.poly_compressed = 160 // dv = 5
+        p.polyvec_compressed = k * 352 // du = 11
+    }
+    p.polyvec_bytes = k * POLY_BYTES
+    p.indcpa_pk = p.polyvec_bytes + SYM
+    p.indcpa_sk = p.polyvec_bytes
+    p.ek_bytes = p.indcpa_pk
+    p.dk_bytes = p.indcpa_sk + p.indcpa_pk + 2 * SYM
+    p.ct_bytes = p.polyvec_compressed + p.poly_compressed
+    return p
+}
+
+// ---- Size helpers (public) ----
+//
+// Sizes in bytes for the parameter set k = 2, 3 or 4 (ML-KEM-512, -768,
+// -1024). Any other k is not an ML-KEM parameter set and gets 0, which no
+// ML-KEM key or ciphertext has (#2508). They used to build the parameter
+// bundle for any k and read fields only k = 2..4 set, so another k returned
+// whatever the allocator left there.
+
+supported(k: int) -> int {
+    if k >= 2 && k <= 4 {
+        return 1
+    }
+    return 0
+}
+
+// Encapsulation key: 384k + 32 (800, 1184, 1568).
+mlkem_ek_bytes(k: int) -> int {
+    if supported(k) == 0 {
+        return 0
+    }
+    p = params(k)
+    return p.ek_bytes
+}
+// Decapsulation key: 768k + 96 (1632, 2400, 3168).
+mlkem_dk_bytes(k: int) -> int {
+    if supported(k) == 0 {
+        return 0
+    }
+    p = params(k)
+    return p.dk_bytes
+}
+// Ciphertext: 32(du*k + dv) (768, 1088, 1568).
+mlkem_ct_bytes(k: int) -> int {
+    if supported(k) == 0 {
+        return 0
+    }
+    p = params(k)
+    return p.ct_bytes
+}
+mlkem_ss_bytes() -> int {
+    return SYM
+}
+
+// ---- Signed 16-bit truncation (BC works in `short`) ----
+
+// Reproduce a C# `(short)x` cast: keep the low 16 bits, sign-extend bit 15.
+// Branch-free: it runs on secret coefficients inside the reductions, and a
+// branch on bit 15 survives at -O0 (`ae run`) whatever an optimizer would do
+// with it (#2482). Subtracting 0x10000 exactly when bit 15 is set is the
+// sign extension.
+s16(x: int) -> int {
+    return (x & 0xFFFF) - ((x & 0x8000) << 1)
+}
+
+// ---- Modular reduction ----
+
+// Montgomery reduce: input is a full int product, output in (-q, q).
+mont_reduce(a: int) -> int {
+    u = s16(a * QINV)
+    t = u * Q
+    t = a - t
+    t = t >> 16 // arithmetic shift matches C# signed >>
+    return s16(t)
+}
+
+// Barrett reduce a coefficient (already in short range) to (-q/2, q/2].
+barrett_reduce(a: int) -> int {
+    // v = ((1<<26) + q/2)/q = 20159
+    v = 20159
+    t = (v * a) >> 26
+    t = s16(t)
+    t = s16(t * Q)
+    return s16(a - t)
+}
+
+// Conditional subtract q: bring a into [0, q).
+cond_sub_q(a: int) -> int {
+    a = a - Q
+    // (a >> 15) is 0 if a>=0, -1 (all ones) if a<0; & Q adds q back.
+    a = a + ((a >> 15) & Q)
+    return s16(a)
+}
+
+mul_mont(a: int, b: int) -> int {
+    return mont_reduce(a * b)
+}
+
+// ---- Poly = int[256] of coefficients ----
+
+poly_new() -> int[] {
+    return make([]int, N)
+}
+poly_free(p: @frees int[]) {
+    // A poly may be a secret (s, e): wiped before it is freed (#3414).
+    mem.wipe(p as ptr, (p.len * 4) as long)
+    free(p)
+}
+pg(p: int[], i: int) -> int {
+    return p[i]
+}
+ps(p: int[], i: int, v: int) {
+    p[i] = v
+}
+
+// PolyVec = k polys stored flat in one int[N*k]: poly j at j*N.
+polyvec_new(k: int) -> int[] {
+    return make([]int, N * k)
+}
+polyvec_free(p: @frees int[]) {
+    mem.wipe(p as ptr, (p.len * 4) as long)
+    free(p)
+}
+// Coefficient i of poly j in a flat polyvec.
+vg(pv: int[], j: int, i: int) -> int {
+    return pv[j * N + i]
+}
+vs(pv: int[], j: int, i: int, v: int) {
+    pv[j * N + i] = v
+}
+
+// ---- NTT (in place on a single poly via flat polyvec slot) ----
+
+ntt(pv: int[], j: int) {
+    base = j * N
+    k = 1
+    len = 128
+    while len >= 2 {
+        start = 0
+        while start < 256 {
+            zeta = ZETAS[k]
+            k = k + 1
+            jj = start
+            while jj < start + len {
+                t = pv[base + jj]
+                u = mul_mont(zeta, pv[base + jj + len])
+                pv[base + jj + len] = s16(t - u)
+                pv[base + jj] = s16(t + u)
+                jj = jj + 1
+            }
+            start = jj + len
+        }
+        len = len >> 1
+    }
+}
+
+inv_ntt(pv: int[], j: int) {
+    base = j * N
+    k = 0
+    len = 2
+    while len <= 128 {
+        start = 0
+        while start < 256 {
+            zeta = ZETAS_INV[k]
+            k = k + 1
+            jj = start
+            while jj < start + len {
+                t = pv[base + jj]
+                u = pv[base + jj + len]
+                pv[base + jj] = barrett_reduce(s16(t + u))
+                pv[base + jj + len] = mul_mont(zeta, s16(t - u))
+                jj = jj + 1
+            }
+            start = jj + len
+        }
+        len = len << 1
+    }
+    i = 0
+    while i < 256 {
+        pv[base + i] = mul_mont(pv[base + i], ZETAS_INV[127])
+        i = i + 1
+    }
+}
+
+poly_reduce(pv: int[], j: int) {
+    base = j * N
+    i = 0
+    while i < 256 {
+        pv[base + i] = barrett_reduce(pv[base + i])
+        i = i + 1
+    }
+}
+
+poly_ntt(pv: int[], j: int) {
+    ntt(pv, j)
+    poly_reduce(pv, j)
+}
+
+poly_to_mont(pv: int[], j: int) {
+    base = j * N
+    // f = (1<<32) % q = 1353
+    f = 1353
+    i = 0
+    while i < 256 {
+        pv[base + i] = mont_reduce(pv[base + i] * f)
+        i = i + 1
+    }
+}
+
+// r[j] += a[j]
+poly_add(rpv: int[], rj: int, apv: int[], aj: int) {
+    rb = rj * N
+    ab = aj * N
+    i = 0
+    while i < 256 {
+        rpv[rb + i] = s16(rpv[rb + i] + apv[ab + i])
+        i = i + 1
+    }
+}
+
+// r[j] = a[j] - r[j]   (BC Subtract semantics)
+poly_subtract(rpv: int[], rj: int, apv: int[], aj: int) {
+    rb = rj * N
+    ab = aj * N
+    i = 0
+    while i < 256 {
+        rpv[rb + i] = s16(apv[ab + i] - rpv[rb + i])
+        i = i + 1
+    }
+}
+
+// Base multiplication of two degree-1 polys in NTT domain.
+basemul(rpv: int[], rbase: int, off: int, a0: int, a1: int, b0: int, b1: int, zeta: int) {
+    o0 = mul_mont(a1, b1)
+    o0 = mul_mont(o0, zeta)
+    o0 = s16(o0 + mul_mont(a0, b0))
+    rpv[rbase + off] = o0
+    o1 = mul_mont(a0, b1)
+    o1 = s16(o1 + mul_mont(a1, b0))
+    rpv[rbase + off + 1] = o1
+}
+
+basemul_mont(rpv: int[], rj: int, apv: int[], aj: int, bpv: int[], bj: int) {
+    rb = rj * N
+    ab = aj * N
+    bb = bj * N
+    i = 0
+    while i < 64 {
+        z = ZETAS[64 + i]
+        basemul(rpv, rb, 4 * i,
+            apv[ab + 4 * i], apv[ab + 4 * i + 1],
+            bpv[bb + 4 * i], bpv[bb + 4 * i + 1], z)
+        basemul(rpv, rb, 4 * i + 2,
+            apv[ab + 4 * i + 2], apv[ab + 4 * i + 3],
+            bpv[bb + 4 * i + 2], bpv[bb + 4 * i + 3], s16(-z))
+        i = i + 1
+    }
+}
+
+// r[rj] = <a (k polys), b (k polys)> pointwise-accumulated, reduced.
+polyvec_pointwise_acc(rpv: int[], rj: int, apv: int[], bpv: int[], k: int, scratch: int[]) {
+    basemul_mont(rpv, rj, apv, 0, bpv, 0)
+    i = 1
+    while i < k {
+        basemul_mont(scratch, 0, apv, i, bpv, i)
+        poly_add(rpv, rj, scratch, 0)
+        i = i + 1
+    }
+    poly_reduce(rpv, rj)
+}
+
+// ---- 12-bit (de)serialization of NTT polys ----
+
+// Pack poly j into 384 bytes at out[off..].
+poly_to_bytes(pv: int[], j: int, out: ptr, off: int) {
+    base = j * N
+    i = 0
+    while i < 128 {
+        t0 = cond_sub_q(pv[base + 2 * i]) & 0xFFFF
+        t1 = cond_sub_q(pv[base + 2 * i + 1]) & 0xFFFF
+        bytes.set(out, off + 3 * i + 0, t0 & 0xFF)
+        bytes.set(out, off + 3 * i + 1, (bits.lsr32(t0, 8) | (t1 << 4)) & 0xFF)
+        bytes.set(out, off + 3 * i + 2, bits.lsr32(t1, 4) & 0xFF)
+        i = i + 1
+    }
+}
+
+poly_from_bytes(pv: int[], j: int, src: ptr, off: int) {
+    base = j * N
+    i = 0
+    while i < 128 {
+        a0 = bytes.get(src, off + 3 * i + 0) & 0xFF
+        a1 = bytes.get(src, off + 3 * i + 1) & 0xFF
+        a2 = bytes.get(src, off + 3 * i + 2) & 0xFF
+        c0 = ((a0) | (a1 << 8)) & 0xFFF
+        c1 = (bits.lsr32(a1, 4) | (a2 << 4)) & 0xFFF
+        pv[base + 2 * i] = s16(c0)
+        pv[base + 2 * i + 1] = s16(c1)
+        i = i + 1
+    }
+}
+
+polyvec_to_bytes(pv: int[], k: int, out: ptr, off: int) {
+    i = 0
+    while i < k {
+        poly_to_bytes(pv, i, out, off + i * POLY_BYTES)
+        i = i + 1
+    }
+}
+polyvec_from_bytes(pv: int[], k: int, src: ptr, off: int) {
+    i = 0
+    while i < k {
+        poly_from_bytes(pv, i, src, off + i * POLY_BYTES)
+        i = i + 1
+    }
+}
+
+// ---- Message <-> poly ----
+
+poly_from_msg(pv: int[], j: int, msg: ptr, off: int) {
+    base = j * N
+    half = (Q + 1) / 2 // 1665
+    i = 0
+    while i < 32 {
+        mi = bytes.get(msg, off + i) & 0xFF
+        b = 0
+        while b < 8 {
+            bit = (bits.lsr32(mi, b)) & 1
+            mask = 0 - bit // 0 or -1
+            pv[base + 8 * i + b] = s16(mask & half)
+            b = b + 1
+        }
+        i = i + 1
+    }
+}
+
+poly_to_msg(pv: int[], j: int, msg: ptr, off: int) {
+    base = j * N
+    lower = Q >> 2 // 832
+    upper = Q - lower // 2497
+    // cond_sub_q first
+    i = 0
+    while i < 256 {
+        pv[base + i] = cond_sub_q(pv[base + i])
+        i = i + 1
+    }
+    i = 0
+    while i < 32 {
+        mi = 0
+        b = 0
+        while b < 8 {
+            cj = pv[base + 8 * i + b]
+            // t = ((lower - cj) & (cj - upper)) >>> 31  (uint), 1 iff cj in (lower,upper)
+            prod = (lower - cj) & (cj - upper)
+            t = bits.lsr32(prod, 31) & 1
+            mi = mi | (t << b)
+            b = b + 1
+        }
+        bytes.set(msg, off + i, mi & 0xFF)
+        i = i + 1
+    }
+}
+
+// ---- d_v compression of v poly ----
+
+// dv=4: 128 bytes for the whole poly.
+compress_poly_128(pv: int[], j: int, out: ptr, off: int) {
+    base = j * N
+    // cond_sub_q
+    i = 0
+    while i < 256 {
+        pv[base + i] = cond_sub_q(pv[base + i])
+        i = i + 1
+    }
+    pos = off
+    i = 0
+    while i < 32 { // N/8
+        t0 = compress4(pv[base + 8 * i + 0])
+        t1 = compress4(pv[base + 8 * i + 1])
+        t2 = compress4(pv[base + 8 * i + 2])
+        t3 = compress4(pv[base + 8 * i + 3])
+        t4 = compress4(pv[base + 8 * i + 4])
+        t5 = compress4(pv[base + 8 * i + 5])
+        t6 = compress4(pv[base + 8 * i + 6])
+        t7 = compress4(pv[base + 8 * i + 7])
+        bytes.set(out, pos + 0, (t0 | (t1 << 4)) & 0xFF)
+        bytes.set(out, pos + 1, (t2 | (t3 << 4)) & 0xFF)
+        bytes.set(out, pos + 2, (t4 | (t5 << 4)) & 0xFF)
+        bytes.set(out, pos + 3, (t6 | (t7 << 4)) & 0xFF)
+        pos = pos + 4
+        i = i + 1
+    }
+}
+compress4(c: int) -> int {
+    return (((c + (Q >> 5)) * 315) >> 16) & 0xF
+}
+
+decompress_poly_128(pv: int[], j: int, src: ptr, off: int) {
+    base = j * N
+    pos = off
+    i = 0
+    while i < 128 { // N/2
+        byte_v = bytes.get(src, pos) & 0xFF
+        pv[base + 2 * i + 0] = s16((((byte_v & 15) * Q) + 8) >> 4)
+        pv[base + 2 * i + 1] = s16(((bits.lsr32(byte_v, 4) * Q) + 8) >> 4)
+        pos = pos + 1
+        i = i + 1
+    }
+}
+
+// dv=5: 160 bytes.
+compress_poly_160(pv: int[], j: int, out: ptr, off: int) {
+    base = j * N
+    i = 0
+    while i < 256 {
+        pv[base + i] = cond_sub_q(pv[base + i])
+        i = i + 1
+    }
+    pos = off
+    i = 0
+    while i < 32 {
+        t0 = compress5(pv[base + 8 * i + 0])
+        t1 = compress5(pv[base + 8 * i + 1])
+        t2 = compress5(pv[base + 8 * i + 2])
+        t3 = compress5(pv[base + 8 * i + 3])
+        t4 = compress5(pv[base + 8 * i + 4])
+        t5 = compress5(pv[base + 8 * i + 5])
+        t6 = compress5(pv[base + 8 * i + 6])
+        t7 = compress5(pv[base + 8 * i + 7])
+        bytes.set(out, pos + 0, (t0 | (t1 << 5)) & 0xFF)
+        bytes.set(out, pos + 1, (bits.lsr32(t1, 3) | (t2 << 2) | (t3 << 7)) & 0xFF)
+        bytes.set(out, pos + 2, (bits.lsr32(t3, 1) | (t4 << 4)) & 0xFF)
+        bytes.set(out, pos + 3, (bits.lsr32(t4, 4) | (t5 << 1) | (t6 << 6)) & 0xFF)
+        bytes.set(out, pos + 4, (bits.lsr32(t6, 2) | (t7 << 3)) & 0xFF)
+        pos = pos + 5
+        i = i + 1
+    }
+}
+compress5(c: int) -> int {
+    return (((c + (Q >> 6)) * 630) >> 16) & 0x1F
+}
+
+decompress_poly_160(pv: int[], j: int, src: ptr, off: int) {
+    base = j * N
+    pos = off
+    i = 0
+    while i < 32 { // N/8
+        c0 = bytes.get(src, pos + 0) & 0xFF
+        c1 = bytes.get(src, pos + 1) & 0xFF
+        c2 = bytes.get(src, pos + 2) & 0xFF
+        c3 = bytes.get(src, pos + 3) & 0xFF
+        c4 = bytes.get(src, pos + 4) & 0xFF
+        t0 = c0 & 0x1F
+        t1 = (bits.lsr32(c0, 5) | (c1 << 3)) & 0x1F
+        t2 = bits.lsr32(c1, 2) & 0x1F
+        t3 = (bits.lsr32(c1, 7) | (c2 << 1)) & 0x1F
+        t4 = (bits.lsr32(c2, 4) | (c3 << 4)) & 0x1F
+        t5 = bits.lsr32(c3, 1) & 0x1F
+        t6 = (bits.lsr32(c3, 6) | (c4 << 2)) & 0x1F
+        t7 = bits.lsr32(c4, 3) & 0x1F
+        pos = pos + 5
+        pv[base + 8 * i + 0] = s16(((t0 * Q) + 16) >> 5)
+        pv[base + 8 * i + 1] = s16(((t1 * Q) + 16) >> 5)
+        pv[base + 8 * i + 2] = s16(((t2 * Q) + 16) >> 5)
+        pv[base + 8 * i + 3] = s16(((t3 * Q) + 16) >> 5)
+        pv[base + 8 * i + 4] = s16(((t4 * Q) + 16) >> 5)
+        pv[base + 8 * i + 5] = s16(((t5 * Q) + 16) >> 5)
+        pv[base + 8 * i + 6] = s16(((t6 * Q) + 16) >> 5)
+        pv[base + 8 * i + 7] = s16(((t7 * Q) + 16) >> 5)
+        i = i + 1
+    }
+}
+
+// ---- d_u compression of b polyvec ----
+
+// du=10: k*320 bytes.
+compress_polyvec_320(pv: int[], k: int, out: ptr, off: int) {
+    // cond_sub_q whole vector
+    j = 0
+    while j < k {
+        i = 0
+        while i < 256 {
+            vs(pv, j, i, cond_sub_q(vg(pv, j, i)))
+            i = i + 1
+        }
+        j = j + 1
+    }
+    pos = off
+    j = 0
+    while j < k {
+        i = 0
+        while i < 64 { // N/4
+            t0 = compress10(vg(pv, j, 4 * i + 0))
+            t1 = compress10(vg(pv, j, 4 * i + 1))
+            t2 = compress10(vg(pv, j, 4 * i + 2))
+            t3 = compress10(vg(pv, j, 4 * i + 3))
+            bytes.set(out, pos + 0, t0 & 0xFF)
+            bytes.set(out, pos + 1, (bits.lsr32(t0, 8) | (t1 << 2)) & 0xFF)
+            bytes.set(out, pos + 2, (bits.lsr32(t1, 6) | (t2 << 4)) & 0xFF)
+            bytes.set(out, pos + 3, (bits.lsr32(t2, 4) | (t3 << 6)) & 0xFF)
+            bytes.set(out, pos + 4, bits.lsr32(t3, 2) & 0xFF)
+            pos = pos + 5
+            i = i + 1
+        }
+        j = j + 1
+    }
+}
+compress10(c: int) -> int {
+    // (((long)((c<<3) + (q>>8)) * 165141429) >> 32) & 0x3FF
+    long base = (c << 3) + (Q >> 8)
+    long mul = 165141429
+    long prod = base * mul
+    int hi = bits.lsr64(prod, 32)
+    return hi & 0x3FF
+}
+
+decompress_polyvec_320(pv: int[], k: int, src: ptr, off: int) {
+    pos = off
+    j = 0
+    while j < k {
+        i = 0
+        while i < 256 {
+            c0 = bytes.get(src, pos + 0) & 0xFF
+            c1 = bytes.get(src, pos + 1) & 0xFF
+            c2 = bytes.get(src, pos + 2) & 0xFF
+            c3 = bytes.get(src, pos + 3) & 0xFF
+            c4 = bytes.get(src, pos + 4) & 0xFF
+            pos = pos + 5
+            t0 = (c0 | (c1 << 8)) & 0x3FF
+            t1 = (bits.lsr32(c1, 2) | (c2 << 6)) & 0x3FF
+            t2 = (bits.lsr32(c2, 4) | (c3 << 4)) & 0x3FF
+            t3 = (bits.lsr32(c3, 6) | (c4 << 2)) & 0x3FF
+            vs(pv, j, i + 0, s16(((t0 * Q) + 512) >> 10))
+            vs(pv, j, i + 1, s16(((t1 * Q) + 512) >> 10))
+            vs(pv, j, i + 2, s16(((t2 * Q) + 512) >> 10))
+            vs(pv, j, i + 3, s16(((t3 * Q) + 512) >> 10))
+            i = i + 4
+        }
+        j = j + 1
+    }
+}
+
+// du=11: k*352 bytes.
+compress_polyvec_352(pv: int[], k: int, out: ptr, off: int) {
+    j = 0
+    while j < k {
+        i = 0
+        while i < 256 {
+            vs(pv, j, i, cond_sub_q(vg(pv, j, i)))
+            i = i + 1
+        }
+        j = j + 1
+    }
+    pos = off
+    j = 0
+    while j < k {
+        i = 0
+        while i < 32 { // N/8
+            t0 = compress11(vg(pv, j, 8 * i + 0))
+            t1 = compress11(vg(pv, j, 8 * i + 1))
+            t2 = compress11(vg(pv, j, 8 * i + 2))
+            t3 = compress11(vg(pv, j, 8 * i + 3))
+            t4 = compress11(vg(pv, j, 8 * i + 4))
+            t5 = compress11(vg(pv, j, 8 * i + 5))
+            t6 = compress11(vg(pv, j, 8 * i + 6))
+            t7 = compress11(vg(pv, j, 8 * i + 7))
+            bytes.set(out, pos + 0, t0 & 0xFF)
+            bytes.set(out, pos + 1, (bits.lsr32(t0, 8) | (t1 << 3)) & 0xFF)
+            bytes.set(out, pos + 2, (bits.lsr32(t1, 5) | (t2 << 6)) & 0xFF)
+            bytes.set(out, pos + 3, bits.lsr32(t2, 2) & 0xFF)
+            bytes.set(out, pos + 4, (bits.lsr32(t2, 10) | (t3 << 1)) & 0xFF)
+            bytes.set(out, pos + 5, (bits.lsr32(t3, 7) | (t4 << 4)) & 0xFF)
+            bytes.set(out, pos + 6, (bits.lsr32(t4, 4) | (t5 << 7)) & 0xFF)
+            bytes.set(out, pos + 7, bits.lsr32(t5, 1) & 0xFF)
+            bytes.set(out, pos + 8, (bits.lsr32(t5, 9) | (t6 << 2)) & 0xFF)
+            bytes.set(out, pos + 9, (bits.lsr32(t6, 6) | (t7 << 5)) & 0xFF)
+            bytes.set(out, pos + 10, bits.lsr32(t7, 3) & 0xFF)
+            pos = pos + 11
+            i = i + 1
+        }
+        j = j + 1
+    }
+}
+compress11(c: int) -> int {
+    long base = (c << 4) + (Q >> 8)
+    long mul = 165141429
+    long prod = base * mul
+    int hi = bits.lsr64(prod, 32)
+    return hi & 0x7FF
+}
+
+decompress_polyvec_352(pv: int[], k: int, src: ptr, off: int) {
+    pos = off
+    j = 0
+    while j < k {
+        i = 0
+        while i < 256 {
+            c0 = bytes.get(src, pos + 0) & 0xFF
+            c1 = bytes.get(src, pos + 1) & 0xFF
+            c2 = bytes.get(src, pos + 2) & 0xFF
+            c3 = bytes.get(src, pos + 3) & 0xFF
+            c4 = bytes.get(src, pos + 4) & 0xFF
+            c5 = bytes.get(src, pos + 5) & 0xFF
+            c6 = bytes.get(src, pos + 6) & 0xFF
+            c7 = bytes.get(src, pos + 7) & 0xFF
+            c8 = bytes.get(src, pos + 8) & 0xFF
+            c9 = bytes.get(src, pos + 9) & 0xFF
+            c10 = bytes.get(src, pos + 10) & 0xFF
+            pos = pos + 11
+            t0 = (c0 | (c1 << 8)) & 0x7FF
+            t1 = (bits.lsr32(c1, 3) | (c2 << 5)) & 0x7FF
+            t2 = (bits.lsr32(c2, 6) | (c3 << 2) | (c4 << 10)) & 0x7FF
+            t3 = (bits.lsr32(c4, 1) | (c5 << 7)) & 0x7FF
+            t4 = (bits.lsr32(c5, 4) | (c6 << 4)) & 0x7FF
+            t5 = (bits.lsr32(c6, 7) | (c7 << 1) | (c8 << 9)) & 0x7FF
+            t6 = (bits.lsr32(c8, 2) | (c9 << 6)) & 0x7FF
+            t7 = (bits.lsr32(c9, 5) | (c10 << 3)) & 0x7FF
+            vs(pv, j, i + 0, s16(((t0 * Q) + 1024) >> 11))
+            vs(pv, j, i + 1, s16(((t1 * Q) + 1024) >> 11))
+            vs(pv, j, i + 2, s16(((t2 * Q) + 1024) >> 11))
+            vs(pv, j, i + 3, s16(((t3 * Q) + 1024) >> 11))
+            vs(pv, j, i + 4, s16(((t4 * Q) + 1024) >> 11))
+            vs(pv, j, i + 5, s16(((t5 * Q) + 1024) >> 11))
+            vs(pv, j, i + 6, s16(((t6 * Q) + 1024) >> 11))
+            vs(pv, j, i + 7, s16(((t7 * Q) + 1024) >> 11))
+            i = i + 8
+        }
+        j = j + 1
+    }
+}
+
+// ---- CBD noise sampling ----
+
+cbd_eta2(pv: int[], j: int, buf: ptr) {
+    base = j * N
+    i = 0
+    while i < 32 { // N/8
+        t = bytes.get_le32(buf, 4 * i) & 0xFFFFFFFF
+        d = t & 0x55555555
+        d = d + (bits.lsr32(t, 1) & 0x55555555)
+        jj = 0
+        while jj < 8 {
+            a = (bits.lsr32(d, 4 * jj + 0)) & 0x3
+            b = (bits.lsr32(d, 4 * jj + 2)) & 0x3
+            pv[base + 8 * i + jj] = s16(a - b)
+            jj = jj + 1
+        }
+        i = i + 1
+    }
+}
+
+cbd_eta3(pv: int[], j: int, buf: ptr) {
+    base = j * N
+    i = 0
+    while i < 64 { // N/4
+        // LE 24-bit load
+        b0 = bytes.get(buf, 3 * i + 0) & 0xFF
+        b1 = bytes.get(buf, 3 * i + 1) & 0xFF
+        b2 = bytes.get(buf, 3 * i + 2) & 0xFF
+        t = (b0 | (b1 << 8) | (b2 << 16)) & 0xFFFFFF
+        d = t & 0x00249249
+        d = d + (bits.lsr32(t, 1) & 0x00249249)
+        d = d + (bits.lsr32(t, 2) & 0x00249249)
+        jj = 0
+        while jj < 4 {
+            a = (bits.lsr32(d, 6 * jj + 0)) & 0x7
+            b = (bits.lsr32(d, 6 * jj + 3)) & 0x7
+            pv[base + 4 * i + jj] = s16(a - b)
+            jj = jj + 1
+        }
+        i = i + 1
+    }
+}
+
+// PRF: SHAKE256(seed[0..32] || nonce), eta2 -> 128 bytes, eta3 -> 192 bytes.
+get_noise(pv: int[], j: int, seed: ptr, seed_off: int, nonce: int, eta: int) {
+    in_buf = bytes.new(SYM + 1)
+    i = 0
+    while i < SYM {
+        bytes.set(in_buf, i, bytes.get(seed, seed_off + i) & 0xFF)
+        i = i + 1
+    }
+    bytes.set(in_buf, SYM, nonce & 0xFF)
+    out_len = 128
+    if eta == 3 {
+        out_len = 192
+    }
+    out = sha3.shake256_bytes(bytes.view(in_buf)[0..SYM + 1], out_len)
+    bytes.wipe_free(in_buf)
+    if eta == 2 {
+        cbd_eta2(pv, j, out)
+    } else {
+        cbd_eta3(pv, j, out)
+    }
+    bytes.wipe_free(out)
+}
+
+// ---- Matrix A generation via SHAKE128 rejection sampling ----
+
+// Fill poly a[i][j] (flat) by rejection sampling from SHAKE128(seed || x || y).
+// Three blocks first (FIPS 203's usual need: ~336 candidates for 256), then
+// a block at a time until all 256 coefficients are found. It used to squeeze
+// a fixed 1176 bytes and, had that ever run short, left the rest of the
+// polynomial zero without a word.
+const MATRIX_FIRST_READ: int = 504
+const MATRIX_NEXT_READ: int = 168
+gen_matrix_poly(dest: int[], dj: int, seed: ptr, x: int, y: int) {
+    in_buf = bytes.new(SYM + 2)
+    i = 0
+    while i < SYM {
+        bytes.set(in_buf, i, bytes.get(seed, i) & 0xFF)
+        i = i + 1
+    }
+    bytes.set(in_buf, SYM, x & 0xFF)
+    bytes.set(in_buf, SYM + 1, y & 0xFF)
+
+    ctx, _err = sha3.new("shake128")
+    sha3.update(ctx, bytes.view(in_buf)[0..SYM + 2])
+    bytes.wipe_free(in_buf)
+    // Both read sizes are multiples of 3, so a candidate never straddles
+    // two reads.
+    buflen = MATRIX_FIRST_READ
+    buf = sha3.xof_read(ctx, buflen)
+
+    base = dj * N
+    ctr = 0
+    pos = 0
+    while ctr < N {
+        if pos + 3 > buflen {
+            bytes.wipe_free(buf)
+            buflen = MATRIX_NEXT_READ
+            buf = sha3.xof_read(ctx, buflen)
+            pos = 0
+        }
+        b0 = bytes.get(buf, pos + 0) & 0xFF
+        b1 = bytes.get(buf, pos + 1) & 0xFF
+        b2 = bytes.get(buf, pos + 2) & 0xFF
+        t = (b0 | (b1 << 8) | (b2 << 16)) & 0xFFFFFF
+        d1 = t & 0xFFF
+        d2 = bits.lsr32(t, 12) & 0xFFF
+        pos = pos + 3
+        if d1 < Q {
+            if ctr < N {
+                dest[base + ctr] = d1
+                ctr = ctr + 1
+            }
+        }
+        if d2 < Q {
+            if ctr < N {
+                dest[base + ctr] = d2
+                ctr = ctr + 1
+            }
+        }
+    }
+    bytes.wipe_free(buf)
+    sha3.free_ctx(ctx)
+}
+
+// Generate the k*k matrix into `mat` (a flat int[] of N*k*k).
+// mat poly (i,j) lives at slot (i*k + j) of N coeffs.
+gen_matrix(mat: int[], seed: ptr, k: int, transpose: int) {
+    i = 0
+    while i < k {
+        j = 0
+        while j < k {
+            slot = i * k + j
+            if transpose == 1 {
+                gen_matrix_poly(mat, slot, seed, i, j)
+            } else {
+                gen_matrix_poly(mat, slot, seed, j, i)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+// ---- K-PKE keygen ----
+
+// Writes IndCpa keypair into kp: [sk polyvec (indcpa_sk)] then [pk (indcpa_pk)].
+indcpa_keygen(p: *MlkemParams, d: ptr, kp: ptr) {
+    k = p.k
+
+    // G(d || k) -> 64 bytes = rho(32) || sigma(32)
+    g_in = bytes.new(SYM + 1)
+    i = 0
+    while i < SYM {
+        bytes.set(g_in, i, bytes.get(d, i) & 0xFF)
+        i = i + 1
+    }
+    bytes.set(g_in, SYM, k & 0xFF)
+    gbuf = sha3.sha3_512_bytes(bytes.view(g_in)[0..SYM + 1]) // 64 bytes; frees own ctx
+    bytes.wipe_free(g_in)
+
+    // rho = gbuf[0..32], sigma = gbuf[32..64]
+    rho = bytes.new(SYM)
+    sigma = bytes.new(SYM)
+    i = 0
+    while i < SYM {
+        bytes.set(rho, i, bytes.get(gbuf, i) & 0xFF)
+        bytes.set(sigma, i, bytes.get(gbuf, SYM + i) & 0xFF)
+        i = i + 1
+    }
+    bytes.wipe_free(gbuf)
+
+    // Matrix A (non-transposed)
+    mat = make([]int, N * k * k)
+    gen_matrix(mat, rho, k, 0)
+
+    skpv = polyvec_new(k)
+    e = polyvec_new(k)
+    scratch = poly_new()
+
+    nonce = 0
+    i = 0
+    while i < k {
+        get_noise(skpv, i, sigma, 0, nonce, p.eta1)
+        nonce = nonce + 1
+        i = i + 1
+    }
+    i = 0
+    while i < k {
+        // FIPS 203: keygen error e uses eta1 (BC GenerateKeyPair uses the same
+        // GetNoiseEta as skpv — Eta3 when Eta1==3, else Eta2), NOT a fixed eta2.
+        get_noise(e, i, sigma, 0, nonce, p.eta1)
+        nonce = nonce + 1
+        i = i + 1
+    }
+
+    i = 0
+    while i < k {
+        poly_ntt(skpv, i)
+        poly_ntt(e, i)
+        i = i + 1
+    }
+
+    pkpv = polyvec_new(k)
+    i = 0
+    while i < k {
+        // pkpv[i] = <A[i], skpv>
+        row = mat_row(mat, i, k)
+        polyvec_pointwise_acc(pkpv, i, row, skpv, k, scratch)
+        poly_to_mont(pkpv, i)
+        i = i + 1
+    }
+    // pkpv += e ; reduce
+    i = 0
+    while i < k {
+        poly_add(pkpv, i, e, i)
+        poly_reduce(pkpv, i)
+        i = i + 1
+    }
+
+    // pack sk = skpv ; pk = pkpv || rho
+    polyvec_to_bytes(skpv, k, kp, 0)
+    polyvec_to_bytes(pkpv, k, kp, p.indcpa_sk)
+    i = 0
+    while i < SYM {
+        bytes.set(kp, p.indcpa_sk + p.polyvec_bytes + i, bytes.get(rho, i) & 0xFF)
+        i = i + 1
+    }
+
+    bytes.wipe_free(rho)
+    bytes.wipe_free(sigma)
+    free(mat)
+    polyvec_free(skpv)
+    polyvec_free(e)
+    polyvec_free(pkpv)
+    poly_free(scratch)
+}
+
+// Matrix `mat` is a flat int[] of N*k*k coefficients; poly (i,j) lives at
+// flat slot (i*k + j), so row i (slots i*k .. i*k+k-1) is one contiguous
+// run: a k-poly polyvec viewing the matrix, no copy. It is a view: the
+// caller does not free it.
+mat_row(mat: int[], i: int, k: int) -> int[] {
+    return mat[i * k * N.. (i * k + k) * N]
+}
+
+// ---- K-PKE encrypt ----
+
+// pk is the indcpa public key (indcpa_pk bytes) at pk[pk_off..].
+// coins = 32-byte r. Writes ct (ct_bytes) at out[out_off..].
+indcpa_encrypt(p: *MlkemParams, pk: ptr, pk_off: int, msg: ptr, msg_off: int, coins: ptr, out: ptr, out_off: int) {
+    k = p.k
+
+    // Unpack pk -> pkpv, seed(rho)
+    pkpv = polyvec_new(k)
+    polyvec_from_bytes(pkpv, k, pk, pk_off)
+    rho = bytes.new(SYM)
+    i = 0
+    while i < SYM {
+        bytes.set(rho, i, bytes.get(pk, pk_off + p.polyvec_bytes + i) & 0xFF)
+        i = i + 1
+    }
+
+    kp_pv = polyvec_new(1) // message poly (single-poly polyvec slot)
+    poly_from_msg(kp_pv, 0, msg, msg_off)
+
+    // Matrix A transposed
+    mat = make([]int, N * k * k)
+    gen_matrix(mat, rho, k, 1)
+
+    sp = polyvec_new(k)
+    ep = polyvec_new(k)
+    epp_pv = polyvec_new(1) // single error poly e''
+    scratch = poly_new()
+
+    nonce = 0
+    i = 0
+    while i < k {
+        get_noise(sp, i, coins, 0, nonce, p.eta1)
+        nonce = nonce + 1
+        i = i + 1
+    }
+    i = 0
+    while i < k {
+        get_noise(ep, i, coins, 0, nonce, 2)
+        nonce = nonce + 1
+        i = i + 1
+    }
+    get_noise(epp_pv, 0, coins, 0, nonce, 2)
+    nonce = nonce + 1
+
+    i = 0
+    while i < k {
+        poly_ntt(sp, i)
+        i = i + 1
+    }
+
+    bp = polyvec_new(k)
+    i = 0
+    while i < k {
+        row = mat_row(mat, i, k)
+        polyvec_pointwise_acc(bp, i, row, sp, k, scratch)
+        i = i + 1
+    }
+
+    v_pv = polyvec_new(1)
+    polyvec_pointwise_acc(v_pv, 0, pkpv, sp, k, scratch)
+
+    i = 0
+    while i < k {
+        inv_ntt(bp, i)
+        i = i + 1
+    }
+    inv_ntt(v_pv, 0)
+
+    // bp += ep
+    i = 0
+    while i < k {
+        poly_add(bp, i, ep, i)
+        i = i + 1
+    }
+    // v += epp + k
+    poly_add(v_pv, 0, epp_pv, 0)
+    poly_add(v_pv, 0, kp_pv, 0)
+
+    // reduce
+    i = 0
+    while i < k {
+        poly_reduce(bp, i)
+        i = i + 1
+    }
+    poly_reduce(v_pv, 0)
+
+    // Pack ct: compress bp (du) then v (dv)
+    if p.k == 4 {
+        compress_polyvec_352(bp, k, out, out_off)
+        compress_poly_160(v_pv, 0, out, out_off + p.polyvec_compressed)
+    } else {
+        compress_polyvec_320(bp, k, out, out_off)
+        compress_poly_128(v_pv, 0, out, out_off + p.polyvec_compressed)
+    }
+
+    bytes.wipe_free(rho)
+    free(mat)
+    polyvec_free(pkpv)
+    polyvec_free(kp_pv)
+    polyvec_free(sp)
+    polyvec_free(ep)
+    polyvec_free(epp_pv)
+    polyvec_free(bp)
+    polyvec_free(v_pv)
+    poly_free(scratch)
+}
+
+// ---- K-PKE decrypt ----
+
+// sk is indcpa secret key bytes at sk[0..]; ct at ct[ct_off..].
+// Writes 32-byte message into msg[0..].
+indcpa_decrypt(p: *MlkemParams, ct: ptr, ct_off: int, sk: ptr, msg: ptr) {
+    k = p.k
+
+    bp = polyvec_new(k)
+    v_pv = polyvec_new(1)
+    if p.k == 4 {
+        decompress_polyvec_352(bp, k, ct, ct_off)
+        decompress_poly_160(v_pv, 0, ct, ct_off + p.polyvec_compressed)
+    } else {
+        decompress_polyvec_320(bp, k, ct, ct_off)
+        decompress_poly_128(v_pv, 0, ct, ct_off + p.polyvec_compressed)
+    }
+
+    skpv = polyvec_new(k)
+    polyvec_from_bytes(skpv, k, sk, 0)
+
+    scratch = poly_new()
+    mp_pv = polyvec_new(1)
+
+    i = 0
+    while i < k {
+        poly_ntt(bp, i)
+        i = i + 1
+    }
+
+    polyvec_pointwise_acc(mp_pv, 0, skpv, bp, k, scratch)
+    inv_ntt(mp_pv, 0)
+
+    poly_subtract(mp_pv, 0, v_pv, 0)
+    poly_reduce(mp_pv, 0)
+    poly_to_msg(mp_pv, 0, msg, 0)
+
+    polyvec_free(bp)
+    polyvec_free(v_pv)
+    polyvec_free(skpv)
+    poly_free(scratch)
+    polyvec_free(mp_pv)
+}
+
+// ---- ML-KEM internals (FIPS 203 §6, unchecked) ----
+//
+// These trust their inputs: lengths and ranges are the callers' to check (see
+// the input checks below).
+
+// KeyGen_internal (Algorithm 16): returns (ek, dk). d, z are 32-byte seeds.
+keygen_internal(p: *MlkemParams, d: ptr, z: ptr) -> (ptr, ptr) {
+    dk = bytes.new(p.dk_bytes)
+    // Build indcpa keypair into dk: [sk | pk] occupy first indcpa_sk+indcpa_pk.
+    indcpa_keygen(p, d, dk)
+
+    // ek = the indcpa public key portion = dk[indcpa_sk .. indcpa_sk+indcpa_pk]
+    ek = bytes.new(p.ek_bytes)
+    i = 0
+    while i < p.ek_bytes {
+        bytes.set(ek, i, bytes.get(dk, p.indcpa_sk + i) & 0xFF)
+        i = i + 1
+    }
+
+    // dk layout: indcpa_sk || ek || H(ek) || z
+    // H(ek) at offset indcpa_sk + indcpa_pk
+    hbuf = sha3.sha3_256_bytes(bytes.view(ek)[0..p.ek_bytes])
+    hoff = p.indcpa_sk + p.indcpa_pk
+    i = 0
+    while i < SYM {
+        bytes.set(dk, hoff + i, bytes.get(hbuf, i) & 0xFF)
+        i = i + 1
+    }
+    bytes.wipe_free(hbuf)
+    // z at the very end
+    zoff = p.dk_bytes - SYM
+    i = 0
+    while i < SYM {
+        bytes.set(dk, zoff + i, bytes.get(z, i) & 0xFF)
+        i = i + 1
+    }
+
+    return ek, dk
+}
+
+// Encaps_internal (Algorithm 17): returns (ct, K). m is the 32-byte message
+// coin.
+encaps_internal(p: *MlkemParams, ek: ptr, m: ptr) -> (ptr, ptr) {
+    // buf = m || H(ek)   (64 bytes)
+    buf = bytes.new(2 * SYM)
+    i = 0
+    while i < SYM {
+        bytes.set(buf, i, bytes.get(m, i) & 0xFF)
+        i = i + 1
+    }
+    hbuf = sha3.sha3_256_bytes(bytes.view(ek)[0..p.ek_bytes])
+    i = 0
+    while i < SYM {
+        bytes.set(buf, SYM + i, bytes.get(hbuf, i) & 0xFF)
+        i = i + 1
+    }
+    bytes.wipe_free(hbuf)
+
+    // (K, r) = G(buf)
+    kr = sha3.sha3_512_bytes(bytes.view(buf)[0..2 * SYM]) // 64 bytes
+    // r = kr[32..64]
+    coins = bytes.new(SYM)
+    i = 0
+    while i < SYM {
+        bytes.set(coins, i, bytes.get(kr, SYM + i) & 0xFF)
+        i = i + 1
+    }
+
+    ct = bytes.new(p.ct_bytes)
+    indcpa_encrypt(p, ek, 0, m, 0, coins, ct, 0)
+
+    // K = kr[0..32]
+    key = bytes.new(SYM)
+    i = 0
+    while i < SYM {
+        bytes.set(key, i, bytes.get(kr, i) & 0xFF)
+        i = i + 1
+    }
+
+    bytes.wipe_free(buf)
+    bytes.wipe_free(kr)
+    bytes.wipe_free(coins)
+    return ct, key
+}
+
+// Decaps_internal (Algorithm 18): returns K (32 bytes). dk is the ML-KEM
+// private key, ct the ciphertext.
+decaps_internal(p: *MlkemParams, dk: ptr, ct: ptr) -> ptr {
+    // Decrypt to recover m'
+    mprime = bytes.new(SYM)
+    indcpa_decrypt(p, ct, 0, dk, mprime)
+
+    // buf = m' || H(ek)   where H(ek) is stored in dk at indcpa_sk+indcpa_pk
+    buf = bytes.new(2 * SYM)
+    hoff = p.indcpa_sk + p.indcpa_pk
+    i = 0
+    while i < SYM {
+        bytes.set(buf, i, bytes.get(mprime, i) & 0xFF)
+        bytes.set(buf, SYM + i, bytes.get(dk, hoff + i) & 0xFF)
+        i = i + 1
+    }
+
+    // (K', r') = G(buf)
+    kr = sha3.sha3_512_bytes(bytes.view(buf)[0..2 * SYM])
+    coins = bytes.new(SYM)
+    i = 0
+    while i < SYM {
+        bytes.set(coins, i, bytes.get(kr, SYM + i) & 0xFF)
+        i = i + 1
+    }
+
+    // Re-encrypt with ek (stored in dk at indcpa_sk) and m'
+    cmp = bytes.new(p.ct_bytes)
+    indcpa_encrypt(p, dk, p.indcpa_sk, mprime, 0, coins, cmp, 0)
+
+    // Constant-time compare cmp vs ct
+    diff = 0
+    i = 0
+    while i < p.ct_bytes {
+        diff = diff | ((bytes.get(cmp, i) & 0xFF) ^ (bytes.get(ct, i) & 0xFF))
+        i = i + 1
+    }
+    // fail = 0 if equal, -1 if differ
+    diff = diff | bits.lsr32(diff, 16)
+    diff = diff & 0xFFFF
+    eq = (diff - 1) >> 31 // -1 if equal, 0 if differ
+    fail = ~eq // 0 if equal, -1 if differ
+
+    // J(z || c): implicit rejection key
+    zoff = p.dk_bytes - SYM
+    j_in = bytes.new(SYM + p.ct_bytes)
+    i = 0
+    while i < SYM {
+        bytes.set(j_in, i, bytes.get(dk, zoff + i) & 0xFF)
+        i = i + 1
+    }
+    i = 0
+    while i < p.ct_bytes {
+        bytes.set(j_in, SYM + i, bytes.get(ct, i) & 0xFF)
+        i = i + 1
+    }
+    reject = sha3.shake256_bytes(bytes.view(j_in)[0..SYM + p.ct_bytes], SYM)
+
+    // key = (fail==0) ? kr[0..32] : reject
+    key = bytes.new(SYM)
+    i = 0
+    while i < SYM {
+        kbyte = bytes.get(kr, i) & 0xFF
+        rbyte = bytes.get(reject, i) & 0xFF
+        // CMov: kbyte ^= (kbyte ^ rbyte) & fail
+        out_b = kbyte ^ ((kbyte ^ rbyte) & fail)
+        bytes.set(key, i, out_b & 0xFF)
+        i = i + 1
+    }
+
+    bytes.wipe_free(mprime)
+    bytes.wipe_free(buf)
+    bytes.wipe_free(kr)
+    bytes.wipe_free(coins)
+    bytes.wipe_free(cmp)
+    bytes.wipe_free(j_in)
+    bytes.wipe_free(reject)
+    return key
+}
+
+// ---- Input checks (FIPS 203 §7.2, §7.3) ----
+//
+// Every entry point below checks its inputs before the internals touch them
+// and returns an error instead of a key when a check fails (#2482). Without
+// them a short buffer was read past its end (bytes.get gives -1, which
+// `& 0xFF` turned into 0xFF padding), a long one was silently truncated, and
+// an encapsulation key shorter than 384k + 32 bytes panicked on the slice
+// that hashes it. Everything checked here is public (ek, ct, and the ek and
+// H(ek) halves of dk), so returning at the first failure leaks nothing.
+
+// §7.2: the type check (384k + 32 bytes), then the modulus check. Every
+// 12-bit coefficient of the encoded vector must be below q, which is what
+// ByteEncode12(ByteDecode12(ek[0:384k])) == ek[0:384k] amounts to.
+ek_check(p: *MlkemParams, ek: ptr) -> string {
+    if bytes.length(ek) != p.ek_bytes {
+        return "mlkem: encapsulation key has the wrong length"
+    }
+    i = 0
+    while i < p.polyvec_bytes {
+        a1 = bytes.get(ek, i + 1)
+        c0 = bytes.get(ek, i) | ((a1 & 0x0F) << 8)
+        c1 = (a1 >> 4) | (bytes.get(ek, i + 2) << 4)
+        if c0 >= Q || c1 >= Q {
+            return "mlkem: encapsulation key fails the modulus check"
+        }
+        i = i + 3
+    }
+    return ""
+}
+
+// §7.3: the ciphertext type check (32(du*k + dv) bytes), which FIPS requires
+// on every execution of Decaps, then the decapsulation-key type check
+// (768k + 96 bytes) and hash check: the H(ek) stored in dk must be the hash
+// of the ek stored in dk. Our dk arrives as raw bytes on every call, so the
+// key check runs every time too; one SHA3-256 over ek is small next to the
+// re-encryption Decaps already does.
+decaps_check(p: *MlkemParams, dk: ptr, ct: ptr) -> string {
+    if bytes.length(ct) != p.ct_bytes {
+        return "mlkem: ciphertext has the wrong length"
+    }
+    if bytes.length(dk) != p.dk_bytes {
+        return "mlkem: decapsulation key has the wrong length"
+    }
+    hoff = p.indcpa_sk + p.indcpa_pk
+    h = sha3.sha3_256_bytes(bytes.view(dk)[p.indcpa_sk..hoff])
+    diff = 0
+    i = 0
+    while i < SYM {
+        diff = diff | (bytes.get(h, i) ^ bytes.get(dk, hoff + i))
+        i = i + 1
+    }
+    bytes.wipe_free(h)
+    if diff != 0 {
+        return "mlkem: decapsulation key fails the hash check"
+    }
+    return ""
+}
+
+// 32 fresh bytes from the OS CSPRNG, or null and the error. KeyGen and Encaps
+// return an error when the CSPRNG fails (FIPS 203 Algorithms 19 and 20); a
+// zero-filled seed would make the key or the shared secret predictable. The
+// seed goes from the OS into the buffer (cryptography.random_buffer), never
+// through a string.
+rand32() -> (ptr, string) {
+    return cryptography.random_buffer(SYM)
+}
+
+// ---- Checked ML-KEM (shared by the per-variant API) ----
+
+// ML-KEM.KeyGen (Algorithm 19): seeds d, z from the CSPRNG.
+keygen_k(k: int) -> (ptr, ptr, string) {
+    d, derr = rand32()
+    if derr != "" {
+        return null, null, derr
+    }
+    z, zerr = rand32()
+    if zerr != "" {
+        bytes.wipe_free(d)
+        return null, null, zerr
+    }
+    p = params(k)
+    ek, dk = keygen_internal(&p, d, z)
+    bytes.wipe_free(d)
+    bytes.wipe_free(z)
+    return ek, dk, ""
+}
+
+// KeyGen_internal with caller-supplied seeds, for known-answer tests only
+// (FIPS 203 §3.3). The seeds must be exactly 32 bytes each.
+keygen_derand_k(k: int, d: ptr, z: ptr) -> (ptr, ptr, string) {
+    if bytes.length(d) != SYM || bytes.length(z) != SYM {
+        return null, null, "mlkem: d and z must be 32 bytes each"
+    }
+    p = params(k)
+    ek, dk = keygen_internal(&p, d, z)
+    return ek, dk, ""
+}
+
+// ML-KEM.Encaps (Algorithm 20): the §7.2 check on ek, then m from the
+// CSPRNG.
+encaps_k(k: int, ek: ptr) -> (ptr, ptr, string) {
+    p = params(k)
+    err = ek_check(&p, ek)
+    if err != "" {
+        return null, null, err
+    }
+    m, merr = rand32()
+    if merr != "" {
+        return null, null, merr
+    }
+    ct, key = encaps_internal(&p, ek, m)
+    bytes.wipe_free(m)
+    return ct, key, ""
+}
+
+// Encaps_internal with a caller-supplied m, for known-answer tests only
+// (FIPS 203 §3.3). Runs the same §7.2 check on ek; m must be 32 bytes.
+encaps_derand_k(k: int, ek: ptr, m: ptr) -> (ptr, ptr, string) {
+    p = params(k)
+    err = ek_check(&p, ek)
+    if err == "" && bytes.length(m) != SYM {
+        err = "mlkem: m must be 32 bytes"
+    }
+    if err != "" {
+        return null, null, err
+    }
+    ct, key = encaps_internal(&p, ek, m)
+    return ct, key, ""
+}
+
+// ML-KEM.Decaps (Algorithm 21) after the §7.3 checks. A ciphertext of the
+// right length that does not re-encrypt is not an error: it gets the
+// implicit-rejection secret, as FIPS 203 specifies.
+decaps_k(k: int, dk: ptr, ct: ptr) -> (ptr, string) {
+    p = params(k)
+    err = decaps_check(&p, dk, ct)
+    if err != "" {
+        return null, err
+    }
+    key = decaps_internal(&p, dk, ct)
+    return key, ""
+}
+
+// ---- Public per-variant API ----
+
+mlkem512_keygen() -> (ptr, ptr, string) {
+    ek, dk, err = keygen_k(2)
+    return ek, dk, err
+}
+mlkem512_encaps(ek: ptr) -> (ptr, ptr, string) {
+    ct, key, err = encaps_k(2, ek)
+    return ct, key, err
+}
+mlkem512_decaps(dk: ptr, ct: ptr) -> (ptr, string) {
+    key, err = decaps_k(2, dk, ct)
+    return key, err
+}
+mlkem512_keygen_derand(d: ptr, z: ptr) -> (ptr, ptr, string) {
+    ek, dk, err = keygen_derand_k(2, d, z)
+    return ek, dk, err
+}
+mlkem512_encaps_derand(ek: ptr, m: ptr) -> (ptr, ptr, string) {
+    ct, key, err = encaps_derand_k(2, ek, m)
+    return ct, key, err
+}
+
+mlkem768_keygen() -> (ptr, ptr, string) {
+    ek, dk, err = keygen_k(3)
+    return ek, dk, err
+}
+mlkem768_encaps(ek: ptr) -> (ptr, ptr, string) {
+    ct, key, err = encaps_k(3, ek)
+    return ct, key, err
+}
+mlkem768_decaps(dk: ptr, ct: ptr) -> (ptr, string) {
+    key, err = decaps_k(3, dk, ct)
+    return key, err
+}
+mlkem768_keygen_derand(d: ptr, z: ptr) -> (ptr, ptr, string) {
+    ek, dk, err = keygen_derand_k(3, d, z)
+    return ek, dk, err
+}
+mlkem768_encaps_derand(ek: ptr, m: ptr) -> (ptr, ptr, string) {
+    ct, key, err = encaps_derand_k(3, ek, m)
+    return ct, key, err
+}
+
+mlkem1024_keygen() -> (ptr, ptr, string) {
+    ek, dk, err = keygen_k(4)
+    return ek, dk, err
+}
+mlkem1024_encaps(ek: ptr) -> (ptr, ptr, string) {
+    ct, key, err = encaps_k(4, ek)
+    return ct, key, err
+}
+mlkem1024_decaps(dk: ptr, ct: ptr) -> (ptr, string) {
+    key, err = decaps_k(4, dk, ct)
+    return key, err
+}
+mlkem1024_keygen_derand(d: ptr, z: ptr) -> (ptr, ptr, string) {
+    ek, dk, err = keygen_derand_k(4, d, z)
+    return ek, dk, err
+}
+mlkem1024_encaps_derand(ek: ptr, m: ptr) -> (ptr, ptr, string) {
+    ct, key, err = encaps_derand_k(4, ek, m)
+    return ct, key, err
+}

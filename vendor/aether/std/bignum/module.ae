@@ -1,0 +1,2421 @@
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org)
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.bignum — arbitrary-precision integers (foundation layer).
+//
+// Ported from Bouncy Castle's BigInteger.cs. Representation follows BC
+// exactly: sign-magnitude, with a big-endian magnitude (limb [0] is the
+// most-significant 32-bit limb) and a separate `sign` in {-1, 0, 1}.
+// Zero is represented canonically as sign==0 with an empty (len==0)
+// magnitude (BC's ZeroMagnitude).
+//
+// Limbs are unsigned 32-bit quantities stored in an `int[]`. An Aether
+// `int` is 32-bit and signed, so a limb sign-extends when it is widened:
+// every limb read is masked with `& 0xFFFFFFFF`, and limb arithmetic is
+// done in 64-bit with an explicit lo32/hi32 carry split.
+// Logical shifts route through std.bits (lsr32 / lsr64) since Aether `>>`
+// is arithmetic.
+//
+// The full surface: representation + from/to_bytes + compare + add/sub/
+// negate/abs/shift + bit_length + multiply + divide/remainder/mod + mod_pow
+// + gcd + mod_inverse + is_probable_prime. The arithmetic uses textbook
+// algorithms chosen for verifiability (Knuth's Algorithm D for division,
+// Miller-Rabin for primality: the 13 fixed bases that decide it exactly
+// below psi_13 ~ 3.3e24, random witnesses from the OS CSPRNG above). Fast
+// paths are layered on top WITHOUT changing any observable result:
+// (1) multiply is schoolbook below karatsuba_threshold() limbs in the
+// smaller operand, Karatsuba above it and Toom-3 above toom3_threshold();
+// (2) mod_pow reduces by Montgomery when the modulus is odd (the RSA/DH hot
+// path), and for an even modulus q * 2^t runs Montgomery on q and joins it
+// by CRT to the part mod 2^t. All are pure speed paths gated on
+// size/parity; every result is byte-identical to the slow path.
+//
+// A bignum is an opaque `ptr` to a heap-allocated BN struct. Operations
+// return NEW bignums and never mutate their inputs. There is no GC;
+// callers free results with bignum.free.
+
+import std.bits
+import std.strbuilder
+import std.bytes
+import std.string
+import std.cryptography
+
+exports(
+    from_bytes, from_bytes_unsigned, to_bytes, to_bytes_unsigned,
+    from_int,
+    compare, is_zero, sign, bit_length,
+    add, subtract, negate, abs,
+    multiply, divide, remainder, mod,
+    mod_pow, gcd, mod_inverse, is_probable_prime,
+    shift_left, shift_right,
+    to_hex, to_decimal, from_decimal, free,
+    clone, test_bit
+)
+
+// libc allocator — whitelisted externs, no shim. The struct is three
+// machine words; we over-allocate to 24 bytes to be safe on padding.
+// libc `free` is bound under the name `libc_free` via @extern so it can
+// coexist with this module's public `free` function (which mangles to a
+// distinct symbol). We deliberately do NOT free the struct via
+// realloc(p, 0): glibc returns NULL for that, but macOS frees the old
+// block and returns a fresh minimum-size allocation, which then leaks —
+// caught by the macOS leaks(1) gate as 16-byte ROOT LEAKs.
+extern calloc(count: long, size: long) -> ptr
+@extern("free") libc_free(p: ptr)
+
+struct BN {
+    sign: int // -1, 0, or 1
+    mag: int[] // 32-bit limbs, big-endian ([0] = MSB); empty for zero
+    len: int // number of limbs; 0 for zero
+}
+
+// ---- internal construction helpers ----
+
+// Allocate a BN. `mag` may be null (only valid with len 0 / sign 0). The
+// struct starts zeroed: a store into its `mag` gives back the slice the field
+// held (#3568), and the field must hold none before the first.
+bn_alloc(s: int, mag: @keep int[], len: int) -> *BN {
+    n = calloc(1, sizeof(BN)) as *BN
+    n.sign = s
+    n.mag = mag
+    n.len = len
+    return n
+}
+
+// Canonical zero.
+bn_zero() -> *BN {
+    return bn_alloc(0, null, 0)
+}
+
+// Read limb i of a magnitude as an unsigned 32-bit value in a 64-bit int.
+limb(mag: int[], i: int) -> long {
+    return mag[i] & 0xFFFFFFFF
+}
+
+// Build a BN from a freshly-built magnitude array, stripping leading
+// zero limbs (BC's `checkMag` constructor). Takes ownership of `mag`
+// when no stripping is needed; otherwise copies into a tight array and
+// frees the original. `signum` is the intended sign for a non-zero
+// result.
+bn_from_mag_checked(signum: int, mag: @keep int[], len: int) -> *BN {
+    i = 0
+    while i < len {
+        if (mag[i] & 0xFFFFFFFF) != 0 {
+            break
+        }
+        i = i + 1
+    }
+    if i == len {
+        // all zero
+        free(mag)
+        return bn_zero()
+    }
+    if i == 0 {
+        // no leading zeros; keep array as-is
+        return bn_alloc(signum, mag, len)
+    }
+    // copy the significant tail into a tight array
+    newlen = len - i
+    nm = make([]int, newlen)
+    j = 0
+    while j < newlen {
+        nm[j] = mag[i + j]
+        j = j + 1
+    }
+    free(mag)
+    return bn_alloc(signum, nm, newlen)
+}
+
+// Clone a magnitude array of `len` limbs into a new one.
+mag_clone(mag: int[], len: int) -> int[] {
+    nm = make([]int, len)
+    i = 0
+    while i < len {
+        nm[i] = mag[i]
+        i = i + 1
+    }
+    return nm
+}
+
+// ---- byte decoding (BC MakeMagnitudeBE / InitBE) ----
+
+// Build a magnitude (big-endian limbs) from a byte span [off, off+length),
+// stripping leading zero bytes. Returns (mag, len); len 0 / null mag for
+// all-zero input.
+make_magnitude_be(b: ptr, off: int, length: int) -> (int[], int) {
+    e = off + length
+    // strip leading zero bytes
+    start = off
+    while start < e {
+        if (mem_get_byte(b, start) & 0xFF) != 0 {
+            break
+        }
+        start = start + 1
+    }
+    nbytes = e - start
+    if nbytes <= 0 {
+        return null, 0
+    }
+    nints = (nbytes + 3) / 4
+    mag = make([]int, nints)
+    // first limb takes the leading partial group
+    first = ((nbytes - 1) % 4) + 1
+    v = 0
+    k = 0
+    while k < first {
+        v = (v << 8) | (mem_get_byte(b, start + k) & 0xFF)
+        k = k + 1
+    }
+    mag[0] = v & 0xFFFFFFFF
+    // remaining limbs are full 4-byte groups
+    pos = start + first
+    li = 1
+    while li < nints {
+        w = 0
+        j = 0
+        while j < 4 {
+            w = (w << 8) | (mem_get_byte(b, pos + j) & 0xFF)
+            j = j + 1
+        }
+        mag[li] = w & 0xFFFFFFFF
+        pos = pos + 4
+        li = li + 1
+    }
+    return mag, nints
+}
+
+// Byte access for from_bytes input. The input `b` is a std.bytes object
+// (AetherBytes), matching the rest of the cryptography port (sha2/hmac/drbg
+// all take std.bytes ptrs), NOT a raw C pointer. All from_bytes readers go
+// through this one helper, so the whole module reads the std.bytes data
+// region rather than the struct header.
+mem_get_byte(b: ptr, i: int) -> int {
+    return bytes.get(b, i) & 0xFF
+}
+
+// Big-endian, two's-complement SIGNED decode (BC BigInteger(byte[])).
+from_bytes(b: ptr, length: int) -> ptr {
+    if length <= 0 {
+        return bn_zero()
+    }
+    top = mem_get_byte(b, 0) & 0xFF
+    if top < 0x80 {
+        // non-negative
+        mag, len = make_magnitude_be(b, 0, length)
+        if len == 0 {
+            return bn_zero()
+        }
+        return bn_alloc(1, mag, len)
+    }
+    // negative: two's-complement decode of the magnitude.
+    // strip leading 0xFF sign bytes
+    e = length
+    ib = 0
+    while ib < e {
+        if (mem_get_byte(b, ib) & 0xFF) != 0xFF {
+            break
+        }
+        ib = ib + 1
+    }
+    if ib >= e {
+        // all 0xFF -> value is -1
+        m = make([]int, 1)
+        m[0] = 1
+        return bn_alloc(-1, m, 1)
+    }
+    if (mem_get_byte(b, ib) & 0xFF) == 0x00 {
+        ib = ib - 1
+    }
+    numbytes = e - ib
+    // build the inverted+1 (negated) bytes into a temporary int[], one per slot
+    // We compute the magnitude bytes directly: inverse = ~byte, then +1
+    // with carry propagation from the least-significant end.
+    inv = make([]int, numbytes) // one byte per slot
+    idx = 0
+    src = ib
+    while idx < numbytes {
+        inv_set_byte(inv, idx, (~mem_get_byte(b, src)) & 0xFF)
+        idx = idx + 1
+        src = src + 1
+    }
+    // propagate +1 from the end: while trailing 0xFF, set to 0x00; then ++.
+    index = numbytes - 1
+    while index >= 0 {
+        if inv_get_byte(inv, index) == 0xFF {
+            inv_set_byte(inv, index, 0x00)
+            index = index - 1
+        } else {
+            break
+        }
+    }
+    if index >= 0 {
+        inv_set_byte(inv, index, inv_get_byte(inv, index) + 1)
+    }
+    // make magnitude from these bytes (big-endian)
+    mag, len = make_magnitude_from_bytearr(inv, numbytes)
+    free(inv)
+    if len == 0 {
+        return bn_zero()
+    }
+    return bn_alloc(-1, mag, len)
+}
+
+// byte stored one-per-int-slot helpers (for the negation scratch buffer)
+inv_get_byte(a: int[], i: int) -> int {
+    return a[i] & 0xFF
+}
+inv_set_byte(a: int[], i: int, v: int) {
+    a[i] = v & 0xFF
+}
+
+// make_magnitude_be variant that reads big-endian bytes held one per int
+make_magnitude_from_bytearr(a: int[], length: int) -> (int[], int) {
+    start = 0
+    while start < length {
+        if inv_get_byte(a, start) != 0 {
+            break
+        }
+        start = start + 1
+    }
+    nbytes = length - start
+    if nbytes <= 0 {
+        return null, 0
+    }
+    nints = (nbytes + 3) / 4
+    mag = make([]int, nints)
+    first = ((nbytes - 1) % 4) + 1
+    v = 0
+    k = 0
+    while k < first {
+        v = (v << 8) | inv_get_byte(a, start + k)
+        k = k + 1
+    }
+    mag[0] = v & 0xFFFFFFFF
+    pos = start + first
+    li = 1
+    while li < nints {
+        w = 0
+        j = 0
+        while j < 4 {
+            w = (w << 8) | inv_get_byte(a, pos + j)
+            j = j + 1
+        }
+        mag[li] = w & 0xFFFFFFFF
+        pos = pos + 4
+        li = li + 1
+    }
+    return mag, nints
+}
+
+// Big-endian, always-non-negative magnitude decode (BC ToByteArrayUnsigned
+// inverse — magnitude only).
+from_bytes_unsigned(b: ptr, length: int) -> ptr {
+    if length <= 0 {
+        return bn_zero()
+    }
+    mag, len = make_magnitude_be(b, 0, length)
+    if len == 0 {
+        return bn_zero()
+    }
+    return bn_alloc(1, mag, len)
+}
+
+// Convenience: from a signed 64-bit value, full range including the most
+// negative value.
+from_int(v: long) -> ptr {
+    if v == 0 {
+        return bn_zero()
+    }
+    s = 1
+    // magnitude as unsigned 64-bit. For the most-negative value, -v
+    // overflows; compute magnitude via two's complement bit pattern.
+    umag = v
+    if v < 0 {
+        s = -1
+        // unsigned magnitude = (~v) + 1 in 64-bit, which equals -v for
+        // all but LONG_MIN, and is correct (0x8000...0) for LONG_MIN too.
+        umag = (~v) + 1
+    }
+    hi = bits.lsr64(umag, 32) & 0xFFFFFFFF
+    lo = umag & 0xFFFFFFFF
+    if hi != 0 {
+        mag = make([]int, 2)
+        mag[0] = hi & 0xFFFFFFFF
+        mag[1] = lo & 0xFFFFFFFF
+        return bn_alloc(s, mag, 2)
+    }
+    mag = make([]int, 1)
+    mag[0] = lo & 0xFFFFFFFF
+    return bn_alloc(s, mag, 1)
+}
+
+// ---- queries ----
+
+is_zero(n: ptr) -> int {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return 1
+    }
+    return 0
+}
+
+sign(n: ptr) -> int {
+    bn = n as *BN
+    return bn.sign
+}
+
+// BitLen of an unsigned 32-bit value (BC BitLen(uint)).
+bitlen32(v: long) -> int {
+    u = v & 0xFFFFFFFF
+    if u == 0 {
+        return 0
+    }
+    // 32 - clz32, using the unsigned clz from std.bits
+    return 32 - bits.clz32(u & 0xFFFFFFFF)
+}
+
+// Bit length of a magnitude (unsigned), no sign adjustment. Position of
+// the highest set bit + 1. Returns 0 for an all-zero / null magnitude.
+mag_bit_length(mag: int[], len: int) -> int {
+    indx = 0
+    while indx < len {
+        if limb(mag, indx) != 0 {
+            break
+        }
+        indx = indx + 1
+    }
+    if indx >= len {
+        return 0
+    }
+    return 32 * ((len - indx) - 1) + bitlen32(limb(mag, indx))
+}
+
+// Bit `i` of the magnitude |n|, 0 the least significant: 1 or 0, read from
+// the limb in place with no allocation (BigInteger.testBit for n >= 0). What
+// a scalar multiplication walks bit by bit.
+test_bit(n: ptr, i: int) -> int {
+    bn = n as *BN
+    if bn.len <= 0 || i < 0 { return 0 }
+    return mag_test_bit(bn.mag, bn.len, i)
+}
+
+// BC CalcBitLength, including the negative power-of-two adjustment.
+bit_length(n: ptr) -> int {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return 0
+    }
+    mag = bn.mag
+    len = bn.len
+    indx = 0
+    while indx < len {
+        if limb(mag, indx) != 0 {
+            break
+        }
+        indx = indx + 1
+    }
+    if indx >= len {
+        return 0
+    }
+    bitlength = 32 * ((len - indx) - 1)
+    firstmag = limb(mag, indx)
+    bitlength = bitlength + bitlen32(firstmag)
+    // negative powers of two: (firstMag & -firstMag) == firstMag means a
+    // single set bit; for a negative value its bit length is one less.
+    if bn.sign < 0 {
+        negf = ((~firstmag) + 1) & 0xFFFFFFFF
+        if (firstmag & negf) == firstmag {
+            // confirm no other limbs are set
+            allzero = 1
+            j = indx + 1
+            while j < len {
+                if limb(mag, j) != 0 {
+                    allzero = 0
+                    break
+                }
+                j = j + 1
+            }
+            if allzero == 1 {
+                bitlength = bitlength - 1
+            }
+        }
+    }
+    return bitlength
+}
+
+// ---- comparison ----
+
+// Unsigned compare of two magnitudes (no leading zeros assumed equal-ish;
+// BC CompareNoLeadingZeros operates on whole arrays from index 0).
+compare_mag(x: int[], xlen: int, y: int[], ylen: int) -> int {
+    if xlen != ylen {
+        if xlen < ylen {
+            return -1
+        }
+        return 1
+    }
+    i = 0
+    while i < xlen {
+        v1 = limb(x, i)
+        v2 = limb(y, i)
+        if v1 != v2 {
+            if v1 < v2 {
+                return -1
+            }
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+compare(a: ptr, b: ptr) -> int {
+    ba = a as *BN
+    bb = b as *BN
+    if ba.sign < bb.sign {
+        return -1
+    }
+    if ba.sign > bb.sign {
+        return 1
+    }
+    if ba.sign == 0 {
+        return 0
+    }
+    return ba.sign * compare_mag(ba.mag, ba.len, bb.mag, bb.len)
+}
+
+// ---- magnitude add / subtract (unsigned) ----
+
+// Returns a freshly allocated magnitude (mag, len) = x + y (unsigned),
+// big-endian. Result may be one limb longer than max(xlen, ylen).
+mag_add(x: int[], xlen: int, y: int[], ylen: int) -> (int[], int) {
+    // ensure x is the longer
+    if xlen < ylen {
+        return mag_add(y, ylen, x, xlen)
+    }
+    res = make([]int, xlen + 1)
+    long m = 0
+    ti = xlen - 1
+    vi = ylen - 1
+    ri = xlen // result index (xlen+1 slots, [0..xlen])
+    while vi >= 0 {
+        m = m + limb(x, ti) + limb(y, vi)
+        res[ri] = (m & 0xFFFFFFFF)
+        m = bits.lsr64(m, 32)
+        ti = ti - 1
+        vi = vi - 1
+        ri = ri - 1
+    }
+    while ti >= 0 {
+        m = m + limb(x, ti)
+        res[ri] = (m & 0xFFFFFFFF)
+        m = bits.lsr64(m, 32)
+        ti = ti - 1
+        ri = ri - 1
+    }
+    // final carry into the top slot (index 0)
+    res[0] = (m & 0xFFFFFFFF)
+    return res, xlen + 1
+}
+
+// Returns (mag, len) = x - y (unsigned), assuming x >= y. Result has xlen
+// limbs (caller strips leading zeros via checked construction).
+mag_sub(x: int[], xlen: int, y: int[], ylen: int) -> (int[], int) {
+    res = make([]int, xlen)
+    borrow = 0
+    ti = xlen - 1
+    vi = ylen - 1
+    while vi >= 0 {
+        diff = limb(x, ti) - limb(y, vi) + borrow
+        res[ti] = (diff & 0xFFFFFFFF)
+        // borrow is -1 if diff went negative, else 0
+        if diff < 0 {
+            borrow = -1
+        } else {
+            borrow = 0
+        }
+        ti = ti - 1
+        vi = vi - 1
+    }
+    while ti >= 0 {
+        diff = limb(x, ti) + borrow
+        res[ti] = (diff & 0xFFFFFFFF)
+        if diff < 0 {
+            borrow = -1
+        } else {
+            borrow = 0
+        }
+        ti = ti - 1
+    }
+    return res, xlen
+}
+
+// ---- public add / subtract / negate / abs ----
+
+add(a: ptr, b: ptr) -> ptr {
+    ba = a as *BN
+    bb = b as *BN
+    if ba.sign == 0 {
+        return clone(b)
+    }
+    if bb.sign == 0 {
+        return clone(a)
+    }
+    if ba.sign == bb.sign {
+        mag, len = mag_add(ba.mag, ba.len, bb.mag, bb.len)
+        return bn_from_mag_checked(ba.sign, mag, len)
+    }
+    // opposite signs: subtract smaller magnitude from larger
+    c = compare_mag(ba.mag, ba.len, bb.mag, bb.len)
+    if c == 0 {
+        return bn_zero()
+    }
+    if c > 0 {
+        mag, len = mag_sub(ba.mag, ba.len, bb.mag, bb.len)
+        return bn_from_mag_checked(ba.sign, mag, len)
+    }
+    mag, len = mag_sub(bb.mag, bb.len, ba.mag, ba.len)
+    return bn_from_mag_checked(bb.sign, mag, len)
+}
+
+subtract(a: ptr, b: ptr) -> ptr {
+    bb = b as *BN
+    if bb.sign == 0 {
+        return clone(a)
+    }
+    ba = a as *BN
+    if ba.sign == 0 {
+        // -b
+        return negate(b)
+    }
+    if ba.sign != bb.sign {
+        // a - b where signs differ == a + (magnitude added), sign of a
+        mag, len = mag_add(ba.mag, ba.len, bb.mag, bb.len)
+        return bn_from_mag_checked(ba.sign, mag, len)
+    }
+    // same sign: compare magnitudes
+    c = compare_mag(ba.mag, ba.len, bb.mag, bb.len)
+    if c == 0 {
+        return bn_zero()
+    }
+    if c > 0 {
+        mag, len = mag_sub(ba.mag, ba.len, bb.mag, bb.len)
+        return bn_from_mag_checked(ba.sign, mag, len)
+    }
+    mag, len = mag_sub(bb.mag, bb.len, ba.mag, ba.len)
+    return bn_from_mag_checked(-ba.sign, mag, len)
+}
+
+negate(n: ptr) -> ptr {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return bn_zero()
+    }
+    return bn_alloc(-bn.sign, mag_clone(bn.mag, bn.len), bn.len)
+}
+
+abs(n: ptr) -> ptr {
+    bn = n as *BN
+    if bn.sign >= 0 {
+        return clone(n)
+    }
+    return negate(n)
+}
+
+// internal: deep clone
+clone(n: ptr) -> ptr {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return bn_zero()
+    }
+    return bn_alloc(bn.sign, mag_clone(bn.mag, bn.len), bn.len)
+}
+
+// ---- multiply (BC schoolbook Multiply(uint[] x, uint[] y, uint[] z)) ----
+
+// Schoolbook multiply: accumulates y*z into the freshly-zeroed `x`
+// (big-endian limbs, length y.len + z.len). Faithful port of BC's
+// Multiply(x, y, z) where x is the result buffer. Mutates `x` in place.
+mag_multiply(x: int[], xlen: int, y: int[], ylen: int, z: int[], zlen: int) {
+    i = zlen
+    xbase = xlen - ylen
+    while i > 0 {
+        i = i - 1
+        a = limb(z, i)
+        long val = 0
+        if a != 0 {
+            j = ylen - 1
+            while j >= 0 {
+                val = val + a * limb(y, j) + limb(x, xbase + j)
+                x[xbase + j] = (val & 0xFFFFFFFF)
+                val = bits.lsr64(val, 32)
+                j = j - 1
+            }
+        }
+        xbase = xbase - 1
+        if xbase >= 0 {
+            x[xbase] = (val & 0xFFFFFFFF)
+        }
+    }
+}
+
+// ---- Karatsuba fast-path multiply (internal) ----
+//
+// The schoolbook mag_multiply above is O(n*m). For large equal-ish
+// operands (RSA/DH/EC scalars) Karatsuba's 3-way split is a real win.
+// To keep the carry/borrow reasoning bulletproof we do Karatsuba on
+// LITTLE-ENDIAN limb scratch arrays (index 0 = least-significant limb),
+// which makes "low half / high half" a simple index split, then convert
+// back to the module's big-endian magnitude at the public boundary. The
+// RESULT IS BYTE-IDENTICAL to schoolbook (same integer, then stripped by
+// bn_from_mag_checked); this is purely an internal speed path.
+//
+// Threshold: below this many limbs in the smaller operand, recurse falls
+// back to schoolbook. 40 limbs ~= 1280 bits, matching BC's general region
+// for the crossover on 32-bit limbs. Exposed as a 0-arg function because
+// std modules have no module-level constant bindings.
+karatsuba_threshold() -> int {
+    return 40
+}
+
+// Convert a big-endian magnitude (mag[0]=MSB) of `len` limbs into a fresh
+// little-endian limb array (out[0]=LSB) of `len` limbs.
+le_from_mag(mag: int[], len: int) -> int[] {
+    out = make([]int, len)
+    i = 0
+    while i < len {
+        out[i] = mag[len - 1 - i]
+        i = i + 1
+    }
+    return out
+}
+
+// Convert a little-endian limb array (in[0]=LSB) of `len` limbs into a
+// fresh big-endian magnitude (out[0]=MSB) of `len` limbs.
+mag_from_le(le: int[], len: int) -> int[] {
+    out = make([]int, len)
+    i = 0
+    while i < len {
+        out[i] = le[len - 1 - i]
+        i = i + 1
+    }
+    return out
+}
+
+// Read LE limb i as unsigned 32-bit in a 64-bit int (0 past the end).
+le_limb(a: int[], alen: int, i: int) -> long {
+    if i < 0 {
+        return 0
+    }
+    if i >= alen {
+        return 0
+    }
+    return a[i] & 0xFFFFFFFF
+}
+
+// Schoolbook multiply of two LE arrays into a fresh LE array of xn+yn.
+le_schoolbook(x: int[], xn: int, y: int[], yn: int) -> int[] {
+    res = make([]int, xn + yn) // zero-filled
+    i = 0
+    while i < xn {
+        a = le_limb(x, xn, i)
+        if a != 0 {
+            long carry = 0
+            j = 0
+            while j < yn {
+                long v = a * le_limb(y, yn, j) + (res[i + j] & 0xFFFFFFFF) + carry
+                res[i + j] = (v & 0xFFFFFFFF)
+                carry = bits.lsr64(v, 32)
+                j = j + 1
+            }
+            res[i + yn] = (carry & 0xFFFFFFFF)
+        }
+        i = i + 1
+    }
+    return res
+}
+
+// LE add: dst[0..dlen) += src[0..slen) (slen <= dlen). dst must have room
+// for the carry (callers size accordingly). Returns the final carry.
+le_add_into(dst: int[], dlen: int, src: int[], slen: int, off: int) -> long {
+    long carry = 0
+    i = 0
+    while i < slen {
+        long v = (dst[off + i] & 0xFFFFFFFF) + (src[i] & 0xFFFFFFFF) + carry
+        dst[off + i] = (v & 0xFFFFFFFF)
+        carry = bits.lsr64(v, 32)
+        i = i + 1
+    }
+    k = off + slen
+    while carry != 0 {
+        if k >= dlen {
+            break
+        }
+        long v = (dst[k] & 0xFFFFFFFF) + carry
+        dst[k] = (v & 0xFFFFFFFF)
+        carry = bits.lsr64(v, 32)
+        k = k + 1
+    }
+    return carry
+}
+
+// Karatsuba multiply of two LE arrays into a fresh LE array of xn+yn.
+// Recurses; falls back to schoolbook below the threshold.
+le_karatsuba(x: int[], xn: int, y: int[], yn: int) -> int[] {
+    nmin = xn
+    if yn < nmin {
+        nmin = yn
+    }
+    if nmin < karatsuba_threshold() {
+        return le_schoolbook(x, xn, y, yn)
+    }
+    // split point: half of the larger operand
+    nmax = xn
+    if yn > nmax {
+        nmax = yn
+    }
+    half = (nmax + 1) / 2
+    // x = xh*B^half + xl ; y = yh*B^half + yl   (B = 2^32)
+    xl_len = half
+    if xn < half {
+        xl_len = xn
+    }
+    xh_len = xn - xl_len
+    yl_len = half
+    if yn < half {
+        yl_len = yn
+    }
+    yh_len = yn - yl_len
+
+    // low parts (already in place via offset views — but we need contiguous
+    // arrays for recursion, so build them). xl = x[0..xl_len), xh = x[half..)
+    xl = make([]int, xl_len)
+    i = 0
+    while i < xl_len {
+        xl[i] = x[i]
+        i = i + 1
+    }
+    yl = make([]int, yl_len)
+    i = 0
+    while i < yl_len {
+        yl[i] = y[i]
+        i = i + 1
+    }
+    // high parts may be empty (len 0); guard recursion with len-0 producing 0
+    xh = make([]int, xh_len)
+    i = 0
+    while i < xh_len {
+        xh[i] = x[half + i]
+        i = i + 1
+    }
+    yh = make([]int, yh_len)
+    i = 0
+    while i < yh_len {
+        yh[i] = y[half + i]
+        i = i + 1
+    }
+
+    // z0 = xl*yl, z2 = xh*yh
+    z0 = le_karatsuba(xl, xl_len, yl, yl_len)
+    z2 = le_mul_maybe_zero(xh, xh_len, yh, yh_len)
+
+    // sx = xl + xh, sy = yl + yh
+    sx_len = xl_len
+    if xh_len > sx_len {
+        sx_len = xh_len
+    }
+    sx_len = sx_len + 1
+    sx = make([]int, sx_len)
+    i = 0
+    while i < xl_len {
+        sx[i] = xl[i]
+        i = i + 1
+    }
+    le_add_into(sx, sx_len, xh, xh_len, 0)
+
+    sy_len = yl_len
+    if yh_len > sy_len {
+        sy_len = yh_len
+    }
+    sy_len = sy_len + 1
+    sy = make([]int, sy_len)
+    i = 0
+    while i < yl_len {
+        sy[i] = yl[i]
+        i = i + 1
+    }
+    le_add_into(sy, sy_len, yh, yh_len, 0)
+
+    // z1full = sx*sy ; z1 = z1full - z0 - z2
+    z1 = le_karatsuba(sx, sx_len, sy, sy_len)
+    z1len = sx_len + sy_len
+    le_sub_into(z1, z1len, z0, xl_len + yl_len)
+    le_sub_into(z1, z1len, z2, xh_len + yh_len)
+
+    // result = z0 + z1*B^half + z2*B^(2*half). Each part is added up to its
+    // top non-zero limb only: the split is at half the LONGER operand, so
+    // when the shorter one has no high half, z1's array is two limbs longer
+    // than its value and z2's is all zeros, and adding them at full length
+    // would run past the end of res (2048 x 4096-bit operands panicked).
+    // The values themselves always fit in xn + yn limbs.
+    reslen = xn + yn
+    res = make([]int, reslen) // zero
+    le_add_into(res, reslen, z0, le_sig_len(z0, xl_len + yl_len), 0)
+    le_add_into(res, reslen, z1, le_sig_len(z1, z1len), half)
+    le_add_into(res, reslen, z2, le_sig_len(z2, xh_len + yh_len), 2 * half)
+
+    free(xl); free(xh); free(yl); free(yh)
+    free(sx); free(sy)
+    free(z0); free(z1); free(z2)
+    return res
+}
+
+// The number of limbs of LE array a[0..n) up to its top non-zero one.
+le_sig_len(a: int[], n: int) -> int {
+    k = n
+    while k > 0 && (a[k - 1] & 0xFFFFFFFF) == 0 {
+        k = k - 1
+    }
+    return k
+}
+
+// Karatsuba helper that tolerates zero-length operands (high halves can be
+// empty); returns a fresh LE array of xn+yn limbs (all zero if either is
+// empty).
+le_mul_maybe_zero(x: int[], xn: int, y: int[], yn: int) -> int[] {
+    if xn == 0 {
+        return make([]int, yn) // all zero, length xn+yn = yn
+    }
+    if yn == 0 {
+        return make([]int, xn)
+    }
+    return le_karatsuba(x, xn, y, yn)
+}
+
+// LE subtract in place: dst[0..dlen) -= src[0..slen). Assumes dst >= src
+// (true for the Karatsuba z1 reconstruction). slen <= dlen.
+le_sub_into(dst: int[], dlen: int, src: int[], slen: int) {
+    long borrow = 0
+    i = 0
+    while i < slen {
+        long v = (dst[i] & 0xFFFFFFFF) - (src[i] & 0xFFFFFFFF) - borrow
+        dst[i] = (v & 0xFFFFFFFF)
+        if v < 0 {
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        i = i + 1
+    }
+    k = slen
+    while borrow != 0 {
+        if k >= dlen {
+            break
+        }
+        long v = (dst[k] & 0xFFFFFFFF) - borrow
+        dst[k] = (v & 0xFFFFFFFF)
+        if v < 0 {
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        k = k + 1
+    }
+}
+
+// ---- Toom-3 (Toom-Cook 3-way) multiply (internal) ----
+//
+// Above toom3_threshold() limbs in the smaller operand, each operand is cut
+// into three pieces of k limbs, x = x2*B^(2k) + x1*B^k + x0 (B = 2^32), and
+// the product polynomial r(z) of degree 4 is found from its values at 0, 1,
+// -1, -2 and infinity: five products of about a third the size, against
+// Karatsuba's three of half. The interpolation is Bodrato's sequence
+// (Bodrato & Zanoni, "Integer and Polynomial Multiplication: Towards
+// Optimal Toom-Cook Matrices", 2007), whose divisions by 2 and by 3 are all
+// exact. The points make intermediates negative, so this layer works in
+// signed bignums with the module's own add / subtract / shift / divide, not
+// in the unsigned limb arrays Karatsuba uses; the five products go back
+// through multiply(), which picks Toom-3, Karatsuba or schoolbook by size.
+// The product is the same integer either way.
+//
+// Threshold: 1500 limbs (48000 bits). Measured against Karatsuba alone, the
+// signed-bignum glue costs about what the fifth fewer limb products save up
+// to ~1200 limbs; from 1500 Toom-3 is ahead, by about a fifth at 3000 to
+// 9000 limbs.
+toom3_threshold() -> int {
+    return 1500
+}
+
+// |x| cut at k-limb boundaries: (x0, x1, x2), each non-negative.
+toom3_split(x: ptr, k: int) -> (ptr, ptr, ptr) {
+    ax = abs(x)
+    x0 = low_bits(ax, 32 * k)
+    hi = shift_right(ax, 32 * k)
+    x1 = low_bits(hi, 32 * k)
+    x2 = shift_right(ax, 64 * k)
+    free(ax); free(hi)
+    return x0, x1, x2
+}
+
+// The pieces' values at 1, -1 and -2 (at 0 and infinity they are x0, x2).
+toom3_eval(x0: ptr, x1: ptr, x2: ptr) -> (ptr, ptr, ptr) {
+    p = add(x0, x2)
+    v1 = add(p, x1)
+    vm1 = subtract(p, x1)
+    t = add(vm1, x2)
+    t2 = shift_left(t, 1)
+    vm2 = subtract(t2, x0)
+    free(p); free(t); free(t2)
+    return v1, vm1, vm2
+}
+
+toom3_multiply(a: ptr, b: ptr) -> ptr {
+    ba = a as *BN
+    bb = b as *BN
+    nmax = ba.len
+    if bb.len > nmax {
+        nmax = bb.len
+    }
+    k = (nmax + 2) / 3
+    a0, a1, a2 = toom3_split(a, k)
+    b0, b1, b2 = toom3_split(b, k)
+    a_1, a_m1, a_m2 = toom3_eval(a0, a1, a2)
+    b_1, b_m1, b_m2 = toom3_eval(b0, b1, b2)
+    r0 = multiply(a0, b0)
+    r1v = multiply(a_1, b_1)
+    rm1 = multiply(a_m1, b_m1)
+    rm2 = multiply(a_m2, b_m2)
+    r4 = multiply(a2, b2)
+    free(a0); free(a1); free(a2); free(b0); free(b1); free(b2)
+    free(a_1); free(a_m1); free(a_m2); free(b_1); free(b_m1); free(b_m2)
+
+    // Bodrato's interpolation: r(z) = r0 + r1 z + r2 z^2 + r3 z^3 + r4 z^4.
+    three = from_int(3)
+    d1 = subtract(rm2, r1v)
+    r3 = divide(d1, three) // (r(-2) - r(1)) / 3
+    d2 = subtract(r1v, rm1)
+    r1 = shift_right(d2, 1) // (r(1) - r(-1)) / 2
+    r2 = subtract(rm1, r0) // r(-1) - r(0)
+    d3 = subtract(r2, r3)
+    h3 = shift_right(d3, 1)
+    r4x2 = shift_left(r4, 1)
+    r3b = add(h3, r4x2) // (r2 - r3) / 2 + 2 r(inf)
+    s2 = add(r2, r1)
+    r2b = subtract(s2, r4) // r2 + r1 - r(inf)
+    r1b = subtract(r1, r3b) // r1 - r3
+    free(three); free(d1); free(r3); free(d2); free(r1); free(r2); free(d3)
+    free(h3); free(r4x2); free(s2); free(r1v); free(rm1); free(rm2)
+
+    // r0 + r1 B^k + r2 B^2k + r3 B^3k + r4 B^4k, by Horner in B^k
+    acc = shift_left(r4, 32 * k)
+    t = add(acc, r3b)
+    free(acc)
+    acc = shift_left(t, 32 * k)
+    free(t)
+    t = add(acc, r2b)
+    free(acc)
+    acc = shift_left(t, 32 * k)
+    free(t)
+    t = add(acc, r1b)
+    free(acc)
+    acc = shift_left(t, 32 * k)
+    free(t)
+    res = add(acc, r0)
+    free(acc); free(r0); free(r1b); free(r2b); free(r3b); free(r4)
+    if ba.sign != bb.sign {
+        neg = negate(res)
+        free(res)
+        return neg
+    }
+    return res
+}
+
+multiply(a: ptr, b: ptr) -> ptr {
+    ba = a as *BN
+    bb = b as *BN
+    if ba.sign == 0 {
+        return bn_zero()
+    }
+    if bb.sign == 0 {
+        return bn_zero()
+    }
+    rsign = 1
+    if ba.sign != bb.sign {
+        rsign = -1
+    }
+    // Toom-3 for very large operands, Karatsuba for large, schoolbook
+    // otherwise. All compute the identical product; this is purely a speed
+    // split.
+    nmin = ba.len
+    if bb.len < nmin {
+        nmin = bb.len
+    }
+    if nmin >= toom3_threshold() {
+        return toom3_multiply(a, b)
+    }
+    if nmin >= karatsuba_threshold() {
+        xle = le_from_mag(ba.mag, ba.len)
+        yle = le_from_mag(bb.mag, bb.len)
+        zle = le_karatsuba(xle, ba.len, yle, bb.len)
+        reslen = ba.len + bb.len
+        res = mag_from_le(zle, reslen)
+        free(xle); free(yle); free(zle)
+        return bn_from_mag_checked(rsign, res, reslen)
+    }
+    reslen = ba.len + bb.len
+    res = make([]int, reslen) // calloc: zero-filled
+    mag_multiply(res, reslen, ba.mag, ba.len, bb.mag, bb.len)
+    return bn_from_mag_checked(rsign, res, reslen)
+}
+
+// ---- division (Knuth's Algorithm D) ----
+//
+// Long division one 32-bit limb at a time: Knuth, TAOCP vol. 2, 4.3.1,
+// Algorithm D, in the form of Hacker's Delight's `divmnu`, on little-endian
+// scratch copies of the magnitudes (index 0 = least-significant limb, as the
+// Karatsuba path below uses). O(n*m) limb operations and no allocation in
+// the loop. It replaced a bit-at-a-time long division that allocated a few
+// bignums per quotient bit; every `mod` of a multiplication's result went
+// through it, which made a P-521 signature verification take seconds
+// (#2595). Signs follow BC: quotient sign = a.sign*b.sign (truncated toward
+// zero), remainder sign = a.sign.
+
+// Test bit `pos` (0 = LSB) of a magnitude (big-endian limbs).
+mag_test_bit(mag: int[], len: int, pos: int) -> int {
+    limbfromlsb = bits.lsr32(pos, 5) // pos / 32
+    bitinlimb = pos & 0x1f
+    idx = len - 1 - limbfromlsb // big-endian: LSB limb is last
+    if idx < 0 {
+        return 0
+    }
+    if (bits.lsr64(limb(mag, idx), bitinlimb) & 1) != 0 {
+        return 1
+    }
+    return 0
+}
+
+// Limb i of a little-endian scratch array, as an unsigned 32-bit value.
+ul(a: int[], i: int) -> long {
+    return a[i] & 0xFFFFFFFF
+}
+
+// D3's test that the quotient estimate is too large: qhat >= 2^32, or
+// qhat * vnext > rhat * 2^32 + next, all as unsigned 64-bit values. The
+// product is only formed once qhat < 2^32, so it cannot wrap.
+qhat_too_big(qhat: long, rhat: long, vnext: long, next: long) -> int {
+    if bits.ucmp64(qhat, 4294967296) >= 0 {
+        return 1
+    }
+    if bits.ucmp64(bits.wrapping_mul64(qhat, vnext), join(rhat, next)) > 0 {
+        return 1
+    }
+    return 0
+}
+
+// hi * 2^32 + lo for 32-bit limbs hi and lo, as the bit pattern a C
+// uint64_t would hold. `hi << 32` on a signed long overflows once hi has
+// its top bit set, which C leaves undefined; the wrapping multiply does not.
+join(hi: long, lo: long) -> long {
+    return bits.wrapping_mul64(hi, 4294967296) | lo
+}
+
+// Unsigned magnitude divide: returns (quotient_bn, remainder_bn) as BNs
+// (both non-negative, canonical). The caller guarantees den is non-zero and
+// no larger than num, both canonical (no leading zero limbs); it adjusts
+// signs and frees.
+mag_divmod_bn(num: int[], numlen: int, den: int[], denlen: int) -> (ptr, ptr) {
+    m = numlen
+    n = denlen
+    u = le_from_mag(num, m)
+    v = le_from_mag(den, n)
+    qlen = m - n + 1
+    q = make([]int, qlen)
+    r = make([]int, n)
+    long b = 4294967296
+    long mask = 0xFFFFFFFF
+
+    if n == 1 {
+        // Short division by one limb: the running remainder is below the
+        // divisor, so each step's dividend fits 64 bits unsigned.
+        long d = ul(v, 0)
+        long k = 0
+        j = m - 1
+        while j >= 0 {
+            long cur = join(k, ul(u, j))
+            q[j] = bits.udiv64(cur, d) & mask
+            k = bits.urem64(cur, d)
+            j = j - 1
+        }
+        r[0] = k & mask
+    } else {
+        // D1: normalise, so the divisor's top limb has its high bit set.
+        // un has one limb more than u. A shift of 0 leaves both as they are
+        // (a 64-bit shift right by 32 of a 32-bit limb is 0), and no left
+        // shift here reaches the sign bit (a limb shifted by at most 31).
+        sh = bits.clz32(v[n - 1])
+        vn = make([]int, n)
+        i = n - 1
+        while i > 0 {
+            vn[i] = ((ul(v, i) << sh) | bits.lsr64(ul(v, i - 1), 32 - sh)) & mask
+            i = i - 1
+        }
+        vn[0] = (ul(v, 0) << sh) & mask
+        un = make([]int, m + 1)
+        un[m] = bits.lsr64(ul(u, m - 1), 32 - sh)
+        i = m - 1
+        while i > 0 {
+            un[i] = ((ul(u, i) << sh) | bits.lsr64(ul(u, i - 1), 32 - sh)) & mask
+            i = i - 1
+        }
+        un[0] = (ul(u, 0) << sh) & mask
+
+        long vtop = ul(vn, n - 1)
+        long vnext = ul(vn, n - 2)
+        j = m - n
+        while j >= 0 {
+            // D3: estimate qhat from the top two limbs, then correct it with
+            // the next one (at most twice).
+            long top = join(ul(un, j + n), ul(un, j + n - 1))
+            long qhat = bits.udiv64(top, vtop)
+            long rhat = bits.urem64(top, vtop)
+            while qhat_too_big(qhat, rhat, vnext, ul(un, j + n - 2)) == 1 {
+                qhat = qhat - 1
+                rhat = rhat + vtop
+                if rhat >= b {
+                    break
+                }
+            }
+            // D4: multiply and subtract. t stays within (-2^33, 2^32) and
+            // the borrow k below 2^32 + 2, so both fit a signed long; `>>`
+            // on a long is arithmetic, as the borrow needs.
+            long k = 0
+            long t = 0
+            i = 0
+            while i < n {
+                long p = bits.wrapping_mul64(qhat, ul(vn, i))
+                t = ul(un, i + j) - k - (p & mask)
+                un[i + j] = t & mask
+                k = bits.lsr64(p, 32) - (t >> 32)
+                i = i + 1
+            }
+            t = ul(un, j + n) - k
+            un[j + n] = t & mask
+            // D5/D6: the estimate was one too large (rare): add one divisor
+            // back.
+            if t < 0 {
+                qhat = qhat - 1
+                k = 0
+                i = 0
+                while i < n {
+                    t = ul(un, i + j) + ul(vn, i) + k
+                    un[i + j] = t & mask
+                    k = bits.lsr64(t, 32)
+                    i = i + 1
+                }
+                un[j + n] = (ul(un, j + n) + k) & mask
+            }
+            q[j] = qhat & mask
+            j = j - 1
+        }
+        // D8: the remainder is un's low n limbs shifted back. Only the low
+        // sh bits of the limb above reach the result, so those are masked
+        // before the left shift, which then never passes bit 31.
+        long low = bits.lsr64(mask, 32 - sh)
+        i = 0
+        while i < n - 1 {
+            r[i] = bits.lsr64(ul(un, i), sh) | ((ul(un, i + 1) & low) << (32 - sh))
+            i = i + 1
+        }
+        r[n - 1] = bits.lsr64(ul(un, n - 1), sh)
+        free(vn)
+        free(un)
+    }
+    free(u)
+    free(v)
+    qbe = mag_from_le(q, qlen)
+    rbe = mag_from_le(r, n)
+    free(q)
+    free(r)
+    return bn_from_mag_checked(1, qbe, qlen), bn_from_mag_checked(1, rbe, n)
+}
+
+divide(a: ptr, b: ptr) -> ptr {
+    bb = b as *BN
+    if bb.sign == 0 {
+        return bn_zero() // division by zero -> zero (caller should guard)
+    }
+    ba = a as *BN
+    if ba.sign == 0 {
+        return bn_zero()
+    }
+    if compare_mag(ba.mag, ba.len, bb.mag, bb.len) < 0 {
+        return bn_zero()
+    }
+    q, r = mag_divmod_bn(ba.mag, ba.len, bb.mag, bb.len)
+    free(r)
+    bq = q as *BN
+    if bq.sign != 0 {
+        if ba.sign != bb.sign {
+            bq.sign = -1
+        }
+    }
+    return q
+}
+
+remainder(a: ptr, b: ptr) -> ptr {
+    bb = b as *BN
+    if bb.sign == 0 {
+        return bn_zero()
+    }
+    ba = a as *BN
+    if ba.sign == 0 {
+        return bn_zero()
+    }
+    if compare_mag(ba.mag, ba.len, bb.mag, bb.len) < 0 {
+        return clone(a)
+    }
+    q, r = mag_divmod_bn(ba.mag, ba.len, bb.mag, bb.len)
+    free(q)
+    br = r as *BN
+    if br.sign != 0 {
+        // remainder takes the dividend's sign (BC Remainder)
+        if ba.sign < 0 {
+            br.sign = -1
+        }
+    }
+    return r
+}
+
+// Mathematical modulus: always in [0, |b|) (BC Mod).
+mod(a: ptr, b: ptr) -> ptr {
+    r = remainder(a, b)
+    br = r as *BN
+    if br.sign >= 0 {
+        return r
+    }
+    babs = abs(b)
+    adjusted = add(r, babs)
+    free(babs)
+    free(r)
+    return adjusted
+}
+
+// ---- modular exponentiation / gcd / inverse / primality ----
+//
+// These build on multiply + mod (and Algorithm D underneath): square-and-
+// multiply with Montgomery reduction (odd modulus) or Montgomery plus CRT
+// (even), extended Euclid, and Miller-Rabin. None of it is constant-time.
+
+// ---- Montgomery reduction (internal, odd-modulus mod_pow fast path) ----
+//
+// REDC-based modular exponentiation. For an ODD modulus m with n limbs,
+// R = 2^(32n). We work in Montgomery form (a*R mod m) and use CIOS
+// Montgomery multiplication so the square-and-multiply ladder never divides.
+// Converting to/from Montgomery form uses the
+// existing mod()/multiply() exactly once each at the boundary, so the final
+// integer result is identical to the schoolbook mod_pow — this is a pure
+// speed path, gated on `m` being odd; even moduli fall back below.
+//
+// All Montgomery limb work is LITTLE-ENDIAN (index 0 = LSB) to keep carry
+// propagation simple; conversions to/from the BN big-endian magnitude
+// happen only at the edges.
+
+// -m^(-1) mod 2^32, where m0 is the least-significant limb of m (m odd).
+// Newton iteration (BC Mod.Inverse32), then negate mod 2^32.
+mont_mdash(m0: long) -> long {
+    long d = m0 & 0xFFFFFFFF
+    long x = d
+    x = (x * (2 - d * x)) & 0xFFFFFFFF
+    x = (x * (2 - d * x)) & 0xFFFFFFFF
+    x = (x * (2 - d * x)) & 0xFFFFFFFF
+    x = (x * (2 - d * x)) & 0xFFFFFFFF
+    // x == m^(-1) mod 2^32; mdash = -x mod 2^32
+    return ((~x) + 1) & 0xFFFFFFFF
+}
+
+// CIOS Montgomery multiply: t = (x * y * R^(-1)) mod m, all LE, n limbs.
+// x, y, mle are LE arrays of exactly n limbs (zero-padded). mdash =
+// -m^(-1) mod 2^32. Returns a fresh LE array of n limbs in [0, m).
+mont_mul(x: int[], y: int[], mle: int[], n: int, mdash: long) -> int[] {
+    // accumulator t has n+2 limbs to hold intermediate carry safely.
+    t = make([]int, n + 2) // zero
+    i = 0
+    while i < n {
+        long xi = x[i] & 0xFFFFFFFF
+        // t = t + xi * y
+        long carry = 0
+        j = 0
+        while j < n {
+            long v = (t[j] & 0xFFFFFFFF) + xi * (y[j] & 0xFFFFFFFF) + carry
+            t[j] = (v & 0xFFFFFFFF)
+            carry = bits.lsr64(v, 32)
+            j = j + 1
+        }
+        long sum = (t[n] & 0xFFFFFFFF) + carry
+        t[n] = (sum & 0xFFFFFFFF)
+        t[n + 1] = ((t[n + 1] & 0xFFFFFFFF) + bits.lsr64(sum, 32)) & 0xFFFFFFFF
+        // u = (t[0] * mdash) mod 2^32 ; t = (t + u * m) / 2^32
+        long u = ((t[0] & 0xFFFFFFFF) * mdash) & 0xFFFFFFFF
+        long carry2 = 0
+        j = 0
+        while j < n {
+            long v = (t[j] & 0xFFFFFFFF) + u * (mle[j] & 0xFFFFFFFF) + carry2
+            t[j] = (v & 0xFFFFFFFF)
+            carry2 = bits.lsr64(v, 32)
+            j = j + 1
+        }
+        long s2 = (t[n] & 0xFFFFFFFF) + carry2
+        t[n] = (s2 & 0xFFFFFFFF)
+        t[n + 1] = ((t[n + 1] & 0xFFFFFFFF) + bits.lsr64(s2, 32)) & 0xFFFFFFFF
+        // shift t down by one limb (divide by 2^32)
+        k = 0
+        while k < n + 1 {
+            t[k] = t[k + 1]
+            k = k + 1
+        }
+        t[n + 1] = 0
+        i = i + 1
+    }
+    // t now has up to n+1 significant limbs; conditional subtract of m.
+    // Compare (t as n+1 limbs) >= m (n limbs).
+    out = make([]int, n)
+    ge = 0
+    if (t[n] & 0xFFFFFFFF) != 0 {
+        ge = 1
+    } else {
+        c = n - 1
+        while c >= 0 {
+            long tv = t[c] & 0xFFFFFFFF
+            long mv = mle[c] & 0xFFFFFFFF
+            if tv != mv {
+                if tv > mv {
+                    ge = 1
+                }
+                c = -1
+            } else {
+                c = c - 1
+            }
+        }
+    }
+    if ge == 1 {
+        long borrow = 0
+        j = 0
+        while j < n {
+            long v = (t[j] & 0xFFFFFFFF) - (mle[j] & 0xFFFFFFFF) - borrow
+            out[j] = (v & 0xFFFFFFFF)
+            if v < 0 {
+                borrow = 1
+            } else {
+                borrow = 0
+            }
+            j = j + 1
+        }
+    } else {
+        j = 0
+        while j < n {
+            out[j] = t[j]
+            j = j + 1
+        }
+    }
+    free(t)
+    return out
+}
+
+// Build a zero-padded LE array of exactly n limbs from a non-negative BN's
+// magnitude (value assumed < 2^(32n)). For a zero BN, returns all zeros.
+le_padded_from_bn(n_bn: ptr, n: int) -> int[] {
+    bn = n_bn as *BN
+    out = make([]int, n) // zero
+    if bn.sign == 0 {
+        return out
+    }
+    // mag is big-endian; copy into LE.
+    i = 0
+    while i < bn.len {
+        out[i] = bn.mag[bn.len - 1 - i]
+        i = i + 1
+    }
+    return out
+}
+
+// Make a non-negative BN from an LE limb array (out[0]=LSB) of n limbs.
+bn_from_le(le: int[], n: int) -> ptr {
+    mag = mag_from_le(le, n)
+    return bn_from_mag_checked(1, mag, n)
+}
+
+// Montgomery mod_pow for ODD modulus m, base/exp/m all positive, m > 1.
+// Returns base^exp mod m. Internal; caller guarantees preconditions.
+mod_pow_monty(base: ptr, exp: ptr, m: ptr) -> ptr {
+    bm = m as *BN
+    n = bm.len
+    long m0 = bm.mag[n - 1] & 0xFFFFFFFF // LSB limb (BE last)
+    long mdash = mont_mdash(m0)
+    mle = le_padded_from_bn(m, n)
+
+    // R = 2^(32n); R mod m and R^2 mod m via the existing (correct) path.
+    // base_mont = base * R mod m  ; one_mont = R mod m (Montgomery 1).
+    one = from_int(1)
+    rshift = shift_left(one, 32 * n) // R
+    r_mod = mod(rshift, m) // R mod m  == Montgomery(1)
+    base_mod = mod(base, m) // base mod m, in [0, m)
+    base_r = multiply(base_mod, rshift) // base * R
+    base_mont_bn = mod(base_r, m) // base * R mod m
+
+    one_le = le_padded_from_bn(r_mod, n) // Montgomery form of 1
+    base_le = le_padded_from_bn(base_mont_bn, n)
+
+    free(one); free(rshift); free(r_mod); free(base_mod)
+    free(base_r); free(base_mont_bn)
+
+    // acc = Montgomery(1); square-and-multiply MSB->LSB over exp bits.
+    acc = mag_clone(one_le, n)
+    be = exp as *BN
+    nbits = mag_bit_length(be.mag, be.len)
+    i = nbits - 1
+    while i >= 0 {
+        sq = mont_mul(acc, acc, mle, n, mdash)
+        free(acc)
+        acc = sq
+        if mag_test_bit(be.mag, be.len, i) == 1 {
+            pr = mont_mul(acc, base_le, mle, n, mdash)
+            free(acc)
+            acc = pr
+        }
+        i = i - 1
+    }
+    // convert out of Montgomery form: result = acc * 1 * R^(-1) mod m.
+    one_mont = make([]int, n) // value 1 in plain form (LE)
+    one_mont[0] = 1
+    final_le = mont_mul(acc, one_mont, mle, n, mdash)
+    result = bn_from_le(final_le, n)
+
+    free(acc); free(final_le); free(one_mont)
+    free(one_le); free(base_le); free(mle)
+    return result
+}
+
+// ---- even-modulus mod_pow (internal): Montgomery on the odd part + CRT ----
+//
+// An even m is q * 2^t with q odd. base^exp mod q goes through Montgomery
+// (mod_pow_monty), and base^exp mod 2^t needs no division at all: every
+// reduction mod 2^t keeps the low t bits. The two meet by Garner's CRT step,
+//     r = x1 + q * ((x2 - x1) * q^(-1) mod 2^t),
+// which is in [0, m) and agrees with x1 mod q and with x2 mod 2^t, so it is
+// the one remainder mod() would give. (A plain Barrett reduction, BC's
+// choice here, measured slower than Algorithm D in this module at every
+// size from 512 bits up: it spends two full multiplications on each
+// reduction where Algorithm D spends one pass.)
+
+// The low t bits of a non-negative n: n mod 2^t.
+low_bits(n: ptr, t: int) -> ptr {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return bn_zero()
+    }
+    nl = (t + 31) / 32
+    take = nl
+    if bn.len < take {
+        take = bn.len
+    }
+    mag = make([]int, take)
+    i = 0
+    while i < take {
+        mag[i] = bn.mag[bn.len - take + i]
+        i = i + 1
+    }
+    rem = t % 32
+    if rem != 0 && take == nl {
+        long mask = (1 << rem) - 1
+        mag[0] = (mag[0] & mask)
+    }
+    return bn_from_mag_checked(1, mag, take)
+}
+
+// base^exp mod 2^t for t >= 1, base and exp positive.
+mod_pow_2t(base: ptr, exp: ptr, t: int) -> ptr {
+    b = low_bits(base, t)
+    acc = from_int(1)
+    be = exp as *BN
+    i = mag_bit_length(be.mag, be.len) - 1
+    while i >= 0 {
+        sq = multiply(acc, acc)
+        free(acc)
+        acc = low_bits(sq, t)
+        free(sq)
+        if mag_test_bit(be.mag, be.len, i) == 1 {
+            pr = multiply(acc, b)
+            free(acc)
+            acc = low_bits(pr, t)
+            free(pr)
+        }
+        i = i - 1
+    }
+    free(b)
+    return acc
+}
+
+// mod_pow for an EVEN modulus m > 1, base and exp positive. Internal;
+// mod_pow checks the preconditions.
+mod_pow_even(base: ptr, exp: ptr, m: ptr) -> ptr {
+    bm = m as *BN
+    t = 0
+    while mag_test_bit(bm.mag, bm.len, t) == 0 {
+        t = t + 1
+    }
+    // base mod m, in [0, m): non-negative, and congruent to base mod 2^t
+    // and mod q alike
+    bpos = mod(base, m)
+    if is_zero(bpos) == 1 {
+        return bpos
+    }
+    q = shift_right(m, t)
+    x2 = mod_pow_2t(bpos, exp, t)
+    one = from_int(1)
+    if compare(q, one) == 0 {
+        // m is a power of two
+        free(one); free(q); free(bpos)
+        return x2
+    }
+    x1 = mod_pow_monty(bpos, exp, q)
+    two_t = shift_left(one, t)
+    qinv = mod_inverse(q, two_t) // q is odd, so the inverse exists
+    diff = subtract(x2, x1)
+    dm = mod(diff, two_t)
+    hq = multiply(dm, qinv)
+    h = low_bits(hq, t)
+    qh = multiply(q, h)
+    r = add(x1, qh)
+    free(one); free(q); free(bpos); free(x1); free(x2); free(two_t); free(qinv)
+    free(diff); free(dm); free(hq); free(h); free(qh)
+    return r
+}
+
+// modular exponentiation: base^exp mod m (exp >= 0, m > 0). Square-and-
+// multiply, MSB-to-LSB. Matches BC ModPow for non-negative exponents.
+mod_pow(base: ptr, exp: ptr, m: ptr) -> ptr {
+    bm = m as *BN
+    if bm.sign < 1 {
+        // modulus must be positive; mirror BC by returning zero defensively
+        return bn_zero()
+    }
+    // m == 1 -> everything is 0
+    one = from_int(1)
+    if compare(m, one) == 0 {
+        free(one)
+        return bn_zero()
+    }
+    be = exp as *BN
+    if be.sign == 0 {
+        // exp == 0 -> 1
+        return one
+    }
+    bb = base as *BN
+    if bb.sign == 0 {
+        free(one)
+        return bn_zero()
+    }
+    // ODD modulus -> Montgomery reduction (the RSA/DH hot path); EVEN ->
+    // Montgomery on the odd part, joined by CRT to the part mod 2^t. Both
+    // give the remainder the schoolbook square-and-multiply would.
+    free(one)
+    if mag_test_bit(bm.mag, bm.len, 0) == 1 {
+        return mod_pow_monty(base, exp, m)
+    }
+    return mod_pow_even(base, exp, m)
+}
+
+// gcd(|a|, |b|) via Euclid (BC Gcd). Always non-negative.
+gcd(a: ptr, b: ptr) -> ptr {
+    ba = a as *BN
+    bb = b as *BN
+    if bb.sign == 0 {
+        return abs(a)
+    }
+    if ba.sign == 0 {
+        return abs(b)
+    }
+    u = abs(a)
+    v = abs(b)
+    while is_zero(v) != 1 {
+        r = mod(u, v)
+        free(u)
+        u = v
+        v = r
+    }
+    free(v)
+    return u
+}
+
+// modular inverse: a^(-1) mod m, in [0, m). Iterative extended Euclid.
+// Returns null if gcd(a, m) != 1 (no inverse exists). m must be > 0.
+mod_inverse(a: ptr, m: ptr) -> ptr {
+    bm = m as *BN
+    if bm.sign < 1 {
+        return null
+    }
+    one = from_int(1)
+    if compare(m, one) == 0 {
+        // mod 1: inverse is 0
+        free(one)
+        return bn_zero()
+    }
+    // work with d = a mod m in [0, m)
+    d = mod(a, m)
+    // extended Euclid: track (old_r, r) and (old_s, s) with
+    //   old_r = old_s*a' + ...  ; on termination old_s is the inverse.
+    old_r = clone(m)
+    r = d // d owned here
+    old_s = from_int(0)
+    s = from_int(1)
+    while is_zero(r) != 1 {
+        q = divide(old_r, r)
+        // (old_r, r) = (r, old_r - q*r)
+        qr = multiply(q, r)
+        nr = subtract(old_r, qr)
+        free(qr)
+        free(old_r)
+        old_r = r
+        r = nr
+        // (old_s, s) = (s, old_s - q*s)
+        qs = multiply(q, s)
+        ns = subtract(old_s, qs)
+        free(qs)
+        free(old_s)
+        old_s = s
+        s = ns
+        free(q)
+    }
+    free(r)
+    free(s)
+    // old_r is gcd(a, m); must be 1 for an inverse to exist
+    if compare(old_r, one) != 0 {
+        free(old_r)
+        free(old_s)
+        free(one)
+        return null
+    }
+    free(old_r)
+    free(one)
+    // normalize old_s into [0, m)
+    bs = old_s as *BN
+    if bs.sign < 0 {
+        adj = add(old_s, m)
+        free(old_s)
+        return adj
+    }
+    return old_s
+}
+
+// The deterministic Miller-Rabin witnesses: the first 13 primes. Together
+// they decide primality exactly for every n below psi_13 =
+// 3317044064679887385961981 (Sorenson & Webster, 2015), the least composite
+// that passes all thirteen.
+const MR_BASES: int[13] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41]
+
+// psi_13 has 82 bits, so a candidate of at most 81 bits is below it.
+const MR_FIXED_MAX_BITS: int = 81
+
+// One Miller-Rabin round: does the witness `a` (2 <= a <= n-2) leave odd
+// n = d * 2^s + 1 a strong probable prime? 1 if it does, 0 if `a` proves
+// n composite.
+mr_round(a: ptr, d: ptr, s: int, n: ptr, nm1: ptr, one: ptr) -> int {
+    x = mod_pow(a, d, n)
+    passes = 0
+    if compare(x, one) == 0 {
+        passes = 1
+    }
+    if compare(x, nm1) == 0 {
+        passes = 1
+    }
+    // x = x^2 mod n up to s-1 times; passes if it reaches n-1
+    rr = 1
+    while passes == 0 && rr < s {
+        sq = multiply(x, x)
+        x2 = mod(sq, n)
+        free(sq)
+        free(x)
+        x = x2
+        if compare(x, nm1) == 0 {
+            passes = 1
+        }
+        rr = rr + 1
+    }
+    free(x)
+    return passes
+}
+
+// A witness drawn uniformly from [2, n-2] (n > 4) with the OS CSPRNG:
+// 64 more random bits than n has, reduced mod n-3, leave a bias below
+// 2^-64. A test that cannot draw its witnesses panics rather than fall
+// back to ones an adversary could have chosen its composite against.
+mr_random_witness(n: ptr, nm3: ptr) -> ptr {
+    nbytes = (bit_length(n) + 7) / 8 + 8
+    buf, err = cryptography.random_buffer(nbytes)
+    if err != "" {
+        panic("bignum.is_probable_prime: no random witness: ${err}")
+    }
+    r = from_bytes_unsigned(buf, nbytes)
+    bytes.free(buf)
+    w = mod(r, nm3)
+    two = from_int(2)
+    a = add(w, two)
+    free(r); free(w); free(two)
+    return a
+}
+
+// Miller-Rabin primality test. Returns 1 for (probable) prime, 0 for
+// composite.
+//
+// Below psi_13 (n of at most 81 bits) the witnesses are the first `rounds`
+// of the 13 fixed primes, and with all 13 (rounds >= 13) the answer is
+// exact. From 82 bits up a fixed list proves nothing: psi_13 itself passes
+// all 13, and a composite can be built to pass any fixed set. There each of
+// `rounds` witnesses is drawn at random from [2, n-2], and a composite
+// survives a round with probability at most 1/4, so at most 4^-rounds in
+// all, whoever chose n: 64 rounds bound it by 2^-128.
+is_probable_prime(n: ptr, rounds: int) -> int {
+    bn = n as *BN
+    if bn.sign <= 0 {
+        return 0
+    }
+    two = from_int(2)
+    three = from_int(3)
+    // n < 2 -> not prime; n == 2 or 3 -> prime
+    if compare(n, two) < 0 {
+        free(two); free(three)
+        return 0
+    }
+    if compare(n, two) == 0 {
+        free(two); free(three)
+        return 1
+    }
+    if compare(n, three) == 0 {
+        free(two); free(three)
+        return 1
+    }
+    // even -> composite
+    if mag_test_bit(bn.mag, bn.len, 0) == 0 {
+        free(two); free(three)
+        return 0
+    }
+    // write n-1 = d * 2^s with d odd
+    one = from_int(1)
+    nm1 = subtract(n, one)
+    s = 0
+    d = clone(nm1)
+    bd = d as *BN
+    while mag_test_bit(bd.mag, bd.len, 0) == 0 {
+        d2 = shift_right(d, 1)
+        free(d)
+        d = d2
+        bd = d as *BN
+        s = s + 1
+    }
+    limit = rounds
+    if limit < 1 { limit = 1 }
+    result = 1
+    if bit_length(n) <= MR_FIXED_MAX_BITS {
+        if limit > MR_BASES.len { limit = MR_BASES.len }
+        bi = 0
+        while result == 1 && bi < limit {
+            a = from_int(MR_BASES[bi])
+            // a base >= n-1 says nothing (only for tiny n)
+            if compare(a, nm1) < 0 {
+                result = mr_round(a, d, s, n, nm1, one)
+            }
+            free(a)
+            bi = bi + 1
+        }
+    } else {
+        nm3 = subtract(nm1, two)
+        ri = 0
+        while result == 1 && ri < limit {
+            a = mr_random_witness(n, nm3)
+            result = mr_round(a, d, s, n, nm1, one)
+            free(a)
+            ri = ri + 1
+        }
+        free(nm3)
+    }
+    free(one); free(two); free(three); free(nm1); free(d)
+    return result
+}
+
+// ---- shifts ----
+
+// BC ShiftLeft of a magnitude by n bits (n > 0). Returns (mag, len). n is
+// read as an unsigned 32-bit count (lsr32 / & 0x1f), so INT_MIN shifts by 2^31.
+mag_shift_left(mag: int[], maglen: int, n: int) -> (int[], int) {
+    nints = bits.lsr32(n, 5) // n / 32
+    nbits = n & 0x1f
+    if nbits == 0 {
+        newlen = maglen + nints
+        nm = make([]int, newlen)
+        i = 0
+        while i < maglen {
+            nm[i] = mag[i]
+            i = i + 1
+        }
+        // trailing nints limbs already zero
+        return nm, newlen
+    }
+    nbits2 = 32 - nbits
+    highbits = bits.lsr32((mag[0] & 0xFFFFFFFF), nbits2) & 0xFFFFFFFF
+    newlen = maglen + nints
+    extra = 0
+    if highbits != 0 {
+        newlen = newlen + 1
+        extra = 1
+    }
+    nm = make([]int, newlen)
+    i = 0
+    if extra == 1 {
+        nm[0] = highbits & 0xFFFFFFFF
+        i = 1
+    }
+    m = limb(mag, 0)
+    j = 0
+    while j < maglen - 1 {
+        nxt = limb(mag, j + 1)
+        val = ((m << nbits) & 0xFFFFFFFF) | bits.lsr32((nxt & 0xFFFFFFFF), nbits2) & 0xFFFFFFFF
+        nm[i] = val & 0xFFFFFFFF
+        i = i + 1
+        m = nxt
+        j = j + 1
+    }
+    last = (limb(mag, maglen - 1) << nbits) & 0xFFFFFFFF
+    nm[i] = last & 0xFFFFFFFF
+    // remaining nints low limbs are already zero
+    return nm, newlen
+}
+
+// A negative count shifts the other way. Negating it overflows int at
+// INT_MIN, so each direction handles that count without negating it.
+shift_left(n: ptr, bits_to: int) -> ptr {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return bn_zero()
+    }
+    if bits_to == 0 {
+        return clone(n)
+    }
+    if bits_to < 0 {
+        if bits_to == -2147483647 - 1 {
+            // A right shift by 2^31 = INT_MAX + 1 bits, in two steps: floor
+            // division by powers of two composes.
+            part = shift_right(n, 2147483647)
+            res = shift_right(part, 1)
+            free(part)
+            return res
+        }
+        return shift_right(n, 0 - bits_to)
+    }
+    mag, len = mag_shift_left(bn.mag, bn.len, bits_to)
+    return bn_from_mag_checked(bn.sign, mag, len)
+}
+
+shift_right(n: ptr, bits_to: int) -> ptr {
+    bn = n as *BN
+    if bits_to == 0 {
+        return clone(n)
+    }
+    if bits_to < 0 {
+        if bits_to == -2147483647 - 1 {
+            // A left shift by 2^31 bits. mag_shift_left reads its count as
+            // an unsigned 32-bit value (lsr32 / & 31), so INT_MIN is passed
+            // through as exactly that.
+            if bn.sign == 0 {
+                return bn_zero()
+            }
+            mag, len = mag_shift_left(bn.mag, bn.len, bits_to)
+            return bn_from_mag_checked(bn.sign, mag, len)
+        }
+        return shift_left(n, 0 - bits_to)
+    }
+    bl = bit_length(n)
+    if bits_to >= bl {
+        // result is 0 for non-negative, -1 for negative (floor division)
+        if bn.sign < 0 {
+            m = make([]int, 1)
+            m[0] = 1
+            return bn_alloc(-1, m, 1)
+        }
+        return bn_zero()
+    }
+    // For negatives, BC's ShiftRight is floor division by 2^n. The naive
+    // magnitude right-shift truncates toward zero; if any bit was shifted
+    // out of a negative number we must round away from zero by 1 ulp
+    // (i.e. add 1 to the magnitude). Detect dropped bits first.
+    dropped = mag_has_low_bits(bn.mag, bn.len, bits_to)
+
+    resultlength = bits.lsr32((bl - bits_to + 31), 5) // (bl - n + 31) / 32
+    res = make([]int, resultlength)
+    numints = bits.lsr32(bits_to, 5) // n / 32
+    numbits = bits_to & 31
+    if numbits == 0 {
+        // copy the leading resultlength limbs of the magnitude
+        i = 0
+        while i < resultlength {
+            res[i] = bn.mag[i]
+            i = i + 1
+        }
+    } else {
+        numbits2 = 32 - numbits
+        magpos = bn.len - 1 - numints
+        i = resultlength - 1
+        while i >= 0 {
+            v = bits.lsr32((limb(bn.mag, magpos) & 0xFFFFFFFF), numbits) & 0xFFFFFFFF
+            if magpos - 1 >= 0 {
+                v = v | ((limb(bn.mag, magpos - 1) << numbits2) & 0xFFFFFFFF)
+            }
+            res[i] = v & 0xFFFFFFFF
+            magpos = magpos - 1
+            i = i - 1
+        }
+    }
+    shifted = bn_from_mag_checked(bn.sign, res, resultlength)
+    if bn.sign < 0 {
+        if dropped == 1 {
+            // floor: subtract 1 from a negative == add 1 to magnitude
+            one = from_int(1)
+            adjusted = subtract(shifted, one)
+            free(one)
+            free(shifted)
+            return adjusted
+        }
+    }
+    return shifted
+}
+
+// Returns 1 if any of the low `nbits` bits of the magnitude are set.
+mag_has_low_bits(mag: int[], maglen: int, nbits: int) -> int {
+    if nbits <= 0 {
+        return 0
+    }
+    fulllimbs = bits.lsr32(nbits, 5) // nbits / 32
+    rembits = nbits & 31
+    // check the `fulllimbs` least-significant limbs (the tail of the array)
+    i = 0
+    while i < fulllimbs {
+        idx = maglen - 1 - i
+        if idx < 0 {
+            return 0
+        }
+        if limb(mag, idx) != 0 {
+            return 1
+        }
+        i = i + 1
+    }
+    if rembits != 0 {
+        idx = maglen - 1 - fulllimbs
+        if idx >= 0 {
+            mask = (1 << rembits) - 1
+            if (limb(mag, idx) & mask) != 0 {
+                return 1
+            }
+        }
+    }
+    return 0
+}
+
+// ---- byte encoding (BC ToByteArray) ----
+
+// Helper: number of bytes for nbits (ceil division by 8).
+bytes_for_bits(nbits: int) -> int {
+    return (nbits + 7) / 8
+}
+
+// The minimal two's-complement big-endian encoding of n (BigInteger's
+// toByteArray), as a std.bytes the caller frees with bytes.free.
+to_bytes(n: ptr) -> ptr {
+    return to_bytes_impl(n, 0)
+}
+
+// The big-endian bytes of |n| with no sign byte, as a std.bytes the caller
+// frees with bytes.free.
+to_bytes_unsigned(n: ptr) -> ptr {
+    return to_bytes_impl(n, 1)
+}
+
+// The body of to_bytes and to_bytes_unsigned.
+to_bytes_impl(n: ptr, as_unsigned: int) -> ptr {
+    bn = n as *BN
+    if bn.sign == 0 {
+        if as_unsigned == 1 {
+            // empty byte array (zero has no unsigned magnitude bytes)
+            return bytes.new(0)
+        }
+        // single zero byte
+        z1 = bytes.new(1)
+        bytes.set(z1, 0, 0)
+        return z1
+    }
+    // Unsigned encoding is the bare magnitude (abs), so its effective sign
+    // for the byte-writer is positive. Signed encoding keeps the real sign.
+    effsign = bn.sign
+    if as_unsigned == 1 {
+        effsign = 1
+    }
+    // Signed encoding uses BC BitLength (with the negative-power-of-two
+    // adjustment); unsigned encoding uses the bare magnitude bit length.
+    bl = bit_length(n)
+    if as_unsigned == 1 {
+        bl = mag_bit_length(bn.mag, bn.len)
+    }
+    // BC: nBits = (unsigned && sign>0) ? BitLength : BitLength+1. The +1
+    // reserves the two's-complement sign bit for signed encodings and for
+    // negative values.
+    nbits = bl
+    if as_unsigned != 1 {
+        nbits = bl + 1
+    }
+    nbytes = bytes_for_bits(nbits)
+    buf = bytes.new(nbytes)
+    base = 0
+
+    mag = bn.mag
+    maglen = bn.len
+    magindex = maglen
+    bytesindex = nbytes // exclusive end within the byte region
+
+    if effsign > 0 {
+        while magindex > 1 {
+            magindex = magindex - 1
+            mv = limb(mag, magindex)
+            bytesindex = bytesindex - 4
+            bytes.set(buf, base + bytesindex + 0, (bits.lsr64(mv, 24) & 0xFF))
+            bytes.set(buf, base + bytesindex + 1, (bits.lsr64(mv, 16) & 0xFF))
+            bytes.set(buf, base + bytesindex + 2, (bits.lsr64(mv, 8) & 0xFF))
+            bytes.set(buf, base + bytesindex + 3, (mv & 0xFF))
+        }
+        lastmag = limb(mag, 0)
+        while lastmag > 0xFF {
+            bytesindex = bytesindex - 1
+            bytes.set(buf, base + bytesindex, (lastmag & 0xFF))
+            lastmag = bits.lsr64(lastmag, 8)
+        }
+        bytesindex = bytesindex - 1
+        bytes.set(buf, base + bytesindex, (lastmag & 0xFF))
+        // any remaining leading byte (the optional sign byte) is already 0
+        // from malloc? malloc does not zero — explicitly zero the prefix.
+        z = 0
+        while z < bytesindex {
+            bytes.set(buf, base + z, 0)
+            z = z + 1
+        }
+    } else {
+        // sign < 0
+        carry = 1
+        while magindex > 1 {
+            magindex = magindex - 1
+            mv = (~limb(mag, magindex)) & 0xFFFFFFFF
+            if carry == 1 {
+                mv = (mv + 1) & 0xFFFFFFFF
+                if mv == 0 {
+                    carry = 1
+                } else {
+                    carry = 0
+                }
+            }
+            bytesindex = bytesindex - 4
+            bytes.set(buf, base + bytesindex + 0, (bits.lsr64(mv, 24) & 0xFF))
+            bytes.set(buf, base + bytesindex + 1, (bits.lsr64(mv, 16) & 0xFF))
+            bytes.set(buf, base + bytesindex + 2, (bits.lsr64(mv, 8) & 0xFF))
+            bytes.set(buf, base + bytesindex + 3, (mv & 0xFF))
+        }
+        lastmag = limb(mag, 0)
+        if carry == 1 {
+            lastmag = lastmag - 1
+        }
+        while lastmag > 0xFF {
+            bytesindex = bytesindex - 1
+            bytes.set(buf, base + bytesindex, ((~lastmag) & 0xFF))
+            lastmag = bits.lsr64(lastmag, 8)
+        }
+        bytesindex = bytesindex - 1
+        bytes.set(buf, base + bytesindex, ((~lastmag) & 0xFF))
+        if bytesindex != 0 {
+            bytesindex = bytesindex - 1
+            bytes.set(buf, base + bytesindex, 0xFF)
+        }
+        // zero any bytes before bytesindex (shouldn't be any after the
+        // sign byte write, but be safe)
+        z = 0
+        while z < bytesindex {
+            bytes.set(buf, base + z, 0xFF)
+            z = z + 1
+        }
+    }
+    return buf
+}
+
+// ---- to_hex (signed, Python-style) ----
+
+hex_digit(v: int) -> int {
+    if v < 10 {
+        return 48 + v // '0'..'9'
+    }
+    return 87 + v // 'a'..'f'  (97 - 10)
+}
+
+to_hex(n: ptr) -> string {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return "0"
+    }
+    mag = bn.mag
+    maglen = bn.len
+    // skip leading zero limbs
+    start = 0
+    while start < maglen {
+        if limb(mag, start) != 0 {
+            break
+        }
+        start = start + 1
+    }
+    sb = strbuilder.new(maglen * 8 + 1)
+    if bn.sign < 0 {
+        strbuilder.append_byte(sb, 45) // '-'
+    }
+    // first significant limb: no leading zeros
+    append_limb_nolead(sb, limb(mag, start))
+    i = start + 1
+    while i < maglen {
+        append_limb_padded(sb, limb(mag, i))
+        i = i + 1
+    }
+    s = strbuilder.finish(sb)
+    return s
+}
+
+// 8 zero-padded hex digits of one limb.
+append_limb_padded(sb: ptr, v: long) {
+    shift = 28
+    while shift >= 0 {
+        d = bits.lsr64(v, shift) & 0xF
+        strbuilder.append_byte(sb, hex_digit(d))
+        shift = shift - 4
+    }
+}
+
+// hex of one limb with no leading zeros (most-significant limb).
+append_limb_nolead(sb: ptr, v: long) {
+    if v == 0 {
+        strbuilder.append_byte(sb, 48) // '0'
+        return
+    }
+    shift = 28
+    while shift >= 0 {
+        if (bits.lsr64(v, shift) & 0xF) != 0 {
+            break
+        }
+        shift = shift - 4
+    }
+    while shift >= 0 {
+        d = bits.lsr64(v, shift) & 0xF
+        strbuilder.append_byte(sb, hex_digit(d))
+        shift = shift - 4
+    }
+}
+
+// ---- free ----
+
+free(n: @frees ptr) {
+    if n == null {
+        return
+    }
+    bn = n as *BN
+    if bn.mag != null {
+        free(bn.mag)
+    }
+    libc_free(n)
+}
+
+// ---- decimal (#1723) ------------------------------------------------------
+//
+// to_hex was the only way out of a bignum and from_int (bounded by long) or
+// from_bytes the only ways in, so a value larger than 64 bits could be
+// computed but neither entered nor printed in the base every published test
+// vector and task statement uses.
+//
+// Conversion is by repeated division of the MAGNITUDE by 10^9 -- nine decimal
+// digits per pass -- rather than by calling divide()/remainder() per digit.
+// Both are O(n^2) in the limb count, but the chunked form does ~1/9th the
+// passes and allocates one scratch array instead of two bignums per digit.
+// 10^9 is the largest power of ten that fits a 32-bit limb, so each step is a
+// plain 64-bit divide with no intermediate overflow.
+
+// 1000000000 (10^9) is the largest power of ten below 2^32, so a chunk always
+// fits one limb and each division step is a plain 64-bit divide. Its digit
+// count, 9, is how many decimal places an interior chunk must be padded to.
+
+// Divide `mag` (len limbs, big-endian) by `d` IN PLACE, returning the
+// remainder. Classic schoolbook short division: carry the running remainder
+// down through the limbs, each step a 64-bit divide because the carry is
+// below `d` <= 2^32 and each limb is below 2^32.
+mag_divmod_small(mag: int[], len: int, d: long) -> long {
+    // `long`, not inferred int: the running remainder is shifted left 32 bits
+    // each step and would silently truncate in a 32-bit slot.
+    long rem = 0
+    i = 0
+    while i < len {
+        cur = (rem << 32) | limb(mag, i)
+        q = cur / d
+        rem = cur - q * d
+        mag[i] = q
+        i = i + 1
+    }
+    return rem
+}
+
+// Is every limb zero?
+mag_is_zero(mag: int[], len: int) -> int {
+    i = 0
+    while i < len {
+        if limb(mag, i) != 0 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+// Decimal text, with a leading '-' for negatives and "0" for zero.
+//
+// The returned string is owned by the caller. Sign handling matches to_hex.
+to_decimal(n: ptr) -> string {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return "0"
+    }
+
+    // Work on a copy: the division is destructive and `n` is the caller's.
+    work = mag_clone(bn.mag, bn.len)
+    len = bn.len
+
+    // Each pass yields up to 9 digits, emitted least-significant first and
+    // reversed at the end. 10 chunks per limb-word is a generous bound.
+    chunks = make([]int, bn.len * 2 + 2)
+    count = 0
+    while mag_is_zero(work, len) == 0 {
+        r = mag_divmod_small(work, len, 1000000000)
+        chunks[count] = r
+        count = count + 1
+    }
+    free(work)
+
+    sb = strbuilder.new(count * 9 + 2)
+    if bn.sign < 0 {
+        strbuilder.append_byte(sb, 45) // '-'
+    }
+    // Most significant chunk carries no leading zeros; the rest are padded to
+    // exactly 9 digits, because an interior chunk of 42 means "000000042".
+    i = count - 1
+    while i >= 0 {
+        v = chunks[i] & 0xFFFFFFFF
+        if i == count - 1 {
+            append_dec_nolead(sb, v)
+        } else {
+            append_dec_padded(sb, v)
+        }
+        i = i - 1
+    }
+    free(chunks)
+    return strbuilder.finish(sb)
+}
+
+// Nine zero-padded decimal digits.
+append_dec_padded(sb: ptr, v: long) {
+    div = 100000000
+    x = v
+    while div > 0 {
+        strbuilder.append_byte(sb, 48 + (x / div))
+        x = x - (x / div) * div
+        div = div / 10
+    }
+}
+
+// Decimal digits of one chunk with no leading zeros.
+append_dec_nolead(sb: ptr, v: long) {
+    if v == 0 {
+        strbuilder.append_byte(sb, 48) // '0'
+        return
+    }
+    div = 1
+    while v / div >= 10 {
+        div = div * 10
+    }
+    x = v
+    while div > 0 {
+        strbuilder.append_byte(sb, 48 + (x / div))
+        x = x - (x / div) * div
+        div = div / 10
+    }
+}
+
+// Parse decimal text into a bignum, returning (value, err).
+//
+// Strict by design: an optional leading '-' then one or more ASCII digits and
+// nothing else. No '+', no underscores, no whitespace trimming, no empty
+// string -- malformed input is an error rather than a silently truncated
+// number, because a number quietly parsed as a prefix of itself is far worse
+// than a rejected one.
+from_decimal(s: string) -> (ptr, string) {
+    n = string.length(s)
+    if n == 0 {
+        return null, "empty decimal string"
+    }
+    neg = 0
+    start = 0
+    if string.char_at(s, 0) == 45 { // '-'
+        neg = 1
+        start = 1
+        if n == 1 {
+            return null, "decimal string is just a sign"
+        }
+    }
+
+    acc = from_int(0)
+    i = start
+    while i < n {
+        // Take up to 9 digits at a time, matching to_decimal's chunking.
+        acc_digits = 0
+        chunk = 0
+        while i < n && acc_digits < 9 {
+            c = string.char_at(s, i)
+            if c < 48 || c > 57 {
+                free(acc)
+                return null, "invalid character in decimal string"
+            }
+            chunk = chunk * 10 + (c - 48)
+            acc_digits = acc_digits + 1
+            i = i + 1
+        }
+        // Scale by exactly the number of digits consumed, which is 9 for every
+        // pass but the last.
+        scale = 1
+        k = 0
+        while k < acc_digits {
+            scale = scale * 10
+            k = k + 1
+        }
+        scale_bn = from_int(scale)
+        scaled = multiply(acc, scale_bn)
+        free(scale_bn)
+        free(acc)
+        chunk_bn = from_int(chunk)
+        acc = add(scaled, chunk_bn)
+        free(scaled)
+        free(chunk_bn)
+    }
+    if neg == 1 {
+        neg_acc = negate(acc)
+        free(acc)
+        return neg_acc, ""
+    }
+    return acc, ""
+}

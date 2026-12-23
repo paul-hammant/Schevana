@@ -1,0 +1,216 @@
+// Spec for contrib.avcodec — the FFmpeg decode shim — written against
+// std.spec.
+//
+// Generates its own clips with the ffmpeg BINARY so the repo carries no
+// media fixture, and skips when that binary is absent. The shim needs
+// FFmpeg's LIBRARIES to build at all; the binary is only needed to make
+// test input, so those are separate conditions and only the latter is
+// skippable here.
+//
+// The original ran as one straight-line driver that called exit(1) on the
+// first failure, so a broken geometry read hid every later check —
+// including the audio surface at the far end of the file. As specs each
+// case reports independently.
+
+import contrib.avcodec
+import std.bytes
+import std.fs
+import std.list
+import std.os
+import std.spec
+import std.string
+
+// Make a clip with ffmpeg. Returns 1 when the clip exists afterwards.
+fn make_clip(args: ptr) -> int {
+    _o, st, _e = os.run_capture("ffmpeg", args, null)
+    if st != 0 { return 0 }
+    return 1
+}
+
+main() {
+    fw = spec.init()
+
+    // Video-only clip: 2s of testsrc at 10fps, 64x48. Being video-only
+    // makes it double as the no-audio case further down. Both clips are
+    // named per process, so two sweeps at once never share one (#2774).
+    clip = "${os.temp_dir()}/_avc_test_clip_${os.getpid()}.mp4"
+    av = list.new()
+    _ = list.add(av, "-y")
+    _ = list.add(av, "-f")
+    _ = list.add(av, "lavfi")
+    _ = list.add(av, "-i")
+    _ = list.add(av, "testsrc=size=64x48:rate=10:duration=2")
+    _ = list.add(av, "-pix_fmt")
+    _ = list.add(av, "yuv420p")
+    _ = list.add(av, clip)
+    have = make_clip(av)
+    list.free(av)
+    reason = "ffmpeg not available to generate test input"
+
+    // A/V clip: same video plus a 2s 440Hz sine, for the audio surface.
+    aclip = "${os.temp_dir()}/_avc_test_av_${os.getpid()}.mp4"
+    have_av = 0
+    if have == 1 {
+        av2 = list.new()
+        _ = list.add(av2, "-y")
+        _ = list.add(av2, "-f")
+        _ = list.add(av2, "lavfi")
+        _ = list.add(av2, "-i")
+        _ = list.add(av2, "testsrc=size=64x48:rate=10:duration=2")
+        _ = list.add(av2, "-f")
+        _ = list.add(av2, "lavfi")
+        _ = list.add(av2, "-i")
+        _ = list.add(av2, "sine=frequency=440:sample_rate=22050:duration=2")
+        _ = list.add(av2, "-pix_fmt")
+        _ = list.add(av2, "yuv420p")
+        _ = list.add(av2, "-c:a")
+        _ = list.add(av2, "aac")
+        _ = list.add(av2, "-shortest")
+        _ = list.add(av2, aclip)
+        have_av = make_clip(av2)
+        list.free(av2)
+    }
+    av_reason = "ffmpeg cannot make the A/V clip"
+
+    frame_bytes = 64 * 48 * 4
+
+    spec.describe(fw, "avcodec: open and geometry") {
+        spec.it_when(have, "opens a clip and reports its dimensions", reason) callback {
+            d, err = avcodec.open(clip, 64, 48)
+            spec.assert_str_eq(err, "", "open reports no error")
+            spec.assert_eq(avcodec.width(d), 64, "width")
+            spec.assert_eq(avcodec.height(d), 48, "height")
+            avcodec.close(d)
+        }
+
+        // The frame size is the contract a caller sizes its buffer from,
+        // so it is pinned explicitly rather than inferred.
+        spec.it_when(have, "reports frame_bytes as w*h*4 (RGBA)", reason) callback {
+            d, _e = avcodec.open(clip, 64, 48)
+            spec.assert_eq(avcodec.frame_bytes(d), frame_bytes, "frame_bytes is w*h*4")
+            avcodec.close(d)
+        }
+
+        spec.it_when(have, "reports a usable fps ratio", reason) callback {
+            d, _e = avcodec.open(clip, 64, 48)
+            num, den = avcodec.fps(d)
+            spec.assert_gt(num, 0, "fps numerator is positive")
+            spec.assert_gt(den, 0, "fps denominator is positive")
+            avcodec.close(d)
+        }
+    }
+
+    spec.describe(fw, "avcodec: frame decoding") {
+        spec.it_when(have, "returns a full RGBA frame from the allocating path", reason) callback {
+            d, _e = avcodec.open(clip, 64, 48)
+            _px, n, ferr = avcodec.next_frame(d)
+            spec.assert_str_eq(ferr, "", "next_frame reports no error")
+            spec.assert_eq(n, frame_bytes, "a whole frame comes back")
+            avcodec.close(d)
+        }
+
+        // The frame's bytes, not only its count: the getter behind
+        // next_frame was a C string, so binding it to a local copied it up
+        // to the first NUL (testsrc's bars are full of 0 channels), and the
+        // length-aware copy read past that. The first frame from each path
+        // must agree byte for byte.
+        spec.it_when(have, "the allocating path's frame matches the buffer path's", reason) callback {
+            d, _e = avcodec.open(clip, 64, 48)
+            px, n, _ferr = avcodec.next_frame(d)
+            avcodec.close(d)
+            d2, _e2 = avcodec.open(clip, 64, 48)
+            buf = bytes.new(frame_bytes)
+            m, _e3 = avcodec.next_frame_into(d2, bytes.data(buf), frame_bytes)
+            avcodec.close(d2)
+            _ = bytes.set_length(buf, m)
+            spec.assert_eq(n, m, "both paths decode a whole frame")
+            spec.assert_eq(string.length(px), frame_bytes, "the string holds the whole frame")
+            diff = 0
+            i = 0
+            while i < frame_bytes {
+                if string.char_at(px, i) != bytes.get(buf, i) { diff = diff + 1 }
+                i = i + 1
+            }
+            spec.assert_eq(diff, 0, "no byte differs")
+            bytes.free(buf)
+        }
+
+        // The zero-allocation path, one buffer reused to EOF. Running to
+        // the end also proves EOF is reported as n==0 rather than looping
+        // forever. The count is asserted as a RANGE: 2s at 10fps is ~20
+        // frames, but encoders round duration differently and an exact
+        // number would be a flake waiting to happen.
+        spec.it_when(have, "decodes to EOF through one reused buffer", reason) callback {
+            d, _e = avcodec.open(clip, 64, 48)
+            buf = bytes.new(frame_bytes)
+            count = 0
+            guard = 0
+            while guard < 400 {
+                m, _e2 = avcodec.next_frame_into(d, bytes.data(buf), frame_bytes)
+                if m == 0 {
+                    guard = 400
+                } else {
+                    spec.assert_eq(m, frame_bytes, "each frame fills the buffer")
+                    count = count + 1
+                    guard = guard + 1
+                }
+            }
+            spec.assert_gt(count, 14, "decoded at least ~15 frames")
+            spec.assert_eq(count < 26, 1, "decoded no more than ~25 frames")
+            avcodec.close(d)
+        }
+
+        // A buffer that is too small must be REFUSED, not overrun.
+        //
+        // This needs a FRESH decoder, and that is not incidental: on a
+        // decoder already run to EOF, next_frame_into returns 0 whatever
+        // the capacity — so asserting against a drained decoder passed
+        // even with BOTH capacity guards deleted. Testing a refusal
+        // requires a decoder that would otherwise have succeeded.
+        spec.it_when(have, "refuses an undersized buffer without wedging", reason) callback {
+            d2, err2 = avcodec.open(clip, 64, 48)
+            spec.assert_str_eq(err2, "", "reopen succeeds")
+
+            small = bytes.new(16)
+            m2, e3 = avcodec.next_frame_into(d2, bytes.data(small), 16)
+            spec.assert_eq(m2, 0, "an undersized buffer decodes nothing")
+            spec.assert_not_eq(string.length(e3), 0, "and says why")
+
+            // The refusal must not have consumed the frame or wedged the
+            // decoder — the same handle still works with a correct buffer.
+            ok_buf = bytes.new(frame_bytes)
+            m3, _e4 = avcodec.next_frame_into(d2, bytes.data(ok_buf), frame_bytes)
+            spec.assert_eq(m3, frame_bytes, "decoder still usable after a refused read")
+            avcodec.close(d2)
+        }
+    }
+
+    spec.describe(fw, "avcodec: audio") {
+        // The video-only clip doubles as the no-audio case: audio_pcm must
+        // report an error there rather than handing back garbage a caller
+        // would treat as silence.
+        spec.it_when(have, "errors on a clip that has no audio", reason) callback {
+            _ap, _an, _ar, _ac, aerr = avcodec.audio_pcm(clip)
+            spec.assert_not_eq(string.length(aerr), 0,
+                "a video-only clip must not decode to audio")
+        }
+
+        spec.it_when(have_av, "decodes PCM with the documented rate and downmix", av_reason) callback {
+            _pcm, pn, prate, pch, perr = avcodec.audio_pcm(aclip)
+            spec.assert_str_eq(perr, "", "audio_pcm reports no error")
+            spec.assert_eq(prate, 22050, "sample rate is preserved")
+            spec.assert_eq(pch, 2, "channels is 2 — the downmix contract")
+            // ~2s at 22050 Hz stereo s16 is ~176400 bytes; AAC padding
+            // varies, so a range. The LOWER bound is the real assertion —
+            // an empty or truncated decode is what this guards.
+            spec.assert_gt(pn, 149999, "at least ~150k of PCM came back")
+            spec.assert_eq(pn < 220001, 1, "and no more than ~220k")
+        }
+    }
+
+    _rc = spec.run_summary(fw)
+
+    if have == 1 { _d1 = fs.delete(clip) }
+    if have_av == 1 { _d2 = fs.delete(aclip) }
+    return _rc
+}

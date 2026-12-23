@@ -1,0 +1,220 @@
+// std.worker — run blocking work off the loop thread, deliver the result back
+// on it. Import with: import std.worker
+//
+// The primitive every GUI toolkit has (Qt QThread+signal, GTK g_thread +
+// g_idle_add, Swing SwingWorker), made toolkit-agnostic:
+//
+//     run this closure on a worker thread; when it returns, call this
+//     completion closure back on the thread that owns the event loop, so the
+//     completion may safely touch UI / shared state without a data race.
+//
+//     import std.worker
+//
+//     search_async(term: string, on_done: fn) {
+//         worker.run(
+//             || {                             // WORKER thread — blocking is fine
+//                 req = client.request("GET", api_url(term))
+//                 resp, _ = client.send_request(req)
+//                 return parse_songs(client.response_body(resp))   // *ptr list
+//             },
+//             |songs: ptr| { on_done(songs) }  // LOOP thread — safe to touch widgets
+//         )
+//     }
+//
+// The work closure returns a `ptr` (a boxed value / list ptr — it carries any
+// result the completion needs); the completion closure takes that `ptr`. A
+// single ptr in, a single ptr out, by design (non-goals: no typed generics, no
+// async/await, no cancellation — see asks/ui-async-worker-for-blocking-io.md).
+//
+// ---- getting onto the loop thread ----
+//
+// `done` MUST run on the loop-owning thread. This library does not know how to
+// get there — that is the host's job. A GUI host installs a poster once at
+// startup:
+//
+//     worker.set_main_poster(|job: ptr| {
+//         // marshal `job` onto the UI thread (g_idle_add / dispatch_async /
+//         // PostMessage), and there call worker.deliver(job).
+//     })
+//
+// With no poster installed, completions queue and the app pumps them itself on
+// its own loop thread:
+//
+//     worker.drain(0)          // run all ready completions, on THIS thread
+//
+// which is the deterministic, toolkit-free path headless apps and tests use.
+//
+// ---- cooperative / threadless builds ----
+//
+// Blocking IO inherently needs a thread off the actor scheduler (a blocking
+// actor handler starves its scheduler core). `run` submits to a bounded pool
+// of reusable worker threads (size defaults to the core count; set it with
+// `pool_size`), so firing 30 concurrent jobs no longer spawns 30 threads: job
+// N+1 queues behind the N in flight (the standard SwingWorker-style trade).
+// `run_detached` still spawns a fresh thread, the escape hatch for a job that
+// must never queue behind others. On the cooperative / AETHER_NO_THREADING
+// build (embedded, wasm, ci-coop) there are no threads: `work` runs
+// SYNCHRONOUSLY at the run() call, with completion delivered through the
+// poster/drain path on the next deliver/drain. No parallelism there, but the
+// contract (work runs; done fires on the loop thread) holds unchanged.
+//
+// ---- lifetime ----
+//
+// The work/done closures and any heap strings they capture stay alive across
+// the thread hop: passing a closure to an extern callee suppresses the env
+// drain (closure_extern_retains_no_uaf), and computed string captures are
+// retained on capture. The `ptr` result is owned by `done` — free it there if
+// it is heap memory you allocated in `work`.
+
+import std.list
+
+exports(
+    run, run_detached, set_main_poster, deliver, drain, pending, wait,
+    map, pool_size, pool_shutdown
+)
+
+// ---- raw externs (std/worker/aether_worker.c) ----
+// `fn` lowers to the compiler's _AeClosure ({fn, env}); the C side stores it
+// and invokes it (on the worker thread for `work`, on the loop thread for
+// `done`) with the emitted fn(env, args...) convention. `ptr` job handles are
+// opaque WorkerJob*.
+extern aether_worker_run(work: @retain fn, done: @retain fn(@keep ptr)) -> int
+extern aether_worker_run_detached(work: @retain fn) -> int
+extern aether_worker_set_main_poster(poster: @retain fn)
+extern aether_worker_deliver(job: ptr)
+extern aether_worker_drain(max: int) -> int
+extern aether_worker_pending() -> int
+extern aether_worker_wait() -> int
+extern aether_worker_pool_configure(n: int)
+extern aether_worker_pool_shutdown()
+
+// ---- Aether-side wrappers ----
+
+// Run `work` on a background thread; when it returns a `ptr` result, deliver
+// that result to `done` on the loop thread (through the installed poster, or
+// the drain queue if none). Returns true if the worker launched, false on
+// failure (no threads / out of memory) — on false neither closure runs.
+// The result is the completion's: `done` takes it `@keep` (#3086), so it may
+// store it (in a list, as `map` does), and a completion that only reads it
+// fits as well.
+run(work: @keep fn, done: @keep fn(@keep ptr)) -> bool {
+    return aether_worker_run(work, done) == 1
+}
+
+// Fire-and-forget: run `work` off-thread and discard its result. No post-back,
+// nothing to drain. Returns true if launched.
+run_detached(work: @keep fn) -> bool {
+    return aether_worker_run_detached(work) == 1
+}
+
+// Install the host's "post to the loop thread" trampoline. `poster` is invoked
+// (on the worker thread) with an opaque job `ptr`; the host must marshal that
+// ptr onto its loop thread and there call `deliver(job)`. Call once at startup.
+set_main_poster(poster: @keep fn) {
+    aether_worker_set_main_poster(poster)
+}
+
+// Run a job's completion now, on the calling thread: invokes its `done` with
+// the work result, then reclaims the job. The host calls this from its loop
+// thread inside the marshaled poster callback.
+deliver(job: ptr) {
+    aether_worker_deliver(job)
+}
+
+// Pump ready completions on the calling thread. `max` <= 0 runs all currently
+// ready; a positive `max` caps it. Returns how many ran. Only jobs that
+// finished while NO poster was installed appear here. The headless / test loop.
+drain(max: int) -> int {
+    return aether_worker_drain(max)
+}
+
+// Launched jobs not yet delivered (running, ready-but-undrained, or in flight
+// through the poster). For backpressure and test synchronisation.
+pending() -> int {
+    return aether_worker_pending()
+}
+
+// Block until every submitted job has completed AND had its completion
+// delivered, running those completions on the calling thread. Returns how
+// many completions ran and "", or -1 and the reason when a main-thread poster
+// is installed (there the host loop delivers, so waiting on that thread would
+// block the very thread that has to deliver; pump the host loop instead).
+//
+// This is the headless batch join: no poll loop, and unlike pool_shutdown it
+// leaves the pool running, so a reusable function can wait once per batch and
+// be called again.
+//
+//     i = 0
+//     while i < n {
+//         worker.run(|| { return compute(i) }, |r: ptr| { collect(r) })
+//         i = i + 1
+//     }
+//     worker.wait()          // every collect() has run by here
+wait() -> (int, string) {
+    ran = aether_worker_wait()
+    if ran < 0 {
+        return -1, "worker.wait() with a main-thread poster installed: the host loop delivers completions, so pump it instead"
+    }
+    return ran, ""
+}
+
+// Bounded parallel map: apply `f` to every element of `items` on the worker
+// pool and collect the results into a new list, index-aligned with the input.
+// Concurrency is bounded by the pool (job N+1 queues behind the N in flight),
+// which is the Go errgroup.SetLimit / bounded-semaphore shape.
+//
+//     doubled = worker.map(nums, |x: ptr| { return double(x) })
+//
+// `f` runs on a worker thread, so it must not touch shared mutable state
+// without synchronisation; the result slots are written on the calling thread
+// during the wait, so the returned list needs no locking. The caller owns the
+// returned list (free it with list.free) and keeps ownership of `items`.
+//
+// Returns an empty list when a main-thread poster is installed: completions
+// go to the host loop there, so this helper cannot join them (wait() reports
+// the same condition on stderr).
+map(items: ptr, f: @keep fn) -> ptr {
+    n = list.size(items)
+    out = list.new()
+    i = 0
+    while i < n {
+        list.add(out, 0)
+        i = i + 1
+    }
+    if n == 0 {
+        return out
+    }
+    i = 0
+    while i < n {
+        item, _ierr = list.get(items, i)
+        slot = i
+        // #2484: `f` is an erased `fn`, so its result is typed by the
+        // binding; returned bare it would be an int and cut the pointer.
+        worker.run(
+            || {
+                let r: ptr = call(f, item)
+                return r
+            },
+            | r: @keep ptr | { list.set(out, slot, r) }
+        )
+        i = i + 1
+    }
+    worker.wait()
+    return out
+}
+
+// Set the bounded pool size. Only takes effect before the first run(); the
+// default is derived from the core count. N concurrently-blocking jobs queue
+// job N+1 (the standard SwingWorker-style trade); use run_detached for a job
+// that must never queue.
+pool_size(n: int) {
+    aether_worker_pool_configure(n)
+}
+
+// Join and free the pool threads once they finish their current + queued jobs.
+// For deterministic teardown; NOT run automatically. Process exit abandons
+// in-flight/queued jobs (instant, like the pre-pool model), so a job blocked in
+// user work can never hang exit. Call this only when jobs are known to finish.
+pool_shutdown() {
+    aether_worker_pool_shutdown()
+}

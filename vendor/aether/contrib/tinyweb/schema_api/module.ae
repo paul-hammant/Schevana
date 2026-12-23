@@ -1,0 +1,416 @@
+// tinyweb.schema_api — declarative JSON APIs backed by std.schema.
+//
+// Bridges std.schema (typed, composable validation) to tinyweb's router so a
+// resource is validated at the edge: define the shape once, mount it, and every
+// write request (POST/PUT/PATCH) is JSON-parsed and validated BEFORE your
+// handler runs. Invalid bodies never reach the handler — they get a JSON:API
+// 422 with per-field errors; malformed JSON gets a 400. It rests on tinyweb
+// (the router) + std.schema (the validator) rather than a bespoke
+// reimplementation of either.
+//
+// Inspiration & credit:
+//   - Ash Framework (MIT, © 2019 ash contributors — https://github.com/ash-project/ash)
+//     inspired the "declarative resource, validated at the edge, mounted as a
+//     JSON API" shape. We deliberately diverge from Ash's framework-owns-the-
+//     resource model: validation lives in std.schema and is HTTP-agnostic, so
+//     the same resource declaration is reusable off the web entirely.
+//   - JSON:API (https://jsonapi.org) for the error envelope shape.
+//
+// Usage:
+//   user = schema.record() {
+//       schema.field("age", schema.INT)  { schema.min(18) }
+//       schema.field("name", schema.STR) { schema.present() }
+//   }
+//   server = tinyweb.web_server_host("127.0.0.1", 8080) {
+//       tinyweb.schema_api.json_api("/users", user) {
+//           tinyweb.schema_api.create() |req, res, ctx| {
+//               // body already parsed + validated; handle the happy path only
+//               tinyweb.response_json(res, "{\"ok\":true}")
+//           }
+//       }
+//   }
+//   tinyweb.server_start(server)
+
+exports(
+    json_api, create, index, show, update, destroy,
+    openapi_route
+)
+
+import std.schema
+import std.map
+import std.json
+import std.list
+import std.list(list_new, list_size)
+import std.string(string_length, string_concat, string_equals)
+import std.strbuilder
+
+// tinyweb's own DSL surface (this module is a sibling under contrib/tinyweb).
+import contrib.tinyweb(
+    end_point, filter, response_write_status, response_json, response_set_header,
+    request_get_body, request_get_path, path, GET, POST, PUT, PATCH, DELETE,
+    CONTINUE, STOP
+)
+
+// A resource group threads the schema + mount prefix down to the leaf builders.
+struct ApiGroup {
+    ctx: ptr // the underlying tinyweb path/context map
+    resource: ptr // *std.schema.Schema (opaque ptr here)
+    prefix: string
+    schema_mounted: int // guards the lazy GET {prefix}/schema mount
+}
+
+// An ApiGroup carries the mount prefix + resource, so a list of the groups
+// returned by json_api() is all openapi_route() needs to enumerate the API into
+// one OpenAPI document — no module-global registry required (the caller already
+// holds each group; it just passes the list).
+
+// json_api(prefix, schema) { create(...); show(...); ... }
+// Container builder: opens a tinyweb path() at `prefix`, attaches a validating
+// filter driven by `schema`, and returns an ApiGroup for the leaf builders.
+json_api(_ctx: ptr, prefix: string, resource: @keep ptr) -> ptr {
+    // Open a nested path group in tinyweb for this resource.
+    grp_ctx = path(_ctx, prefix)
+
+    g = heap.new(ApiGroup)
+    g.ctx = grp_ctx
+    g.resource = resource
+    g.prefix = prefix
+    g.schema_mounted = 0
+
+    // Mount the validating filter for all write methods on this path subtree.
+    // The filter closure captures `resource`; on failure it writes the response
+    // and returns STOP so the endpoint handler never runs.
+    filter(grp_ctx, POST, ".*") | req: ptr, res: ptr, ctx: ptr | {
+        return validate_body(res, req, resource)
+    }
+    filter(grp_ctx, PUT, ".*") | req: ptr, res: ptr, ctx: ptr | {
+        return validate_body(res, req, resource)
+    }
+    filter(grp_ctx, PATCH, ".*") | req: ptr, res: ptr, ctx: ptr | {
+        return validate_body(res, req, resource)
+    }
+
+    // GET {prefix}/schema is NOT mounted here — see mount_schema_route().
+
+    return g
+}
+
+// Auto-mount GET {prefix}/schema — the resource's own draft-07 JSON Schema
+// (std.schema.to_json_schema). "A declarative resource is a projectable
+// artifact": the same declaration that validates requests also serves its
+// contract.
+//
+// ORDERING IS WHY THIS IS NOT IN json_api(). The router matches routes in
+// REVERSE registration order: tinyweb walks its route list forward, but
+// http_server_add_route PREPENDS each one
+// (`route->next = server->routes; server->routes = route`), so the
+// LAST route registered is the FIRST one tried.
+//
+// json_api()'s body runs BEFORE its trailing block, so anything it
+// registers is tried AFTER everything the user declares — the opposite of
+// what a literal reading suggests. Mounting /schema there put it behind
+// the user's show() route, so `GET {prefix}/schema` was answered by
+// show() with "schema" as the id.
+//
+// Every leaf builder therefore calls this AFTER registering its own
+// route. create()/index() cover a resource that declares no member verb;
+// show()/update()/destroy() re-mount it after theirs, and because a later
+// registration is tried earlier, that last mount is the one that wins
+// over `/:id`. Re-mounting is deliberate — the duplicate route is
+// unreachable and costs one list node, which is the cheap way to get the
+// ordering right without knowing what the user will declare next.
+fn mount_schema_route(g: *ApiGroup) {
+    g.schema_mounted = 1
+    resource = g.resource
+    end_point(g.ctx, GET, "/schema") | req: ptr, res: ptr, ctx: ptr | {
+        js = schema.to_json_schema(resource)
+        response_set_header(res, "Content-Type", "application/schema+json")
+        response_json(res, js)
+        string.free(js)
+    }
+}
+
+// Parse the request body as JSON and validate the tree with std.schema's
+// parse_json, nested objects and arrays included. On malformed JSON -> 400;
+// on validation failure -> 422 JSON:API envelope, each error pointing at its
+// field's path; on success -> CONTINUE (endpoint handler runs).
+fn validate_body(res: ptr, req: ptr, resource: ptr) -> int {
+    body = request_get_body(req)
+    if string_length(body) == 0 {
+        // No body to validate (e.g. a DELETE routed here) — let it through.
+        return CONTINUE
+    }
+
+    root, jerr = json.parse(body)
+    if jerr != "" {
+        write_error(res, 400, "Invalid JSON", "request body is not valid JSON")
+        return STOP
+    }
+
+    values, errors = schema.parse_json(resource, root)
+    passed = schema.ok(errors)
+
+    if passed != 1 {
+        write_validation_errors(res, errors)
+    }
+
+    json.free(values)
+    schema.errors_free(errors)
+    json.free(root)
+
+    if passed == 1 {
+        return CONTINUE
+    }
+    return STOP
+}
+
+// ---- JSON:API error rendering ----
+//
+// Built with strbuilder rather than the JSON DOM: json.obj()/set nested-object
+// trees leak on json_free (upstream std.json bug #1447), and these envelopes
+// nest (errors[].source.pointer). strbuilder sidesteps it and is leak-clean.
+
+// Append a JSON-escaped string literal (quotes included) to the builder.
+fn json_str_into(b: ptr, s: string) {
+    strbuilder.append(b, "\"")
+    n = string_length(s)
+    i = 0
+    while i < n {
+        c = string.char_at(s, i)
+        if c == 34 {
+            strbuilder.append(b, "\\\"")
+        } else if c == 92 {
+            strbuilder.append(b, "\\\\")
+        } else if c == 10 {
+            strbuilder.append(b, "\\n")
+        } else if c == 9 {
+            strbuilder.append(b, "\\t")
+        } else {
+            strbuilder.append_byte(b, c)
+        }
+        i = i + 1
+    }
+    strbuilder.append(b, "\"")
+}
+
+fn write_error(res: ptr, status: int, title: string, detail: string) {
+    b = strbuilder.new(128)
+    strbuilder.append(b, "{\"errors\":[{\"status\":")
+    json_str_into(b, "${status}")
+    strbuilder.append(b, ",\"title\":")
+    json_str_into(b, title)
+    strbuilder.append(b, ",\"detail\":")
+    json_str_into(b, detail)
+    strbuilder.append(b, "}]}")
+    out = strbuilder.finish(b)
+    response_set_header(res, "Content-Type", "application/vnd.api+json")
+    response_write_status(res, out, status)
+    // `out` is a plain char* from finish(); tracker-reclaimed on scope exit.
+}
+
+// A std.schema error path ("address.city", "tags[2]") as the rest of a JSON
+// Pointer (RFC 6901): "/address/city", "/tags/2". A key's own "~" and "/"
+// are escaped as "~0" and "~1", and anything a JSON string needs escaped is.
+fn pointer_into(b: ptr, path: string) {
+    n = string_length(path)
+    if n == 0 {
+        return
+    }
+    strbuilder.append(b, "/")
+    i = 0
+    while i < n {
+        c = string.char_at(path, i)
+        if c == 46 || c == 91 { // '.' and '[' start a new reference token
+            strbuilder.append(b, "/")
+        } else if c == 93 { // ']'
+            // the index's closing bracket: nothing to write
+        } else if c == 126 { // '~'
+            strbuilder.append(b, "~0")
+        } else if c == 47 { // '/'
+            strbuilder.append(b, "~1")
+        } else if c == 34 {
+            strbuilder.append(b, "\\\"")
+        } else if c == 92 {
+            strbuilder.append(b, "\\\\")
+        } else {
+            strbuilder.append_byte(b, c)
+        }
+        i = i + 1
+    }
+}
+
+fn write_validation_errors(res: ptr, errors: ptr) {
+    b = strbuilder.new(256)
+    strbuilder.append(b, "{\"errors\":[")
+    n = schema.error_count(errors)
+    i = 0
+    while i < n {
+        if i > 0 {
+            strbuilder.append(b, ",")
+        }
+        strbuilder.append(b, "{\"status\":\"422\",\"code\":")
+        json_str_into(b, schema.error_code(errors, i))
+        strbuilder.append(b, ",\"title\":\"Validation Error\",\"detail\":")
+        json_str_into(b, schema.error_message(errors, i))
+        strbuilder.append(b, ",\"source\":{\"pointer\":\"/data/attributes")
+        pointer_into(b, schema.error_field(errors, i))
+        strbuilder.append(b, "\"}}")
+        i = i + 1
+    }
+    strbuilder.append(b, "]}")
+    out = strbuilder.finish(b)
+    response_set_header(res, "Content-Type", "application/vnd.api+json")
+    response_write_status(res, out, 422)
+}
+
+// ---- Leaf route builders (run inside a json_api() block; _ctx is *ApiGroup) ----
+
+// create -> POST {prefix}/
+create(_ctx: ptr, handler: @keep fn) {
+    g = _ctx as *ApiGroup
+    end_point(g.ctx, POST, "/", handler)
+    // Covers a resource that declares no member verb at all. If a member
+    // verb IS declared later it re-mounts /schema after its own route, and
+    // that later registration is the one that wins — see
+    // mount_schema_route().
+    mount_schema_route(g)
+}
+
+// index -> GET {prefix}/  (list; not validated — no body)
+index(_ctx: ptr, handler: @keep fn) {
+    g = _ctx as *ApiGroup
+    end_point(g.ctx, GET, "/", handler)
+    mount_schema_route(g)
+}
+
+// show -> GET {prefix}/:id
+show(_ctx: ptr, handler: @keep fn) {
+    g = _ctx as *ApiGroup
+    end_point(g.ctx, GET, "/:id", handler)
+    // Registered AFTER the member route so it outranks it — see
+    // mount_schema_route()'s note on reverse match order.
+    mount_schema_route(g)
+}
+
+// update -> PUT {prefix}/:id  (validated)
+update(_ctx: ptr, handler: @keep fn) {
+    g = _ctx as *ApiGroup
+    end_point(g.ctx, PUT, "/:id", handler)
+    mount_schema_route(g)
+}
+
+// destroy -> DELETE {prefix}/:id
+destroy(_ctx: ptr, handler: @keep fn) {
+    g = _ctx as *ApiGroup
+    end_point(g.ctx, DELETE, "/:id", handler)
+    mount_schema_route(g)
+}
+
+// ---- OpenAPI aggregate (FastAPI-style /openapi.json) ----
+
+// Derive a schema name from a mount prefix: "/users" -> "Users".
+fn schema_name_for(prefix: string) -> string {
+    // drop a leading '/', capitalize first char
+    p = prefix
+    if string_length(p) > 0 && string.char_at(p, 0) == 47 { // '/'
+        p = string.substring(p, 1, string_length(p))
+    }
+    if string_length(p) == 0 {
+        return "Resource"
+    }
+    first = string.char_at(p, 0)
+    if first >= 97 && first <= 122 { // a-z -> upper
+        first = first - 32
+    }
+    rest = string.substring(p, 1, string_length(p))
+    return string_concat(string.from_char(first), rest)
+}
+
+// Build an OpenAPI 3.0 document from a list of ApiGroups (the values returned by
+// json_api()). Each resource's draft-07 schema (std.schema.to_json_schema)
+// becomes a components.schemas entry, and its CRUD routes become paths
+// referencing it. Built with strbuilder (not the JSON DOM) so it is leak-clean
+// by construction. Returns an owned string.
+fn build_openapi(groups: ptr) -> string {
+    b = strbuilder.new(512)
+    strbuilder.append(b, "{\"openapi\":\"3.0.3\",")
+    strbuilder.append(b, "\"info\":{\"title\":\"Aether tinyweb API\",\"version\":\"1.0.0\"},")
+
+    n = 0
+    if groups != null {
+        n = list_size(groups)
+    }
+
+    // paths
+    strbuilder.append(b, "\"paths\":{")
+    i = 0
+    while i < n {
+        m = list.at(groups, i) as *ApiGroup
+        name = schema_name_for(m.prefix)
+        if i > 0 {
+            strbuilder.append(b, ",")
+        }
+        // collection path: GET (list) + POST (create, validated against schema)
+        strbuilder.append(b, "\"")
+        strbuilder.append(b, m.prefix)
+        strbuilder.append(b, "/\":{\"get\":{\"summary\":\"list ")
+        strbuilder.append(b, name)
+        strbuilder.append(b, "\"},\"post\":{\"summary\":\"create ")
+        strbuilder.append(b, name)
+        strbuilder.append(b, "\",\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/")
+        strbuilder.append(b, name)
+        strbuilder.append(b, "\"}}}}}},")
+        // schema doc path
+        strbuilder.append(b, "\"")
+        strbuilder.append(b, m.prefix)
+        strbuilder.append(b, "/schema\":{\"get\":{\"summary\":\"JSON Schema for ")
+        strbuilder.append(b, name)
+        strbuilder.append(b, "\"}}")
+        string.free(name)
+        i = i + 1
+    }
+    strbuilder.append(b, "},")
+
+    // components.schemas — embed each resource's draft-07 schema verbatim
+    strbuilder.append(b, "\"components\":{\"schemas\":{")
+    i = 0
+    while i < n {
+        m = list.at(groups, i) as *ApiGroup
+        name = schema_name_for(m.prefix)
+        js = schema.to_json_schema(m.resource)
+        if i > 0 {
+            strbuilder.append(b, ",")
+        }
+        strbuilder.append(b, "\"")
+        strbuilder.append(b, name)
+        strbuilder.append(b, "\":")
+        strbuilder.append(b, js)
+        string.free(js)
+        string.free(name)
+        i = i + 1
+    }
+    strbuilder.append(b, "}}}")
+
+    raw = strbuilder.finish(b)
+    return string_concat(raw, "")
+}
+
+// openapi_route(path, groups) — mount GET <path> serving one aggregate OpenAPI
+// document for the given resources. `groups` is a *List of the ApiGroup values
+// returned by json_api(). FastAPI-style; call once at the server root:
+//
+//   users = schema_api.json_api("/users", user_schema) { ... }
+//   orders = schema_api.json_api("/orders", order_schema) { ... }
+//   reg = list.new(); list.add(reg, users); list.add(reg, orders)
+//   schema_api.openapi_route("/openapi.json", reg)
+//
+// (Passing the groups explicitly avoids a module-global registry — the caller
+// already holds each group.)
+openapi_route(_ctx: ptr, route_path: string, groups: @keep ptr) {
+    end_point(_ctx, GET, route_path) | req: ptr, res: ptr, ctx: ptr | {
+        doc = build_openapi(groups)
+        response_set_header(res, "Content-Type", "application/json")
+        response_json(res, doc)
+        string.free(doc)
+    }
+}

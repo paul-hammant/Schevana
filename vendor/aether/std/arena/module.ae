@@ -1,0 +1,84 @@
+// std.arena - Arena (bulk) allocator
+//
+// An arena owns a growable block of memory that it hands out via
+// arena.alloc(). Individual allocations cannot be freed; the whole
+// arena is reset (or destroyed) in one shot. Pattern:
+//
+//     a = arena.create(0)            // 0 = default 1 MiB
+//     defer arena.destroy(a)
+//     while 1 == 1 {
+//         arena.reset(a)             // O(1) bulk free of last iter
+//         buf = arena.alloc(a, 4096) // fill, parse, hand off, etc.
+//         …
+//     }
+//
+// Use cases:
+//   - Per-iteration scratch buffers in a polling loop (allocate
+//     freely, reset at the top of each iteration).
+//   - Short-lived parsing trees where the whole tree is discarded
+//     once parsing is done.
+//   - Building up a result you'll memcpy out before destroying the
+//     arena.
+//
+// Arenas hand out raw `ptr` memory. They do NOT track AetherString
+// refcounts — strings allocated through the regular stdlib still
+// need release() (or `defer release(...)`); the arena is for bulk
+// raw allocations the user controls themselves.
+
+import std.string
+
+exports(
+    create, alloc, alloc_aligned, reset, destroy, used, size
+)
+
+// C-style externs, which the wrappers below call (the module exports one
+// name per operation, #2976).
+extern arena_create(size: size_t) -> ptr
+extern arena_alloc(arena: ptr, bytes: size_t) -> ptr
+extern arena_alloc_aligned(arena: ptr, bytes: size_t, alignment: size_t) -> ptr
+extern arena_reset(arena: ptr)
+extern arena_destroy(arena: @frees ptr)
+extern arena_get_used(arena: ptr) -> size_t
+extern arena_get_size(arena: ptr) -> size_t
+
+// Aether-native wrappers.
+
+// Create an arena with the given block size. Pass 0 for the runtime
+// default (1 MiB). Returns null on out-of-memory.
+create(size: int) -> ptr {
+    return arena_create(size)
+}
+
+// Allocate `bytes` from the arena (8-byte aligned). Returns null on
+// OOM or if `arena` is null. Memory is uninitialized.
+alloc(arena: ptr, bytes: int) -> ptr {
+    return arena_alloc(arena, bytes)
+}
+
+// Allocate `bytes` with explicit alignment (must be a power of 2).
+alloc_aligned(arena: ptr, bytes: int, alignment: int) -> ptr {
+    return arena_alloc_aligned(arena, bytes, alignment)
+}
+
+// Reset the arena's used pointer to zero (and free any overflow
+// blocks). All previously-allocated pointers become invalid.
+reset(arena: ptr) {
+    arena_reset(arena)
+}
+
+// Destroy the arena and free its memory. All pointers become
+// invalid.
+destroy(arena: @frees ptr) {
+    arena_destroy(arena)
+}
+
+// Bytes currently allocated from the arena (sum across overflow
+// blocks).
+used(arena: ptr) -> long {
+    return arena_get_used(arena)
+}
+
+// Total capacity (sum across overflow blocks).
+size(arena: ptr) -> long {
+    return arena_get_size(arena)
+}

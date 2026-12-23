@@ -1,0 +1,484 @@
+// std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 / f64x4 types (#2146)
+// Import with: import std.lanes
+//
+// The lane types themselves are language types: `f32x4` is four C floats in
+// one register, `f64x2` two doubles, `i32x4` four 32-bit integers and the
+// mask a lane comparison yields. Arithmetic (`+ - * /`) and comparison are
+// lane-wise, written as ordinary operators; this module is what a lane value
+// is BUILT from and read back through — splat, set, load, store, a lane, the
+// horizontal sum, min/max, and the select that turns a mask into a choice
+// per lane:
+//
+//     import std.lanes
+//     main() {
+//         a = lanes.f32x4(1.0, 2.0, 3.0, 4.0)
+//         b = lanes.splat4(2.0)
+//         c = a * b + lanes.splat4(1.0)        // one multiply, one add
+//         big = lanes.select4(c > lanes.splat4(5.0), c, lanes.splat4(0.0))
+//         println("${lanes.sum4(big)} ${lanes.lane4(c, 0)}")
+//     }
+//
+// Every entry point is a `static inline` helper in the generated C, so a
+// lane operation is the instruction it names — nothing here is a call after
+// the C compiler has run. The types need the GCC/Clang vector extensions
+// (every compiler the toolchain drives has them); elsewhere the generated
+// file carries no lane types at all, so only a program that uses one is
+// affected.
+//
+// A load or a store reads or writes 16 bytes at `index` ELEMENTS into the
+// buffer (4 bytes per element for f32x4/i32x4, 8 for f64x2) and does not
+// require alignment. An ELEMENT index, like an `f32[]` view's — std.mem's
+// accessors take a BYTE offset, and the two conventions meet whenever a
+// buffer is reached both ways. The buffer is a raw `ptr` — from `std.mem`, an
+// `f32[]`/`float[]` view, or an extern — and bounds are the caller's to
+// know, as they are for `mem.get_float32`.
+
+exports(
+    f32x4, splat4, load4, store4, lane4, sum4, min4, max4, select4, sqrt4, abs4,
+    lt4, le4, gt4, ge4, eq4,
+    mask_and, mask_or, mask_not, any4, all4, mask_lane,
+    f64x2, splat2, load2, store2, lane2, sum2, min2, max2, sqrt2, abs2,
+    select2, lt2, le2, gt2, ge2, eq2,
+    mask2_and, mask2_or, mask2_not, any2, all2, mask2_lane,
+    // ---- integer lanes (#2212) ----
+    i32x4, i32splat, i32load, i32store, i32lane, i32sum,
+    i32add, i32sub, i32mul, i32shl, i32shr, i32shr_u, i32min, i32max,
+    i16x8, i16splat, i16load, i16store, i16lane,
+    i16add, i16sub, i16mul, i16shl, i16shr, i16min, i16max,
+    pack_i32_i16, pack_i16_u8,
+    load4_slice, store4_slice, load2_slice, store2_slice,
+    i32load_slice, i32store_slice, i16load_slice, i16store_slice,
+    pack_i16_u8_slice,
+    // ---- eight float lanes (#2428) ----
+    f32x8, splat8, load8, store8, lane8, sum8, min8, max8, select8, sqrt8, abs8,
+    lt8, le8, gt8, ge8, eq8,
+    mask8_and, mask8_or, mask8_not, any8, all8, mask8_lane,
+    load8_slice, store8_slice,
+    // ---- moves between lanes (#2550) ----
+    unpacklo4, unpackhi4, pairs_lo4, pairs_hi4,
+    unpacklo8, unpackhi8, pairs_lo8, pairs_hi8, halves_lo8, halves_hi8,
+    // ---- bits, integer lanes of eight, reductions (#2603) ----
+    bits4, from_bits4, bits8, from_bits8, i32x8, i32splat8,
+    reduce_min4, reduce_max4, reduce_min8, reduce_max8,
+    // ---- four double lanes (#4081) ----
+    f64x4, f64splat4, f64load4, f64store4, f64lane4, f64sum4, f64min4, f64max4,
+    f64sqrt4, f64abs4, f64select4, f64lt4, f64le4, f64gt4, f64ge4, f64eq4,
+    i64x4, i64splat4, i64and4, i64or4, i64not4, i64any4, i64all4, i64lane4,
+    f64load4_slice, f64store4_slice,
+    // ---- the width a module imported at a target runs at (#2607) ----
+    native8, cpu_has_avx2
+)
+
+// ---- f32x4: four single-precision lanes ---------------------------------
+
+// The four lanes, in order.
+@extern("_ae_f32x4_set") f32x4(a: f32, b: f32, c: f32, d: f32) -> f32x4
+// One value in every lane.
+@extern("_ae_f32x4_splat") splat4(v: f32) -> f32x4
+// Four consecutive floats starting at element `index` of `buf`.
+@extern("_ae_f32x4_load") load4(buf: ptr, index: long) -> f32x4
+// Write the four lanes back at element `index`.
+@extern("_ae_f32x4_store") store4(buf: ptr, index: long, v: f32x4)
+// Lane `index` (0-3) as an f32.
+@extern("_ae_f32x4_lane") lane4(v: f32x4, index: long) -> f32
+// The four lanes added together.
+@extern("_ae_f32x4_sum") sum4(v: f32x4) -> f32
+// Lane-wise minimum / maximum.
+@extern("_ae_f32x4_min") min4(a: f32x4, b: f32x4) -> f32x4
+@extern("_ae_f32x4_max") max4(a: f32x4, b: f32x4) -> f32x4
+// `a` where the mask lane is set, `b` where it is not.
+@extern("_ae_f32x4_select") select4(mask: i32x4, a: f32x4, b: f32x4) -> f32x4
+// Lane-wise square root and absolute value. Both are EXACT — an IEEE square
+// root is correctly rounded and clearing the sign bit is not an approximation
+// — so these give the same lanes as calling the scalar form four times, in
+// one instruction instead of four extracts, four calls and a rebuild. A
+// negative lane yields NaN, as `sqrt` does. (The transcendentals are a
+// different matter: `sin`/`exp` per lane are approximations with a choice to
+// make, so they are not here.)
+@extern("_ae_f32x4_sqrt") sqrt4(v: f32x4) -> f32x4
+@extern("_ae_f32x4_abs") abs4(v: f32x4) -> f32x4
+
+// Comparisons as functions, for the spelling a solver written against the C
+// intrinsics expects. `a < b` on two f32x4 values is the same mask.
+@extern("_ae_f32x4_lt") lt4(a: f32x4, b: f32x4) -> i32x4
+@extern("_ae_f32x4_le") le4(a: f32x4, b: f32x4) -> i32x4
+@extern("_ae_f32x4_gt") gt4(a: f32x4, b: f32x4) -> i32x4
+@extern("_ae_f32x4_ge") ge4(a: f32x4, b: f32x4) -> i32x4
+@extern("_ae_f32x4_eq") eq4(a: f32x4, b: f32x4) -> i32x4
+
+// ---- masks --------------------------------------------------------------
+
+@extern("_ae_i32x4_and") mask_and(a: i32x4, b: i32x4) -> i32x4
+@extern("_ae_i32x4_or") mask_or(a: i32x4, b: i32x4) -> i32x4
+@extern("_ae_i32x4_not") mask_not(a: i32x4) -> i32x4
+// Is any lane set / is every lane set — the bool a branch needs.
+@extern("_ae_i32x4_any") any4(mask: i32x4) -> bool
+@extern("_ae_i32x4_all") all4(mask: i32x4) -> bool
+// Lane `index` of a mask (or of any i32x4): 0 or -1 for a comparison result.
+@extern("_ae_i32x4_lane") mask_lane(v: i32x4, index: long) -> long
+
+// ---- f64x2: two double-precision lanes ----------------------------------
+
+@extern("_ae_f64x2_set") f64x2(a: float, b: float) -> f64x2
+@extern("_ae_f64x2_splat") splat2(v: float) -> f64x2
+@extern("_ae_f64x2_load") load2(buf: ptr, index: long) -> f64x2
+@extern("_ae_f64x2_store") store2(buf: ptr, index: long, v: f64x2)
+@extern("_ae_f64x2_lane") lane2(v: f64x2, index: long) -> float
+@extern("_ae_f64x2_sum") sum2(v: f64x2) -> float
+@extern("_ae_f64x2_min") min2(a: f64x2, b: f64x2) -> f64x2
+@extern("_ae_f64x2_max") max2(a: f64x2, b: f64x2) -> f64x2
+// Lane-wise square root and absolute value, the f64x2 twins of sqrt4/abs4.
+@extern("_ae_f64x2_sqrt") sqrt2(v: f64x2) -> f64x2
+@extern("_ae_f64x2_abs") abs2(v: f64x2) -> f64x2
+
+// An f64x2 comparison yields an `i64x2` — two 64-bit lanes, the width its
+// operands have. (An i32x4 there would reinterpret the same register as four
+// 32-bit lanes and scramble the answer, which is why the two mask types are
+// distinct.) Everything below is that mask's surface, mirroring the f32x4 one.
+@extern("_ae_f64x2_select") select2(mask: i64x2, a: f64x2, b: f64x2) -> f64x2
+@extern("_ae_f64x2_lt") lt2(a: f64x2, b: f64x2) -> i64x2
+@extern("_ae_f64x2_le") le2(a: f64x2, b: f64x2) -> i64x2
+@extern("_ae_f64x2_gt") gt2(a: f64x2, b: f64x2) -> i64x2
+@extern("_ae_f64x2_ge") ge2(a: f64x2, b: f64x2) -> i64x2
+@extern("_ae_f64x2_eq") eq2(a: f64x2, b: f64x2) -> i64x2
+@extern("_ae_i64x2_and") mask2_and(a: i64x2, b: i64x2) -> i64x2
+@extern("_ae_i64x2_or") mask2_or(a: i64x2, b: i64x2) -> i64x2
+@extern("_ae_i64x2_not") mask2_not(a: i64x2) -> i64x2
+@extern("_ae_i64x2_any") any2(mask: i64x2) -> bool
+@extern("_ae_i64x2_all") all2(mask: i64x2) -> bool
+@extern("_ae_i64x2_lane") mask2_lane(v: i64x2, index: long) -> long
+
+// ---- i32x4: four 32-bit integer lanes (#2212) ---------------------------
+//
+// The mask type above doubles as an integer vector in its own right, for the
+// integer image/audio kernels stb-image and stb-vorbis vectorise (JPEG IDCT
+// accumulators, PNG-filter deltas, PCM mixing). Arithmetic is lane-wise and
+// lowers to SSE2/NEON at -O2.
+
+// Build / broadcast.
+@extern("_ae_i32x4_set") i32x4(a: int, b: int, c: int, d: int) -> i32x4
+@extern("_ae_i32x4_splat") i32splat(v: int) -> i32x4
+// Four consecutive 32-bit ints at element `index` of `buf`; store writes back.
+@extern("_ae_i32x4_load") i32load(buf: ptr, index: long) -> i32x4
+@extern("_ae_i32x4_store") i32store(buf: ptr, index: long, v: i32x4)
+// Lane `index` (0-3), sign-extended to int; sum of all four (as long, no overflow).
+@extern("_ae_i32x4_lane") i32lane(v: i32x4, index: long) -> long
+@extern("_ae_i32x4_sum") i32sum(v: i32x4) -> long
+// Lane-wise add / sub / mul (mul keeps the low 32 bits of each product).
+@extern("_ae_i32x4_add") i32add(a: i32x4, b: i32x4) -> i32x4
+@extern("_ae_i32x4_sub") i32sub(a: i32x4, b: i32x4) -> i32x4
+@extern("_ae_i32x4_mul") i32mul(a: i32x4, b: i32x4) -> i32x4
+// Shift every lane by the same count `n`: shl (logical left), shr (ARITHMETIC
+// right, sign-preserving), shr_u (LOGICAL right, zero-filling). The count is
+// masked to the lane width, as a scalar shift's is: `n & 31` (#3524).
+@extern("_ae_i32x4_shl") i32shl(a: i32x4, n: long) -> i32x4
+@extern("_ae_i32x4_shr") i32shr(a: i32x4, n: long) -> i32x4
+@extern("_ae_i32x4_shr_u") i32shr_u(a: i32x4, n: long) -> i32x4
+// Lane-wise signed minimum / maximum.
+@extern("_ae_i32x4_min") i32min(a: i32x4, b: i32x4) -> i32x4
+@extern("_ae_i32x4_max") i32max(a: i32x4, b: i32x4) -> i32x4
+
+// ---- i16x8: eight 16-bit integer lanes (#2212) --------------------------
+//
+// 16-bit fixed point is the JPEG IDCT and YCbCr->RGB working width. Lanes read
+// back sign-extended to int.
+
+@extern("_ae_i16x8_set") i16x8(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> i16x8
+@extern("_ae_i16x8_splat") i16splat(v: int) -> i16x8
+@extern("_ae_i16x8_load") i16load(buf: ptr, index: long) -> i16x8
+@extern("_ae_i16x8_store") i16store(buf: ptr, index: long, v: i16x8)
+@extern("_ae_i16x8_lane") i16lane(v: i16x8, index: long) -> long
+@extern("_ae_i16x8_add") i16add(a: i16x8, b: i16x8) -> i16x8
+@extern("_ae_i16x8_sub") i16sub(a: i16x8, b: i16x8) -> i16x8
+@extern("_ae_i16x8_mul") i16mul(a: i16x8, b: i16x8) -> i16x8
+// The count is masked to the lane width: `n & 15` (#3524).
+@extern("_ae_i16x8_shl") i16shl(a: i16x8, n: long) -> i16x8
+@extern("_ae_i16x8_shr") i16shr(a: i16x8, n: long) -> i16x8
+@extern("_ae_i16x8_min") i16min(a: i16x8, b: i16x8) -> i16x8
+@extern("_ae_i16x8_max") i16max(a: i16x8, b: i16x8) -> i16x8
+
+// ---- saturating packs (#2212) -------------------------------------------
+//
+// The hot exit of an integer image kernel: narrow wide accumulators to the
+// next size down, clamping (not wrapping) out-of-range lanes.
+
+// Two i32x4 -> one i16x8, signed-saturated: `a` fills lanes 0-3, `b` lanes 4-7.
+// A lane outside [-32768, 32767] clamps to the nearest end.
+@extern("_ae_i32x4_packs_i16x8") pack_i32_i16(a: i32x4, b: i32x4) -> i16x8
+// Two i16x8 -> sixteen u8 written to `out`, unsigned-saturated: `a` fills bytes
+// 0-7, `b` bytes 8-15. A lane below 0 clamps to 0, above 255 to 255. `out` must
+// have room for 16 bytes.
+@extern("_ae_i16x8_packus_u8x16") pack_i16_u8(a: i16x8, b: i16x8, out: ptr)
+
+// ---- f32x8: eight single-precision lanes (#2428) ------------------------
+//
+// The f32x4 surface at twice the width. Where the build enables AVX
+// (`-mavx2`, or `-march=native`, through aether.toml's `[build] cflags`)
+// an f32x8 is one 256-bit register and each operation one instruction.
+// Without AVX it is carried as two 128-bit halves, which costs what two
+// f32x4 values would, so code written for eight lanes is never slower than
+// the four-lane version and runs at full width wherever AVX is on.
+//
+// A comparison yields an `i32x8`: eight 32-bit mask lanes, all-ones or
+// zero. `.x .y .z .w` read lanes 0-3; `lane8` reads any of the eight.
+// A load or store moves 32 bytes, at an ELEMENT index, unaligned.
+
+@extern("_ae_f32x8_set") f32x8(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32) -> f32x8
+@extern("_ae_f32x8_splat") splat8(v: f32) -> f32x8
+@extern("_ae_f32x8_load") load8(buf: ptr, index: long) -> f32x8
+@extern("_ae_f32x8_store") store8(buf: ptr, index: long, v: f32x8)
+// Lane `index` (0-7) as an f32.
+@extern("_ae_f32x8_lane") lane8(v: f32x8, index: long) -> f32
+// Lanes 0..7 added in order, as a scalar loop would, so the sum is the same
+// bits on every instruction set.
+@extern("_ae_f32x8_sum") sum8(v: f32x8) -> f32
+@extern("_ae_f32x8_min") min8(a: f32x8, b: f32x8) -> f32x8
+@extern("_ae_f32x8_max") max8(a: f32x8, b: f32x8) -> f32x8
+@extern("_ae_f32x8_select") select8(mask: i32x8, a: f32x8, b: f32x8) -> f32x8
+// Exact, like sqrt4 / abs4.
+@extern("_ae_f32x8_sqrt") sqrt8(v: f32x8) -> f32x8
+@extern("_ae_f32x8_abs") abs8(v: f32x8) -> f32x8
+@extern("_ae_f32x8_lt") lt8(a: f32x8, b: f32x8) -> i32x8
+@extern("_ae_f32x8_le") le8(a: f32x8, b: f32x8) -> i32x8
+@extern("_ae_f32x8_gt") gt8(a: f32x8, b: f32x8) -> i32x8
+@extern("_ae_f32x8_ge") ge8(a: f32x8, b: f32x8) -> i32x8
+@extern("_ae_f32x8_eq") eq8(a: f32x8, b: f32x8) -> i32x8
+@extern("_ae_i32x8_and") mask8_and(a: i32x8, b: i32x8) -> i32x8
+@extern("_ae_i32x8_or") mask8_or(a: i32x8, b: i32x8) -> i32x8
+@extern("_ae_i32x8_not") mask8_not(a: i32x8) -> i32x8
+@extern("_ae_i32x8_any") any8(mask: i32x8) -> bool
+@extern("_ae_i32x8_all") all8(mask: i32x8) -> bool
+// Lane `index` of a mask: 0 or -1 for a comparison result.
+@extern("_ae_i32x8_lane") mask8_lane(v: i32x8, index: long) -> long
+
+// ---- moves between lanes (#2550) ----------------------------------------
+//
+// The patterns a transpose is made of, each one instruction (unpcklps,
+// movlhps, shufps, vperm2f128 on x86; zip and ext on NEON). A structure-of-
+// arrays gather loads eight records as eight rows and transposes them into
+// one f32x8 per field, as Box3D's b3TransposeW8 does:
+//
+//     t0 = unpacklo8(r0, r1)  ...  t7 = unpackhi8(r6, r7)
+//     u0 = pairs_lo8(t0, t2)  ...  u7 = pairs_hi8(t5, t7)
+//     c0 = halves_lo8(u0, u4) ...  c7 = halves_hi8(u3, u7)
+//
+// Lanes are numbered from 0 as `lane4` / `lane8` read them.
+
+// [a0 b0 a1 b1] and [a2 b2 a3 b3]: the two vectors' lanes interleaved.
+@extern("_ae_f32x4_unpacklo") unpacklo4(a: f32x4, b: f32x4) -> f32x4
+@extern("_ae_f32x4_unpackhi") unpackhi4(a: f32x4, b: f32x4) -> f32x4
+// [a0 a1 b0 b1] and [a2 a3 b2 b3]: a pair from each.
+@extern("_ae_f32x4_pairs_lo") pairs_lo4(a: f32x4, b: f32x4) -> f32x4
+@extern("_ae_f32x4_pairs_hi") pairs_hi4(a: f32x4, b: f32x4) -> f32x4
+// The four-lane patterns applied to lanes 0-3 and to lanes 4-7 of each,
+// as AVX's own work within each 128-bit half:
+// unpacklo8 is [a0 b0 a1 b1 a4 b4 a5 b5], unpackhi8 [a2 b2 a3 b3 a6 b6 a7 b7],
+// pairs_lo8 [a0 a1 b0 b1 a4 a5 b4 b5], pairs_hi8 [a2 a3 b2 b3 a6 a7 b6 b7].
+@extern("_ae_f32x8_unpacklo") unpacklo8(a: f32x8, b: f32x8) -> f32x8
+@extern("_ae_f32x8_unpackhi") unpackhi8(a: f32x8, b: f32x8) -> f32x8
+@extern("_ae_f32x8_pairs_lo") pairs_lo8(a: f32x8, b: f32x8) -> f32x8
+@extern("_ae_f32x8_pairs_hi") pairs_hi8(a: f32x8, b: f32x8) -> f32x8
+// Whole halves: [a0 a1 a2 a3 b0 b1 b2 b3] and [a4 a5 a6 a7 b4 b5 b6 b7].
+@extern("_ae_f32x8_halves_lo") halves_lo8(a: f32x8, b: f32x8) -> f32x8
+@extern("_ae_f32x8_halves_hi") halves_hi8(a: f32x8, b: f32x8) -> f32x8
+
+// ---- bits, integer lanes of eight, reductions (#2603) -------------------
+
+// The same bits read as integer lanes, and back: a reinterpretation, not a
+// conversion (`bits4(splat4(1.0))` is 0x3f800000 in every lane). With
+// `mask_and` / `mask_or` (`mask8_and` / `mask8_or`), which are bitwise on any
+// integer lanes, this edits a float's bits in place, as an index embedded
+// in the low mantissa bits of a value is:
+//
+//     tagged = from_bits8(mask8_or(mask8_and(bits8(v), i32splat8(0 - 128)), index))
+@extern("_ae_f32x4_bits") bits4(v: f32x4) -> i32x4
+@extern("_ae_f32x4_from_bits") from_bits4(v: i32x4) -> f32x4
+@extern("_ae_f32x8_bits") bits8(v: f32x8) -> i32x8
+@extern("_ae_f32x8_from_bits") from_bits8(v: i32x8) -> f32x8
+// Eight integer lanes from eight values, or one value in every lane. The
+// arithmetic operators and comparisons work on i32x8 as on f32x8.
+@extern("_ae_i32x8_set") i32x8(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> i32x8
+@extern("_ae_i32x8_splat") i32splat8(v: int) -> i32x8
+// The smallest / largest lane. The lanes are compared in one fixed order
+// with min4's rule (`a < b ? a : b`): for eight, lane i against lane i + 4
+// first, then as for four, lanes 0 and 2, 1 and 3, then the two winners. A
+// tie or a NaN therefore gives the same answer on every instruction set and
+// in either form of f32x8.
+@extern("_ae_f32x4_reduce_min") reduce_min4(v: f32x4) -> f32
+@extern("_ae_f32x4_reduce_max") reduce_max4(v: f32x4) -> f32
+@extern("_ae_f32x8_reduce_min") reduce_min8(v: f32x8) -> f32
+@extern("_ae_f32x8_reduce_max") reduce_max8(v: f32x8) -> f32
+
+// ---- f64x4: four double-precision lanes (#4081) -------------------------
+//
+// The f64x2 surface at twice the width, in the form f32x8 has: one 256-bit
+// register where the build has AVX2 (`-mavx2`, `-march=native`) or in a
+// module imported at `@target("avx2")`, two f64x2 halves elsewhere, with the
+// same lane values either way. The names carry the lane type and the width
+// (`f64splat4`), as `i32splat8` does, since `splat4` is f32x4's.
+//
+// No helper here is a fused multiply-add: `a * b + c` is a multiply, then an
+// add, each rounded, as scalar Aether rounds each float operation (#4092), so
+// a lane computes its scalar twin's bits, with or without FMA in the target.
+// `math.fma` asks for one rounding where it is wanted (see the README).
+//
+// `.x`, `.y`, `.z` and `.w` read and write the four lanes. The arithmetic
+// operators work lane by lane, and a scalar beside an f64x4 is splatted.
+
+@extern("_ae_f64x4_set") f64x4(a: float, b: float, c: float, d: float) -> f64x4
+@extern("_ae_f64x4_splat") f64splat4(v: float) -> f64x4
+// Four doubles from `buf` at ELEMENT `index` (8 bytes each), no alignment
+// asked; and stored back the same way.
+@extern("_ae_f64x4_load") f64load4(buf: ptr, index: long) -> f64x4
+@extern("_ae_f64x4_store") f64store4(buf: ptr, index: long, v: f64x4)
+@extern("_ae_f64x4_lane") f64lane4(v: f64x4, index: long) -> float
+// Lanes 0..3 added in order, the same bits in either form.
+@extern("_ae_f64x4_sum") f64sum4(v: f64x4) -> float
+// `a < b ? a : b` (and `>` for max) lane by lane, min2's rule: a NaN or a
+// tie gives `b`, on every instruction set.
+@extern("_ae_f64x4_min") f64min4(a: f64x4, b: f64x4) -> f64x4
+@extern("_ae_f64x4_max") f64max4(a: f64x4, b: f64x4) -> f64x4
+@extern("_ae_f64x4_sqrt") f64sqrt4(v: f64x4) -> f64x4
+@extern("_ae_f64x4_abs") f64abs4(v: f64x4) -> f64x4
+
+// An f64x4 comparison yields an `i64x4`: four 64-bit lanes, all ones or
+// zero. `<`, `<=`, `>`, `>=`, `==` and `!=` give one too, and an i64x4 is
+// an integer vector in its own right (the operators work on it as on
+// i32x8).
+@extern("_ae_f64x4_select") f64select4(mask: i64x4, a: f64x4, b: f64x4) -> f64x4
+@extern("_ae_f64x4_lt") f64lt4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_le") f64le4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_gt") f64gt4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_ge") f64ge4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_eq") f64eq4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_i64x4_set") i64x4(a: long, b: long, c: long, d: long) -> i64x4
+@extern("_ae_i64x4_splat") i64splat4(v: long) -> i64x4
+@extern("_ae_i64x4_and") i64and4(a: i64x4, b: i64x4) -> i64x4
+@extern("_ae_i64x4_or") i64or4(a: i64x4, b: i64x4) -> i64x4
+@extern("_ae_i64x4_not") i64not4(a: i64x4) -> i64x4
+@extern("_ae_i64x4_any") i64any4(mask: i64x4) -> bool
+@extern("_ae_i64x4_all") i64all4(mask: i64x4) -> bool
+@extern("_ae_i64x4_lane") i64lane4(v: i64x4, index: long) -> long
+
+// ---- the width a module imported at a target runs at (#2607) ------------
+//
+// `@target("avx2") import m as m_avx2` compiles a second copy of module `m`
+// for AVX2, beside the build's own copy (see README "One binary, two
+// widths"). The program picks one at run time.
+
+// Whether an f32x8 is one 256-bit register in the code that calls this: the
+// build's answer (true under `-mavx2`), and true in a copy imported at
+// `@target("avx2")` on x86.
+@extern("_ae_lanes8_native") native8() -> bool
+// Whether this CPU runs AVX2 code, and its system saves the 256-bit
+// registers: the check to make before calling into an `@target("avx2")`
+// copy. False off x86.
+@extern("_ae_cpu_avx2") cpu_has_avx2() -> bool
+
+// ---- slice-checked wrappers (#2301) -------------------------------------
+//
+// Each load/store above takes a raw `ptr` and trusts the caller's bound,
+// exactly like `mem.get_float32`. These take a typed slice instead and check
+// that the WHOLE vector width fits before decaying it to a pointer — merely
+// widening an extern's declared parameter to a slice type would not do that
+// checking by itself; the bound check here is the actual work. `index` is
+// still in ELEMENTS (matching the raw forms above), so it is directly
+// `buf.len`-comparable: `buf`'s element type already fixes the byte width.
+// The bound is written `index > buf.len - N`, not `index + N > buf.len`,
+// which an index near the largest long would overflow past the check.
+
+load4_slice(buf: f32[], index: long) -> f32x4 {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.load4_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return load4(buf as ptr, index)
+}
+
+store4_slice(buf: f32[], index: long, v: f32x4) {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.store4_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    store4(buf as ptr, index, v)
+}
+
+load8_slice(buf: f32[], index: long) -> f32x8 {
+    if index < 0 || index > buf.len - 8 {
+        panic("lanes.load8_slice: 8 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return load8(buf as ptr, index)
+}
+
+store8_slice(buf: f32[], index: long, v: f32x8) {
+    if index < 0 || index > buf.len - 8 {
+        panic("lanes.store8_slice: 8 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    store8(buf as ptr, index, v)
+}
+
+load2_slice(buf: float[], index: long) -> f64x2 {
+    if index < 0 || index > buf.len - 2 {
+        panic("lanes.load2_slice: 2 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return load2(buf as ptr, index)
+}
+
+store2_slice(buf: float[], index: long, v: f64x2) {
+    if index < 0 || index > buf.len - 2 {
+        panic("lanes.store2_slice: 2 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    store2(buf as ptr, index, v)
+}
+
+f64load4_slice(buf: float[], index: long) -> f64x4 {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.f64load4_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return f64load4(buf as ptr, index)
+}
+
+f64store4_slice(buf: float[], index: long, v: f64x4) {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.f64store4_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    f64store4(buf as ptr, index, v)
+}
+
+i32load_slice(buf: int[], index: long) -> i32x4 {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.i32load_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return i32load(buf as ptr, index)
+}
+
+i32store_slice(buf: int[], index: long, v: i32x4) {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.i32store_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    i32store(buf as ptr, index, v)
+}
+
+// 16-bit lanes store into `uint16[]` (the array-element width that matches
+// i16x8's storage), not a signed `int16` — the language has no first-class
+// signed 16-bit element type for arrays, and `i16lane` already sign-extends
+// on the way out, same as the raw `ptr` form.
+i16load_slice(buf: uint16[], index: long) -> i16x8 {
+    if index < 0 || index > buf.len - 8 {
+        panic("lanes.i16load_slice: 8 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return i16load(buf as ptr, index)
+}
+
+i16store_slice(buf: uint16[], index: long, v: i16x8) {
+    if index < 0 || index > buf.len - 8 {
+        panic("lanes.i16store_slice: 8 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    i16store(buf as ptr, index, v)
+}
+
+// `out` must have room for all 16 output bytes.
+pack_i16_u8_slice(a: i16x8, b: i16x8, out: byte[]) {
+    if out.len < 16 {
+        panic("lanes.pack_i16_u8_slice: 16 output bytes do not fit a slice of ${out.len}")
+    }
+    pack_i16_u8(a, b, out as ptr)
+}

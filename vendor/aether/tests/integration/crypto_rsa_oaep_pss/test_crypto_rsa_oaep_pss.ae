@@ -1,0 +1,113 @@
+// Validate std.cryptography.rsa OAEP + PSS (RFC 8017, SHA-256) against
+// python-generated reference vectors on a fixed RSA-1024 key, plus round-trips.
+import std.cryptography.rsa
+import std.bignum
+import std.bytes
+import std.string
+import std.io
+
+hv(c: int) -> int { if c >= 48 { if c <= 57 { return c - 48 } } if c >= 97 { if c <= 102 { return c - 87 } } return 0 }
+// odd-length-safe hex decode (leading implicit zero nibble)
+hb(h: string) -> ptr {
+    n = string.length(h)
+    nb = (n + 1) / 2
+    b = bytes.new(nb)
+    z = 0
+    while z < nb { bytes.set(b, z, 0); z = z + 1 }
+    // process from the right so an odd leading nibble lands in byte 0
+    i = n - 1
+    bi = nb - 1
+    while i >= 0 {
+        lo = hv(string_char_at_n(h, n, i))
+        hi = 0
+        if i - 1 >= 0 { hi = hv(string_char_at_n(h, n, i - 1)) }
+        bytes.set(b, bi, hi * 16 + lo)
+        bi = bi - 1
+        i = i - 2
+    }
+    return b
+}
+bh(b: ptr) -> string { d = "0123456789abcdef"; o = ""; n = bytes.length(b); i = 0; while i < n { v = bytes.get(b, i); o = string.concat(o, string.concat(string.substring(d, (v / 16) & 15, ((v / 16) & 15) + 1), string.substring(d, v & 15, (v & 15) + 1))); i = i + 1 } return o }
+bnhex(h: string) -> ptr { b = hb(h); n = bignum.from_bytes_unsigned(b, bytes.length(b)); bytes.free(b); return n }
+ck(lbl: string, got: string, want: string) -> int { if got == want { println("ok   ${lbl}"); return 0 } println("FAIL ${lbl}"); println("  got:  ${got}"); println("  want: ${want}"); return 1 }
+
+main() {
+    fails = 0
+    n = bnhex("cfc733d3d62af11a935cbba777e3bf08262629284d84095aecf7dfc63efe38dd0680a6972d677ff04cc3d2e7c84cb4463c528ebc87680623db37792f0315447b2a5da8d229afa229af95b5249eba3c4b3ea726f54989b76cca9002ee10a383de28efe84ebc6f5b74e9f201fd1b9543679e4ef022bf728270b9687beb10599d55"); e = bnhex("10001"); d = bnhex("7f6fea75cf31df573172fb15a80ee3a817dde7f87432bb9a2d258af688c45c14145cebd06564c9af9525b641bb34708d738a1f49bab32eb0e74f8ae02ebfe893976a220e1b8df88445fb1e9c2fe4f11fd8c6cd42fef697c22bf3c2dd9dab6333aef9b1cb4dc7dd4c371015f103d36561a5ce65f4ac5055403301a94c920f1401")
+    k = rsa.key_from_components(n, e, d)
+
+    // OAEP encrypt (fixed seed) + decrypt
+    seed = hb("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"); msg = hb("68656c6c6f206f616570")
+    oct = rsa.encrypt_oaep(k, bytes.view(msg), seed)
+    fails = fails + ck("oaep encrypt", bh(oct), "b07ad49540cd08de66247b1a8c28070ed013a6bfee2750bb76b28bb575af5fa6af3f88c5366f20c63da1990cd72263acf635a90cc77b1a8445d66ada0374c8b6b0401f940174df0194d883ec29bc93aecc99c0c17ea259d270b864d5b6dde614e6466bb32dbd6901f8fa6e6816b7ee6d8cf02a8a3fc63501a5a25e2d0c07fb5e")
+    ct = hb("b07ad49540cd08de66247b1a8c28070ed013a6bfee2750bb76b28bb575af5fa6af3f88c5366f20c63da1990cd72263acf635a90cc77b1a8445d66ada0374c8b6b0401f940174df0194d883ec29bc93aecc99c0c17ea259d270b864d5b6dde614e6466bb32dbd6901f8fa6e6816b7ee6d8cf02a8a3fc63501a5a25e2d0c07fb5e")
+    pt, oerr = rsa.decrypt_oaep(k, ct)
+    if oerr != "" { println("FAIL oaep decrypt: ${oerr}"); fails = fails + 1 }
+    fails = fails + ck("oaep decrypt", bh(pt), "68656c6c6f206f616570")
+
+    // SHA-1 is a legacy hash std no longer offers: OAEP with it is
+    // aether-extra-cryptography's extra.cryptography.legacy.rsa_oaep_sha1.
+    seed20 = hb("000102030405060708090a0b0c0d0e0f10111213")
+    sx, sxerr = rsa.decrypt_oaep_hash(k, "sha1", ct)
+    if rsa.encrypt_oaep_hash(k, "sha1", bytes.view(msg), seed20) == null && sx == null && string.starts_with(sxerr, "unsupported OAEP hash") { println("ok   oaep sha1 refused as legacy") } else { println("FAIL oaep sha1 not refused: ${sxerr}"); fails = fails + 1 }
+    bytes.free(seed20)
+    s256ct = rsa.encrypt_oaep_hash(k, "sha256", bytes.view(msg), seed)
+    fails = fails + ck("oaep_hash sha256 is encrypt_oaep", bh(s256ct), bh(oct))
+    // An unknown hash, and a seed shorter than hLen, are refused.
+    ux, uxerr = rsa.decrypt_oaep_hash(k, "md5", ct)
+    if rsa.encrypt_oaep_hash(k, "md5", bytes.view(msg), seed) == null && ux == null && string.starts_with(uxerr, "unsupported OAEP hash") && rsa.encrypt_oaep_hash(k, "sha512", bytes.view(msg), seed) == null { println("ok   oaep unknown hash / short seed refused") } else { println("FAIL oaep unknown hash: ${uxerr}"); fails = fails + 1 }
+    // SHA-384 and SHA-512 round-trip (a 1024-bit key holds 128 - 2*64 - 2 < 0
+    // bytes for SHA-512, so only SHA-384 fits a message).
+    seed48 = hb("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")
+    s384ct = rsa.encrypt_oaep_hash(k, "sha384", bytes.view(msg)[0..4], seed48)
+    s384pt, s384err = rsa.decrypt_oaep_hash(k, "sha384", s384ct)
+    if s384err == "" && bh(s384pt) == "68656c6c" { println("ok   oaep sha384 round-trip") } else { println("FAIL oaep sha384 round-trip: ${s384err}"); fails = fails + 1 }
+    bytes.free(s256ct)
+    bytes.free(seed48); bytes.free(s384ct); bytes.free(s384pt)
+
+    // PSS sign (fixed salt) + verify
+    mh = hb("5d1961d33b1b26035f275173addb3ed49f4f1912bf9b8ea2bcb6df88480c5057"); salt = hb("404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
+    psig = rsa.sign_pss(k, mh, bytes.view(salt))
+    fails = fails + ck("pss sign", bh(psig), "cad326f8644bb81fdf7696a1100e0ea9b7f630d24a724874eb98048294d6e182c6bffd71600de9a58679ad027bf76429818d3376323743aedb9c46d0bc914866c36ae5f57d4aa9ad52f1adb2e076179ec16d66a9c5de12ab195c27c1afcee8ca1deb8785dfc5d722a7abe5c014be04c247b0d1f53ce026cf3dffdbc0e9051ca1")
+    vsig = hb("cad326f8644bb81fdf7696a1100e0ea9b7f630d24a724874eb98048294d6e182c6bffd71600de9a58679ad027bf76429818d3376323743aedb9c46d0bc914866c36ae5f57d4aa9ad52f1adb2e076179ec16d66a9c5de12ab195c27c1afcee8ca1deb8785dfc5d722a7abe5c014be04c247b0d1f53ce026cf3dffdbc0e9051ca1")
+    if rsa.verify_pss(k, mh, bytes.view(vsig), 32) != 1 { println("FAIL pss verify"); fails = fails + 1 } else { println("ok   pss verify") }
+    bytes.free(vsig)
+
+    // round-trips on fresh inputs
+    rt = hb("00112233445566778899aabbccddeeff")
+    rtct = rsa.encrypt_oaep(k, bytes.view(rt), seed)
+    rtpt, rerr = rsa.decrypt_oaep(k, rtct)
+    if rerr != "" || bh(rtpt) != bh(rt) { println("FAIL oaep round-trip"); fails = fails + 1 } else { println("ok   oaep round-trip") }
+    rsig = rsa.sign_pss(k, mh, bytes.view(salt)[0..32])
+    if rsa.verify_pss(k, mh, bytes.view(rsig), 32) != 1 { println("FAIL pss round-trip"); fails = fails + 1 } else { println("ok   pss round-trip") }
+
+    // key_from_bytes: the same key from big-endian bytes signs the same, and
+    // a public-only key (empty d) signs and decrypts nothing (#2600).
+    nb = hb("cfc733d3d62af11a935cbba777e3bf08262629284d84095aecf7dfc63efe38dd0680a6972d677ff04cc3d2e7c84cb4463c528ebc87680623db37792f0315447b2a5da8d229afa229af95b5249eba3c4b3ea726f54989b76cca9002ee10a383de28efe84ebc6f5b74e9f201fd1b9543679e4ef022bf728270b9687beb10599d55")
+    eb = hb("010001")
+    db = hb("007f6fea75cf31df573172fb15a80ee3a817dde7f87432bb9a2d258af688c45c14145cebd06564c9af9525b641bb34708d738a1f49bab32eb0e74f8ae02ebfe893976a220e1b8df88445fb1e9c2fe4f11fd8c6cd42fef697c22bf3c2dd9dab6333aef9b1cb4dc7dd4c371015f103d36561a5ce65f4ac5055403301a94c920f1401")
+    kb = rsa.key_from_bytes(bytes.view(nb), bytes.view(eb), bytes.view(db))
+    sigb = rsa.sign_pss(kb, mh, bytes.view(salt))
+    fails = fails + ck("key_from_bytes pss sign", bh(sigb), "cad326f8644bb81fdf7696a1100e0ea9b7f630d24a724874eb98048294d6e182c6bffd71600de9a58679ad027bf76429818d3376323743aedb9c46d0bc914866c36ae5f57d4aa9ad52f1adb2e076179ec16d66a9c5de12ab195c27c1afcee8ca1deb8785dfc5d722a7abe5c014be04c247b0d1f53ce026cf3dffdbc0e9051ca1")
+    empty = bytes.new(0)
+    kp = rsa.key_from_bytes(bytes.view(nb), bytes.view(eb), bytes.view(empty)[0..0])
+    if rsa.sign_pss(kp, mh, bytes.view(salt)) == null && rsa.raw_decrypt(kp, rtct) == null {
+        println("ok   a public key signs and decrypts nothing")
+    } else { println("FAIL a public key signed or decrypted"); fails = fails + 1 }
+    // A d longer than n with a nonzero leading byte is refused.
+    bytes.set(db, 0, 1)
+    if rsa.key_from_bytes(bytes.view(nb), bytes.view(eb), bytes.view(db)) == null {
+        println("ok   key_from_bytes refuses a d longer than n")
+    } else { println("FAIL key_from_bytes took a d longer than n"); fails = fails + 1 }
+    rsa.key_free(kb)
+    rsa.key_free(kp)
+    bytes.free(nb); bytes.free(eb); bytes.free(db); bytes.free(empty); bytes.free(sigb)
+    // The key owns n, e and d.
+    rsa.key_free(k)
+    bytes.free(seed); bytes.free(msg); bytes.free(oct); bytes.free(ct); bytes.free(pt)
+    bytes.free(mh); bytes.free(salt); bytes.free(psig)
+    bytes.free(rt); bytes.free(rtct); bytes.free(rtpt); bytes.free(rsig)
+
+    if fails == 0 { println("ALL PASS"); return }
+    println("FAILURES"); exit(1)
+}

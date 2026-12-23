@@ -1,0 +1,257 @@
+// Regression (#3963): `reply v` hands the asker a value of any type, read
+// as that type. The reply's C slot came from a switch over scalar kinds on
+// each side, and every other kind became an int: a struct, a tuple or an
+// optional reply stopped gcc ("aggregate value used where an integer was
+// expected"), and an f32 lost its fraction.
+//
+// Each reply below is either a local the handler still holds (the reply
+// takes a reference of its own, and the local drops its own at the end of
+// the arm) or a fresh value (moved into the reply). A value that owns a
+// string is the asker's once read out: whatever holds it then (a local, a
+// reassigned local, an argument's temporary, a discarded statement, a
+// returned value) releases it once, which the heap window checks.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct P { x: int }
+struct Named { name: string, n: int }
+struct Lbl { s: string }
+struct Num { v: int }
+type Tag = Lbl | Num
+
+message GetP {}
+message GetNamedHeld {}
+message GetNamedFresh {}
+message GetTuple {}
+message Get3 {}
+message GetSeq {}
+message GetTag {}
+message GetOptNamed {}
+message GetFn {}
+message GetName {}
+message GetOptInt {}
+message GetOptNone {}
+message GetOptStr {}
+message GetF32 {}
+message GetU32 {}
+
+actor B {
+    state calls = 0
+    receive {
+        GetP() -> {
+            p = P { x: 4 }
+            reply p
+        }
+        GetNamedHeld() -> {
+            calls = calls + 1
+            v = Named { name: "held-${calls}", n: calls }
+            reply v
+        }
+        GetNamedFresh() -> {
+            calls = calls + 1
+            reply Named { name: "fresh-${calls}", n: calls }
+        }
+        GetTuple() -> {
+            calls = calls + 1
+            t = (calls, "tuple-${calls}")
+            reply t
+        }
+        Get3() -> {
+            calls = calls + 1
+            t = (calls, "a-${calls}", "b-${calls}")
+            reply t
+        }
+        GetSeq() -> {
+            calls = calls + 1
+            sq = string.split_to_seq("x-${calls},y,z", ",")
+            reply sq
+        }
+        GetTag() -> {
+            calls = calls + 1
+            let tg: Tag = Lbl { s: "lbl-${calls}" }
+            reply tg
+        }
+        GetOptNamed() -> {
+            calls = calls + 1
+            let on: Named? = Named { name: "on-${calls}", n: calls }
+            reply on
+        }
+        GetFn() -> {
+            calls = calls + 1
+            tag = "fn-${calls}"
+            fv = | x: int | { return x + string.length(tag) }
+            reply fv
+        }
+        GetName() -> {
+            calls = calls + 1
+            reply "name-${calls}"
+        }
+        GetOptInt() -> {
+            let o: int? = 5
+            reply o
+        }
+        GetOptNone() -> {
+            let o: int? = none
+            reply o
+        }
+        GetOptStr() -> {
+            calls = calls + 1
+            let o: string? = "opt-${calls}"
+            reply o
+        }
+        GetF32() -> {
+            let f: f32 = 2.5
+            reply f
+        }
+        GetU32() -> {
+            let u: uint32 = 4000000000
+            reply u
+        }
+    }
+}
+
+check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+name_of(v: Named) -> string {
+    return v.name
+}
+
+second(t: (int, string)) -> string {
+    _n, s = t
+    return s
+}
+
+fetch(b: actor_ref) -> Named {
+    return b ? GetNamedHeld {}
+}
+
+fetch_seq(b: actor_ref) -> *StringSeq {
+    return b ? GetSeq {}
+}
+
+main() {
+    b = spawn(B())
+
+    q = b ? GetP {}
+    check(q.x == 4, "a struct: x is ${q.x}")
+    println("struct: ${q.x}")
+
+    h = b ? GetNamedHeld {}
+    check(string.equals(h.name, "held-1") == 1 && h.n == 1, "a held struct with a string: ${h.name} ${h.n}")
+    println("held struct: ${h.name} ${h.n}")
+
+    f = b ? GetNamedFresh {}
+    check(string.equals(f.name, "fresh-2") == 1, "a fresh struct with a string: ${f.name}")
+    println("fresh struct: ${f.name}")
+
+    t = b ? GetTuple {}
+    tn, ts = t
+    check(tn == 3 && string.equals(ts, "tuple-3") == 1, "a tuple: ${tn} ${ts}")
+    println("tuple: ${tn} ${ts}")
+
+    oi = b ? GetOptInt {}
+    check((oi ?? 0) == 5, "an optional int")
+    on = b ? GetOptNone {}
+    check(on == none, "an empty optional")
+    os = b ? GetOptStr {}
+    check(string.equals(os ?? "", "opt-4") == 1, "an optional string")
+    println("optionals: ${oi ?? 0} ${os ?? ""}")
+
+    fv = b ? GetF32 {}
+    check(fv > 2.4 && fv < 2.6, "an f32 keeps its fraction")
+    uv = b ? GetU32 {}
+    check(uv == 4000000000, "a uint32 above int's range")
+    println("f32 and uint32: ok")
+
+    // Two names after an ask are the reply and the reason (#3151), a tuple
+    // reply whole in the first; any other count destructures the reply.
+    p, perr = b ? GetTuple {}
+    pn, ps = p
+    check(string.equals(perr, "") == 1, "the pair's reason is empty: '${perr}'")
+    check(string.equals(ps, "tuple-${pn}") == 1, "a tuple reply is the pair's first name: ${pn} ${ps}")
+    x3, y3, z3 = b ? Get3 {}
+    check(string.equals(y3, "a-${x3}") == 1 && string.equals(z3, "b-${x3}") == 1,
+        "a 3-tuple reply destructured: ${x3} ${y3} ${z3}")
+    _, _, z4 = b ? Get3 {}
+    check(string.length(z4) > 2, "a 3-tuple reply with `_` slots: ${z4}")
+    println("destructured replies: ${pn} ${ps} ${x3} ${y3} ${z3}")
+
+    sq = b ? GetSeq {}
+    check(string.seq_length(sq) == 3 && string.length(string.seq_head(sq)) > 2,
+        "a string sequence reply")
+    println("sequence: ${string.seq_head(sq)} of ${string.seq_length(sq)}")
+
+    // An ask's value used where nothing binds it: the statement or the
+    // expression that uses it owns it.
+    ou = (b ? GetOptStr {})!
+    check(string.starts_with(ou, "opt-") == 1, "an optional string reply unwrapped: ${ou}")
+    oc = b ? GetOptStr {} ?? "none"
+    check(string.starts_with(oc, "opt-") == 1, "an optional string reply coalesced: ${oc}")
+    let om: string = match b ? GetOptStr {} {
+        none -> "none"
+        some(v) -> v
+    }
+    check(string.starts_with(om, "opt-") == 1, "a match over an optional string reply: ${om}")
+    println("used in place: ${ou} ${oc} ${om}")
+
+    if mem.heap_in_use_exact() {
+        grown = mem.steady_growth(|| {
+                a = b ? GetNamedHeld {}
+                a = b ? GetNamedFresh {}
+                check(string.length(a.name) > 0, "a struct reply in the window")
+                check(string.length(name_of(b ? GetNamedHeld {})) > 0, "an argument in the window")
+                _ = b ? GetNamedFresh {}
+                r = fetch(b)
+                check(string.length(r.name) > 0, "a returned reply in the window")
+                tt = b ? GetTuple {}
+                check(string.length(second(tt)) > 0, "a tuple in the window")
+                check(string.length(second(b ? GetTuple {})) > 0, "a tuple argument in the window")
+                _ = b ? GetTuple {}
+                oo = b ? GetOptStr {}
+                check(string.length(oo ?? "") > 0, "an optional string in the window")
+                _ = b ? GetOptStr {}
+                n3, s3, t3 = b ? Get3 {}
+                n3, s3, t3 = b ? Get3 {}
+                check(n3 > 0 && string.length(s3) + string.length(t3) > 0, "a 3-tuple in the window")
+                _, _, u3 = b ? Get3 {}
+                check(string.length(u3) > 0, "a 3-tuple with `_` slots in the window")
+                pt, pe = b ? GetTuple {}
+                check(string.length(second(pt)) > 0 && string.length(pe) == 0, "a pair in the window")
+                qs = b ? GetSeq {}
+                qs = b ? GetSeq {}
+                check(string.seq_length(qs) == 3, "a sequence in the window")
+                check(string.seq_length(fetch_seq(b)) == 3, "a returned sequence in the window")
+                check(string.seq_length(b ? GetSeq {}) == 3, "a sequence argument in the window")
+                b ? GetTuple {}
+                b ? GetOptStr {}
+                b ? GetSeq {}
+                b ? GetTag {}
+                b ? GetOptNamed {}
+                b ? GetFn {}
+                _ = b ? GetSeq {}
+                _ = b ? GetFn {}
+                _ = b ? GetName {}
+                check(string.length(b ? GetOptStr {} ?? "") > 0, "a coalesced optional in the window")
+                vz = b ? GetOptStr {} ?? "z"
+                check(string.length(vz) > 1, "a coalesced optional bound in the window")
+                check(string.length((b ? GetOptStr {})!) > 0, "an unwrapped optional in the window")
+                check((b ? GetOptStr {}) != none, "an optional compared in the window")
+                check((b ? GetOptStr {}) != "x", "an optional compared to a string in the window")
+                let mw: int = match b ? GetOptStr {} {
+                    none -> 0
+                    some(v) -> string.length(v)
+                }
+                check(mw > 0, "a match over an optional in the window")
+            }, 8)
+        check(grown == 0, "a value reply grew the heap by ${grown} bytes a round")
+    }
+    println("OK")
+}

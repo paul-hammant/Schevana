@@ -1,0 +1,324 @@
+// Validate std.cryptography.tls13_record — the TLS 1.3 record protection
+// layer (RFC 8446 §5.2). Offline: nonce-construction vectors, AAD assembly
+// via a full seal->open round-trip, inner content-type recovery, tamper
+// rejection, and sequence-number advance.
+
+import std.cryptography.tls13_record
+import std.bytes
+import std.string
+import std.io
+
+extern exit(code: int)
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+extern string_length(s: string) -> int
+
+fn hexval(h: int) -> int {
+    if h >= 48 && h <= 57 { return h - 48 }
+    if h >= 97 && h <= 102 { return h - 87 }
+    if h >= 65 && h <= 70 { return h - 55 }
+    return 0
+}
+fn from_hex(s: string) -> ptr {
+    slen = string_length(s)
+    n = slen / 2
+    b = bytes.new(n)
+    if n == 0 { return b }
+    i = 0
+    while i < n {
+        bytes.set(b, i, (hexval(string_char_at_n(s, slen, i * 2)) << 4) | hexval(string_char_at_n(s, slen, i * 2 + 1)))
+        i = i + 1
+    }
+    return b
+}
+fn to_hex(b: ptr, n: int) -> string {
+    hx = bytes.new(n * 2)
+    i = 0
+    while i < n {
+        v = bytes.get(b, i)
+        hi = (v >> 4) & 15
+        lo = v & 15
+        chi = 48 + hi
+        if hi >= 10 { chi = 87 + hi }
+        clo = 48 + lo
+        if lo >= 10 { clo = 87 + lo }
+        bytes.set(hx, i * 2, chi)
+        bytes.set(hx, i * 2 + 1, clo)
+        i = i + 1
+    }
+    return bytes.finish(hx, n * 2)
+}
+fn nonce_check(label: string, iv: ptr, seq: long, want: string) -> int {
+    n = tls13_record.nonce_for(iv, seq)
+    got = to_hex(n, 12)
+    bytes.free(n)
+    if got == want {
+        println("ok   ${label}")
+        return 1
+    }
+    println("FAIL ${label}: got ${got} want ${want}")
+    return 0
+}
+
+main() {
+    total_ok = 1
+
+    // --- nonce construction (iv XOR seq, right-aligned big-endian) ---
+    // Reference: iv=5d313eb2671276ee13000b30 (RFC 8448 §3 server iv).
+    iv = from_hex("5d313eb2671276ee13000b30")
+    if nonce_check("nonce seq=0", iv, 0, "5d313eb2671276ee13000b30") == 0 { total_ok = 0 }
+    if nonce_check("nonce seq=1", iv, 1, "5d313eb2671276ee13000b31") == 0 { total_ok = 0 }
+    if nonce_check("nonce seq=255", iv, 255, "5d313eb2671276ee13000bcf") == 0 { total_ok = 0 }
+    if nonce_check("nonce seq=256", iv, 256, "5d313eb2671276ee13000a30") == 0 { total_ok = 0 }
+    // seq = 0x0102030405060708
+    if nonce_check("nonce seq=big", iv, 72623859790382856, "5d313eb2661075ea16060c38") == 0 { total_ok = 0 }
+    bytes.free(iv)
+
+    // --- seal -> open round-trip (ChaCha20-Poly1305 key/iv) ---
+    key = from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    biv = from_hex("5d313eb2671276ee13000b30")
+    sender = tls13_record.new(bytes.view(key)[0..32], biv)
+    receiver = tls13_record.new(bytes.view(key)[0..32], biv)
+
+    msg = from_hex("48656c6c6f2c20544c5320312e3321") // "Hello, TLS 1.3!"
+    rec = tls13_record.seal_record(sender, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(msg))
+
+    // outer record header must be 0x17 0x0303 <len>
+    if bytes.get(rec, 0) != 0x17 || bytes.get(rec, 1) != 0x03 || bytes.get(rec, 2) != 0x03 {
+        println("FAIL record header not 17 0303"); total_ok = 0
+    } else {
+        println("ok   record header 0x17 0x0303")
+    }
+
+    opened = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    oerr = tls13_record.open_record(receiver, bytes.view(rec), &opened)
+    if oerr != "" {
+        println("FAIL open error: ${oerr}"); total_ok = 0
+    } else {
+        rt_ok = 1
+        if opened.content_type != tls13_record.CONTENT_APPLICATION_DATA {
+            println("FAIL content_type ${opened.content_type}"); rt_ok = 0
+        }
+        if opened.plaintext_len != bytes.length(msg) { println("FAIL pt_len"); rt_ok = 0 }
+        if opened.plaintext != null {
+            if to_hex(opened.plaintext, opened.plaintext_len) != to_hex(msg, bytes.length(msg)) {
+                println("FAIL plaintext mismatch"); rt_ok = 0
+            }
+        } else {
+            println("FAIL plaintext null"); rt_ok = 0
+        }
+        if rt_ok == 1 {
+            println("ok   seal->open round-trip (content_type + plaintext)")
+        } else {
+            total_ok = 0
+        }
+    }
+    if opened.plaintext != null { bytes.free(opened.plaintext) }
+
+    // --- tamper: flip a ciphertext byte -> open must fail. Reset receiver seq
+    //     by making a fresh receiver so the sequence matches record #0. ---
+    receiver2 = tls13_record.new(bytes.view(key)[0..32], biv)
+    bytes.set(rec, tls13_record.RECORD_HEADER_LEN + 2, (bytes.get(rec, tls13_record.RECORD_HEADER_LEN + 2) ^ 0x40) & 0xFF)
+    opened2 = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    terr = tls13_record.open_record(receiver2, bytes.view(rec), &opened2)
+    if terr == "" {
+        println("FAIL tampered record accepted"); total_ok = 0
+    } else {
+        println("ok   tampered record rejected (${terr})")
+    }
+    if opened2.plaintext != null { bytes.free(opened2.plaintext) }
+
+    // --- two records in sequence decrypt correctly (seq advances) ---
+    s2 = tls13_record.new(bytes.view(key)[0..32], biv)
+    r2 = tls13_record.new(bytes.view(key)[0..32], biv)
+    m1 = from_hex("6669727374") // "first"
+    m2 = from_hex("7365636f6e64") // "second"
+    rc1 = tls13_record.seal_record(s2, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(m1))
+    rc2 = tls13_record.seal_record(s2, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(m2))
+    o1 = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    o2 = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    e1 = tls13_record.open_record(r2, bytes.view(rc1), &o1)
+    e2 = tls13_record.open_record(r2, bytes.view(rc2), &o2)
+    seq_ok = 1
+    if e1 != "" || e2 != "" { println("FAIL seq open err ${e1} ${e2}"); seq_ok = 0 }
+    if o1.plaintext != null {
+        if to_hex(o1.plaintext, o1.plaintext_len) != to_hex(m1, bytes.length(m1)) { seq_ok = 0 }
+    }
+    if o2.plaintext != null {
+        if to_hex(o2.plaintext, o2.plaintext_len) != to_hex(m2, bytes.length(m2)) { seq_ok = 0 }
+    }
+    if seq_ok == 1 {
+        println("ok   two-record sequence decrypts (seq advances)")
+    } else {
+        println("FAIL two-record sequence"); total_ok = 0
+    }
+    if o1.plaintext != null { bytes.free(o1.plaintext) }
+    if o2.plaintext != null { bytes.free(o2.plaintext) }
+
+    // --- AES-128-GCM AEAD selection round-trips (16-byte key) ---
+    akey = bytes.new(16)
+    ai = 0
+    while ai < 16 { bytes.set(akey, ai, (ai * 13 + 5) & 0xFF); ai = ai + 1 }
+    aiv = bytes.new(12)
+    ai2 = 0
+    while ai2 < 12 { bytes.set(aiv, ai2, (ai2 * 3 + 1) & 0xFF); ai2 = ai2 + 1 }
+    asend = tls13_record.new_aead(tls13_record.AEAD_AES_128_GCM, bytes.view(akey)[0..16], aiv)
+    arecv = tls13_record.new_aead(tls13_record.AEAD_AES_128_GCM, bytes.view(akey)[0..16], aiv)
+    amsg = bytes.new(20)
+    am = 0
+    while am < 20 { bytes.set(amsg, am, 97 + (am % 26)); am = am + 1 }
+    arec = tls13_record.seal_record(asend, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(amsg)[0..20])
+    ao = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    aerr = tls13_record.open_record(arecv, bytes.view(arec), &ao)
+    aok = 1
+    if string.equals(aerr, "") != 1 { aok = 0 }
+    else {
+        if ao.content_type != tls13_record.CONTENT_APPLICATION_DATA { aok = 0 }
+        if ao.plaintext_len != 20 { aok = 0 }
+        if aok == 1 {
+            if to_hex(ao.plaintext, 20) != to_hex(amsg, 20) { aok = 0 }
+        }
+    }
+    if aok == 1 {
+        println("ok   AES-128-GCM record round-trips (16-byte key)")
+    } else {
+        println("FAIL AES-128-GCM record round-trip"); total_ok = 0
+    }
+
+    // --- AES-256-GCM AEAD selection round-trips (32-byte key) ---
+    a2key = bytes.new(32)
+    a2i = 0
+    while a2i < 32 { bytes.set(a2key, a2i, (a2i * 9 + 1) & 0xFF); a2i = a2i + 1 }
+    a2iv = bytes.new(12)
+    a2j = 0
+    while a2j < 12 { bytes.set(a2iv, a2j, (a2j * 5 + 2) & 0xFF); a2j = a2j + 1 }
+    a2send = tls13_record.new_aead(tls13_record.AEAD_AES_256_GCM, bytes.view(a2key)[0..32], a2iv)
+    a2recv = tls13_record.new_aead(tls13_record.AEAD_AES_256_GCM, bytes.view(a2key)[0..32], a2iv)
+    a2msg = bytes.new(40)
+    a2m = 0
+    while a2m < 40 { bytes.set(a2msg, a2m, 65 + (a2m % 26)); a2m = a2m + 1 }
+    a2rec = tls13_record.seal_record(a2send, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(a2msg)[0..40])
+    a2o = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    a2err = tls13_record.open_record(a2recv, bytes.view(a2rec), &a2o)
+    a2ok = 1
+    if string.equals(a2err, "") != 1 { a2ok = 0 }
+    else {
+        if a2o.plaintext_len != 40 { a2ok = 0 }
+        if a2ok == 1 {
+            if to_hex(a2o.plaintext, 40) != to_hex(a2msg, 40) { a2ok = 0 }
+        }
+    }
+    if a2ok == 1 {
+        println("ok   AES-256-GCM record round-trips (32-byte key)")
+    } else {
+        println("FAIL AES-256-GCM record round-trip"); total_ok = 0
+    }
+    if a2o.plaintext != null { bytes.free(a2o.plaintext) }
+    tls13_record.free_ctx(a2send)
+    tls13_record.free_ctx(a2recv)
+    bytes.free(a2key); bytes.free(a2iv); bytes.free(a2msg); bytes.free(a2rec)
+
+    // --- alert record round-trip: seal a 2-byte alert, open it back ---
+    alkey = bytes.new(16)
+    alk = 0
+    while alk < 16 { bytes.set(alkey, alk, (alk * 7 + 3) & 0xFF); alk = alk + 1 }
+    aliv = bytes.new(12)
+    alj = 0
+    while alj < 12 { bytes.set(aliv, alj, (alj * 2 + 1) & 0xFF); alj = alj + 1 }
+    alsend = tls13_record.new_aead(tls13_record.AEAD_AES_128_GCM, bytes.view(alkey)[0..16], aliv)
+    alrecv = tls13_record.new_aead(tls13_record.AEAD_AES_128_GCM, bytes.view(alkey)[0..16], aliv)
+    almsg = bytes.new(2)
+    bytes.set(almsg, 0, 2) // fatal
+    bytes.set(almsg, 1, 42) // bad_certificate
+    alrec = tls13_record.seal_record(alsend, tls13_record.CONTENT_ALERT, bytes.view(almsg)[0..2])
+    alo = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0 }
+    alerr = tls13_record.open_record(alrecv, bytes.view(alrec), &alo)
+    alok = 1
+    if string.equals(alerr, "") != 1 { alok = 0 }
+    else {
+        if alo.content_type != tls13_record.CONTENT_ALERT { alok = 0 }
+        if alo.plaintext_len != 2 { alok = 0 }
+        if alok == 1 {
+            if (bytes.get(alo.plaintext, 0) & 0xFF) != 2 { alok = 0 }
+            if (bytes.get(alo.plaintext, 1) & 0xFF) != 42 { alok = 0 }
+        }
+    }
+    if alok == 1 {
+        println("ok   alert record seals/opens (content_type=21, level+desc)")
+    } else {
+        println("FAIL alert record round-trip"); total_ok = 0
+    }
+    if alo.plaintext != null { bytes.free(alo.plaintext) }
+    tls13_record.free_ctx(alsend)
+    tls13_record.free_ctx(alrecv)
+    bytes.free(alkey); bytes.free(aliv); bytes.free(almsg); bytes.free(alrec)
+    if ao.plaintext != null { bytes.free(ao.plaintext) }
+    tls13_record.free_ctx(asend)
+    tls13_record.free_ctx(arecv)
+    bytes.free(akey); bytes.free(aiv); bytes.free(amsg); bytes.free(arec)
+
+    // ---- record-size / sequence hardening (RFC 8446 §5.1/§5.2/§5.3) ----
+    hctx = tls13_record.new(bytes.view(key)[0..32], biv)
+
+    // open_record rejects a TLSCiphertext claiming > 2^14 + 256 bytes before
+    // it allocates. Forge a 5-byte header with length 0xFFFF and a short body;
+    // the length check must fire regardless of the (absent) real payload.
+    big_len = tls13_record.RECORD_HEADER_LEN + tls13_record.TAG_LEN + 8
+    big = bytes.new(big_len)
+    bytes.set(big, big_len - 1, 0) // establish logical length (bytes.new leaves it 0)
+    bytes.set(big, 0, tls13_record.OPAQUE_APPLICATION_DATA)
+    bytes.set(big, 1, 0x03)
+    bytes.set(big, 2, 0x03)
+    bytes.set(big, 3, 0xFF) // length hi
+    bytes.set(big, 4, 0xFF) // length lo -> 65535, over the 16640 cap
+    OpenedRecord ob
+    berr = tls13_record.open_record(hctx, bytes.view(big)[0..big_len], &ob)
+    if string.equals(berr, "record: length exceeds maximum record size") == 1 {
+        println("ok   oversized ciphertext rejected")
+    } else {
+        println("FAIL oversized ciphertext not rejected: got \"${berr}\""); total_ok = 0
+    }
+
+    // seal_record rejects a plaintext fragment over 2^14 bytes (returns null).
+    over = bytes.new(tls13_record.CONTENT_MAX_PLAIN_LEN + 1)
+    bytes.set(over, tls13_record.CONTENT_MAX_PLAIN_LEN, 0)
+    sbig = tls13_record.seal_record(hctx, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(over))
+    if sbig == null {
+        println("ok   oversized plaintext rejected")
+    } else {
+        println("FAIL oversized plaintext sealed"); total_ok = 0
+        bytes.free(sbig)
+    }
+
+    // a null context is rejected on both paths rather than dereferenced.
+    if tls13_record.seal_record(null, tls13_record.CONTENT_APPLICATION_DATA, bytes.view(msg)) != null {
+        println("FAIL seal_record(null) did not reject"); total_ok = 0
+    } else { println("ok   seal_record null ctx rejected") }
+    OpenedRecord onull
+    if string.equals(tls13_record.open_record(null, bytes.view(rec), &onull), "record: null context") != 1 {
+        println("FAIL open_record(null) did not reject"); total_ok = 0
+    } else { println("ok   open_record null ctx rejected") }
+
+    tls13_record.free_ctx(hctx)
+    bytes.free(big)
+    bytes.free(over)
+
+    tls13_record.free_ctx(sender)
+    tls13_record.free_ctx(receiver)
+    tls13_record.free_ctx(receiver2)
+    tls13_record.free_ctx(s2)
+    tls13_record.free_ctx(r2)
+    bytes.free(key)
+    bytes.free(biv)
+    bytes.free(msg)
+    bytes.free(rec)
+    bytes.free(m1)
+    bytes.free(m2)
+    bytes.free(rc1)
+    bytes.free(rc2)
+
+    if total_ok == 0 {
+        println("tls13_record: FAILURES")
+        exit(1)
+    }
+    println("tls13_record: all checks pass")
+}

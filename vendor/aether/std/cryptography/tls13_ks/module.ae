@@ -1,0 +1,293 @@
+// MIT License (https://opensource.org/licenses/MIT)
+// Portions copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org)
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.cryptography.tls13_ks — the TLS 1.3 key-schedule *driver* (RFC 8446
+// §7.1) in pure Aether, on top of std.cryptography.tls13_kdf. NO externs to
+// OpenSSL. This turns the raw Expand-Label/Derive-Secret helpers into the
+// actual secret chain a handshake walks:
+//
+//   Early Secret     = HKDF-Extract(0, PSK|0)
+//   (empty)          Derive-Secret(., "derived", "")
+//   Handshake Secret = HKDF-Extract(derived, ECDHE)
+//     c hs traffic   = Derive-Secret(HS, "c hs traffic", CH..SH)
+//     s hs traffic   = Derive-Secret(HS, "s hs traffic", CH..SH)
+//   (empty)          Derive-Secret(HS, "derived", "")
+//   Master Secret    = HKDF-Extract(derived, 0)
+//     c ap traffic   = Derive-Secret(MS, "c ap traffic", CH..SF)
+//     s ap traffic   = Derive-Secret(MS, "s ap traffic", CH..SF)
+//
+// and, from any traffic secret, the record protection key + iv:
+//   write_key = HKDF-Expand-Label(secret, "key", "", key_len)
+//   write_iv  = HKDF-Expand-Label(secret, "iv",  "", 12)
+//
+// Supports PSK resumption (early_secret_psk / psk_from_resumption / binder_key)
+// alongside the PSK-less full handshake. 0-RTT early data is out of scope.
+// It is hash-agnostic on `algo` ("sha256" for the subset's
+// TLS_CHACHA20_POLY1305_SHA256 / TLS_AES_128_GCM_SHA256 suites, "sha384"
+// for the SHA-384 suites). Transcript hashes are supplied by the caller
+// (already computed), so this stays a pure key-schedule with no message
+// parsing.
+//
+// Import with:  import std.cryptography.tls13_ks
+//
+//   early_secret(algo)                              -> ptr (Hash.len)
+//   handshake_secret(algo, early, ecdhe)    -> ptr
+//   master_secret(algo, handshake)                  -> ptr
+//   traffic_secret(algo, secret, label, th) -> ptr   (Derive-Secret)
+//   write_key(algo, traffic_secret, key_len) -> ptr
+//   write_iv(algo, traffic_secret)                  -> ptr   (12 bytes)
+//   next_traffic_secret(algo, secret)       -> ptr   (KeyUpdate, 7.2)
+//   key_update(algo, ctx, secret)           -> ptr   (rekeys ctx too)
+//
+// All results are freshly allocated std.bytes (caller frees).
+
+import std.bytes
+import std.cryptography.hkdf
+import std.cryptography.tls13_kdf
+import std.cryptography.tls13_record
+
+extern malloc(size: int) -> ptr
+extern free(p: ptr)
+
+exports(
+    early_secret, early_secret_psk, psk_from_resumption, binder_key, external_binder_key, early_traffic_secret,
+    handshake_secret, master_secret,
+    traffic_secret, next_traffic_secret, key_update, free_secret, write_key, write_iv,
+    IV_LEN
+)
+
+const IV_LEN = 12
+
+// A zero buffer of `n` bytes (fully zero-filled — bytes.new alone is not).
+fn zeros(n: int) -> ptr {
+    b = bytes.new(n)
+    if n > 0 { bytes.set(b, n - 1, 0) }
+    i = 0
+    while i < n {
+        bytes.set(b, i, 0)
+        i = i + 1
+    }
+    return b
+}
+
+// SHA-256("")/SHA-384("") length helper via hkdf.hash_len.
+fn hlen(algo: string) -> int {
+    return hkdf.hash_len(algo)
+}
+
+// Early Secret = HKDF-Extract(salt=0, IKM = PSK or Hash.len zero bytes).
+// PSK-less: IKM is Hash.len zero bytes; salt is Hash.len zero bytes.
+early_secret(algo: string) -> ptr {
+    hl = hlen(algo)
+    salt = zeros(hl)
+    ikm = zeros(hl)
+    prk = hkdf.extract(algo, bytes.view(salt)[0..hl], bytes.view(ikm)[0..hl])
+    bytes.wipe_free(salt)
+    bytes.wipe_free(ikm)
+    return prk
+}
+
+// Early Secret for RESUMPTION = HKDF-Extract(salt=0, IKM = PSK). Same as
+// early_secret but keyed by the resumption PSK instead of zeros (RFC 8446 §7.1).
+early_secret_psk(algo: string, psk: byte[]) -> ptr {
+    hl = hlen(algo)
+    salt = zeros(hl)
+    prk = hkdf.extract(algo, bytes.view(salt)[0..hl], psk)
+    bytes.wipe_free(salt)
+    return prk
+}
+
+// PSK from a resumption_master_secret + ticket_nonce (RFC 8446 §4.6.1):
+//   PSK = HKDF-Expand-Label(res_master, "resumption", ticket_nonce, Hash.len)
+psk_from_resumption(algo: string, res_master: ptr, rm_len: int, nonce: byte[]) -> ptr {
+    if nonce.len < 0 { panic("tls13_ks.psk_from_resumption: the `nonce` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    hl = hlen(algo)
+    return tls13_kdf.expand_label(algo, bytes.view(res_master)[0..rm_len], "resumption", nonce, hl)
+}
+
+// The PSK binder key = Derive-Secret(EarlySecret_psk, "res binder", "")
+// (RFC 8446 §7.1). Used to key the binder Finished MAC over the truncated
+// ClientHello. `early` is early_secret_psk(...).
+binder_key(algo: string, early: ptr) -> ptr {
+    return binder_key_labelled(algo, early, "res binder")
+}
+
+// The binder key of an EXTERNAL PSK, one provisioned out of band rather
+// than taken from a NewSessionTicket: Derive-Secret(early, "ext binder", "")
+// (RFC 8446 7.1). The two labels keep a key that was used as one kind of
+// PSK from verifying a binder made as the other (4.2.11). `early` is
+// early_secret_psk(...) of the external key. Fresh; free with free_secret.
+external_binder_key(algo: string, early: ptr) -> ptr {
+    return binder_key_labelled(algo, early, "ext binder")
+}
+
+fn binder_key_labelled(algo: string, early: ptr, label: string) -> ptr {
+    hl = hlen(algo)
+    empty_th = empty_transcript_hash(algo)
+    bk = tls13_kdf.derive_secret(algo, bytes.view(early)[0..hl], label, bytes.view(empty_th)[0..hl])
+    bytes.wipe_free(empty_th)
+    return bk
+}
+
+// The client_early_traffic_secret = Derive-Secret(EarlySecret_psk, "c e traffic",
+// ClientHello) (RFC 8446 §7.1). This keys the 0-RTT early-data records the
+// client sends in its first flight. `early` is early_secret_psk(...); `th` is
+// Transcript-Hash(ClientHello) (the full CH incl. its binder).
+early_traffic_secret(algo: string, early: ptr, th: byte[]) -> ptr {
+    if th.len < 0 { panic("tls13_ks.early_traffic_secret: the `th` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    hl = hlen(algo)
+    return tls13_kdf.derive_secret(algo, bytes.view(early)[0..hl], "c e traffic", th)
+}
+
+// Handshake Secret = HKDF-Extract(salt = Derive-Secret(Early, "derived", ""),
+//                                 IKM = ECDHE shared secret).
+// The empty-string transcript hash for "derived" is Hash(""), which
+// tls13_kdf.derive_secret expects the caller to pass. We compute it here as
+// the hash of the empty message via hkdf's underlying hash — but to stay
+// hash-agnostic without a direct hash dependency, the caller-facing contract
+// is: pass the ECDHE secret; we derive the "derived" salt internally using
+// the standard empty-transcript hash, which the caller provides implicitly
+// through the algo. We inline the empty-hash constants for the two subset
+// hashes.
+handshake_secret(algo: string, early: ptr, ecdhe: byte[]) -> ptr {
+    hl = hlen(algo)
+    empty_th = empty_transcript_hash(algo)
+    // salt = Derive-Secret(Early, "derived", Hash(""))
+    salt = tls13_kdf.derive_secret(algo, bytes.view(early)[0..hl], "derived", bytes.view(empty_th)[0..hl])
+    prk = hkdf.extract(algo, bytes.view(salt)[0..hl], ecdhe)
+    bytes.wipe_free(empty_th)
+    bytes.wipe_free(salt)
+    return prk
+}
+
+// Master Secret = HKDF-Extract(salt = Derive-Secret(HS, "derived", ""),
+//                              IKM = Hash.len zero bytes).
+master_secret(algo: string, handshake: ptr) -> ptr {
+    hl = hlen(algo)
+    empty_th = empty_transcript_hash(algo)
+    salt = tls13_kdf.derive_secret(algo, bytes.view(handshake)[0..hl], "derived", bytes.view(empty_th)[0..hl])
+    ikm = zeros(hl)
+    prk = hkdf.extract(algo, bytes.view(salt)[0..hl], bytes.view(ikm)[0..hl])
+    bytes.wipe_free(empty_th)
+    bytes.wipe_free(salt)
+    bytes.wipe_free(ikm)
+    return prk
+}
+
+// A named traffic secret = Derive-Secret(secret, label, transcript_hash).
+// `label` is e.g. "c hs traffic" / "s hs traffic" / "c ap traffic" /
+// "s ap traffic". `th`/`th_len` is the running transcript hash at that point.
+traffic_secret(algo: string, secret: ptr, label: string, th: byte[]) -> ptr {
+    if th.len < 0 { panic("tls13_ks.traffic_secret: the `th` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    hl = hlen(algo)
+    return tls13_kdf.derive_secret(algo, bytes.view(secret)[0..hl], label, th)
+}
+
+// Record write key = HKDF-Expand-Label(traffic_secret, "key", "", key_len).
+// key_len is 16 for AES-128-GCM, 32 for ChaCha20-Poly1305 / AES-256-GCM.
+write_key(algo: string, secret: byte[], key_len: int) -> ptr {
+    if secret.len < 0 { panic("tls13_ks.write_key: the `secret` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    hl = hlen(algo)
+    empty = zeros(0)
+    k = tls13_kdf.expand_label(algo, secret[0..hl], "key", bytes.view(empty)[0..0], key_len)
+    bytes.wipe_free(empty)
+    return k
+}
+
+// The next application traffic secret after a KeyUpdate (RFC 8446 7.2):
+// HKDF-Expand-Label(secret, "traffic upd", "", Hash.length). Fresh bytes;
+// `secret` is consumed: zeroed and freed, as 7.2 asks once its successor
+// exists.
+next_traffic_secret(algo: string, secret: @frees ptr) -> ptr {
+    hl = hlen(algo)
+    empty = zeros(0)
+    nxt = tls13_kdf.expand_label(algo, bytes.view(secret)[0..hl], "traffic upd", bytes.view(empty)[0..0], hl)
+    bytes.wipe_free(empty)
+    free_secret(secret)
+    return nxt
+}
+
+// Move one direction of a connection on at a KeyUpdate (RFC 8446 4.6.3,
+// 7.2): the next traffic secret from `secret`, which is consumed (zeroed and
+// freed), and the record context `ctx` keyed afresh from it, its AEAD and
+// key length unchanged and its sequence number 0. Returns the new secret
+// (caller owns; hand it to the next key_update or free_secret).
+key_update(algo: string, ctx: ptr, secret: @frees ptr) -> ptr {
+    nxt = next_traffic_secret(algo, secret)
+    rc = ctx as *tls13_record.RecordCtx
+    kl = rc.key_len
+    k = write_key(algo, bytes.view(nxt)[0..hlen(algo)], kl)
+    iv = write_iv(algo, nxt)
+    tls13_record.rekey(ctx, bytes.view(k)[0..kl], iv)
+    free_secret(k)
+    free_secret(iv)
+    return nxt
+}
+
+// Zero a secret, then free it (null is ignored): bytes.wipe_free, whose
+// zeroing the compiler cannot drop, where a loop of bytes.set before the
+// free was a dead store (#3414).
+free_secret(secret: @frees ptr) {
+    bytes.wipe_free(secret)
+}
+
+// Record write iv = HKDF-Expand-Label(traffic_secret, "iv", "", 12).
+write_iv(algo: string, secret: ptr) -> ptr {
+    hl = hlen(algo)
+    empty = zeros(0)
+    iv = tls13_kdf.expand_label(algo, bytes.view(secret)[0..hl], "iv", bytes.view(empty)[0..0], IV_LEN)
+    bytes.wipe_free(empty)
+    return iv
+}
+
+// The transcript hash of the empty message, Hash(""), for the two subset
+// hashes. These are fixed constants (the well-known empty-input digests):
+//   SHA-256("") = e3b0c442...  SHA-384("") = 38b060a7...
+// Returned as a fresh std.bytes buffer (caller frees).
+fn empty_transcript_hash(algo: string) -> ptr {
+    if algo == "sha384" {
+        return hex32plus(algo)
+    }
+    // default sha256
+    h = bytes.new(32)
+    set_hex32(h, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    return h
+}
+
+// SHA-384 empty hash (48 bytes).
+fn hex32plus(algo: string) -> ptr {
+    h = bytes.new(48)
+    set_hexn(h, 48, "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")
+    return h
+}
+
+// Fill a 32-byte buffer from a 64-char hex string.
+fn set_hex32(b: ptr, s: string) {
+    set_hexn(b, 32, s)
+}
+
+fn set_hexn(b: ptr, n: int, s: string) {
+    i = 0
+    while i < n {
+        hi = hexval(char_at(s, i * 2))
+        lo = hexval(char_at(s, i * 2 + 1))
+        bytes.set(b, i, (hi << 4) | lo)
+        i = i + 1
+    }
+}
+
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+@c_include("aether_string_inline.h")
+@extern("aether_string_length_inline") string_length(s: string) -> int @c_import
+
+fn char_at(s: string, i: int) -> int {
+    return string_char_at_n(s, string_length(s), i)
+}
+
+fn hexval(h: int) -> int {
+    if h >= 48 && h <= 57 { return h - 48 }
+    if h >= 97 && h <= 102 { return h - 87 }
+    if h >= 65 && h <= 70 { return h - 55 }
+    return 0
+}

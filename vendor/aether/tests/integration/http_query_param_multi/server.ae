@@ -1,0 +1,89 @@
+// #625 regression: http.get_query_param must return the value for the
+// requested key, not whatever the LAST key's value was. The previous
+// implementation used a function-local static buffer that two sequential
+// calls overwrote, so both returned pointers aliased the second call's
+// value (`?alpha=AAA&beta=BBB` → `a=[BBB] b=[BBB]`).
+
+import std.http
+import std.os
+
+extern exit(code: int)
+
+handle(req: ptr, res: ptr, ud: ptr) {
+    // Read each key BEFORE building the body so the bug, if reintroduced,
+    // shows up as both reads aliasing the last-written value.
+    a = http.get_query_param(req, "alpha")
+    b = http.get_query_param(req, "beta")
+    c = http.get_query_param(req, "gamma")
+    if a == null { a = "<null>" }
+    if b == null { b = "<null>" }
+    if c == null { c = "<null>" }
+
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "a=[${a}] b=[${b}] c=[${c}]")
+}
+
+handle_single(req: ptr, res: ptr, ud: ptr) {
+    only = http.get_query_param(req, "only")
+    if only == null { only = "<null>" }
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "only=[${only}]")
+}
+
+handle_missing(req: ptr, res: ptr, ud: ptr) {
+    missing = http.get_query_param(req, "nope")
+    if missing == null { missing = "<null>" }
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "nope=[${missing}]")
+}
+
+// The raw value and the decoded one side by side: get_query_param is the
+// value as it came on the wire, query_param decodes it (and the key).
+handle_decoded(req: ptr, res: ptr, ud: ptr) {
+    raw = http.get_query_param(req, "q")
+    if raw == null { raw = "<null>" }
+    dec, err = http.query_param(req, "q")
+    spaced, _e = http.query_param(req, "a b")
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "raw=[${raw}] dec=[${dec}] err=[${err}] spaced=[${spaced}]")
+}
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    raw = http.server_create(0)
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 {
+        println("FAIL: server_create returned null")
+        exit(1)
+    }
+
+    http.server_get(raw, "/multi", handle, 0)
+    http.server_get(raw, "/single", handle_single, 0)
+    http.server_get(raw, "/missing", handle_missing, 0)
+    http.server_get(raw, "/decoded", handle_decoded, 0)
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(raw, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(raw)}")
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    sleep(60000)
+    exit(0)
+}

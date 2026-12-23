@@ -1,0 +1,1562 @@
+name: Release
+
+# Every merge to main creates a versioned release automatically.
+#
+# Version bump rules:
+#   - Commit message starts with "major"  ->  bump MAJOR
+#   - Anything else                       ->  bump MINOR (default)
+#
+# Manual tag push (v*.*.*) also triggers a build + publish.
+#
+# Flow (state-based, no commit message parsing):
+#   1. Push to main → prepare job reads VERSION and checks if vX.Y.Z tag exists
+#   2a. Tag EXISTS   → bump job computes next version, opens a release PR;
+#                      while that PR is open, each later push to main
+#                      rebuilds its branch from the new HEAD (#2282)
+#   2b. Tag MISSING  → tag job tags the release commit (the one that set
+#                      VERSION), so the tag holds what its notes describe
+#   3. Tag push → build + publish jobs create the GitHub Release
+#
+# This is robust regardless of merge strategy (squash, merge commit, rebase).
+# With a merge commit the release commit is the release PR's head; with a
+# squash or rebase it is the commit on main that carries the bump, which
+# also carries anything merged ahead of it, as before.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+# Serialize all release runs — prevents race conditions when multiple PRs
+# merge in quick succession (second run queues until first completes).
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# Least privilege for every job that does not ask for more (#3746). The
+# repository default is read, but a workflow says so itself, so a change
+# of that default cannot widen what its jobs hold.
+permissions:
+  contents: read
+
+jobs:
+  # ================================================================== #
+  # PREPARE — decide whether to bump or tag based on repo state        #
+  # ================================================================== #
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-26.04
+    if: github.ref == 'refs/heads/main'
+
+    # `pull-requests: read` lets the decide step query PR state via gh,
+    # so we can distinguish an in-flight release PR (skip) from an
+    # abandoned branch (delete + retry). `contents: write` is needed
+    # to delete a stale release branch.
+    permissions:
+      contents: write
+      pull-requests: read
+
+    outputs:
+      action:  ${{ steps.decide.outputs.action }}
+      version: ${{ steps.decide.outputs.version }}
+      tag:     ${{ steps.decide.outputs.tag }}
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Decide action
+      id: decide
+      env:
+        COMMIT_MSG: ${{ github.event.head_commit.message }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        TAG="v${VERSION}"
+
+        if git rev-parse "$TAG" >/dev/null 2>&1; then
+          # Tag exists for current VERSION → compute next version from latest tag
+          # Use latest git tag (not VERSION file) to avoid stale-VERSION chains
+          LATEST_TAG=$(git tag -l 'v*.*.*' --sort=-version:refname | head -1)
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG="$TAG"
+          fi
+          OLD=$(echo "$LATEST_TAG" | sed 's/^v//')
+          MAJOR=$(echo "$OLD" | cut -d. -f1)
+          MINOR=$(echo "$OLD" | cut -d. -f2)
+
+          if echo "$COMMIT_MSG" | grep -q "^major"; then
+            NEW="$((MAJOR + 1)).0.0"
+          else
+            NEW="${MAJOR}.$((MINOR + 1)).0"
+          fi
+
+          NEW_TAG="v$NEW"
+          BRANCH="release/v${NEW}"
+
+          # If next tag also exists (idempotent), skip entirely
+          if git rev-parse "$NEW_TAG" >/dev/null 2>&1; then
+            echo "Tag $NEW_TAG already exists -- nothing to do"
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # This version's release PR may already have merged while its tag
+          # run waits behind this one (runs are serialized): this push came
+          # first, so its VERSION is still the old one, the branch is gone
+          # with the merge, and the tag is not made yet. Bumping here opened
+          # a second PR for a version about to be tagged (#2285). Checked
+          # whether or not the branch still exists.
+          MERGED_PR=$(gh pr list --head "$BRANCH" --state merged --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
+          if [ -n "$MERGED_PR" ]; then
+            echo "Release PR #$MERGED_PR for $BRANCH has merged; its tag run follows -- skipping"
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # If the branch exists, decide based on its PR state — not branch
+          # existence alone. Previous logic skipped on branch existence,
+          # which left the workflow permanently stuck whenever a release PR
+          # was abandoned without being merged or closed.
+          if git ls-remote --heads origin "$BRANCH" | grep -q "$BRANCH"; then
+            PR_STATE=$(gh pr list --head "$BRANCH" --state all --json state --jq '.[0].state // ""' 2>/dev/null || echo "")
+
+            case "$PR_STATE" in
+              OPEN)
+                # Keep the open PR level with main, so a change merged while
+                # it waits ships in this release rather than the next. A
+                # push the branch does not already contain rebuilds it from
+                # this commit, the same version by the same steps as a bump.
+                # (The tag is the release commit itself, so the notes match
+                # the tag either way; see the tag job and #2282.)
+                if git merge-base --is-ancestor HEAD "origin/$BRANCH"; then
+                  echo "Release PR for $BRANCH is OPEN and already covers $(git rev-parse --short HEAD) -- skipping (waiting on merge)"
+                  echo "action=skip" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                echo "Release PR for $BRANCH is OPEN and main has moved -- rebuilding it from $(git rev-parse --short HEAD)"
+                echo "action=refresh"   >> "$GITHUB_OUTPUT"
+                echo "version=$NEW"     >> "$GITHUB_OUTPUT"
+                echo "tag=$NEW_TAG"     >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              CLOSED|"")
+                # Closed without merging, or no PR was ever opened for the
+                # branch — branch is stale. Delete it and fall through to
+                # creating a fresh bump PR.
+                echo "Release PR for $BRANCH is ${PR_STATE:-MISSING} -- deleting stale branch and re-bumping"
+                git push origin --delete "$BRANCH" || true
+                ;;
+            esac
+          fi
+
+          echo "action=bump"      >> "$GITHUB_OUTPUT"
+          echo "version=$NEW"     >> "$GITHUB_OUTPUT"
+          echo "tag=$NEW_TAG"     >> "$GITHUB_OUTPUT"
+          echo "Will bump: $OLD -> $NEW (latest tag: $LATEST_TAG)"
+        else
+          # No tag for current VERSION → this is a merged release PR, create tag
+          echo "action=tag"       >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
+          echo "Will tag: $TAG"
+        fi
+
+  # ================================================================== #
+  # BUMP — open a version-bump PR, or rebuild the open one (refresh)   #
+  # ================================================================== #
+  bump:
+    name: Auto-bump version
+    needs: prepare
+    if: needs.prepare.outputs.action == 'bump' || needs.prepare.outputs.action == 'refresh'
+    runs-on: ubuntu-26.04
+
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Create release PR
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        VERSION="${{ needs.prepare.outputs.version }}"
+        BRANCH="release/v${VERSION}"
+
+        git config user.name  "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+        git checkout -b "$BRANCH"
+
+        # Update VERSION file
+        echo "$VERSION" > VERSION
+        git add VERSION
+
+        # Turn [current] into this version's heading (#1477).
+        #
+        # This used to be a bare `if grep -q ... ; then rename; fi`, which does
+        # exactly what it says and silently ships a release with no CHANGELOG
+        # section when the condition is false. Releases 0.506.0 through 0.509.0
+        # went out that way: four releases of real work, including a Windows
+        # packaging fix, recorded nowhere. The file is what a downstream
+        # consumer reads to decide whether to upgrade, so silence is the one
+        # outcome that must not be available.
+        #
+        # An intentionally empty release is still possible, it just has to say
+        # so: put [skip changelog] in the release-trigger commit message.
+        SKIP_CHANGELOG=0
+        if git log -1 --pretty=%B | grep -qi '\[skip changelog\]'; then
+          SKIP_CHANGELOG=1
+        fi
+
+        # Take every pending fragment first, whatever its age (#2002).
+        #
+        # The daily fold holds a fragment for a cooling-off window so a
+        # change reverted soon after it lands never becomes a permanent
+        # line. A release is different: it is a deliberate "ship what is
+        # here", and a change merged minutes before one must not be missing
+        # from its release notes. So --all, and the entries land under
+        # [current] below before it is renamed to this version.
+        python3 tests/scripts/collect_changelogs.py --all
+        git add -A new_changelogs CHANGELOG.md 2>/dev/null || true
+
+        if grep -q "^## \[${VERSION}\]" CHANGELOG.md; then
+          echo "::error::CHANGELOG.md already has a '## [${VERSION}]' heading."
+          echo "A blind rename would create a second one; ## [0.435.0] and"
+          echo "## [0.497.0] are both duplicated on main from exactly this."
+          exit 1
+        fi
+
+        # Does [current] actually say anything, or is it just a heading?
+        # Once the release leaves a fresh empty [current] behind (below), the
+        # presence of the heading stops meaning there is something to ship,
+        # so the emptiness guard has to look at the body instead.
+        CURRENT_BODY=$(awk '/^## \[current\]$/{f=1;next} /^## \[/{f=0} f' CHANGELOG.md \
+                       | grep -vE '^[[:space:]]*$|^### ' | head -1)
+
+        if [ -n "$CURRENT_BODY" ]; then
+          # Anchored to line-start and limited to the first match. An
+          # unanchored, unlimited `s/## \[current\]/.../` rewrites every
+          # occurrence in the file — including ones inside prose. That is not
+          # hypothetical: it is how the 0.515.0 heading became
+          # `## [0.515.0]'; then rename;`. That entry described this very
+          # rename step and quoted `## [current]` in its body, so the release
+          # corrupted the one entry documenting its own bug.
+          sed -i "0,/^## \[current\]$/s//## [${VERSION}]/" CHANGELOG.md
+
+          # Leave a fresh, empty [current] above the version just cut.
+          #
+          # Without this, main has no [current] between releases, and every
+          # open branch that added one collides with the new version heading
+          # in the same position: git resolves it by taking main's heading,
+          # so the branch's entry lands inside a released section and the
+          # file ends up with no [current] at all. That has happened to three
+          # separate branches, each fixed by hand.
+          #
+          # With a [current] always present, a branch's [current] merges with
+          # main's rather than against a version heading, and the entries
+          # underneath merge as text.
+          printf '## [current]\n\n' > /tmp/changelog.new
+          awk -v v="## [${VERSION}]" '
+              $0 == v && !done { print; done = 1; next }
+              { print }
+          ' CHANGELOG.md >> /tmp/changelog.new
+          # Splice: everything before the new version heading is the preamble,
+          # so the empty [current] goes immediately above it.
+          awk -v v="## [${VERSION}]" '
+              BEGIN { inserted = 0 }
+              $0 == v && !inserted { print "## [current]"; print ""; inserted = 1 }
+              { print }
+          ' CHANGELOG.md > /tmp/changelog.spliced
+          mv /tmp/changelog.spliced CHANGELOG.md
+          rm -f /tmp/changelog.new
+
+          git add CHANGELOG.md
+        elif [ "$SKIP_CHANGELOG" = "1" ]; then
+          echo "No [current] section, and the trigger commit says [skip changelog]."
+        else
+          # Nothing recorded under [current]. Whether that is a mistake depends
+          # on what has actually changed since the last release.
+          #
+          # A release leaves [current] empty behind it, so the very next merge
+          # to main arrives with nothing under the heading. When that merge is
+          # a chore, a docs change or a test, there is no release to cut and
+          # nothing is wrong: failing there turns every such merge into a red
+          # run and stops releases being generated until someone happens to
+          # merge a change that adds an entry. That is what happened after
+          # 0.616.0, where merging a chore PR failed this job.
+          #
+          # A merge that touches shipping code with nothing recorded is still
+          # the error it always was: that is how 0.506.0 through 0.509.0 went
+          # out with their work recorded nowhere, and silence stays unavailable
+          # for those.
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -n "$LAST_TAG" ]; then
+            CHANGED=$(git diff --name-only "${LAST_TAG}..HEAD")
+          else
+            CHANGED=$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)
+          fi
+          # Everything that is not shipped to a user of the language: docs,
+          # tests, benchmarks, CI, and the changelog itself. The co-located
+          # specs (std/**/test_*.ae, contrib/**/test_*.ae) are tests too:
+          # `make install` deletes them. Counting them as shipping failed the
+          # run for a merge that only fixed a spec (0.738.0, after #2273).
+          SHIPPING=$(printf '%s\n' "$CHANGED" \
+                     | grep -vE '^(docs/|tests/|benchmarks/|examples/|\.github/)' \
+                     | grep -vE '^(std|contrib)/(.*/)?test_[^/]*\.ae$' \
+                     | grep -vE '(^|/)[^/]*\.md$' \
+                     | grep -vE '^$' | head -1)
+
+          if [ -n "$SHIPPING" ]; then
+            echo "::error::No '## [current]' section in CHANGELOG.md, so ${VERSION}"
+            echo "would ship with nothing recorded, and shipping code changed"
+            echo "since ${LAST_TAG:-the last release} (for example ${SHIPPING})."
+            echo "Add the entry under a '## [current]' heading, or put"
+            echo "[skip changelog] in the release-trigger commit if this"
+            echo "release is genuinely empty."
+            exit 1
+          fi
+
+          echo "::notice::Nothing under [current], and nothing outside docs,"
+          echo "tests, benchmarks and CI has changed since ${LAST_TAG:-the last"
+          echo "release}. There is no release to cut, so this run stops here"
+          echo "rather than failing."
+          {
+            echo "### No release cut"
+            echo ""
+            echo "\`## [current]\` is empty and only non-shipping paths changed"
+            echo "since \`${LAST_TAG:-the last release}\`, so there is nothing to"
+            echo "release. The next merge that records an entry will cut one."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+
+        # Only commit if there are staged changes
+        if git diff --cached --quiet; then
+          echo "No changes to commit -- skipping"
+          exit 0
+        fi
+
+        git commit -m "chore: release ${VERSION}"
+
+        # Refresh: the open PR follows its branch, so replacing the branch
+        # is the whole update. The lease is the branch as this job fetched
+        # it, so a push to it from anywhere else fails this run rather than
+        # being overwritten. The one expected loser is a PR merged while
+        # this job rebuilt it: the merge deleted the branch, the release
+        # goes out as merged, and this push's change waits for the next.
+        if [ "${{ needs.prepare.outputs.action }}" = "refresh" ]; then
+          if ! git push --force-with-lease="${BRANCH}:$(git rev-parse "origin/${BRANCH}")" origin "$BRANCH"; then
+            MERGED_PR=$(gh pr list --head "$BRANCH" --state merged --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
+            if [ -n "$MERGED_PR" ]; then
+              echo "::notice::Release PR #$MERGED_PR merged while this run rebuilt it; $(git rev-parse --short HEAD~1) goes to the next release."
+              exit 0
+            fi
+            echo "::error::Could not replace ${BRANCH}: it changed since this run fetched it."
+            exit 1
+          fi
+          {
+            echo "### Release PR rebuilt"
+            echo ""
+            echo "\`${BRANCH}\` now starts from \`$(git rev-parse --short HEAD~1)\`, so this"
+            echo "release includes every change on main up to that commit."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+
+        git push origin "$BRANCH"
+
+        gh pr create \
+          --base main \
+          --head "$BRANCH" \
+          --title "chore: release ${VERSION}" \
+          --body "Auto-generated version bump to **${VERSION}**.
+
+        Merging this PR will trigger a tag + release build."
+
+  # ================================================================== #
+  # TAG — create git tag (release PR just merged)                      #
+  # ================================================================== #
+  tag:
+    name: Tag release
+    needs: prepare
+    if: needs.prepare.outputs.action == 'tag'
+    runs-on: ubuntu-26.04
+
+    permissions:
+      contents: write
+
+    outputs:
+      tag:     ${{ steps.t.outputs.tag }}
+      version: ${{ steps.t.outputs.version }}
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Create and push tag
+      id: t
+      run: |
+        VERSION="${{ needs.prepare.outputs.version }}"
+        TAG="${{ needs.prepare.outputs.tag }}"
+
+        git config user.name  "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+        # Tag the release commit itself: the one that set VERSION to this
+        # version, which is the release PR's head (from the merge, git log
+        # follows the side whose VERSION matches). Its CHANGELOG section was
+        # written for exactly that tree. main's HEAD can hold more: a change
+        # merged just before the release PR, too late for its rebuild,
+        # shipped in the tag with no entry when HEAD was tagged (0.738.0,
+        # 0.739.0; #2282). Tagged here, it goes to the next release with its
+        # entry. With nothing merged in between, the two trees are the same.
+        REL=$(git log -1 --format=%H HEAD -- VERSION)
+        if [ -z "$REL" ] || [ "$(git show "${REL}:VERSION" | tr -d '[:space:]')" != "$VERSION" ]; then
+          echo "::error::No commit in HEAD's history sets VERSION to ${VERSION}."
+          exit 1
+        fi
+        LATER=$(git rev-list --count "${REL}..HEAD" --no-merges)
+        if [ "$LATER" != "0" ]; then
+          {
+            echo "### ${TAG} is the release commit, not main's HEAD"
+            echo ""
+            echo "${LATER} commit(s) on main after \`$(git rev-parse --short "$REL")\` are not in"
+            echo "this release; they go to the next one with their entries."
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        git tag "$TAG" "$REL"
+        git push origin "$TAG"
+
+        echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "Created tag $TAG"
+
+  # ================================================================== #
+  # BUILD -- all four platforms                                         #
+  #                                                                    #
+  # Runs when: tag job succeeds, or manual tag push.                   #
+  # Checks out the exact release tag so binaries match VERSION.        #
+  # ================================================================== #
+  build:
+    name: Build -- ${{ matrix.target }}
+    needs: tag
+    if: |
+      always() && (
+        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        startsWith(github.ref, 'refs/tags/')
+      )
+    runs-on: ${{ matrix.os }}
+    # Capped well under GitHub's multi-hour default so a hung test (see the
+    # per-test `timeout` in Makefile test-ae) can't idle the release job for
+    # ~3h before it's cancelled, the failure mode that left 0.442.0 tagged but
+    # unpublished. The cap is per platform, from what a healthy run takes: up
+    # to ~22 min on macOS ARM64, while the Windows leg's test step alone took
+    # 34.5 min for 0.791.0 and 36.5 min for 0.792.0, and windows.yml's
+    # Build + Test of the same suite took up to 52 min. A cap of 45 for every
+    # leg cancelled 0.793.0's Windows test step and left it unpublished (#2557).
+    timeout-minutes: ${{ matrix.timeout }}
+    # attestations: read for `gh attestation verify` of the previous release,
+    # which the ABI matrix runs (scripts/verify-release-asset.sh, #3752).
+    permissions:
+      contents: read
+      attestations: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pin the Linux release build to the OLDEST supported glibc, not
+          # ubuntu-latest. glibc symbol versioning is forward-only: a binary
+          # linked against a newer glibc references versioned symbols (e.g.
+          # GLIBC_2.38) that an older loader cannot satisfy, so it fails at
+          # startup with "version `GLIBC_2.xx' not found". ubuntu-latest tracks
+          # the newest Ubuntu (24.04 = glibc 2.39), which broke the release on
+          # Debian 12 (glibc 2.36) and other still-current distros. 22.04 ships
+          # glibc 2.35 — old enough for Debian 12 / Ubuntu 22.04+ / current
+          # mainstream distros. See docs/release-glibc-portability.md for the
+          # longer-term plan (musl-static) and its trade-offs.
+          - os: ubuntu-22.04
+            target: linux-x86_64
+            ext: ""
+            timeout: 45
+          - os: macos-15-intel
+            target: macos-x86_64
+            ext: ""
+            timeout: 45
+          - os: macos-latest
+            target: macos-arm64
+            ext: ""
+            timeout: 45
+          - os: windows-latest
+            target: windows-x86_64
+            ext: ".exe"
+            timeout: 80
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.tag.outputs.tag || github.ref }}
+        # Full history + all tags. A shallow checkout of a tag does not
+        # reliably give `git tag -l` the current tag set, which used to let the
+        # Makefile stamp binaries with an older version (see Makefile:66).
+        # Belt-and-braces now that VERSION is authoritative, but this job
+        # compiles the UPLOADED artifacts so it should not be the thin one.
+        #
+        # The tag is the release commit, which can be older than the main
+        # HEAD this workflow file came from (the tag job's #2282 note). So a
+        # step here runs against a tree that may predate it: keep what
+        # depends on the tree in the tree (scripts/stage-release.sh), and
+        # never name a file in a step that an older tag may lack. 0.757.0
+        # failed every leg on a step calling a script its tag did not have.
+        fetch-depth: 0
+        fetch-tags: true
+
+    # -- Linux ---
+    - name: Setup (Linux)
+      if: matrix.os == 'ubuntu-22.04'
+      run: |
+        # No libfyaml-dev: std.yaml's libfyaml is vendored (YAML=vendored
+        # below). A release built against the system library put -lfyaml in
+        # `ae cflags --libs`, so every program failed to link on a machine
+        # without it, hello-world included.
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc python3-pip
+        # The websocket suites check our RFC 6455 implementation against an
+        # independent one, and they fail rather than skip on a Linux CI runner
+        # because a silent skip would hide the only thing they exist for.
+        # This job runs them, so it has to provide the peer, and it did not:
+        # the release failed on a dependency the tests legitimately require
+        # while ci.yml had been installing it in its matrix all along.
+        #
+        # Same line ci.yml uses. Not the distribution package: this leg runs on
+        # 22.04 for glibc reasons (see the matrix above), and 22.04 ships
+        # websockets 9.1, which the probe rejects for good reason -- it passes
+        # asyncio's removed loop= argument and dies mid-handshake on Python
+        # 3.10+. pip gets a current one.
+        pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
+
+    # -- macOS ---
+    # No Homebrew libfyaml either: std.yaml's is vendored, as on Linux above.
+
+    # -- Windows -- MinGW-w64 via MSYS2 ---
+    # std.yaml is the vendored libfyaml here too (YAML=vendored below). It
+    # was the stub build before: the Windows release links -static, and
+    # MSYS2's libfyaml has no static archive (Makefile #1896).
+    - name: Setup (Windows)
+      if: matrix.os == 'windows-latest'
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: true
+        # zlib + openssl are baked into the Windows release binary so
+        # std.zlib, std.cryptography, and std.net TLS work
+        # out-of-the-box for downstream Windows users. Without them
+        # AETHER_HAS_ZLIB / AETHER_HAS_OPENSSL stay undefined and the
+        # shipped binary silently falls into the "unavailable" stubs.
+        # ca-certificates ships /mingw64/etc/ssl/certs/ca-bundle.crt —
+        # required for HTTPS in std.net (without it the OpenSSL handshake
+        # completes but cert verification fails for lack of a trust
+        # anchor on Windows). unzip extracts the pinned SQLite amalgamation
+        # the archive ships (scripts/fetch-sqlite-amalgamation.sh; 0.758.0
+        # and 0.759.0 failed without it). Mirrors ci.yml::ci-windows.
+        install: >-
+          mingw-w64-x86_64-gcc
+          mingw-w64-x86_64-zlib
+          mingw-w64-x86_64-openssl
+          mingw-w64-x86_64-ca-certificates
+          pkg-config
+          make
+          perl
+          zip
+          unzip
+          bc
+
+    # -- Build + test: Linux / macOS ---
+    # YAML=vendored (the Makefile default, stated so a change to the
+    # default cannot slip a release onto the system library or the stubs):
+    # std.yaml's libfyaml is compiled into libaether.a and nothing links
+    # -lfyaml. Every make below gets it, so no later step rebuilds otherwise.
+    - name: Build (Unix)
+      if: matrix.os != 'windows-latest'
+      env:
+        YAML: vendored
+      run: |
+        make compiler
+        make ae
+        make stdlib
+
+    # The build's own word is not enough: run a yaml program with the ae
+    # just built and fail the job if std.yaml is the stub. Written here, not
+    # read from the tree, so a tag older than this step has nothing to lack.
+    - name: Check std.yaml is built in (Unix)
+      if: matrix.os != 'windows-latest'
+      env:
+        YAML: vendored
+      run: |
+        dir="$RUNNER_TEMP/yaml-check"
+        mkdir -p "$dir"
+        cat > "$dir/yaml_check.ae" <<'AE'
+        import std.yaml
+        import std.string
+
+        main() {
+            doc, err = yaml.parse("name: widget\nports:\n  - 8080\n")
+            if string.length(err) > 0 {
+                println("std.yaml check: ${err}")
+                return
+            }
+            defer yaml.free(doc)
+            name, _nerr = yaml.get_scalar(yaml.mapping_lookup(yaml.root(doc), "name"))
+            println("std.yaml check: ok ${name}")
+        }
+        AE
+        out="$(./build/ae run "$dir/yaml_check.ae" 2>&1)" || true
+        echo "$out"
+        case "$out" in
+            *"std.yaml check: ok widget"*) echo "std.yaml is built in" ;;
+            *) echo "::error::std.yaml is not usable in this build (vendored libfyaml left out?)"; exit 1 ;;
+        esac
+        # And nothing links a system libfyaml: not the toolchain, and (the
+        # vendored build) not `ae cflags --libs`, which every program links.
+        if command -v otool >/dev/null 2>&1; then deps="$(otool -L build/ae build/aetherc)"; else deps="$(ldd build/ae build/aetherc 2>&1)"; fi
+        if echo "$deps" | grep -q fyaml; then
+            echo "$deps"
+            echo "::error::ae or aetherc links libfyaml"
+            exit 1
+        fi
+        if ./build/ae cflags --libs | grep -q -- -lfyaml; then
+            ./build/ae cflags --libs
+            echo "::error::ae cflags --libs names libfyaml; the vendored build links none"
+            exit 1
+        fi
+
+    - name: Test (Unix)
+      if: matrix.os != 'windows-latest'
+      env:
+        YAML: vendored
+      run: |
+        make test
+        make test-ae
+        make test-install
+        make test-release-archive
+
+    - name: Strip (Unix)
+      if: matrix.os != 'windows-latest'
+      run: strip build/aetherc build/ae 2>/dev/null || true
+
+    # -- Build + test: Windows (MSYS2 shell) ---
+    - name: Build (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      env:
+        YAML: vendored
+      run: |
+        make compiler
+        make ae
+        make stdlib
+
+    - name: Test (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      env:
+        YAML: vendored
+      # The hardcoded `C:\msys64\...` probe in aether_http.c::load_windows_ca_bundle
+      # doesn't match the GitHub runner's MSYS2 path (it's installed under a
+      # temp dir, not C:\msys64). Export SSL_CERT_FILE explicitly using
+      # cygpath -w so the first probe in get_ssl_ctx() hits regardless of
+      # where MSYS2 lives on this runner. Without this, `tests/regression/
+      # test_https_client.ae` fails with "certificate verify failed".
+      # Mirrors ci.yml::ci-windows.
+      run: |
+        export SSL_CERT_FILE="$(cygpath -w /mingw64/etc/ssl/certs/ca-bundle.crt)"
+        echo "SSL_CERT_FILE=$SSL_CERT_FILE"
+        ls -la "$(cygpath -u "$SSL_CERT_FILE")"
+        make test
+        make test-ae
+        make test-install
+        make test-release-archive
+
+    # -- The cross-version ABI matrix (#2957, docs/abi-policy.md) ---
+    # This release's libraries and hosts against the release before it: the
+    # latest published one, since this one is published only after every
+    # build leg. The tree names the script, so an older tag that lacks it
+    # skips the step (the rule at the checkout above).
+    #
+    # The previous release is verified by scripts/verify-release-asset.sh as
+    # of this workflow's own commit (WF_SHA), not the tag's tree: the tag can
+    # predate the script, and verification is never skipped for that.
+    - name: ABI matrix against the previous release (Unix)
+      if: matrix.os != 'windows-latest'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WF_SHA: ${{ github.sha }}
+      run: |
+        [ -f tests/integration/abi_matrix/test_abi_matrix.sh ] || exit 0
+        # The previous release's shared runtime links a system libfyaml
+        # (0.894.0 to 0.899.0), so it cannot be loaded without it, and the
+        # setup above installs none since std.yaml's is vendored (#3628):
+        # 0.900.0's matrix failed on "cannot load the runtime". Installed
+        # here, after this build and its tests, as ci.yml's matrix step does.
+        case "${{ matrix.os }}" in
+          ubuntu*) sudo apt-get install -y libfyaml-dev ||
+                       { sudo apt-get update && sudo apt-get install -y libfyaml-dev; } ;;
+          macos*) brew list libfyaml >/dev/null 2>&1 || brew install libfyaml ;;
+        esac
+        prev="$RUNNER_TEMP/aether-prev"
+        mkdir -p "$prev"
+        # The previous release runs inside the job that builds the next one,
+        # so it is verified before it is unpacked (#3752): its digest, and
+        # since #3752 its SHA256SUMS, signature and build provenance.
+        prev_tag="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)"
+        gh release download "$prev_tag" --repo "${{ github.repository }}" --pattern "aether-*-${{ matrix.target }}.tar.gz" --dir "$RUNNER_TEMP"
+        vra="$RUNNER_TEMP/verify-release-asset.sh"
+        git cat-file -e "$WF_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WF_SHA"
+        git show "$WF_SHA:scripts/verify-release-asset.sh" > "$vra"
+        sh "$vra" "${{ github.repository }}" "$prev_tag" "$RUNNER_TEMP"/aether-*-${{ matrix.target }}.tar.gz
+        tar -xzf "$RUNNER_TEMP"/aether-*-${{ matrix.target }}.tar.gz -C "$prev"
+        echo "against $(cat "$prev/VERSION")"
+        AETHER_ABI_OLD_HOME="$prev" sh tests/integration/abi_matrix/test_abi_matrix.sh
+
+    # Git Bash, which has gh and sha256sum, to verify it before it is
+    # unpacked (#3752), as the Unix step does, with the script as of this
+    # workflow's own commit.
+    - name: Download and verify the previous release (Windows, ABI matrix)
+      if: matrix.os == 'windows-latest'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WF_SHA: ${{ github.sha }}
+      run: |
+        [ -f tests/integration/abi_matrix/test_abi_matrix.sh ] || exit 0
+        tmp="$(cygpath -u "$RUNNER_TEMP")"
+        prev_tag="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)"
+        gh release download "$prev_tag" --repo "${{ github.repository }}" --pattern "aether-*-windows-x86_64.zip" --dir "$tmp"
+        vra="$tmp/verify-release-asset.sh"
+        git cat-file -e "$WF_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WF_SHA"
+        git show "$WF_SHA:scripts/verify-release-asset.sh" > "$vra"
+        sh "$vra" "${{ github.repository }}" "$prev_tag" "$tmp"/aether-*-windows-x86_64.zip
+
+    - name: Unpack the previous release (Windows, ABI matrix)
+      if: matrix.os == 'windows-latest'
+      shell: pwsh
+      run: |
+        if (-not (Test-Path tests/integration/abi_matrix/test_abi_matrix.sh)) { exit 0 }
+        $zip = Get-ChildItem "$env:RUNNER_TEMP" -Filter "aether-*-windows-x86_64.zip" | Select-Object -First 1
+        Expand-Archive -Path $zip.FullName -DestinationPath "$env:RUNNER_TEMP/aether-prev"
+
+    - name: ABI matrix against the previous release (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      run: |
+        [ -f tests/integration/abi_matrix/test_abi_matrix.sh ] || exit 0
+        prev="$(cygpath -u "$RUNNER_TEMP")/aether-prev"
+        echo "against $(cat "$prev/VERSION")"
+        AETHER_ABI_OLD_HOME="$prev" CC=gcc sh tests/integration/abi_matrix/test_abi_matrix.sh
+
+    - name: Strip (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      run: strip build/aetherc.exe build/ae.exe 2>/dev/null || true
+
+    # -- Package: Unix ---
+    - name: Package (Unix)
+      if: matrix.os != 'windows-latest'
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        # What the archive holds is defined once, in the tree being packaged
+        # (`make test-release-archive` runs the same script on every PR).
+        sh scripts/stage-release.sh build release --contrib-archives --module-artifacts build/aetherc
+        cd release && tar -czf ../aether-${VERSION}-${{ matrix.target }}.tar.gz *
+
+    # A macOS ae and aetherc start on a Mac that has nothing but the OS only
+    # if every library they load is the OS's own, under /usr/lib or /System.
+    # 0.948.0 to 0.953.0 loaded Homebrew's libnghttp2, brotli, openssl@4,
+    # pcre2 and zstd from /opt/homebrew by absolute path, so dyld aborted at
+    # launch on a machine without those formulae and `ae upgrade` left a
+    # toolchain that could not start (#3899). Read from what ships, the
+    # staged release/bin, after the strip. Inline, so an older tag has no
+    # file to lack.
+    - name: Check the shipped toolchain loads only system libraries (macOS)
+      if: startsWith(matrix.os, 'macos')
+      run: |
+        bad=0
+        for b in release/bin/ae release/bin/aetherc; do
+          otool -L "$b"
+          libs="$(otool -L "$b" | tail -n +2 | awk '{print $1}' | grep -vE '^/usr/lib/|^/System/' || true)"
+          if [ -n "$libs" ]; then
+            echo "::error::$b loads libraries a clean macOS lacks: $(echo $libs)"
+            bad=1
+          fi
+        done
+        exit $bad
+
+    # -- The UCRT lib of the Windows release (#4013) ---
+    # `ae` installs WinLibs (UCRT) where no C compiler is on PATH, which
+    # refuses the MSYS2 MINGW64 archive's C runtime and ships no OpenSSL or
+    # zlib. The release carries lib/ucrt/ for it, built by that compiler,
+    # installed here the way a newcomer gets it: `ae build` with no gcc on
+    # PATH. windows.yml's release-zip-ucrt leg builds and checks the same on
+    # every PR. Under Windows PowerShell, not pwsh: the tag's ae may predate
+    # the fix that keeps pwsh's module path from its install (#4013).
+    - name: Install ae's compiler (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: powershell
+      run: |
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
+        Set-Content -Path "$env:RUNNER_TEMP\hello.ae" -Value 'main() { println("hello") }'
+        & .\build\ae.exe build "$env:RUNNER_TEMP\hello.ae" -o "$env:RUNNER_TEMP\hello.exe"
+        if (-not (Test-Path "$HOME\.aether\tools\mingw64\bin\gcc.exe")) { Write-Error "ae installed no compiler"; exit 1 }
+
+    # The two scripts from this workflow's commit, which the tag can predate;
+    # MSYS2 here has no git.
+    - name: The UCRT scripts (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: bash
+      env:
+        WF_SHA: ${{ github.sha }}
+      run: |
+        t="$(cygpath -u "$RUNNER_TEMP")"
+        git cat-file -e "$WF_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WF_SHA"
+        git show "$WF_SHA:scripts/build-windows-ucrt-deps.sh" > "$t/build-windows-ucrt-deps.sh"
+        git show "$WF_SHA:scripts/stage-windows-ucrt.sh" > "$t/stage-windows-ucrt.sh"
+
+    - name: OpenSSL and zlib for UCRT (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      run: |
+        t="$(cygpath -u "$RUNNER_TEMP")"
+        sh "$t/build-windows-ucrt-deps.sh" "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" "$t/ucrt-deps"
+
+    # -- Package: Windows (MSYS2 shell) ---
+    - name: Package (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      env:
+        YAML: vendored
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        sh scripts/stage-release.sh build release --contrib-archives --module-artifacts build/aetherc.exe
+        t="$(cygpath -u "$RUNNER_TEMP")"
+        sh "$t/stage-windows-ucrt.sh" "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$t/ucrt-deps" release
+        # A zip entry's main timestamp is a DOS date and time with no zone,
+        # written in the packer's local zone and read back in the
+        # extractor's. Packed in UTC, the files of the archive extracted
+        # hours in the future on any machine west of UTC (#2621). Written in
+        # the westernmost zone, UTC-12, they read at or before the real time
+        # everywhere; the extended timestamp zip adds beside it keeps the
+        # exact UTC time for extractors that read it.
+        cd release && TZ=UTC+12 zip -r ../aether-${VERSION}-${{ matrix.target }}.zip *
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aether-${{ matrix.target }}
+        path: |
+          aether-*-${{ matrix.target }}.tar.gz
+          aether-*-${{ matrix.target }}.zip
+        retention-days: 7
+
+  # ================================================================== #
+  # BUILD-FREEBSD -- cross-compile the FreeBSD zip via zig cc           #
+  #                                                                    #
+  # GitHub Actions has no native FreeBSD runner, so the ae/aetherc     #
+  # toolchain is CROSS-built for FreeBSD on the Linux runner with zig  #
+  # cc (Makefile FREEBSD=1 mode), against a FreeBSD base sysroot        #
+  # provisioned from the aether-crossbuild repo.                        #
+  #                                                                    #
+  # This leg is REQUIRED, not best-effort. It used to be                #
+  # continue-on-error with publish deliberately excluding it from the   #
+  # gate, so a FreeBSD compile failure produced a green release that    #
+  # silently shipped without the FreeBSD asset. That is precisely how   #
+  # the MNT_NODEV break stayed invisible after merge (#402). A broken   #
+  # FreeBSD build is now a broken release. PR CI cross-compiles for     #
+  # FreeBSD on every pull request, so a code break is caught before it  #
+  # can ever reach this point.                                          #
+  # ================================================================== #
+  build-freebsd:
+    name: Build -- freebsd-x86_64 (cross)
+    needs: tag
+    if: |
+      always() && (
+        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        startsWith(github.ref, 'refs/tags/')
+      )
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.tag.outputs.tag || github.ref }}
+        # Full history + all tags. A shallow checkout of a tag does not
+        # reliably give `git tag -l` the current tag set, which used to let the
+        # Makefile stamp binaries with an older version (see Makefile:66).
+        # Belt-and-braces now that VERSION is authoritative, but this job
+        # compiles the UPLOADED artifacts so it should not be the thin one.
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Setup
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+
+    # Zig is checksum-pinned by this repo; the FreeBSD base sysroot (headers +
+    # libc) comes from the sibling aether-crossbuild repo, which fetches
+    # FreeBSD's published base.txz (BSD-licensed, freely redistributable).
+    - name: Checkout aether-crossbuild
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: aether-lang-dev/aether-crossbuild
+        path: crossbuild
+        fetch-depth: 1
+
+    - name: Provision zig + FreeBSD base sysroot
+      id: prov
+      run: |
+        ZIG="$($GITHUB_WORKSPACE/scripts/get-zig.sh "$GITHUB_WORKSPACE/.zig")"
+        cd crossbuild
+        ./scripts/fetch-freebsd-base.sh x86_64 15
+        SR="$PWD/bases/x86_64-freebsd15"
+        test -x "$ZIG" || { echo "zig not provisioned"; exit 1; }
+        test "$("$ZIG" version)" = 0.16.0 || { echo "expected zig 0.16.0"; exit 1; }
+        test -f "$SR/lib/libc.so.7" || { echo "FreeBSD base sysroot missing libc.so.7"; exit 1; }
+        echo "zig=$ZIG"       >> "$GITHUB_OUTPUT"
+        echo "sysroot=$SR"    >> "$GITHUB_OUTPUT"
+
+    # A host `ae` for the sysroot verification later in this job, which needs
+    # one that RUNS on this Linux runner. The native build stays in build/ and
+    # the cross build below goes to build/.alien/freebsd-x86_64/ (#2321), so
+    # the two never overwrite each other.
+    - name: Build a host ae for the sysroot check
+      run: |
+        make -s compiler ae stdlib
+        file build/ae
+
+    - name: Cross-build (FREEBSD=1)
+      env:
+        WF_SHA: ${{ github.sha }}
+      run: |
+        make compiler ae stdlib \
+          FREEBSD=1 \
+          ZIG="${{ steps.prov.outputs.zig }}" \
+          AETHER_SYSROOT="${{ steps.prov.outputs.sysroot }}"
+        X=build/.alien/freebsd-x86_64
+        # Confirm the artifacts really are FreeBSD ELFs before packaging — a
+        # cross-build that silently produced Linux binaries would be worse
+        # than no FreeBSD zip.
+        file $X/aetherc $X/ae
+        file $X/ae | grep -q 'FreeBSD' || { echo "ae is not a FreeBSD binary"; exit 1; }
+        # #1402: the Unix and Windows legs get this through
+        # test-release-archive, which this cross leg does not run. Without it a
+        # cross-built archive could ship missing a symbol its own sources
+        # define, and fail at the user's link step rather than here.
+        sh scripts/check_archive_exports.sh $X/libaether.a
+        # The archive is never run here, so check std.regex has its engine:
+        # 0.897.0 shipped the FreeBSD release with the regex stub.
+        sh scripts/check_regex_engine.sh $X/libaether.a
+        # Likewise std.yaml's vendored libfyaml, and none of its symbols unprefixed.
+        sh scripts/check_yaml_engine.sh $X/libaether.a
+        # And OpenSSL and zlib, from the base sysroot: every FreeBSD release up
+        # to 0.949.0 shipped both as their stubs. Read from this workflow's
+        # commit, since the tag can predate the script.
+        git cat-file -e "$WF_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WF_SHA"
+        git show "$WF_SHA:scripts/check_base_libs.sh" > "$RUNNER_TEMP/check_base_libs.sh"
+        sh "$RUNNER_TEMP/check_base_libs.sh" $X/libaether.a
+
+    - name: Strip
+      run: strip build/.alien/freebsd-x86_64/aetherc build/.alien/freebsd-x86_64/ae 2>/dev/null || true
+
+    - name: Package
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        TARGET=freebsd-x86_64
+        # The cross-built aetherc cannot run here, so no module artifacts:
+        # the FreeBSD archive's imports parse the sources. contrib.sqlite's
+        # archives (lib/contrib/libaether_sqlite.a, libsqlite3.a) and
+        # contrib.xmp's (libaether_xmp.a, libxmp.a) are built
+        # for FreeBSD with the same zig and sysroot, as the Linux and macOS
+        # legs build theirs natively: without them `-laether_sqlite` failed
+        # against a FreeBSD release (sae on ghostbsd, 2026-11-11).
+        PATH="$(dirname "${{ steps.prov.outputs.zig }}"):$PATH" \
+          AETHER_SYSROOT="${{ steps.prov.outputs.sysroot }}" \
+          sh scripts/stage-release.sh build/.alien/freebsd-x86_64 release --contrib-target x86_64-freebsd.15.0
+        ls -l release/lib/contrib/libaether_sqlite.a release/lib/contrib/libsqlite3.a \
+              release/lib/contrib/libaether_xmp.a release/lib/contrib/libxmp.a
+        # Note the cross-build in the archive so downstream users know it was
+        # not run through the test suite on FreeBSD.
+        echo "Cross-built for FreeBSD with zig cc; not run through the test suite on FreeBSD." \
+          > release/FREEBSD-CROSS-BUILD.txt
+        cd release && tar -czf "../aether-${VERSION}-${TARGET}.tar.gz" *
+
+    # A FreeBSD CROSS sysroot, so a Linux box can cross-link a FreeBSD binary.
+    #
+    # This is not the same thing as the tarball above. That one is a NATIVE
+    # FreeBSD toolchain meant to run ON FreeBSD, and it rightly carries no
+    # libc -- the target host has one. Point AETHER_SYSROOT at it from Linux
+    # and the link fails on FreeBSD base symbols. Every other target in the
+    # matrix (windows, macos, linux-musl) cross-builds from a fetched release
+    # because zig bundles what they need; FreeBSD is the one that needs a
+    # base, and nothing published carried it.
+    #
+    # No extra compute: fetch-freebsd-base.sh already ran above for the
+    # cross-build itself, so this is tar-and-upload of a directory that is
+    # already on disk.
+    #
+    # LEAN, not the whole ~477MB base. zig supplies the CRT and libc for the
+    # link (adding the base startup objects would duplicate _start), so what
+    # a cross-link actually needs from the base is: the platform libraries
+    # ae_cross.c names on the link line, a libc.a to satisfy the sysroot
+    # completeness probe, and the headers. The verification step below is
+    # what makes "lean" safe rather than a guess -- if this set is short by
+    # one library, the release fails here instead of shipping an asset that
+    # cannot link.
+    - name: Package FreeBSD cross sysroot
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        SR="${{ steps.prov.outputs.sysroot }}"
+        OUT="$PWD/fbsd-sysroot"
+        # BOTH lib/ and usr/lib/, mirroring the base's own layout. FreeBSD
+        # puts the runtime .so.N in /lib and a development symlink in
+        # /usr/lib pointing at ../../lib/<name>.so.N -- flattening the two
+        # into one directory breaks that relative link, and the linker then
+        # reports the library as missing even though the file is present.
+        mkdir -p "$OUT/lib" "$OUT/usr/lib" "$OUT/usr/include"
+
+        # The libraries the FreeBSD link line references (tools/ae_cross.c:
+        # -lthr, plus the casper set libaether.a always pulls), and libc,
+        # which the AETHER_SYSROOT completeness check probes for.
+        # Copy each library into the SAME subdirectory it came from, so the
+        # relative symlinks keep resolving. -a preserves the links
+        # themselves; the targets are copied by the .so.N pass below.
+        for lib in c thr m casper cap_pwd cap_sysctl cap_grp cap_dns \
+                   ssl crypto z pcre2-8 execinfo elf util; do
+          for sub in lib usr/lib; do
+            [ -d "$SR/$sub" ] || continue
+            for f in "$SR/$sub/lib$lib.a" "$SR/$sub/lib$lib.so" \
+                     "$SR/$sub/lib$lib".so.[0-9]*; do
+              [ -e "$f" ] || continue
+              cp -a "$f" "$OUT/$sub/" 2>/dev/null || true
+            done
+          done
+        done
+
+        # Headers: a cross-compile of the runtime includes FreeBSD system
+        # headers, so these are not optional.
+        if [ -d "$SR/usr/include" ]; then
+          cp -a "$SR/usr/include/." "$OUT/usr/include/"
+        elif [ -d "$SR/include" ]; then
+          cp -a "$SR/include/." "$OUT/usr/include/"
+        fi
+
+        {
+          printf '%s\n' 'FreeBSD cross sysroot for `ae build --target=x86_64-freebsd` from a'
+          printf '%s\n' 'non-FreeBSD host.'
+          printf '%s\n' ''
+          printf '%s\n' '    tar xJf aether-<v>-freebsd-x86_64-sysroot.tar.xz'
+          printf '%s\n' '    AETHER_SYSROOT=$PWD/fbsd-sysroot ae build --target=x86_64-freebsd hello.ae -o hello'
+          printf '%s\n' ''
+          printf '%s\n' 'This carries only what a cross-LINK needs -- the FreeBSD base'
+          printf '%s\n' 'libraries the link line references, and the system headers. zig'
+          printf '%s\n' 'supplies the CRT and libc for the link itself. It is NOT a FreeBSD'
+          printf '%s\n' 'userland and is not runnable.'
+          printf '%s\n' ''
+          printf '%s\n' 'The FreeBSD base is redistributable under the FreeBSD license; see'
+          printf '%s\n' 'the FreeBSD project for the full base distribution.'
+        } > "$OUT/README-SYSROOT.txt"
+
+        tar -cJf "aether-${VERSION}-freebsd-x86_64-sysroot.tar.xz" fbsd-sysroot
+        ls -la "aether-${VERSION}-freebsd-x86_64-sysroot.tar.xz"
+        du -sh "$OUT"
+
+    # Prove the lean sysroot can actually link before publishing it. Without
+    # this the asset could ship one library short and only fail for whoever
+    # downloaded it -- which is exactly the failure mode the libaether.h gap
+    # had, where the release looked fine because nothing exercised it.
+    - name: Verify the sysroot cross-links a real program
+      run: |
+        # build/ae is the host ae (the cross build went to build/.alien/,
+        # #2321). The guard below still refuses a FreeBSD binary: checking with
+        # one that cannot run would report success without testing anything.
+        # `ae` locates zig by running `zig version`, so the provisioned one
+        # has to be ON PATH here. The build steps above never needed that --
+        # they pass ZIG=<path> to make -- which is why this only showed when
+        # the verification step invoked ae directly, and it failed the
+        # 0.601.0 release rather than shipping an unverified sysroot.
+        ZIG_BIN="${{ steps.prov.outputs.zig }}"
+        PATH="$(dirname "$ZIG_BIN"):$PATH"
+        export PATH
+        zig version || { echo "::error::provisioned zig is not runnable at $ZIG_BIN"; exit 1; }
+
+        HOST_AE="$PWD/build/ae"
+        [ -x "$HOST_AE" ] || { echo "::error::host ae missing; cannot verify the sysroot"; exit 1; }
+        file "$HOST_AE" | grep -q 'FreeBSD' \
+          && { echo "::error::host ae is a FreeBSD binary; it cannot run here"; exit 1; }
+
+        printf 'import std.fs\nmain() {\n    _, e = fs.read("/etc/hostname")\n    if e != "" { println("e") }\n    println("ok")\n    return 0\n}\n' > /tmp/sysroot_probe.ae
+        AETHER_SYSROOT="$PWD/fbsd-sysroot" \
+          "$HOST_AE" build /tmp/sysroot_probe.ae --target=x86_64-freebsd -o /tmp/sysroot_probe \
+          || { echo "::error::the packaged lean FreeBSD sysroot cannot cross-link a runtime-linking program"; exit 1; }
+        file /tmp/sysroot_probe
+        file /tmp/sysroot_probe | grep -q 'FreeBSD' \
+          || { echo "::error::the sysroot probe did not produce a FreeBSD binary"; exit 1; }
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aether-freebsd-x86_64
+        path: |
+          aether-*-freebsd-x86_64.tar.gz
+          aether-*-freebsd-x86_64-sysroot.tar.xz
+        retention-days: 7
+
+  # ================================================================== #
+  # PUBLISH -- create or update the GitHub Release                      #
+  # ================================================================== #
+  # ================================================================== #
+  # BUILD-ANDROID -- cross-compile the Android (aarch64, bionic) zip     #
+  #                                                                    #
+  # Built, not tested: there is no Android runner, so the toolchain is  #
+  # cross-built on the Linux runner with the Android NDK's clang        #
+  # (Makefile ANDROID=1 mode) and packaged without running the suite.   #
+  # GitHub's ubuntu image carries the NDK ($ANDROID_NDK_LATEST_HOME).    #
+  # Required like the FreeBSD leg, for the same reason (#402): a broken #
+  # cross build must break the release, not ship it short an asset.     #
+  # PR CI cross-compiles for Android too (ci-android-cross).            #
+  # ================================================================== #
+  build-android:
+    name: Build -- android-aarch64 (cross)
+    needs: tag
+    if: |
+      always() && (
+        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        startsWith(github.ref, 'refs/tags/')
+      )
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.tag.outputs.tag || github.ref }}
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Setup
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils file
+
+    - name: Locate the Android NDK
+      id: ndk
+      run: |
+        NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+        test -d "$NDK" || { echo "no Android NDK on this runner"; exit 1; }
+        echo "NDK: $NDK ($(grep Pkg.Revision "$NDK/source.properties"))"
+        echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
+
+    - name: Cross-build (ANDROID=1)
+      run: |
+        make compiler ae stdlib ANDROID=1 ANDROID_NDK="${{ steps.ndk.outputs.ndk }}"
+        X=build/.alien/android-aarch64
+        # Android's dynamic linker, not glibc's: proof these are bionic binaries.
+        file $X/aetherc $X/ae
+        file $X/ae | grep -q '/system/bin/linker64' || { echo "ae is not an Android binary"; exit 1; }
+        sh scripts/check_archive_exports.sh $X/libaether.a
+
+    - name: Strip
+      run: |
+        S="${{ steps.ndk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+        "$S" build/.alien/android-aarch64/aetherc build/.alien/android-aarch64/ae
+
+    - name: Package
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        TARGET=android-aarch64
+        # The cross-built aetherc cannot run here, so no module artifacts:
+        # the archive's imports parse the sources.
+        sh scripts/stage-release.sh build/.alien/android-aarch64 release
+        echo "Cross-built for Android (aarch64, bionic, API 29+) with the NDK's clang; not run through the test suite on Android." \
+          > release/ANDROID-CROSS-BUILD.txt
+        cd release && tar -czf "../aether-${VERSION}-${TARGET}.tar.gz" *
+
+    # The lean bionic sysroot `ae build --target=aarch64-linux-android` links
+    # against with zig (the slice aether-crossbuild's fetch-android-sysroot.sh
+    # takes): headers, crt objects and libc stubs for API 29, the static
+    # archives, and the NDK NOTICE files that license them. So a user needs
+    # neither the 2 GB NDK nor aether-crossbuild to cross-build for Android.
+    - name: Package Android cross sysroot
+      run: |
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        NDK="${{ steps.ndk.outputs.ndk }}"
+        SR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+        L=usr/lib/aarch64-linux-android
+        OUT=aarch64-android29
+        rm -rf "$OUT" && mkdir -p "$OUT/$L"
+        cp -R "$SR/usr/include" "$OUT/usr/include"
+        cp -R "$SR/$L/29" "$OUT/$L/29"
+        cp "$SR/$L/"*.a "$OUT/$L/"
+        cp "$NDK/NOTICE" "$OUT/NOTICE.android-ndk"
+        cp "$NDK/NOTICE.toolchain" "$OUT/NOTICE.android-ndk-toolchain" 2>/dev/null || true
+        cp "$NDK/source.properties" "$OUT/source.properties"
+        test -f "$OUT/$L/29/libc.so" || { echo "sysroot has no API 29 libc.so"; exit 1; }
+        tar -cJf "aether-${VERSION}-android-aarch64-sysroot.tar.xz" "$OUT"
+        ls -la "aether-${VERSION}-android-aarch64-sysroot.tar.xz"
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aether-android-aarch64
+        path: |
+          aether-*-android-aarch64.tar.gz
+          aether-*-android-aarch64-sysroot.tar.xz
+
+  # SIGN: SHA256SUMS, its keyless signature, build provenance (#3752)
+  #
+  # One file lists the sha256 of every asset the release publishes,
+  # SHA256SUMS, in sha256sum's format. cosign signs it keyless: the
+  # job's GitHub OIDC token gets a short-lived certificate from Fulcio
+  # naming this workflow, and the signature is logged in Rekor, so no
+  # long-lived key or secret exists to leak. The bundle,
+  # SHA256SUMS.sigstore.json, carries the certificate and the log
+  # entry. actions/attest-build-provenance records SLSA provenance for
+  # every asset in GitHub's attestation store, which
+  # `gh attestation verify` checks. id-token and attestations are
+  # granted here only: this job cannot write the repository, and the
+  # publish job, which can, cannot mint a token. get.sh, `ae version
+  # install` and `ae upgrade` verify them (docs/release-signing.md).
+  #
+  # A second signature, independent of the first: ML-DSA-87 (FIPS 204, the
+  # CNSA 2.0 signature) over the same SHA256SUMS, SHA256SUMS.mldsa87.sig,
+  # with a key held in the release-signing environment's RELEASE_MLDSA87_KEY
+  # and its public half committed at release-keys/. cosign's certificate is
+  # ECDSA P-256, a 256-bit curve; this one rests on no curve at all. Until
+  # the key is there the job signs with cosign alone and says so, so a
+  # release does not fail for it (scripts/release-mldsa-keygen.sh makes one).
+  sign:
+    name: Sign -- SHA256SUMS and provenance
+    needs: [tag, build, build-freebsd, build-android]
+    runs-on: ubuntu-26.04
+    environment: release-signing
+    if: |
+      always() && needs.build.result == 'success'
+      && needs.build-freebsd.result == 'success'
+      && needs.build-android.result == 'success' && (
+        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        startsWith(github.ref, 'refs/tags/')
+      )
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+    - name: Download all artifacts
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: dist
+        merge-multiple: true
+
+    # Every file the publish job uploads, by the same patterns, and nothing
+    # else: a name listed twice or a pattern that matches nothing fails here.
+    - name: Write SHA256SUMS
+      working-directory: dist
+      run: |
+        set -eu
+        ls aether-*.tar.gz aether-*.zip aether-*-sysroot.tar.xz > /dev/null
+        find . -maxdepth 1 -type f \( -name 'aether-*.tar.gz' -o -name 'aether-*.zip' \
+            -o -name 'aether-*-sysroot.tar.xz' \) -printf '%f\n' | LC_ALL=C sort > files.txt
+        [ "$(sort -u files.txt | wc -l)" = "$(wc -l < files.txt)" ]
+        xargs sha256sum < files.txt > SHA256SUMS
+        rm files.txt
+        cat SHA256SUMS
+
+    - name: Install cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+    - name: Sign SHA256SUMS (keyless)
+      working-directory: dist
+      run: |
+        set -eu
+        cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+        # The signature verifies as the installers check it: this workflow,
+        # under GitHub's token issuer.
+        cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+          --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+          --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+          SHA256SUMS
+
+    # The public key comes from this workflow's commit, not the tag's (the
+    # rule at the build job's checkout): the tag can predate it.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: wf
+        persist-credentials: false
+        sparse-checkout: |
+          release-keys
+          scripts/verify-mldsa-signature.sh
+        sparse-checkout-cone-mode: false
+
+    - name: Sign SHA256SUMS with ML-DSA-87 (the second signature)
+      working-directory: dist
+      env:
+        MLDSA_KEY: ${{ secrets.RELEASE_MLDSA87_KEY }}
+      run: |
+        set -eu
+        pub="$GITHUB_WORKSPACE/wf/release-keys/aether-release-mldsa87.pub.pem"
+        if [ -z "$MLDSA_KEY" ]; then
+          echo "::notice::The release-signing environment has no RELEASE_MLDSA87_KEY yet: SHA256SUMS is signed with cosign alone (scripts/release-mldsa-keygen.sh)."
+          echo "### SHA256SUMS signed with cosign alone: no ML-DSA-87 key yet" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        [ -s "$pub" ] || { echo "::error::RELEASE_MLDSA87_KEY is set, and release-keys/aether-release-mldsa87.pub.pem is not committed"; exit 1; }
+        openssl list -signature-algorithms | grep -q 'ML-DSA-87' ||
+          { echo "::error::$(openssl version) has no ML-DSA-87 (OpenSSL 3.5 or later)"; exit 1; }
+        umask 077
+        key="$RUNNER_TEMP/mldsa87.pem"
+        printf '%s\n' "$MLDSA_KEY" > "$key"
+        openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.mldsa87.sig
+        rm -f "$key"
+        # It verifies against the committed public key, as an installer
+        # checks it: a secret that is not that key's other half fails here.
+        sh "$GITHUB_WORKSPACE/wf/scripts/verify-mldsa-signature.sh" "$pub" SHA256SUMS SHA256SUMS.mldsa87.sig
+
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-checksums: dist/SHA256SUMS
+
+    - name: Upload SHA256SUMS and its signature
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aether-sha256sums
+        path: |
+          dist/SHA256SUMS
+          dist/SHA256SUMS.sigstore.json
+          dist/SHA256SUMS.mldsa87.sig
+        if-no-files-found: error
+        retention-days: 7
+
+  publish:
+    name: Publish release
+    # build-freebsd is in the `if` gate, not just in `needs`: a release that
+    # quietly drops a platform because its build broke is worse than no
+    # release, and dropping it silently is what hid the last FreeBSD break.
+    # So is sign: a release goes out with its SHA256SUMS, signature and
+    # provenance, or not at all (#3752).
+    needs: [tag, build, build-freebsd, build-android, sign]
+    runs-on: ubuntu-26.04
+    if: |
+      always() && needs.build.result == 'success'
+      && needs.build-freebsd.result == 'success'
+      && needs.build-android.result == 'success'
+      && needs.sign.result == 'success' && (
+        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        startsWith(github.ref, 'refs/tags/')
+      )
+
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.tag.outputs.tag || github.ref }}
+
+    - name: Download all artifacts
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        merge-multiple: true
+
+    # What is uploaded is what was signed: every asset matches its line, and
+    # every line names an asset.
+    - name: Check the assets against SHA256SUMS
+      run: |
+        set -eu
+        sha256sum -c --strict SHA256SUMS
+        n="$(find . -maxdepth 1 -type f \( -name 'aether-*.tar.gz' -o -name 'aether-*.zip' \
+            -o -name 'aether-*-sysroot.tar.xz' \) | wc -l)"
+        [ "$n" = "$(wc -l < SHA256SUMS)" ]
+
+    - name: Resolve release tag
+      id: tag
+      run: |
+        TAG="${{ needs.tag.outputs.tag }}"
+        if [ -z "$TAG" ]; then
+          TAG="${{ github.ref_name }}"
+        fi
+        VERSION=$(cat VERSION | tr -d '[:space:]')
+        echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+    # The signing floor (signed_since in scripts/verify-release-asset.sh,
+    # SIGNED_SINCE in get.sh, AE_SIGNED_SINCE in tools/ae_version.c): the
+    # installers refuse a release at or above it that lacks SHA256SUMS or
+    # its bundle, and take one below it on GitHub's digest alone. So a
+    # release at or above it goes out signed, and one below it cannot come
+    # from this workflow, which signs every release: a floor set too high
+    # fails the next release here, instead of leaving signed releases below
+    # it open to the downgrade the floor exists to stop. Read from this workflow's own commit, as the tag checked out can
+    # predate the floor (the rule at the build job's checkout).
+    - name: Check the release against the signing floor
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+        WF_SHA: ${{ github.sha }}
+      run: |
+        set -eu
+        git fetch --no-tags --depth=1 origin "$WF_SHA"
+        floor="$(git show "$WF_SHA:scripts/verify-release-asset.sh" | sed -n 's/^signed_since=\([0-9][0-9.]*\)$/\1/p')"
+        if [ -z "$floor" ]; then
+          echo "::error::scripts/verify-release-asset.sh at $WF_SHA sets no signed_since"
+          exit 1
+        fi
+        older="$(awk -v t="$VERSION" -v f="$floor" '
+          function num(s, i,   p) { split(s, p, "."); return p[i] + 0 }
+          BEGIN { for (i = 1; i <= 3; i++) { a = num(t, i); b = num(f, i)
+                  if (a != b) { print (a < b) ? 1 : 0; exit } }
+                  print 0 }')"
+        if [ "$older" = 1 ]; then
+          echo "::error::$VERSION is below the signing floor $floor, and this workflow signs it."
+          echo "::error::Lower signed_since, SIGNED_SINCE and AE_SIGNED_SINCE to the first release this sign job publishes."
+          exit 1
+        fi
+        for f in SHA256SUMS SHA256SUMS.sigstore.json; do
+          if [ ! -s "$f" ]; then
+            echo "::error::$VERSION is at or above the signing floor $floor, and the sign job produced no $f"
+            exit 1
+          fi
+        done
+        echo "$VERSION is at or above the signing floor $floor, and goes out signed"
+
+    - name: Build release body
+      run: python3 .github/scripts/build_release_body.py ${{ steps.tag.outputs.version }}
+
+    # "Latest" goes to the highest published version, not to the release
+    # published last (#3917): a rerun of an older release's run, finishing
+    # after a newer release went out, took "Latest" from it, and get.sh,
+    # which follows /releases/latest, installed the older one. A pre-release
+    # is never latest. A list of releases that cannot be read fails the step
+    # before the release is created, rather than guessing. The script is read
+    # from this workflow's own commit, as the tag checked out can predate it
+    # (the rule at the build job's checkout).
+    - name: Decide whether this release is the latest
+      id: latest
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+        TAG: ${{ steps.tag.outputs.tag }}
+        WF_SHA: ${{ github.sha }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -eu
+        case "$TAG" in
+          *alpha*|*beta*|*rc*)
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+            echo "$TAG is a pre-release, never latest"
+            exit 0 ;;
+        esac
+        git fetch --no-tags --depth=1 origin "$WF_SHA"
+        script="$RUNNER_TEMP/release_is_latest.sh"
+        git show "$WF_SHA:.github/scripts/release_is_latest.sh" > "$script"
+        gh release list --exclude-drafts --exclude-pre-releases --limit 10000 \
+          --json tagName --jq '.[].tagName' -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/published.txt"
+        latest="$(sh "$script" "$VERSION" "$RUNNER_TEMP/published.txt")"
+        echo "latest=$latest" >> "$GITHUB_OUTPUT"
+        if [ "$latest" = true ]; then
+          echo "$VERSION is the highest published version: it becomes Latest"
+        else
+          echo "::notice::$VERSION is published without moving Latest: a newer release is out"
+        fi
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      with:
+        tag_name:   ${{ steps.tag.outputs.tag }}
+        name:       Aether ${{ steps.tag.outputs.version }}
+        make_latest: ${{ steps.latest.outputs.latest }}
+        draft: false
+        prerelease: ${{ contains(steps.tag.outputs.tag, 'alpha') || contains(steps.tag.outputs.tag, 'beta') || contains(steps.tag.outputs.tag, 'rc') }}
+        body_path: /tmp/release_body.md
+        files: |
+          aether-*.tar.gz
+          aether-*.zip
+          aether-*-sysroot.tar.xz
+          SHA256SUMS
+          SHA256SUMS.sigstore.json
+          SHA256SUMS.mldsa87.sig
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    # Tell the website a version shipped (#1748).
+    #
+    # aesite regenerates its docs from a released aether tree and stamps the
+    # version on the page. Doing that by hand meant doing it late: the site
+    # sat on v0.562 while this repo shipped 0.580, so the front page named a
+    # version nobody could download and the docs described a toolchain that
+    # had moved on.
+    #
+    # A cross-repo dispatch needs a token this repo's GITHUB_TOKEN cannot
+    # provide, so it is a PAT with `contents: write` on aesite, stored as
+    # AESITE_SYNC_TOKEN. When the secret is absent — a fork, or before it is
+    # configured — the step says so and succeeds: aesite also checks daily on
+    # its own, so a missing dispatch delays the site rather than stalling it,
+    # and a release must not fail because a downstream notification could not
+    # be sent.
+    - name: Notify aesite
+      if: success()
+      env:
+        AESITE_TOKEN: ${{ secrets.AESITE_SYNC_TOKEN }}
+        TAG: ${{ steps.tag.outputs.tag }}
+      run: |
+        set -euo pipefail
+        if [ -z "${AESITE_TOKEN:-}" ]; then
+          echo "::notice::AESITE_SYNC_TOKEN is not set — skipping the site notification."
+          echo "aesite's daily sync will pick up $TAG within 24h, or run its"
+          echo "'sync aether release' workflow manually to publish it now."
+          exit 0
+        fi
+        code=$(curl -sS -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+          -H "Authorization: token $AESITE_TOKEN" \
+          -H "Accept: application/vnd.github+json" \
+          https://api.github.com/repos/aether-lang-dev/aesite/dispatches \
+          -d "{\"event_type\":\"aether-release\",\"client_payload\":{\"tag\":\"$TAG\"}}")
+        if [ "$code" = "204" ]; then
+          echo "aesite notified: $TAG"
+        else
+          # Not fatal: the release itself is published and correct, and the
+          # site's daily check is the backstop. Loud, so it is fixed.
+          echo "::warning::aesite dispatch returned HTTP $code — the site will"
+          echo "::warning::sync on its daily schedule instead. Response:"
+          sed 's/^/  /' /tmp/dispatch.out | head -5
+        fi
+
+  # The release's emitted C, to aether-lang-dev/aether-emitted-c (#3890).
+  # From main only: the mirror's credential is in an environment only main
+  # may use, so a release a tag push made is published by running the
+  # workflow by hand. It builds and checks the corpus either way, and skips
+  # only the push while the credential is not configured; a release is
+  # already out when it runs, so a failure here never stops one.
+  emitted-c:
+    name: Emitted C mirror
+    needs: [tag, publish]
+    if: |
+      always() && needs.publish.result == 'success' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/emitted-c-mirror.yml
+    # Without this the called job's environment gives it the variable
+    # MIRROR_APP_CLIENT_ID but not the secret MIRROR_APP_KEY, so 0.973.0
+    # to 0.976.0 were built and checked and never pushed. A hand run
+    # (workflow_dispatch) was never affected.
+    secrets: inherit
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

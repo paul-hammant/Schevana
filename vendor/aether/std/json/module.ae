@@ -1,0 +1,352 @@
+// std.json - JSON Module
+// Import with: import std.json
+//
+// Parses and serializes JSON per RFC 8259.
+//
+// API shape:
+//   - Raw externs end in `_raw` and return ptr/int in the old C-style
+//     convention. They are the escape hatch for advanced callers.
+//   - Aether-native wrappers (below) use Go-style `(value, err)` tuple
+//     returns and are the idiomatic way to call JSON operations.
+//
+// What json.type returns, one constant per kind of value: JSON_NULL,
+// JSON_BOOL, JSON_NUMBER, JSON_STRING, JSON_ARRAY and JSON_OBJECT.
+
+import std.bytes
+
+exports(
+    json_parse_raw, json_last_error, json_stringify_raw, json_free,
+    json_type, json_is_null, json_is_integer,
+    json_get_bool, json_get_number, json_get_int, json_get_long, json_get_string_raw,
+    json_object_get_raw, json_object_set_raw, json_object_has,
+    json_object_size_raw, json_object_key_at, json_object_value_at,
+    json_array_get_raw, json_array_add_raw, json_array_size,
+    parse, get_string,
+    object_get, object_size, object_entry,
+    array_get,
+    obj, arr, str, num, from_int, boolean, null_value, set, push, encode, pretty,
+    parse_strict, last_error_kind, last_error_line, last_error_col,
+    KIND_OK, KIND_PARSE_ERROR, KIND_OUT_OF_MEMORY, KIND_INVALID_INPUT,
+    JSON_NULL, JSON_BOOL, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT
+)
+
+// The kind of a value, as json.type returns it (aether_json.h's JsonType).
+const JSON_NULL = 0
+const JSON_BOOL = 1
+const JSON_NUMBER = 2
+const JSON_STRING = 3
+const JSON_ARRAY = 4
+const JSON_OBJECT = 5
+
+// ---- Structured-error pilot (issue #392) ----
+//
+// A non-breaking extension of `json.parse` that returns the
+// canonical (value, kind, message) tuple from the std.fs pilot.
+// Existing `parse` callers (with the (value, err) shape) keep
+// working unchanged; new callers that want to switch on the failure
+// reason without parsing English use `parse_strict`. Kinds match
+// std.fs's where applicable so callers can mix the two surfaces in
+// the same switch.
+const KIND_OK = 0
+const KIND_PARSE_ERROR = 1 // any malformed JSON (with line:col in message)
+const KIND_OUT_OF_MEMORY = 2 // arena allocation failed during parse
+const KIND_INVALID_INPUT = 3 // NULL / empty input handed to json_parse_raw
+
+// ---- parsing and serialization (raw externs) ----
+// The string arguments below cross as `@aether string`, so the C side reads
+// them to their length: a document, key or value with an embedded NUL is
+// not cut there (#2469).
+extern json_parse_raw(json_str: @aether string) -> ptr
+extern json_last_error() -> string
+extern json_last_error_kind() -> int
+extern json_last_error_line() -> int
+extern json_last_error_col() -> int
+extern json_stringify_raw(value: ptr) -> string @heap
+extern json_free(value: @frees ptr)
+
+extern json_pretty_tuple(json_str: @aether string, indent: int) -> (string @heap, string @heap)
+
+// ---- type introspection (infallible, no wrapper needed) ----
+extern json_type(value: ptr) -> int
+extern json_is_null(value: ptr) -> int
+// 1 for a number written as an integer within int64 (or built with
+// `json.from_int`), 0 for one with a fraction or exponent and
+// for anything that is not a number: whether `42` or `42.0` was written.
+extern json_is_integer(value: ptr) -> int
+
+// ---- typed getters (infallible — sentinel 0/0.0 on wrong type) ----
+// get_int is 32-bit and clamps to +/-2147483647 on overflow; use get_long
+// for the full int64 range (IDs, byte-counts). get_number is a float and is
+// lossy past 2^53.
+extern json_get_bool(value: ptr) -> int
+extern json_get_number(value: ptr) -> float
+extern json_get_int(value: ptr) -> int
+extern json_get_long(value: ptr) -> long
+extern json_get_string_raw(value: ptr) -> string
+// The payload and its length, to copy a string value whole: one may hold
+// U+0000, where json_get_string_raw's C string ends (#2469).
+extern json_get_string_data(value: ptr) -> ptr
+extern json_get_string_length(value: ptr) -> int
+
+// ---- object operations (raw externs) ----
+extern json_object_get_raw(obj: ptr, key: @aether string) -> ptr
+extern json_object_set_raw(obj: ptr, key: @aether string, value: @frees ptr) -> int
+extern json_object_has(obj: ptr, key: @aether string) -> int
+extern json_object_size_raw(obj: ptr) -> int
+extern json_object_key_at(obj: ptr, i: int) -> string
+extern json_object_key_data_at(obj: ptr, i: int) -> ptr
+extern json_object_key_len_at(obj: ptr, i: int) -> int
+extern json_object_value_at(obj: ptr, i: int) -> ptr
+
+// ---- array operations (raw externs) ----
+extern json_array_get_raw(arr: ptr, index: int) -> ptr
+extern json_array_add_raw(arr: ptr, value: @frees ptr) -> int
+extern json_array_size(arr: ptr) -> int
+
+// ---- value creation (infallible — OOM treated as crash) ----
+extern json_create_null() -> ptr
+extern json_create_bool(value: int) -> ptr
+extern json_create_number(value: float) -> ptr
+extern json_create_int(value: long long) -> ptr
+extern json_create_string(value: @aether string) -> ptr
+extern json_create_array() -> ptr
+extern json_create_object() -> ptr
+
+// ---- helper used by wrappers for string ownership ----
+extern string_concat(a: string, b: string) -> string @heap
+
+// ---- Go-style wrappers ----
+
+// Parse a JSON string. Returns (value, "") on success, (null, error) on
+// failure. The error is a position-qualified message like
+// "expected ':' at 3:17". Caller owns the returned value and must free
+// with json.free.
+//
+// The error is a copy of the parser's last message, which the next parse
+// overwrites, so it outlives that parse; the caller holds it like any
+// other string (#3168).
+parse(json_str: string) -> ptr! {
+    value = json_parse_raw(json_str)
+    if value == null {
+        return null, string_concat(json_last_error(), "")
+    }
+    return value, ""
+}
+
+// Issue #392 — structured-error variant of `parse`. Returns the
+// canonical (value, kind, message) tuple:
+//   on success: (value, KIND_OK, "")
+//   on failure: (null,  KIND_*, "<reason> at <line>:<col>")
+//
+// `kind` is one of the KIND_* constants exported from this module
+// — switch on it to discriminate between syntax errors, OOM, and
+// invalid-input failures without parsing the human-readable message.
+// Use `last_error_line` / `last_error_col` to pull the position
+// programmatically (the message also carries it as text, but the
+// accessors avoid a regex).
+parse_strict(json_str: string) -> (ptr, int, string) {
+    value = json_parse_raw(json_str)
+    if value == null {
+        return null, json_last_error_kind(),
+        string_concat(json_last_error(), "")
+    }
+    return value, KIND_OK, ""
+}
+
+// Programmatic accessors for the most recent parse failure on this
+// thread (issue #392). Read these AFTER a `parse` / `parse_strict`
+// call returned a failure; they're undefined after a successful
+// parse. The line/col are 1-based and match the values embedded in
+// the error message.
+last_error_kind() -> int { return json_last_error_kind() }
+last_error_line() -> int { return json_last_error_line() }
+last_error_col() -> int { return json_last_error_col() }
+
+// Serialize a JSON value to a compact string. Returns (string, "") on
+// success, ("", error) on failure: a value nested deeper than 256 levels,
+// the most `parse` reads back, is an error rather than output with the
+// deep part replaced by null. The returned string is a refcounted
+// Aether string — no manual free required.
+stringify(value: ptr) -> string! {
+    raw = json_stringify_raw(value)
+    if raw == null {
+        return "", "json: stringify: nesting deeper than 256 levels"
+    }
+    return string_concat(raw, ""), ""
+}
+
+// Read the string payload out of a JSON value. Returns (string, "") on
+// success, ("", error) if `value` is not a JSON_STRING. The returned
+// string is an owned copy — safe to hold past a json.free of the value.
+get_string(value: ptr) -> string! {
+    raw = json_get_string_data(value)
+    if raw == null {
+        return "", "not a string"
+    }
+    // Copied by its length, not to a NUL: "a\u0000b" is 3 bytes (#2469).
+    return bytes.string_from_ptr(raw, json_get_string_length(value)), ""
+}
+
+// Look up `key` in a JSON object.
+// - (value, "")             : key present
+// - (null, "")              : key absent (not an error — use json.object_has to disambiguate)
+// - (null, "not an object") : `obj` is not a JSON_OBJECT
+// The returned value is borrowed from `obj` — don't json.free it, and
+// don't use it after `obj` is freed.
+object_get(obj: ptr, key: string) -> {
+    if json_type(obj) != JSON_OBJECT {
+        return null, "not an object"
+    }
+    v = json_object_get_raw(obj, key)
+    return v, ""
+}
+
+// Insert or update a key-value pair on a JSON object. Returns "" on
+// success, an error if `obj` is not a JSON_OBJECT or cannot hold
+// `value`. `value` is taken either way: the object keeps it, or it is
+// freed with the refusal. Do not read or json.free it after the call.
+object_set(obj: ptr, key: string, value: @frees ptr) -> {
+    if json_object_set_raw(obj, key, value) == 0 {
+        return "not an object"
+    }
+    return ""
+}
+
+// Number of entries in a JSON object.
+// Returns 0 for an empty object, -1 if `obj` is not a JSON_OBJECT.
+object_size(obj: ptr) -> int {
+    return json_object_size_raw(obj)
+}
+
+// Read the (key, value) pair at index `i` in iteration order. Keys
+// are yielded in insertion order — the order they appeared in parsed
+// JSON input, or the order `object_set` was called for a built object.
+//
+// - (key, value, "")                  : index in range
+// - ("", null, "index out of range")  : i < 0 or i >= object_size(obj)
+// - ("", null, "not an object")       : `obj` is not a JSON_OBJECT
+//
+// The key is an owned string; the value is borrowed from `obj` and
+// must not be json.free'd separately, nor used after `obj` is freed.
+// Mutating `obj` during iteration is not supported: order becomes
+// unpredictable and entries may be skipped or revisited.
+object_entry(obj: ptr, i: int) -> (string, ptr, string) {
+    if json_type(obj) != JSON_OBJECT {
+        return "", null, "not an object"
+    }
+    n = json_object_size_raw(obj)
+    if i < 0 {
+        return "", null, "index out of range"
+    }
+    if i >= n {
+        return "", null, "index out of range"
+    }
+    // Copied by its length, not to a NUL: a key may hold U+0000 (#2469).
+    return bytes.string_from_ptr(json_object_key_data_at(obj, i), json_object_key_len_at(obj, i)),
+    json_object_value_at(obj, i),
+    ""
+}
+
+// Index into a JSON array.
+// - (value, "")                    : index in range
+// - (null, "index out of range")   : index < 0 or index >= array_size
+// - (null, "not an array")         : `arr` is not a JSON_ARRAY
+// An empty error means the value is good, as everywhere else in std (#2439).
+// The returned value is borrowed from `arr`.
+array_get(arr: ptr, index: int) -> {
+    if json_type(arr) != JSON_ARRAY {
+        return null, "not an array"
+    }
+    if index < 0 || index >= json_array_size(arr) {
+        return null, "index out of range"
+    }
+    return json_array_get_raw(arr, index), ""
+}
+
+// Append a value to a JSON array. Returns "" on success, an error if
+// `arr` is not a JSON_ARRAY or cannot hold `value`. `value` is taken
+// either way: the array keeps it, or it is freed with the refusal. Do
+// not read or json.free it after the call.
+array_add(arr: ptr, value: @frees ptr) -> {
+    if json_array_add_raw(arr, value) == 0 {
+        return "not an array"
+    }
+    return ""
+}
+
+// ---- formatter ----
+
+// Re-indent a JSON document for reading or recording:
+//
+//   formatted, err = json.pretty(src, 2)
+//   if err != "" { println("Malformed JSON: ${err}") }
+//
+// indent 1..16 lays it out the way JSON.stringify(v, null, indent) does:
+// one member or element per line, `"key": value`, an empty {} or [] on one
+// line, no trailing newline. indent 0 makes it compact (every insignificant
+// space removed). The text itself is re-indented, not re-serialised, so key
+// order, number spellings (1.0, 1e3, integers past 2^53), string escapes
+// and duplicate keys come out exactly as they went in. A malformed document
+// returns ("", the parser's message with its line:col); an indent outside
+// 0..16 is an error too.
+pretty(src: string, indent: int) -> (string, string) {
+    formatted, err = json_pretty_tuple(src, indent)
+    return string_concat(formatted, ""), string_concat(err, "")
+}
+
+// ---- terse builder/encoder (issue #628) ----
+//
+// A compact constructor surface for assembling a JSON value tree from
+// scratch and encoding it — the Go `json.NewEncoder(w).Encode(...)`
+// shape, so management/setup responses stop being hand-concatenated
+// strings with their missing-comma / unescaped-quote hazards. These are
+// thin aliases over the value constructors + `object_set` / `array_add`
+// / `stringify` already in this module; all string-escaping is handled
+// internally by the encoder. Build, then `encode`:
+//
+//   root = json.obj()
+//   json.set(root, "name", json.str("aether"))
+//   json.set(root, "ok", json.boolean(1))
+//   tags = json.arr()
+//   json.push(tags, json.str("lang"))
+//   json.set(root, "tags", tags)
+//   out, err = json.encode(root)        // {"name":"aether","ok":true,"tags":["lang"]}
+//   json.free(root)
+//
+// Ownership: `set` / `push` hand the child value to the parent (which
+// frees it at json.free); freeing the root frees the whole tree. Don't
+// json.free a child you've already set/pushed.
+
+// New empty JSON object / array.
+obj() -> ptr { return json_create_object() }
+arr() -> ptr { return json_create_array() }
+
+// Scalar value constructors. `num` takes a float (JSON has one numeric
+// type); pass `1.0` etc. `from_int` is the integer-flavoured sibling
+// — serialised as a bare integer (no decimal point, no scientific
+// notation, full int64 range), the right shape for byte-counts / IDs
+// / totals where the consumer expects a plain integer. `boolean` takes
+// 0/1; `null_value` is JSON null.
+str(value: string) -> ptr { return json_create_string(value) }
+num(value: float) -> ptr { return json_create_number(value) }
+from_int(value: long) -> ptr { return json_create_int(value) }
+boolean(value: int) -> ptr { return json_create_bool(value) }
+null_value() -> ptr { return json_create_null() }
+
+// Set a key on an object / append to an array. Aliases for `object_set`
+// / `array_add`, with the same contract: "" on success, an error string
+// if the target is the wrong kind, and `value` taken either way (a read
+// of it after the call is a compile error, E0903).
+set(obj: ptr, key: string, value: @frees ptr) -> string {
+    return object_set(obj, key, value)
+}
+push(arr: ptr, value: @frees ptr) -> string {
+    return array_add(arr, value)
+}
+
+// Encode a JSON value tree to a compact string with all escaping
+// handled internally. Returns (string, "") on success, ("", error) on
+// failure — an alias for `stringify`.
+encode(value: ptr) -> string! {
+    return stringify(value)
+}

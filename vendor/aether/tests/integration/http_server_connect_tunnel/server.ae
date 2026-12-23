@@ -1,0 +1,68 @@
+// Regression for #1086: a std.http.server handler can accept CONNECT
+// and take ownership of the connection as a std.tcp socket.
+
+import std.http
+import std.tcp
+import std.string
+
+extern exit(code: int)
+
+handle_connect(req: ptr, res: ptr, ud: ptr) {
+    authority = http.request_path(req)
+    if authority != "allowed.example:443" {
+        http.response_set_status(res, 403)
+        http.response_set_header(res, "Content-Type", "text/plain")
+        http.response_set_body(res, "forbidden")
+        return
+    }
+
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Connection", "close")
+    tunnel = http.response_accept_tunnel(res)
+    if tunnel == 0 {
+        return
+    }
+
+    bytes, n, err = tcp.read_n(tunnel, 128)
+    if err == "" {
+        _sent, werr = tcp.write_n(tunnel, string.bytes(bytes)[0..n])
+        if werr != "" {
+            tcp.close(tunnel)
+            return
+        }
+    }
+    tcp.close(tunnel)
+}
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    raw = http.server_create(0)
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 {
+        println("FAIL: server_create returned null")
+        exit(1)
+    }
+
+    http.server_add_route(raw, "CONNECT", "*", handle_connect, 0)
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(raw, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(raw)}")
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    sleep(60000)
+    exit(0)
+}

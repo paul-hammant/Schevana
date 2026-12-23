@@ -1,0 +1,47 @@
+// Regression (#3112): a send is asynchronous with one actor too.
+//
+// With a single actor the runtime ran the handler inside the sender's `!`
+// (main-thread mode) until a second actor was spawned, so a handler that
+// waited for something its sender does next waited for nothing: here it gave
+// up after two seconds and saw `ready` still 0, and with no timeout it would
+// have deadlocked. Every send now goes through the scheduler, so the handler
+// runs on a scheduler thread while main goes on and sets `ready`.
+//
+// `ready` is a std.sync cell, not a module var: main sets it while the
+// handler polls it on its own thread, and a plain int read on one thread
+// and written on another is a data race (#3542).
+
+import std.sync
+
+extern exit(code: int)
+
+var saw_ready = -1
+
+message Wait { ready: ptr }
+
+actor Waiter {
+    receive {
+        Wait(ready) -> {
+            waited = 0
+            while sync.atomic_load(ready) == 0 && waited < 2000 {
+                sleep(1)
+                waited = waited + 1
+            }
+            saw_ready = sync.atomic_load(ready)
+        }
+    }
+}
+
+main() {
+    ready = sync.atomic_new(0)
+    w = spawn(Waiter())
+    w ! Wait { ready: ready }
+    sync.atomic_store(ready, 1)
+    wait_for_idle()
+    sync.atomic_free(ready)
+    if saw_ready != 1 {
+        println("FAIL #3112: the handler ran inside the send and never saw main go on (${saw_ready})")
+        exit(1)
+    }
+    println("PASS #3112: a send to a lone actor returns before its handler runs")
+}

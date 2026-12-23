@@ -1,0 +1,54 @@
+// LiveView-lite SPIKE — proves the core LiveView loop on tinyweb's WebSocket
+// route and Aether's own primitives, WITHOUT the template-diff compiler or a
+// JS framework.
+//
+//   mount        -> per-connection assigns (a counter), kept server-side
+//   render       -> HTML from assigns
+//   phx-click    -> client sends {"event":"inc"} over the WebSocket
+//   handle_event -> mutate assigns -> re-render -> push the new HTML
+//
+// The assigns live in the handler's `ctx`, the map a connection's messages
+// share, so each browser tab has its own count.
+
+import contrib.tinyweb
+import std.http
+import std.string(string_contains, to_int, string_concat)
+
+// ---- render: assigns -> the live region's HTML ----
+fn render(count: int) -> string {
+    h = "<div id=\"live\">"
+    h = string_concat(h, "<h1>count: ${count}</h1>")
+    h = string_concat(h, "<button onclick=\"send('dec')\">-</button> ")
+    h = string_concat(h, "<button onclick=\"send('inc')\">+</button> ")
+    h = string_concat(h, "<button onclick=\"send('reset')\">reset</button>")
+    h = string_concat(h, "</div>")
+    return h
+}
+
+// ---- handle_event: mutate assigns per the client event ----
+fn handle_event(ctx: ptr, event: string) -> int {
+    n, _ = to_int(tinyweb.ctx_get_attribute(ctx, "count"))
+    if string_contains(event, "inc") == 1 {
+        n = n + 1
+    } else if string_contains(event, "dec") == 1 {
+        n = n - 1
+    } else if string_contains(event, "reset") == 1 {
+        n = 0
+    }
+    tinyweb.ctx_set_attribute(ctx, "count", "${n}")
+    return n
+}
+
+main() {
+    println("LiveView-lite counter — WebSocket on ws://127.0.0.1:8126/live  (Ctrl-C to stop)")
+
+    server = tinyweb.web_server_host("127.0.0.1", 8126) {
+        tinyweb.web_socket("/live") | msg: string, sender: ptr, ctx: ptr | {
+            // "mount" hits no branch -> the current count (0 on the first frame).
+            http.ws_send_text(sender, render(handle_event(ctx, msg)))
+        }
+    }
+
+    err = tinyweb.tw_start(server)
+    if err != "" { println("ERROR: ${err}") }
+}

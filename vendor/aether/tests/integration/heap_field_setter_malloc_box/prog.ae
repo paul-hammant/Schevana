@@ -1,0 +1,85 @@
+// #1873: a string field assigned through a pointer-to-struct PARAMETER, on a
+// box made by hand with malloc rather than heap.new.
+//
+// #1866 made that assignment release the previous value, which requires
+// reading the box's `_heap_<field>` tracker. A malloc'd box has never had
+// that tracker initialised, so a non-zero garbage value made the store free
+// a garbage pointer — segfault. This is the shape that crashed aether-ui's
+// font_picker on 0.626.0 while 0.613.0 survived.
+//
+// The padding matters: glibc writes free-list metadata over the first ~16
+// bytes of a freed block, which zeroes the tracker in a smaller struct and
+// masks the bug. A small-struct version of this test passes even when the
+// defect is live.
+@extern("malloc") malloc(n: int) -> ptr
+@extern("free") c_free(p: ptr)
+@extern("memset") memset(p: ptr, c: int, n: int) -> ptr
+
+struct Box {
+    p0: int
+    p1: int
+    p2: int
+    p3: int
+    p4: int
+    p5: int
+    p6: int
+    p7: int
+    s: string
+}
+
+set_it(b: *Box) {
+    b.s = "hello"
+}
+
+// One call passes a heap.new box, another a malloc'd one. A parameter of a
+// function whose every call the compiler sees (a file-local `name_`) is
+// trusted only when every call passes a box (#2565), so this store must not
+// read the tracker either.
+set_both_(b: *Box) {
+    b.s = "both"
+}
+
+main() {
+    // Dirty a block, free it, then take it back: the tracker slot now holds
+    // 0xAB bytes rather than incidental zeros.
+    dirty = malloc(128)
+    _x = memset(dirty, 171, 128)
+    c_free(dirty)
+
+    b = malloc(128) as *Box
+    b.p0 = 1
+    set_it(b)
+    println("survived: ${b.s}")
+
+    h = heap.new(Box)
+    set_both_(h)
+    dirty2 = malloc(128)
+    _y = memset(dirty2, 171, 128)
+    c_free(dirty2)
+    b2 = malloc(128) as *Box
+    set_both_(b2)
+    println("survived both: ${b2.s}")
+
+    // A local bound to heap.new on one branch and to a malloc'd box on the
+    // path taken: some binding being a heap.new box is no reason to read
+    // the tracker; every binding must be one.
+    dirty3 = malloc(128)
+    _z = memset(dirty3, 171, 128)
+    c_free(dirty3)
+    b3 = malloc(128) as *Box
+    if b.p0 == 2 {
+        b3 = heap.new(Box)
+    }
+    b3.s = "maybe"
+    println("survived maybe: ${b3.s}")
+    // Each box is freed the way it was made: b3 by the branch that made it.
+    if b.p0 == 2 {
+        heap.free(b3)
+    } else {
+        c_free(b3 as ptr)
+    }
+    c_free(b as ptr)
+    heap.free(h)
+    c_free(b2 as ptr)
+    return 0
+}

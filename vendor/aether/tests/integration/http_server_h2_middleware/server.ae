@@ -1,0 +1,88 @@
+// #260 Tier 2: HTTP/2 + middleware integration test driver.
+//
+// Exercises that the middleware chain + response-transformer chain
+// fire identically on h2 streams as they do on HTTP/1.1 requests.
+// Stacks gzip + cors and checks both headers + body shape on
+// h2 responses.
+
+import std.http
+import std.http.middleware
+import std.os
+
+extern exit(code: int)
+
+handle_text(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    // Big enough that gzip will compress (the middleware skips
+    // tiny payloads where compression is a net loss).
+    body = "abcdefghijklmnopqrstuvwxyz0123456789"
+    big = body
+    i = 0
+    while i < 200 {
+        big = "${big}${body}"
+        i = i + 1
+    }
+    http.response_set_body(res, big)
+}
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    raw = http.server_create(0)
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 {
+        println("FAIL: server_create returned null")
+        exit(1)
+    }
+
+    // Cors with a wildcard origin so the test is hermetic.
+    use_err = middleware.use_cors(raw, "*", "GET, POST", "Content-Type",
+        0, 600)
+    if use_err != "" {
+        println("FAIL: cors install: ${use_err}")
+        exit(1)
+    }
+
+    // gzip with a low min_size so even moderate test bodies
+    // get compressed (the default cutoff would suppress).
+    gz_err = middleware.use_gzip(raw, 64, 6)
+    if gz_err != "" {
+        println("FAIL: gzip install: ${gz_err}")
+        exit(1)
+    }
+
+    ka_err = http.server_set_keepalive(raw, 1, 0, 5000ms)
+    if ka_err != "" {
+        println("FAIL: keepalive: ${ka_err}")
+        exit(1)
+    }
+
+    h2_err = http.server_set_h2(raw, 0)
+    if h2_err != "" {
+        println("READY-NOH2: ${h2_err}")
+    } else {
+        // #1920: bind on port 0 so the kernel picks a free one, and report it.
+        // server_start reuses a socket the caller already bound, so this also
+        // means READY is printed AFTER the listen socket exists rather than
+        // before it, which is what the fixed sleep in the runner was covering.
+        if http.server_bind(raw, "127.0.0.1", 0) != "" {
+            println("FAIL: bind")
+            exit(1)
+        }
+        println("READY ${http.server_port(raw)}")
+    }
+
+    http.server_get(raw, "/text", handle_text, 0)
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    sleep(60000)
+    exit(0)
+}

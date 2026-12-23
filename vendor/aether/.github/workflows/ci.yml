@@ -1,0 +1,1926 @@
+name: Aether CI
+
+# Every `apt-get update` below first drops the runner's Google Chrome apt
+# source. Nothing in this repository installs from it, and no workflow here
+# uses a browser at all, but the GitHub images ship the source and when its
+# index is briefly inconsistent EVERY apt-get update in the matrix fails:
+#
+#   E: Failed to fetch .../google-chrome/.../Packages.gz  Hash Sum mismatch
+#   ##[error]Process completed with exit code 100
+#
+# and each Linux leg goes red in setup, before compiling a line. That took
+# main and every open PR down on 2026-09-09: 15 legs on main, 10 on a PR that
+# had touched only the type checker. Removing a third party we never asked
+# for from the critical path costs nothing and cannot regress a build that
+# never installed from it.
+
+# A change that touches only VERSION, CHANGELOG.md and new_changelogs/ is a
+# release bump, and that tree was already built and tested on main before the
+# release was cut.
+# Running the full matrix on it again gains nothing and costs twice over: the
+# runs queue behind main's, and the release PR is merged before they are given
+# a runner, so every release leaves abandoned runs recorded as failures. Every
+# release branch from v0.614.0 onward shows three of them, while the releases
+# themselves published fine.
+#
+# Skipping also frees the runners the Release workflow queues behind, which is
+# what left v0.617.0 unpublished for a quarter of an hour after its tag
+# existed. paths-ignore skips only when every changed file matches, so a commit
+# that touches code and the changelog together still runs in full.
+#
+# new_changelogs/ joined the list with the fragment system (#2002): a release
+# PR now also deletes the fragments it folds into CHANGELOG.md, so with only
+# the two files listed, every release from then on ran the whole matrix twice,
+# on the release PR and again on its merge, with nothing to test. On
+# 2026-10-05 that load, on the org's shared runner pool, held ordinary PR jobs
+# queued for up to an hour, and one was cancelled unstarted (#2440).
+on:
+  push:
+    branches: [ main, develop ]
+    paths-ignore: [ 'CHANGELOG.md', 'VERSION', 'new_changelogs/**' ]
+  pull_request:
+    branches: [ main, develop ]
+    paths-ignore: [ 'CHANGELOG.md', 'VERSION', 'new_changelogs/**' ]
+  workflow_dispatch:
+
+
+# Cancel a superseded run when a new commit lands on the same ref. Without
+# this, every push left the previous run's jobs racing to completion: two
+# branches accumulated 12 and 18 runs during one day's work, and a stale run
+# kept reporting failure for a commit nobody was on any more (one such run sat
+# open for six hours after its last job finished).
+#
+# Keyed by workflow + ref so different workflows and different branches never
+# cancel each other. For a PR, github.ref is refs/pull/N/merge -- stable across
+# every push to that PR, which is the accumulation case this fixes, and distinct
+# from a branch push so the two never cancel one another. NOT applied to main:
+# a push there is a merge whose result is worth recording even if another lands
+# seconds later.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Least privilege for every job that does not ask for more (#3746). The
+# repository default is read, but a workflow says so itself, so a change
+# of that default cannot widen what its jobs hold.
+permissions:
+  contents: read
+
+jobs:
+  # ============================================================
+  # Full CI suite — Linux (GCC), Linux (Clang), macOS (Clang)
+  # Runs `make ci` which is the single source of truth:
+  #   compiler (-Werror), ae, stdlib, unit tests,
+  #   .ae integration tests (includes REPL tests), examples.
+  # ============================================================
+  ci:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # Above the slowest healthy leg on a slow runner, so a hang outside every
+    # bound costs one cap, not GitHub's 6 hour default (#2772). A leg that
+    # nears it is split further (the matrix below), not given a higher cap.
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux / GCC
+            os: ubuntu-22.04
+            cc: gcc
+            harden: "0"
+            apt: "gcc make bc pkg-config libgtk-4-dev"
+            install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
+
+          - name: Linux / Clang
+            os: ubuntu-22.04
+            cc: clang
+            harden: "0"
+            apt: "clang make bc pkg-config libgtk-4-dev"
+            install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
+
+          # Hardened gcc build (issue #396). Same OS + compiler as
+          # Linux / GCC but with HARDEN=1 set in the environment, which
+          # adds -fstack-protector-all + -D_FORTIFY_SOURCE=2 +
+          # -Wformat-security to CFLAGS in the Makefile. A regression
+          # that introduces an unchecked memcpy / strncpy / printf-
+          # format-injection trips the gcc compile-time diagnostic here
+          # before merge — defence-in-depth without imposing the
+          # runtime overhead on the default release builds.
+          - name: Linux / Hardened (gcc)
+            os: ubuntu-22.04
+            cc: gcc
+            harden: "1"
+            apt: "gcc make bc pkg-config libgtk-4-dev"
+            install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
+
+          # Two jobs (#3598): one runner ran all of
+          # `make ci` in 11 to 13 min on a fast runner and 23 to 29.5 min on
+          # a slow one, against the 30 min cap, and a slow runner cancelled
+          # a green suite (main at 12a9463f4, PR #3908). The sweep was 23 of
+          # those 29.5 min (431 s of .ae tests and 960 s of shell tests, 3 at
+          # a time). [1/2] runs `make ci` with half the sweep, so the doc and
+          # suite checks, examples, the install and archive smoke tests and
+          # the ABI matrix stay on macOS; [2/2] builds and runs the other
+          # half. Each is about 15 to 18 min on a slow runner.
+          - name: macOS / Clang (ARM64) [1/2]
+            os: macos-latest
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "1/2"
+
+          - name: macOS / Clang (ARM64) [2/2]
+            os: macos-latest
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "2/2"
+            target: ci-sweep
+
+          # Three jobs (#2757, #2772, #3598): the Intel runner's speed varies
+          # about twofold, and the test sweep is most of each job. All run
+          # `make ci-sweep`, a third of the sweep each
+          # (tests/scripts/sweep_shard.sh), and [1/3] the C unit tests too
+          # (CI_SWEEP_UNIT). The rest of `make ci` (the doc and suite checks,
+          # examples, the install and archive smoke tests) does not depend on
+          # the architecture, and ARM64 [1/2] runs it on macOS.
+          # Measured as two jobs over the 40 runs before 2026-12-15: [1/2]
+          # passed in 15 to 24 min, [2/2] in 14 to 26 (five at 25), and a
+          # slow runner took [2/2] of PR #4070 past the 30 min cap with
+          # every test so far passing (run 49639418486: 17 min on the first
+          # attempt, past 30 on the rerun, the same work about 1.8 times
+          # slower). A third of the sweep plus the 2 to 4 min build keeps a
+          # slow runner near 20 min. The ninth macOS job does not add a wave:
+          # GitHub runs five macOS jobs at a time, so eight or nine both run
+          # as five and then the rest, and the shorter Intel jobs end sooner.
+          - name: macOS / Clang (x86_64) [1/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "1/3"
+            target: ci-sweep
+            unit: "1"
+
+          - name: macOS / Clang (x86_64) [2/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "2/3"
+            target: ci-sweep
+
+          - name: macOS / Clang (x86_64) [3/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "3/3"
+            target: ci-sweep
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The Linux legs' packages, from a cache of their .deb files (#3602):
+    # the mirror served one leg in three at 39 kB/s, five minutes or more.
+    - name: Install packages
+      if: matrix.apt != ''
+      uses: ./.github/actions/apt-install
+      with:
+        packages: ${{ matrix.apt }}
+        scope: ci ${{ matrix.name }}
+
+    - name: Install toolchain
+      if: matrix.install != ''
+      run: ${{ matrix.install }}
+
+    # Cache the compiled miniaudio object (std.audio's ~96k-line vendored
+    # header costs ~1 min to compile, and `make ci` starts with a clean).
+    # Keyed per-OS + per-compiler + per-build-variant + the header/source
+    # content, so a hit is only ever a byte-identical object; the Makefile's
+    # audio-cache-restore double-checks a content stamp before reusing it and
+    # falls back to a fresh compile on any mismatch. Never shared across
+    # platforms (matrix.os/matrix.cc are in the key).
+    #
+    # Split restore/save: every run RESTORES, but only a trusted push to main
+    # SAVES, and only on a cache MISS. So PR builds (throwaway) read the cache
+    # but never fill it; the cache is populated once from the merge and shared
+    # to every subsequent PR (GitHub lets PR runs read the default branch's
+    # cache). The key embeds the source hash, so an unchanged miniaudio source
+    # is a key hit → nothing new to save. A miss simply recompiles miniaudio;
+    # correctness never depends on a cache hit.
+    - name: Restore miniaudio object cache
+      id: audio_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+    # AE_SWEEP_KEEP_C=1 on the Linux / GCC leg keeps the C each .ae build of
+    # the sweep compiled (build/test_<name>.c), for the strict C11 step below.
+    - name: Run full CI suite
+      run: AE_SWEEP_TIMINGS_OUT="$RUNNER_TEMP/sweep-timings.txt" HARDEN=${{ matrix.harden }} CC=${{ matrix.cc }} AE_SWEEP_SHARD=${{ matrix.shard }} CI_SWEEP_UNIT=${{ matrix.unit }} AE_SWEEP_KEEP_C=${{ matrix.name == 'Linux / GCC' && '1' || '0' }} make ${{ matrix.target || 'ci' }}
+
+    # Every test's time, for the cost-split shards (#3601).
+    - name: Upload the sweep's timings
+      if: always()
+      # Data for the shard weights (#3601), not a check: a failed upload
+      # (the runner could not reach the artifact service, ENOTFOUND on a
+      # macOS runner of PR #3671) does not fail a job whose tests passed.
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sweep-timings-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/sweep-timings.txt
+        if-no-files-found: ignore
+        retention-days: 14
+
+    # The cross-version ABI matrix (#2957, docs/abi-policy.md): this tree's
+    # libraries and hosts against the latest published release's, on the
+    # toolchain `make ci` just built. One Linux and one macOS leg (the
+    # release workflow runs it on every platform it ships); without the
+    # release in AETHER_ABI_OLD_HOME the sweep above skipped it.
+    - name: ABI matrix against the latest release
+      if: matrix.name == 'Linux / GCC' || matrix.name == 'macOS / Clang (ARM64) [1/2]'
+      timeout-minutes: 15
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # The release's shared runtime links libfyaml (std.yaml) since
+        # 0.894.0, so it cannot be loaded without it. Installed here, after
+        # `make ci`, so the build above stays as it was.
+        case "${{ matrix.os }}" in
+          ubuntu*) target=linux-x86_64
+                   sudo apt-get install -y libfyaml-dev ||
+                       { sudo apt-get update && sudo apt-get install -y libfyaml-dev; } ;;
+          *) target=macos-arm64
+             brew list libfyaml >/dev/null 2>&1 || brew install libfyaml ;;
+        esac
+        prev="$RUNNER_TEMP/aether-prev"
+        mkdir -p "$prev"
+        gh release download --repo "${{ github.repository }}" --pattern "aether-*-$target.tar.gz" --dir "$RUNNER_TEMP"
+        tar -xzf "$RUNNER_TEMP"/aether-*-"$target".tar.gz -C "$prev"
+        echo "against $(cat "$prev/VERSION")"
+        AETHER_ABI_OLD_HOME="$prev" CC=${{ matrix.cc }} sh tests/integration/abi_matrix/test_abi_matrix.sh
+
+    # The .ae corpus at -O0 (what `ae run` compiles at) against -O2 (what the
+    # sweep in `make ci` compiles at), diffing stdout and exit code (#2488).
+    # One leg is enough to catch a program that behaves differently at -O0,
+    # and this one costs least: the sweep above has just put every -O2 build
+    # in the build cache, so only the -O0 half is compiled. Same environment
+    # as `make ci`, so nothing is rebuilt.
+    - name: .ae corpus at -O0 against -O2
+      if: matrix.name == 'Linux / GCC'
+      timeout-minutes: 40
+      run: HARDEN=${{ matrix.harden }} CC=${{ matrix.cc }} make test-ae-opt-diff
+
+    # The C a program gets on the non-GCC path (AETHER_GCC_COMPAT 0, what MSVC
+    # compiles) as strict C11 (#2725). windows.yml's MSVC job compiles the
+    # same programs with cl.exe. The script runs on the aetherc `make ci`
+    # built, so nothing is rebuilt; it also builds and runs the #2765
+    # programs with AETHER_GCC_COMPAT forced to 0, hence the longer limit.
+    # MSVC_COMPAT_SWEEP=1 checks the C of every sweep program too (#2885),
+    # a syntax pass over the C the sweep above kept (AE_SWEEP_KEEP_C=1).
+    - name: Generated C without GCC extensions (strict C11)
+      if: matrix.name == 'Linux / GCC'
+      timeout-minutes: 15
+      run: MSVC_COMPAT_CC=gcc MSVC_COMPAT_SWEEP=1 NPROC=$(nproc) bash tests/compiler/test_msvc_compat.sh
+
+    # The hardened leg must produce a hardened toolchain, and a program built
+    # by it must carry the mitigations too. Before this, `make HARDEN=1` after
+    # an ordinary build recompiled nothing and relinked the same unhardened
+    # objects, so the leg could pass while testing the flags it never applied.
+    - name: Assert the hardened build is hardened
+      if: matrix.harden == '1'
+      run: |
+        ./build/ae checksec build/aetherc
+        ./build/ae checksec --require canary,fortify build/aetherc
+        # The probe carries a sized libc copy of its own, so whether it ends
+        # up with a fortified call is decided by the flags rather than by
+        # whichever calls the generated C happened to make.
+        printf '#include <string.h>\nstatic char small[16];\nint probe_copy(int n) {\n    memcpy(small, "0123456789abcdef", (size_t)n);\n    return small[0];\n}\n' > /tmp/harden_copy.c
+        printf 'import std.mem\n\nextern probe_copy(n: int) -> int\n\nfill(n: int) -> long {\n    byte[64] scratch\n    mem.set_long(scratch, 0, n * 3)\n    return mem.get_long(scratch, 0)\n}\n\nmain() {\n    probe_copy(8)\n    println("v=${fill(7)}")\n}\n' > /tmp/harden_probe.ae
+        # -o /tmp/harden_probe puts the generated C at /tmp/harden_probe.c, so
+        # the extra source cannot share that name (see the refusal in ae build).
+        ./build/ae build /tmp/harden_probe.ae --extra /tmp/harden_copy.c -o /tmp/harden_probe
+        ./build/ae checksec --require pie,nx,relro-full,canary,fortify /tmp/harden_probe
+
+    # One job per leg saves (#2757): the jobs of a split leg build the same
+    # object, and a second save of one key fails. That is the `make ci` job,
+    # or on a leg of two sweeps the one that runs the unit tests.
+    - name: Save miniaudio object cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.audio_cache.outputs.cache-hit != 'true'
+        && (matrix.target != 'ci-sweep' || matrix.unit == '1')
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+  # ============================================================
+  # macOS leaks(1) gate (#468), a job of its own (#2757)
+  #
+  # ARM64 only: one macOS arch is enough leak coverage, and
+  # MallocStackLogging is ~10x slower, so it is not run on both. Linux gets
+  # leak coverage from test-valgrind + ASan-LSan; this is the only detector
+  # that works on Apple Silicon (Apple clang ships ASan without LSan;
+  # upstream LSan hangs here).
+  #
+  # It used to be the last step of the macOS / Clang (ARM64) leg, after the
+  # whole `make ci` suite: 10.3 min of suite, then 11.7 min of gate, 22 min
+  # on the PR's critical path. It needs only the toolchain
+  # (test-macos-leaks: compiler ae stdlib), so it builds that on a runner of
+  # its own and runs beside the suite.
+  # ============================================================
+  ci-macos-leaks:
+    name: macOS leaks gate (ARM64) [${{ matrix.shard }}]
+    runs-on: macos-latest
+    # Two jobs, half the suite each (#2772, tests/scripts/sweep_shard.sh):
+    # macos-latest hands out 3-core and 5-core runners alike, and on a
+    # 3-core one the whole suite took 19.5 min against 6 on a 5-core one.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The ARM64 leg's miniaudio object (same OS, compiler and build
+    # variant, so the same key); restore only, the leg saves it.
+    - name: Restore miniaudio object cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-macos-latest-clang-h0-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+    - name: macOS leaks gate
+      # Hard step cap as a backstop to the per-test timeouts inside
+      # run_macos_leaks.sh: the gate can never hold a runner indefinitely.
+      # The gate covers the whole tests/regression suite (about 490
+      # programs, each ~10x slower under leaks + MallocStackLogging), so it
+      # checks them one per core; one at a time it had grown past this cap.
+      timeout-minutes: 25
+      # audio-cache-restore checks the object's content stamp before using
+      # it, as `make ci` does, and compiles from source on any mismatch.
+      run: |
+        CC=clang make audio-cache-restore
+        CC=clang AE_SWEEP_SHARD="${{ matrix.shard }}" make test-macos-leaks
+
+  # ============================================================
+  # FreeBSD cross-compile gate (#402)
+  # `make ci` only ever compiles the platform branch matching its
+  # runner, so this is the only job that reads the FreeBSD #ifdefs.
+  # ============================================================
+  # ============================================================
+  # CHANGELOG guard (#1477)
+  #
+  # The release workflow turns a `## [current]` section into the version
+  # heading. When no such section exists it used to rename nothing and ship
+  # silently: releases 0.506.0 through 0.509.0 went out with no CHANGELOG
+  # section at all, four releases of real work recorded nowhere, including a
+  # Windows packaging fix. The release side now fails loudly, but that catches
+  # it at release time, when the work has already merged and the author has
+  # moved on.
+  #
+  # This catches it at the point it can still be fixed cheaply: a PR that
+  # changes shipped code has to say what changed. Escape hatch for the genuine
+  # exceptions (pure refactors, test-only work, CI plumbing): put
+  # [skip changelog] in the PR title or any commit message.
+  # ============================================================
+  ci-changelog:
+    name: CHANGELOG entry present
+    runs-on: ubuntu-26.04
+    if: github.event_name == 'pull_request'
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+
+    - name: Require a CHANGELOG entry for code changes
+      env:
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -eu
+
+        changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+
+        # Only shipped code counts. Docs, tests and CI plumbing can land
+        # without a user-visible entry -- the co-located specs among them
+        # (std/**/test_*.ae, contrib/**/test_*.ae), which `make install`
+        # deletes rather than ships.
+        code=$(printf '%s\n' "$changed" | grep -E '^(std|runtime|compiler|contrib|tools)/' \
+               | grep -vE '^(std|contrib)/(.*/)?test_[^/]*\.ae$' || true)
+        if [ -z "$code" ]; then
+          echo "No shipped-code changes; nothing to record."
+          exit 0
+        fi
+
+        # A fragment in new_changelogs/ is the preferred way to record a
+        # change (#2002): it is a file of this PR's own, so two PRs never
+        # touch the same line and a release cannot fold an entry that is
+        # not in CHANGELOG.md yet.
+        # --diff-filter=AM: ADDED or MODIFIED only. A plain --name-only
+        # lists deletions too, and the daily fold removes fragments from
+        # main as it folds them -- so a PR that merged main after a fold
+        # would "touch" a fragment while recording nothing of its own.
+        frags=$(git diff --diff-filter=AM --name-only "$BASE_SHA" "$HEAD_SHA" \
+                | grep -E '^new_changelogs/.+\.md$' \
+                | grep -v '^new_changelogs/README\.md$' || true)
+        if [ -n "$frags" ]; then
+          echo "Changelog fragment(s) added:"
+          printf '%s\n' "$frags" | sed 's/^/  /'
+          python3 tests/scripts/collect_changelogs.py --check || exit 1
+          # A PR may do both; if it also edited CHANGELOG.md, that edit is
+          # still held to the fold check below.
+          if printf '%s\n' "$changed" | grep -q '^CHANGELOG\.md$'; then
+            sh tests/scripts/check_changelog_fold.sh || exit 1
+          fi
+          exit 0
+        fi
+
+        if printf '%s\n' "$changed" | grep -q '^CHANGELOG\.md$'; then
+          echo "CHANGELOG.md is updated."
+
+          # The entry has to be somewhere the release can find it, and this
+          # branch must not have folded it into an already-released section.
+          # Both checks live in tests/scripts/check_changelog_fold.sh so that
+          # `make check-changelog` runs the identical logic before a push and
+          # this gate can never drift from it.
+          sh tests/scripts/check_changelog_fold.sh || exit 1
+          exit 0
+        fi
+
+        # Explicit opt-out, in the PR title or any commit on the branch.
+        if printf '%s' "$PR_TITLE" | grep -qi '\[skip changelog\]'; then
+          echo "PR title opts out with [skip changelog]."
+          exit 0
+        fi
+        if git log --pretty=%B "$BASE_SHA..$HEAD_SHA" | grep -qi '\[skip changelog\]'; then
+          echo "A commit opts out with [skip changelog]."
+          exit 0
+        fi
+
+        echo "::error::This PR changes shipped code but records nothing."
+        echo ""
+        echo "The release workflow renames a '## [current]' section into the"
+        echo "version heading. With no entry there is nothing to rename, which"
+        echo "is how 0.506.0 through 0.509.0 shipped with no CHANGELOG at all."
+        echo ""
+        echo "Run 'make add-changelog SECTION=fixed SLUG=<issue-and-words>' and"
+        echo "write the bullet in the file it creates — that is a file of your"
+        echo "own, so it cannot collide with another PR or be folded into an"
+        echo "already-released section. Editing '## [current]' directly still"
+        echo "works. Or put [skip changelog] in"
+        echo "the PR title if this genuinely needs no user-visible note."
+        echo ""
+        echo "Code files changed:"
+        printf '%s\n' "$code" | sed 's/^/  /'
+        exit 1
+
+  ci-freebsd-cross:
+    name: FreeBSD / cross-compile (x86_64)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+
+    # zig cc bundles no FreeBSD libc, so the base sysroot is what makes the
+    # FreeBSD headers visible. Same source as the release leg.
+    - name: Checkout aether-crossbuild
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: aether-lang-dev/aether-crossbuild
+        path: crossbuild
+        fetch-depth: 1
+
+    # Tarballs, not unpacked trees: fetch-freebsd-base.sh rm -rf's its sysroot
+    # dir every run. deps.lock pins both URLs and checksums.
+    - name: Restore cross-toolchain download cache
+      id: cross_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .zig
+          crossbuild/toolchain
+          crossbuild/work/downloads
+        key: freebsd-cross-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h', 'crossbuild/deps.lock') }}
+
+    - name: Provision zig + FreeBSD base sysroot
+      id: prov
+      run: |
+        ZIG="$($GITHUB_WORKSPACE/scripts/get-zig.sh "$GITHUB_WORKSPACE/.zig")"
+        cd crossbuild
+        ./scripts/fetch-freebsd-base.sh x86_64 15
+        SR="$PWD/bases/x86_64-freebsd15"
+        test -x "$ZIG" || { echo "zig not provisioned"; exit 1; }
+        test "$("$ZIG" version)" = 0.16.0 || { echo "expected zig 0.16.0"; exit 1; }
+        test -f "$SR/lib/libc.so.7" || { echo "FreeBSD base sysroot missing libc.so.7"; exit 1; }
+        echo "zig=$ZIG"    >> "$GITHUB_OUTPUT"
+        echo "sysroot=$SR" >> "$GITHUB_OUTPUT"
+
+    - name: Save cross-toolchain download cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.cross_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .zig
+          crossbuild/toolchain
+          crossbuild/work/downloads
+        key: freebsd-cross-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h', 'crossbuild/deps.lock') }}
+
+    - name: Cross-build for FreeBSD (FREEBSD=1)
+      run: |
+        make compiler ae stdlib \
+          FREEBSD=1 \
+          ZIG="${{ steps.prov.outputs.zig }}" \
+          AETHER_SYSROOT="${{ steps.prov.outputs.sysroot }}"
+        # A cross-build that silently emitted Linux binaries would prove nothing.
+        # It lands in build/.alien/<target>/ (#2321).
+        X=build/.alien/freebsd-x86_64
+        file $X/aetherc $X/ae
+        file $X/ae | grep -q 'FreeBSD' || { echo "ae is not a FreeBSD binary"; exit 1; }
+        # std.regex has to be the vendored engine, not the stub (0.897.0's
+        # FreeBSD release shipped the stub).
+        sh scripts/check_regex_engine.sh $X/libaether.a
+        # Likewise std.yaml's vendored libfyaml, and none of its symbols unprefixed.
+        sh scripts/check_yaml_engine.sh $X/libaether.a
+        # And OpenSSL and zlib, linked from the base sysroot (every FreeBSD
+        # release up to 0.949.0 shipped both as their stubs).
+        sh scripts/check_base_libs.sh $X/libaether.a
+
+    # The release's FreeBSD leg stages contrib.sqlite's archives for FreeBSD
+    # (--contrib-target); this stages them the same way, so a break shows on
+    # the pull request and not at release.
+    - name: FreeBSD release stage ships lib/contrib
+      run: |
+        PATH="$(dirname "${{ steps.prov.outputs.zig }}"):$PATH" \
+          AETHER_SYSROOT="${{ steps.prov.outputs.sysroot }}" \
+          bash tests/integration/release_cross_contrib_archives/test_release_cross_contrib_archives.sh
+
+  # Android cross-compile gate: the release builds an android-aarch64
+  # toolchain with the NDK (Makefile ANDROID=1); this catches a bionic break
+  # (no shm_open, no pthread_setaffinity_np, ...) on the PR, not at release.
+  ci-android-cross:
+    name: Android / cross-compile (aarch64)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Cross-build for Android (ANDROID=1)
+      run: |
+        NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+        test -d "$NDK" || { echo "no Android NDK on this runner"; exit 1; }
+        make compiler ae stdlib ANDROID=1 ANDROID_NDK="$NDK"
+        X=build/.alien/android-aarch64
+        file $X/aetherc $X/ae
+        file $X/ae | grep -q '/system/bin/linker64' || { echo "ae is not an Android binary"; exit 1; }
+    # `ae build --target=aarch64-linux-android`: zig plus a bionic sysroot,
+    # no NDK compiler. The runner's NDK sysroot has the layout
+    # aether-crossbuild's fetch-android-sysroot.sh produces, so it serves as
+    # AETHER_SYSROOT directly.
+    - name: ae build --target=aarch64-linux-android (zig + sysroot)
+      run: |
+        ZIG_DIR="$(dirname "$(sh scripts/get-zig.sh "$GITHUB_WORKSPACE/.zig")")"
+        export PATH="$ZIG_DIR:$PATH"
+        make -s compiler ae stdlib
+        NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+        export AETHER_SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+        export AETHER_HOME="$PWD"
+        printf '%s\n' 'message Ping { n: int }' 'actor C { state t = 0  receive { Ping(n) -> { t = t + n } } }' \
+          'main() { c = spawn(C())  c ! Ping { n: 1 }  wait_for_idle()  println("ok") }' > /tmp/android_probe.ae
+        ./build/ae build --target=aarch64-linux-android /tmp/android_probe.ae -o /tmp/android_probe
+        file /tmp/android_probe
+        file /tmp/android_probe | grep -q '/system/bin/linker64' || { echo "not an Android binary"; exit 1; }
+
+  # ============================================================
+  # FreeBSD native build + test (#402)
+  # Scoped to `make test`; the .ae suites would rebuild through the
+  # freshly built toolchain and take hours inside the VM.
+  # ============================================================
+  # ============================================================
+  # contrib.sqlite cross builds (#1372)
+  # `ae build --target` compiles the pinned SQLite amalgamation for the
+  # target, so a program using contrib.sqlite needs no libsqlite3 there.
+  # Builds the module's spec for two musl targets and runs it: natively on
+  # x86_64, under qemu-user on aarch64.
+  #
+  # The amalgamation object is kept in the ae cache, one slot per (target,
+  # source hash, compiler, flags). That directory is persisted here keyed by
+  # what decides the slots; restore-keys brings back the previous objects
+  # when only the driver changed, and any slot that no longer matches is
+  # simply never used. Split restore/save as for the miniaudio object.
+  # ============================================================
+  ci-sqlite-cross:
+    name: contrib.sqlite + contrib.xmp / self-contained cross builds
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make bc curl xz-utils file qemu-user
+        scope: cross-qemu
+
+    - name: Restore zig + SQLite cross object cache
+      id: sqlite_xcache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .zig
+          .ci-cache/ae-cross
+        key: sqlite-xobj-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h', 'contrib/sqlite/amalgamation.lock', 'contrib/xmp/libxmp.lock') }}-${{ hashFiles('tools/ae_cross.c') }}
+        restore-keys: |
+          sqlite-xobj-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h', 'contrib/sqlite/amalgamation.lock', 'contrib/xmp/libxmp.lock') }}-
+
+    - name: Provision zig, the SQLite amalgamation and the libxmp source
+      run: |
+        ZIG="$(./scripts/get-zig.sh "$GITHUB_WORKSPACE/.zig")"
+        echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+        sh scripts/fetch-sqlite-amalgamation.sh
+        sh scripts/fetch-libxmp.sh
+
+    - name: Build the toolchain
+      run: make -j"$(nproc)" compiler ae stdlib
+
+    - name: Cross-build and run contrib.sqlite
+      env:
+        AETHER_CACHE_DIR: ${{ github.workspace }}/.ci-cache/ae-cross
+      run: |
+        out="$(sh tests/integration/sqlite_vendored_cross/test_sqlite_vendored_cross.sh)"
+        echo "$out"
+        echo "$out" | grep -q '\[PASS\]'
+        # aarch64 must actually have run, not been skipped for want of qemu.
+        echo "$out" | grep -q 'aarch64-linux-musl: built, ran the spec'
+
+    # contrib.xmp the same way: libxmp's sources compiled per target, cached
+    # in the same directory, and the module's spec run on both targets.
+    - name: Cross-build and run contrib.xmp
+      env:
+        AETHER_CACHE_DIR: ${{ github.workspace }}/.ci-cache/ae-cross
+      run: |
+        out="$(sh tests/integration/xmp_vendored_cross/test_xmp_vendored_cross.sh)"
+        echo "$out"
+        echo "$out" | grep -q '\[PASS\]'
+        echo "$out" | grep -q 'aarch64-linux-musl: built, ran the spec'
+
+    # A macOS dylib cross-linked on Linux: its install name and minimum are
+    # read from the Mach-O load commands. A Mac host rewrites the id after the
+    # link, so only a non-Mac host catches a cross link that left it unset.
+    - name: Cross-build a macOS dylib and check its identity
+      env:
+        AETHER_CACHE_DIR: ${{ github.workspace }}/.ci-cache/ae-cross
+      run: |
+        sh tests/integration/cross_macos_dylib_identity/test_cross_macos_dylib_identity.sh \
+          | tee "$RUNNER_TEMP/macos-dylib.out"
+        grep -q '\[PASS\]' "$RUNNER_TEMP/macos-dylib.out"
+
+    - name: Save zig + SQLite cross object cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.sqlite_xcache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .zig
+          .ci-cache/ae-cross
+        key: sqlite-xobj-${{ hashFiles('scripts/get-zig.sh', 'tools/ae_zig_pin.h', 'contrib/sqlite/amalgamation.lock', 'contrib/xmp/libxmp.lock') }}-${{ hashFiles('tools/ae_cross.c') }}
+
+  ci-freebsd-native:
+    name: FreeBSD / native build + unit tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # vmactions/freebsd-vm installs qemu with apt, under apt's default
+    # connect timeout. When the runner's Azure mirror stopped answering, its
+    # retries hung on the connect until the job's 30-minute limit cancelled
+    # the run before any test ran. A bounded per-request timeout, set in
+    # apt's own configuration, applies to every apt call on the runner,
+    # the action's included: a dead mirror now fails in minutes, visibly.
+    - name: Bound apt's network timeouts
+      run: |
+        sudo tee /etc/apt/apt.conf.d/99-ci-timeouts >/dev/null <<'APT'
+        Acquire::http::Timeout "20";
+        Acquire::https::Timeout "20";
+        Acquire::Retries "5";
+        APT
+
+    - name: Build and test inside a FreeBSD VM
+      uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+      with:
+        # 14.2 reached its end of life in 2025, and in November 2026 its pkg
+        # stopped reading the package catalogue: the repository serves
+        # packagesite.pkg and data.pkg only, and 14.2's pkg asked for the
+        # .tzst names its meta.conf still gives, which answer 404 on every
+        # mirror. A supported release, and pkg re-bootstrapped from the
+        # repository when the catalogue will not load, so the next format
+        # change is met by the pkg that matches it.
+        release: '14.4'
+        usesh: true
+        # bc lives in FreeBSD base, not in pkg: asking for it fails the run.
+        prepare: |
+          pkg update || { pkg bootstrap -f -y && pkg update -f; }
+          pkg install -y gmake pkgconf
+        run: |
+          set -e
+          gmake compiler ae stdlib
+          gmake test
+          ./build/ae run std/capsicum/test_capsicum_portability.ae
+          sh tests/freebsd/run.sh
+
+  # ============================================================
+  # contrib/host bridge check — syntax check of the host bridges left
+  # here (stunt, the test double, and aether) and their co-located
+  # specs. The language bridges and their dev libraries moved to
+  # aether-guest-languages, whose own CI installs them.
+  # ============================================================
+  ci-contrib-host:
+    name: contrib/host bridges (Linux)
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install build tools
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make bc pkg-config
+        scope: contrib-host
+
+    - name: Build compiler + stdlib
+      run: make compiler ae stdlib
+
+    - name: Run contrib/host check
+      run: make contrib-host-check
+
+    - name: Type-check every non-host contrib module
+      run: make check-contrib-modules
+
+  # ============================================================
+  # contrib runtime check — build + RUN every contrib test_*.ae
+  # (tinyweb, i18n/collation, …), not just type-check them. This
+  # is the coverage `make ci` lacks (contrib isn't in the test-ae
+  # glob) and the class of bug type-checking misses: tinyweb's
+  # WebSocket server path type-checked fine but was runtime-broken.
+  # Runs under valgrind where the test is leak-clean by design.
+  # All C is vendored (utf8proc/DUCET committed) so nothing is
+  # fetched at build time. Linux-only; contrib here is pure Aether
+  # + portable C.
+  # ============================================================
+  ci-contrib:
+    name: contrib runtime tests (Linux)
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # valgrind for the contrib memcheck tests. contrib/vulkan needs the
+    # headers to build and a driver to run: lavapipe is Mesa's CPU
+    # implementation, so the GPU path is exercised on a runner that has no
+    # GPU. Without these the test skips itself and the leg still passes,
+    # which would be silent non-coverage; the assertion below is what makes
+    # the skip visible. The presentation test opens a real window and reads
+    # the screen back: Xvfb is the display, the X11 headers let the window
+    # fixture and contrib/vulkan's VK_KHR_xlib_surface arm compile. The
+    # Wayland headers give the fixture its Wayland backend, and weston's
+    # headless backend is the compositor it presents to below (#2197).
+    - name: Install build deps
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make valgrind libvulkan-dev mesa-vulkan-drivers vulkan-tools xvfb libx11-dev libwayland-dev weston
+        scope: contrib
+
+    - name: Install websockets
+      run: |
+        # --timeout / --retries: pip's defaults (15 s per read, 5 retries)
+        # failed this job when PyPI served websockets at 13 kB/s and a read
+        # stalled; a slow mirror is not a reason to fail the build.
+        pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
+
+    - name: Report the Vulkan implementation in use
+      run: |
+        VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+          vulkaninfo --summary 2>/dev/null | head -30 || true
+
+    # Every Xvfb here runs with -noreset. An X server resets when its last
+    # client disconnects, reloading the authorization xvfb-run gave it, and
+    # a client connecting during that reset is refused. The window fixture
+    # probes the display (tw_ae_available opens a connection and closes it)
+    # before opening its window, and on a bare Xvfb that probe is the only
+    # client: its close reset the server, and the window's own XOpenDisplay
+    # sometimes landed in the reset -- the present test's setup failing as
+    # "cannot open the X display" on roughly one run in thirty (#2267).
+    # contrib.sqlite compiles the pinned SQLite amalgamation into
+    # build/contrib/libsqlite3.a (#1372). Fetched explicitly so a failed
+    # download fails here, instead of contrib_build.sh quietly falling back to
+    # a system sqlite3 and the leg testing the wrong library.
+    - name: Fetch the pinned SQLite amalgamation
+      run: sh scripts/fetch-sqlite-amalgamation.sh
+
+    # contrib.xmp compiles the pinned libxmp source into build/contrib/
+    # libxmp.a the same way, fetched explicitly for the same reason.
+    - name: Fetch the pinned libxmp source
+      run: sh scripts/fetch-libxmp.sh
+
+    - name: Restore libxmp archive cache
+      id: libxmp_obj_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/libxmp
+        key: libxmp-obj-ubuntu-22.04-${{ hashFiles('contrib/xmp/libxmp.lock', 'tests/scripts/contrib_build.sh') }}
+
+    # The amalgamation's object costs most of a minute to compile; cache it the
+    # way the miniaudio object is cached. contrib_build.sh names each object by
+    # a hash of its source, compiler and flags, so a restored directory can
+    # only ever supply the right one. Split restore/save as above.
+    - name: Restore SQLite amalgamation object cache
+      id: sqlite_obj_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/sqlite
+        key: sqlite-obj-ubuntu-22.04-${{ hashFiles('contrib/sqlite/amalgamation.lock', 'tests/scripts/contrib_build.sh') }}
+
+    - name: Build + run all contrib tests (valgrind-gated where leak-clean)
+      env:
+        VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" make contrib-check-valgrind
+
+    # The sqlite entry above passes against either SQLite; this is what proves
+    # the program linked the pinned amalgamation and needs no libsqlite3.
+    - name: contrib.sqlite links the vendored amalgamation
+      run: |
+        out="$(sh tests/integration/sqlite_vendored_native/test_sqlite_vendored_native.sh)"
+        echo "$out"
+        echo "$out" | grep -q '\[PASS\]'
+
+    - name: Save SQLite amalgamation object cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.sqlite_obj_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/sqlite
+        key: sqlite-obj-ubuntu-22.04-${{ hashFiles('contrib/sqlite/amalgamation.lock', 'tests/scripts/contrib_build.sh') }}
+
+    - name: Save libxmp archive cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.libxmp_obj_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/libxmp
+        key: libxmp-obj-ubuntu-22.04-${{ hashFiles('contrib/xmp/libxmp.lock', 'tests/scripts/contrib_build.sh') }}
+
+    # A driver is installed above, so contrib/vulkan skipping here would mean
+    # the GPU path silently stopped being covered. Fail instead.
+    - name: Assert the Vulkan test actually ran
+      env:
+        VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      run: |
+        # The spec must PASS cases, not skip them. std.spec prints
+        # "N passing" and, separately, "N skipped" — so grepping only for
+        # "passing" would accept a run of 0. Require a non-zero pass count
+        # AND no skips: with a driver and a display, every case must run.
+        # The present test only skips the one case X11 cannot reach (a
+        # minimised window keeps its size there), so it may report that one.
+        for t in offscreen:0 formats:0 compute:0 raw:0 sampling:0 draws:0 textures:0 mesh-shader:0 present:1; do
+          name="${t%%:*}"
+          allowed_skips="${t##*:}"
+          out="$(cd build/contrib-check/vulkan_${name}.rundir && xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ../vulkan_${name} 2>&1 || true)"
+          passing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) passing.*/\1/p' | head -1)"
+          skipped="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) skipped.*/\1/p' | head -1)"
+          failing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) failing.*/\1/p' | head -1)"
+          if [ -z "$passing" ] || [ "$passing" -eq 0 ] || [ "${failing:-0}" -gt 0 ] || [ "${skipped:-0}" -gt "$allowed_skips" ]; then
+            # All of it: each skipped case prints the reason it skipped, and
+            # the reason is what tells a missing driver from a broken setup.
+            echo "$out"
+            echo "contrib/vulkan ${name} did not run; lavapipe and Xvfb should be present on this leg"
+            echo "  passing=${passing:-none} failing=${failing:-0} skipped=${skipped:-0}"
+            exit 1
+          fi
+          echo "$out" | tail -4
+        done
+
+    # The Wayland presentation path (#2197): the same present binary, told to
+    # open a wl_surface, against weston's headless backend, rendering with
+    # pixman so there is something to read. The fixture asks for a
+    # fullscreen window, which weston centres on the output when it is
+    # smaller, and --debug lets any client capture the output (weston 9 here
+    # has weston_screenshooter; 12 and later weston_capture_v1), through which
+    # the fixture reads the screen (#2389): the cases that check pixels on
+    # screen run here too. The window's size is the application's, so the
+    # case where the window outgrows the swapchain skips, and so does the
+    # minimised one, which is Win32's; the rest must pass, and the output must
+    # say the screen was read back through weston.
+    - name: Present to a Wayland surface (weston headless)
+      env:
+        VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        XDG_RUNTIME_DIR: /tmp/aether-xdg-runtime
+        WAYLAND_DISPLAY: aether-ci
+        AETHER_TEST_WINDOW_SYSTEM: wayland
+        AETHER_TEST_WAYLAND_FULLSCREEN: 1
+      run: |
+        mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+        weston --backend=headless-backend.so --use-pixman --debug \
+               --socket="$WAYLAND_DISPLAY" --width=1280 --height=1024 --idle-time=0 > weston.log 2>&1 &
+        for i in $(seq 1 100); do
+          [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break
+          sleep 0.1
+        done
+        if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+          echo "weston did not come up"; cat weston.log; exit 1
+        fi
+        out="$(cd build/contrib-check/vulkan_present.rundir && ../vulkan_present 2>&1 || true)"
+        echo "$out"
+        passing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) passing.*/\1/p' | head -1)"
+        skipped="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) skipped.*/\1/p' | head -1)"
+        failing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) failing.*/\1/p' | head -1)"
+        if ! printf '%s' "$out" | grep -q "read back through weston's capture"; then
+          echo "contrib/vulkan present did not read the screen back through weston; weston (with --debug) and libwayland should be present on this leg"
+          cat weston.log
+          exit 1
+        fi
+        if [ -z "$passing" ] || [ "$passing" -eq 0 ] || [ "${failing:-0}" -gt 0 ] || [ "${skipped:-0}" -gt 2 ]; then
+          echo "contrib/vulkan present did not run against the Wayland surface"
+          echo "  passing=${passing:-none} failing=${failing:-0} skipped=${skipped:-0}"
+          exit 1
+        fi
+
+    # contrib/vulkan's files generated from the Vulkan registry, checked
+    # against the registry libvulkan-dev installs: the dispatch header must be
+    # what vkgen generates, and the module vkgen generates must build and run.
+    # The test skips where no registry is installed; one is installed here, so
+    # anything but a pass fails the leg.
+    - name: Check contrib/vulkan's generated declarations against the registry
+      run: |
+        out="$(VKGEN_REQUIRE_RELEASE=1 sh tests/integration/vulkan_vkgen/test_vulkan_vkgen.sh 2>&1)" || { echo "$out"; exit 1; }
+        echo "$out"
+        echo "$out" | grep -q '\[PASS\] vulkan_vkgen'
+
+    # Leak gate for contrib/vulkan, which the valgrind run above deliberately
+    # skips: lavapipe's LLVM JIT makes valgrind report ~13k errors of the
+    # driver's own, so gating on it would measure Mesa. LeakSanitizer
+    # suppresses by module, so the driver is excluded by object while every
+    # allocation the module makes is gated. Runs last: it rebuilds the same
+    # binaries with the sanitizer linked in.
+    - name: Leak-gate contrib/vulkan (LeakSanitizer)
+      env:
+        VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" make contrib-check-lsan
+
+  # ============================================================
+  # Ray queries (#2203) and mesh shaders (#2556) on a lavapipe new enough
+  # to have both, on x86_64 and arm64. The contrib leg above runs Ubuntu
+  # 22.04, whose Mesa 23.2 has no ray query, so that spec only ever skipped
+  # on Linux, and the SIGSEGV seen on Ubuntu 24.04 arm64 (#2562) had no leg
+  # that could show it. Both specs must pass here with no skip. A spec that
+  # dies from a signal is run again under gdb, so the log carries the
+  # backtrace and the library the fault is in.
+  # ============================================================
+  ci-vulkan-lavapipe-2404:
+    name: contrib/vulkan ray query + mesh shader (Ubuntu 24.04 ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install build deps, lavapipe and gdb
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make libvulkan-dev mesa-vulkan-drivers vulkan-tools gdb
+        scope: vulkan-lavapipe ${{ matrix.arch }}
+
+    # The manifest's name is Mesa's to choose (22.04's is lvp_icd.x86_64.json;
+    # a guessed name on 24.04 left the loader with no driver, VkResult -9), so
+    # it is found, not spelled, and its absence fails here by name.
+    - name: Select lavapipe and report it
+      run: |
+        ls -l /usr/share/vulkan/icd.d/
+        icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1)"
+        if [ -z "$icd" ]; then
+          echo "mesa-vulkan-drivers installed no lavapipe manifest in /usr/share/vulkan/icd.d"
+          exit 1
+        fi
+        echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+        echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+        VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" vulkaninfo --summary 2>&1 | head -40
+
+    # Can this driver build an acceleration structure at all? The spec's
+    # builds in plain C, with no Aether code, decide it (#2562). lavapipe
+    # dies building one when llvmpipe runs 4 lanes wide (128-bit vectors:
+    # every aarch64 host, or LP_NATIVE_VECTOR_WIDTH=128 on x86_64), from
+    # plain C as from the spec, through Mesa 26.1.8. Where the plain-C
+    # builds crash, the ray query spec cannot be judged on this driver and
+    # is not run, saying why; where they pass, it must pass. A plain-C
+    # failure that is not a crash is a broken setup and fails the job.
+    - name: Acceleration-structure builds in plain C on lavapipe
+      run: |
+        set +e
+        cc -O1 -g .github/scripts/lavapipe_as_build.c -o lavapipe_as_build -lvulkan || exit 1
+        ./lavapipe_as_build
+        code=$?
+        echo "plain-C builds: exit $code"
+        if [ "$code" -eq 0 ]; then
+          echo "LAVAPIPE_AS_BUILD=ok" >> "$GITHUB_ENV"
+        elif [ "$code" -ge 128 ]; then
+          echo "the plain-C builds died with signal $((code - 128)): this lavapipe cannot build an acceleration structure (aether#2562); gdb:"
+          gdb -q -batch -ex run -ex bt -ex 'x/12i $pc-24' -ex 'info registers' \
+              -ex 'thread apply all bt 12' --args ./lavapipe_as_build 2>&1
+          echo "LAVAPIPE_AS_BUILD=crash" >> "$GITHUB_ENV"
+        else
+          echo "the plain-C builds failed without crashing: the Vulkan setup on this runner is broken"
+          exit 1
+        fi
+
+    # A draw into a D32_SFLOAT_S8_UINT depth-stencil attachment, in plain C:
+    # Mesa 26.1.8's lavapipe dies in it in about half the runs on x86_64,
+    # where llvmpipe runs 8 lanes wide, and never with D24_UNORM_S8_UINT
+    # (aether#2410). The counts in each format are reported, not judged, so
+    # the log says whether this runner's lavapipe has the bug; a failure that
+    # is not a crash is a broken setup and fails the job.
+    - name: D32S8 depth-stencil draws in plain C on lavapipe
+      run: |
+        cc -O1 -g .github/scripts/lavapipe_d32s8_draw.c -o lavapipe_d32s8_draw -lvulkan || exit 1
+        sh .github/scripts/lavapipe_d32s8_report.sh ./lavapipe_d32s8_draw 20 10
+
+    - name: Build the toolchain
+      run: make -j"$(nproc)" compiler ae stdlib
+
+    - name: Ray query and mesh shader specs on lavapipe
+      run: |
+        set +e
+        # Builds the specs (and runs them once); each is judged below.
+        only="vulkan/ray-query vulkan/mesh-shader"
+        [ "$LAVAPIPE_AS_BUILD" = crash ] && only="vulkan/mesh-shader"
+        ONLY="$only" .github/scripts/contrib_check.sh
+        rc=0
+        for name in ray-query mesh-shader; do
+          if [ "$name" = ray-query ] && [ "$LAVAPIPE_AS_BUILD" = crash ]; then
+            echo "contrib/vulkan ray-query not judged here: this lavapipe crashes building an acceleration structure from plain C too (aether#2562); it runs on the x86_64 leg, and here once the driver is fixed"
+            continue
+          fi
+          dir="build/contrib-check/vulkan_${name}.rundir"
+          out="$(cd "$dir" && ../vulkan_${name} 2>&1)"
+          code=$?
+          echo "$out" | tail -6
+          passing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) passing.*/\1/p' | head -1)"
+          skipped="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) skipped.*/\1/p' | head -1)"
+          failing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) failing.*/\1/p' | head -1)"
+          if [ "$code" -ne 0 ] || [ -z "$passing" ] || [ "$passing" -eq 0 ] || [ "${failing:-0}" -gt 0 ] || [ -n "$skipped" ]; then
+            echo "contrib/vulkan ${name} did not pass on lavapipe: exit ${code}, passing=${passing:-none} failing=${failing:-0} skipped=${skipped:-0}"
+            echo "$out"
+            if [ "$code" -ge 128 ]; then
+              # Where the fault is: the faulting thread's frames, every
+              # thread's (what the program was doing), the instructions at
+              # the PC and the mapping that holds it (a library's file, or
+              # anonymous executable memory, which is JIT-compiled code).
+              (cd "$dir" && gdb -q -batch -ex run -ex bt -ex 'x/12i $pc-24' \
+                 -ex 'info registers' -ex 'thread apply all bt 12' \
+                 -ex 'info proc mappings' -ex 'info sharedlibrary' \
+                 --args ../vulkan_${name}) 2>&1
+            fi
+            rc=1
+          fi
+        done
+        exit $rc
+
+  # ============================================================
+  # macOS checks short enough to share a runner (#3598): the GPU tier, the
+  # 64-bit build and tests, and the C unit tests under ASan and UBSan. Each
+  # was a job of its own (the last three in memory-check.yml), of 2 to 5
+  # minutes, and each waited for one of the org's 5 macOS runners behind
+  # the 15 to 25 minute suites: 9 macOS jobs a push, now 7. Every step runs
+  # whatever an earlier one did (`!cancelled()`), so a failure in one hides
+  # none of the others, as separate jobs hid none.
+  #
+  # The GPU tier: contrib.metal on the runner's Metal device, and
+  # contrib.vulkan through MoltenVK, whose NSView surface is the Apple
+  # presentation path. Only these entries run here; the rest of the contrib
+  # series is covered on Linux and Windows.
+  # ============================================================
+  ci-contrib-macos:
+    name: macOS / GPU, 64-bit, ASan and UBSan
+    runs-on: macos-latest
+
+    # `shell: bash` is what GitHub runs with -o pipefail; the default does
+    # not, and `make contrib-check | tee` would then report tee's status.
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # Metal ships with macOS. Vulkan does not: the headers build
+    # contrib.vulkan, the loader is what it opens at runtime, and MoltenVK is
+    # the implementation over Metal.
+    - name: Install the Vulkan headers, loader and MoltenVK
+      run: brew install vulkan-headers vulkan-loader molten-vk
+
+    - name: Build and run the Metal and Vulkan contrib tests
+      run: |
+        # Metal's API validation stops a program at the first misuse, so
+        # contrib.metal runs under it; MoltenVK's own Metal use is not this
+        # repository's to validate.
+        MTL_DEBUG_LAYER=1 ONLY="metal/" make contrib-check 2>&1 | tee contrib-macos.log
+        # brew's opt/ prefix is a symlink, which find follows only with -L.
+        export VK_DRIVER_FILES="$(find -L "$(brew --prefix molten-vk)" -name MoltenVK_icd.json | head -1)"
+        echo "MoltenVK manifest: ${VK_DRIVER_FILES}"
+        [ -n "$VK_DRIVER_FILES" ] || { echo "molten-vk installed no MoltenVK_icd.json"; exit 1; }
+        ONLY="vulkan/" make contrib-check 2>&1 | tee -a contrib-macos.log
+
+    # A device exists on this runner, so a Metal or Vulkan entry that skipped
+    # would be coverage silently lost. The presentation tests may skip the
+    # cases that read the screen back (the fixture cannot on macOS without the
+    # screen-recording permission) and the one that miniaturises the window.
+    - name: Assert the Metal and Vulkan tests actually ran
+      run: |
+        export VK_DRIVER_FILES="$(find -L "$(brew --prefix molten-vk)" -name MoltenVK_icd.json | head -1)"
+        for t in metal_core:0 metal_resources:0 metal_compute:0 metal_actors:0 metal_sampling:0 metal_draws:0 \
+                 metal_textures:0 metal_present:6 vulkan_offscreen:0 vulkan_formats:0 vulkan_compute:0 \
+                 vulkan_raw:0 vulkan_sampling:0 vulkan_draws:0 vulkan_textures:0 vulkan_present:6; do
+          name="${t%%:*}"
+          allowed_skips="${t##*:}"
+          out="$(cd build/contrib-check/${name}.rundir && ../${name} 2>&1 || true)"
+          echo "$out" | tail -4
+          passing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) passing.*/\1/p' | head -1)"
+          skipped="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) skipped.*/\1/p' | head -1)"
+          failing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) failing.*/\1/p' | head -1)"
+          if [ -z "$passing" ] || [ "$passing" -eq 0 ] || [ "${failing:-0}" -gt 0 ] || [ "${skipped:-0}" -gt "$allowed_skips" ]; then
+            echo "contrib ${name} did not run on this runner's GPU"
+            echo "  passing=${passing:-none} failing=${failing:-0} skipped=${skipped:-0}"
+            exit 1
+          fi
+        done
+
+    # The 64-bit build and tests (memory-check.yml's job until #3598). The
+    # runner has clang as gcc and make; nothing to install.
+    - name: Verify 64-bit compilation
+      if: ${{ !cancelled() }}
+      run: |
+        make
+        file build/aetherc | grep "64-bit"
+
+    - name: Run tests on 64-bit
+      if: ${{ !cancelled() }}
+      run: make test
+
+    - name: Check pointer size
+      if: ${{ !cancelled() }}
+      run: |
+        echo "Checking pointer and long size..."
+        echo '#include <stdio.h>' > check_sizes.c
+        echo 'int main() {' >> check_sizes.c
+        echo '  printf("sizeof(void*) = %zu\n", sizeof(void*));' >> check_sizes.c
+        echo '  printf("sizeof(long) = %zu\n", sizeof(long));' >> check_sizes.c
+        echo '  printf("sizeof(size_t) = %zu\n", sizeof(size_t));' >> check_sizes.c
+        echo '  return 0;' >> check_sizes.c
+        echo '}' >> check_sizes.c
+        gcc check_sizes.c -o check_sizes
+        ./check_sizes
+
+    # The C unit tests under ASan (memory-check.yml's job until #3598).
+    # macOS has no LeakSanitizer; Linux runs it, and the compiler leak gate,
+    # in memory-check.yml. Apple clang, which the runner has as gcc: the
+    # `brew install llvm` that came first installed a keg-only llvm, not on
+    # PATH, that no step used (53 s of every run).
+    - name: Build with AddressSanitizer
+      if: ${{ !cancelled() }}
+      run: |
+        make clean
+        make compiler CFLAGS="-fsanitize=address -fno-omit-frame-pointer -O1 -g" \
+                      LDFLAGS="-fsanitize=address -pthread -lm"
+        make test-build CFLAGS="-fsanitize=address -fno-omit-frame-pointer -O1 -g" \
+                        LDFLAGS="-fsanitize=address -pthread -lm"
+
+    - name: Run tests with ASAN
+      if: ${{ !cancelled() }}
+      env:
+        ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
+      run: ./build/test_runner
+
+    # The C unit tests under UBSan, on macOS (Apple clang). On Linux they run
+    # instrumented in ubsan.yml's `make test-ubsan`, with the .ae corpus.
+    # A report stops the runner (-fno-sanitize-recover, and halt_on_error for
+    # a check built recoverable), so it fails the step.
+    - name: Build with UndefinedBehaviorSanitizer
+      if: ${{ !cancelled() }}
+      run: |
+        make clean
+        make compiler CFLAGS="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -O1 -g" \
+                      LDFLAGS="-fsanitize=undefined -pthread -lm"
+        make test-build CFLAGS="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -O1 -g" \
+                        LDFLAGS="-fsanitize=undefined -pthread -lm"
+
+    - name: Run tests with UBSAN
+      if: ${{ !cancelled() }}
+      env:
+        UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      run: ./build/test_runner
+
+  # ============================================================
+  # Windows CI — MinGW via MSYS2
+  # Runs `make ci` — compiler, ae, stdlib, unit tests,
+  # .ae integration tests (includes REPL tests), examples.
+  # ============================================================
+  ci-windows:
+    name: Windows / GCC (MSYS2) [${{ matrix.part }}]
+    runs-on: windows-latest
+    # Twice the slowest healthy job, so a hang outside every bound costs one
+    # cap, not GitHub's 6 hour default (#2772).
+    timeout-minutes: 35
+    # Three jobs (#2757): the test sweep is most of the leg, on 4 cores.
+    # [1/3] runs `make ci` with part of the sweep; [2/3] and [3/3] build the
+    # same toolchain and run the rest (`make ci-sweep`). The sweep is split by
+    # cost (tests/sweep_weights_windows.txt, #3601). Measured on run
+    # 47942116421 (2026-12-07): the sweep cost about 4.7 min of a job per
+    # 1000 s of test time, [1/3]'s other stages (the C unit tests, the doc and
+    # suite checks, the install and archive smoke tests) about 13.5 min, and a
+    # ci-sweep job's build about 4 min. With two jobs, [2/2] took 29.9 min
+    # against the Run step's 30 min cap and was killed on every run from
+    # 2026-12-08, while [1/2] took 16 to 26. Three jobs taking 4, 8 and 8 of
+    # 20 shares come to about 21, 19 and 19 min.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "1/3"
+            shard: "1,2,3,4/20"
+            target: ci
+          - part: "2/3"
+            shard: "5,6,7,8,9,10,11,12/20"
+            target: ci-sweep
+          - part: "3/3"
+            shard: "13,14,15,16,17,18,19,20/20"
+            target: ci-sweep
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: false
+        # zlib + openssl are needed by std.zlib and std.cryptography
+        # (+ std.net TLS). Without them AETHER_HAS_ZLIB /
+        # AETHER_HAS_OPENSSL go undefined and the stdlib wrappers
+        # fall into their "unavailable" stub paths — which is a real
+        # cliff for users of the Windows binary release, not just a
+        # test-matrix skip.
+        # ca-certificates ships /mingw64/etc/ssl/certs/ca-bundle.crt — required
+        # for HTTPS in std.net (without it the OpenSSL handshake completes but
+        # cert verification fails for lack of a trust anchor on Windows).
+        # sqlite3 and the Vulkan headers are what the contrib series needs to
+        # build here; without them contrib-check skips those entries and the
+        # coverage this leg exists for is silently absent.
+        # Mesa brings lavapipe (vulkan_lvp.dll), a CPU Vulkan driver, so the
+        # Vulkan entries render and present here instead of skipping.
+        # unzip extracts the pinned SQLite amalgamation the release archive
+        # ships: `make ci` stages that archive (test-release-archive) through
+        # the script release.yml packs with.
+        install: mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-openssl mingw-w64-x86_64-ca-certificates mingw-w64-x86_64-sqlite3 mingw-w64-x86_64-vulkan-headers mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-mesa pkg-config make bc unzip
+
+    # #2256: Mesa 26.2.3's lavapipe frees device memory with the wrong free on
+    # Windows; the script pins 26.1.2 while the installed build is in the
+    # broken range, and says why.
+    - name: "Pin Mesa to 26.1.2 when the installed build has the #2256 free() bug"
+      run: sh tests/scripts/ci_msys2_pin_mesa.sh
+
+    # Windows Defender exclusions for the work tree, temp dirs and the
+    # toolchain's processes. They were added when real-time scanning of the
+    # ~585 test executables `make ci` builds was measured as the Windows
+    # tax (the .ae phase took ~33 min). Measured again on 2026-10-09 they no
+    # longer account for the gap: `make ci` took 29.9 min here and 29.5 min
+    # on windows.yml's MINGW64 leg, which has none; the per-build cost is
+    # the compiler parsing headers (#2673). Kept because they cost a second.
+    # Best-effort: the job must never fail because Defender wasn't
+    # adjustable on a given runner image.
+    - name: Speed up build — exclude work tree from Windows Defender
+      shell: pwsh
+      continue-on-error: true
+      run: |
+        Add-MpPreference -ExclusionPath "D:\a" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:TEMP" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:TMP" -ErrorAction SilentlyContinue
+        foreach ($p in 'gcc.exe','cc1.exe','collect2.exe','ld.exe','as.exe','aetherc.exe','ae.exe','bash.exe','sh.exe','make.exe') {
+          Add-MpPreference -ExclusionProcess $p -ErrorAction SilentlyContinue
+        }
+        Write-Host "Windows Defender exclusions applied (best-effort)."
+
+    - name: Run CI suite
+      # A backstop for a hang, not a tuning knob: it must sit well above the
+      # step's natural time, which grows with the suite. A cap just above the
+      # current measurement is a cap that expires: [2/2] of the two-job split
+      # reached 30 min and was killed on healthy runs. When a part nears the
+      # cap, split the sweep further (the matrix above) and regenerate the
+      # weights (tests/scripts/sweep_weights.sh) rather than raising it.
+      #
+      # NPROC is left at the runner default (nproc=4): oversubscribing to 8
+      # made it WORSE, because 8 of the heavy static links (openssl/nghttp2/
+      # zlib/pcre2, which dominate the .ae phase) running at once thrash the
+      # 4-vCPU runner's RAM (one link ballooned to 11 min). Meaningfully
+      # cutting the 42 min needs a faster linker / fewer per-test relinks,
+      # tracked separately.
+      timeout-minutes: 30
+      # The hardcoded `C:\msys64\...` probe in aether_http.c::load_windows_ca_bundle
+      # doesn't match the GitHub runner's MSYS2 path (it's installed under a
+      # temp dir, not C:\msys64). Export SSL_CERT_FILE explicitly using
+      # cygpath -w so the first probe in get_ssl_ctx() hits regardless of
+      # where MSYS2 lives on this runner. Without this, `tests/regression/
+      # test_https_client.ae` fails with "certificate verify failed".
+      run: |
+        export SSL_CERT_FILE="$(cygpath -w /mingw64/etc/ssl/certs/ca-bundle.crt)"
+        echo "SSL_CERT_FILE=$SSL_CERT_FILE"
+        ls -la "$(cygpath -u "$SSL_CERT_FILE")"
+        AE_SWEEP_TIMINGS_OUT="$RUNNER_TEMP/sweep-timings.txt" AE_SWEEP_SHARD="${{ matrix.shard }}" make ${{ matrix.target }}
+
+    # Every test's time, for the cost-split shards (#3601).
+    - name: Upload the sweep's timings
+      if: always()
+      # Data for the shard weights (#3601), not a check: a failed upload
+      # (the runner could not reach the artifact service, ENOTFOUND on a
+      # macOS runner of PR #3671) does not fail a job whose tests passed.
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sweep-timings-windows-gcc-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/sweep-timings.txt
+        if-no-files-found: ignore
+        retention-days: 14
+
+  # ============================================================
+  # Windows contrib series — beside `Windows / GCC (MSYS2)` rather than after
+  # it. It was that job's last ten minutes, after a half-hour `make ci`, which
+  # made the job the longest check on every PR (#2673). Building the
+  # toolchain again here costs about two and a half minutes of a runner
+  # and takes the ten off the wall clock.
+  # ============================================================
+  ci-windows-contrib:
+    name: Windows / contrib (MSYS2)
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: false
+        # zlib + openssl are needed by std.zlib and std.cryptography
+        # (+ std.net TLS). Without them AETHER_HAS_ZLIB /
+        # AETHER_HAS_OPENSSL go undefined and the stdlib wrappers
+        # fall into their "unavailable" stub paths — which is a real
+        # cliff for users of the Windows binary release, not just a
+        # test-matrix skip.
+        # ca-certificates ships /mingw64/etc/ssl/certs/ca-bundle.crt — required
+        # for HTTPS in std.net (without it the OpenSSL handshake completes but
+        # cert verification fails for lack of a trust anchor on Windows).
+        # sqlite3 and the Vulkan headers are what the contrib series needs to
+        # build here; without them contrib-check skips those entries and the
+        # coverage this leg exists for is silently absent.
+        # Mesa brings lavapipe (vulkan_lvp.dll), a CPU Vulkan driver, so the
+        # Vulkan entries render and present here instead of skipping.
+        # unzip extracts the pinned SQLite amalgamation the release archive
+        # ships: `make ci` stages that archive (test-release-archive) through
+        # the script release.yml packs with.
+        install: mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-openssl mingw-w64-x86_64-ca-certificates mingw-w64-x86_64-sqlite3 mingw-w64-x86_64-vulkan-headers mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-mesa pkg-config make bc unzip
+
+    # #2256: Mesa 26.2.3's lavapipe frees device memory with the wrong free on
+    # Windows; the script pins 26.1.2 while the installed build is in the
+    # broken range, and says why.
+    - name: "Pin Mesa to 26.1.2 when the installed build has the #2256 free() bug"
+      run: sh tests/scripts/ci_msys2_pin_mesa.sh
+
+    # Windows Defender exclusions for the work tree, temp dirs and the
+    # toolchain's processes. They were added when real-time scanning of the
+    # ~585 test executables `make ci` builds was measured as the Windows
+    # tax (the .ae phase took ~33 min). Measured again on 2026-10-09 they no
+    # longer account for the gap: `make ci` took 29.9 min here and 29.5 min
+    # on windows.yml's MINGW64 leg, which has none; the per-build cost is
+    # the compiler parsing headers (#2673). Kept because they cost a second.
+    # Best-effort: the job must never fail because Defender wasn't
+    # adjustable on a given runner image.
+    - name: Speed up build — exclude work tree from Windows Defender
+      shell: pwsh
+      continue-on-error: true
+      run: |
+        Add-MpPreference -ExclusionPath "D:\a" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:TEMP" -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath "$env:TMP" -ErrorAction SilentlyContinue
+        foreach ($p in 'gcc.exe','cc1.exe','collect2.exe','ld.exe','as.exe','aetherc.exe','ae.exe','bash.exe','sh.exe','make.exe') {
+          Add-MpPreference -ExclusionProcess $p -ErrorAction SilentlyContinue
+        }
+        Write-Host "Windows Defender exclusions applied (best-effort)."
+
+    - name: Build the toolchain
+      run: make -j"$(nproc)" compiler ae stdlib
+
+    # Every contrib module is built and run on the Linux legs and none of them
+    # were built on Windows, which is how contrib/vulkan came to ship a
+    # `_WIN32` branch that had never been compiled anywhere: it opens the
+    # loader with LoadLibraryA where every other platform uses dlopen. (#1511)
+    - name: Type-check every contrib module
+      run: make check-contrib-modules
+
+    # The contrib series builds contrib.sqlite from the pinned amalgamation
+    # (#1372); keep its object between runs, as on the Linux contrib leg.
+    - name: Restore SQLite amalgamation object cache
+      id: sqlite_obj_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/sqlite
+        key: sqlite-obj-windows-${{ hashFiles('contrib/sqlite/amalgamation.lock', 'tests/scripts/contrib_build.sh') }}
+
+    # And contrib.xmp's libxmp archive, built from its pinned source.
+    - name: Restore libxmp archive cache
+      id: libxmp_obj_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/libxmp
+        key: libxmp-obj-windows-${{ hashFiles('contrib/xmp/libxmp.lock', 'tests/scripts/contrib_build.sh') }}
+
+    - name: Build and run the contrib series
+      # contrib_check.sh probes for each entry's libraries with pkg-config and
+      # skips the entries whose dependency is absent, so this reports what this
+      # runner can build rather than failing on what it cannot.
+      #
+      # The runner has no GPU, so the Vulkan entries run on lavapipe, the CPU
+      # driver in MSYS2's Mesa, registered as a Windows driver below: the
+      # loader branch, the Win32 surface and the swapchain all execute here,
+      # not only compile.
+      run: |
+        set -o pipefail
+        # The runner's processes are elevated, and an elevated process's
+        # Vulkan loader ignores VK_DRIVER_FILES (the loader's "Elevated
+        # Privilege Caveats"), so lavapipe is registered the way a Windows
+        # software driver installs itself: its manifest's path as a DWORD 0
+        # under HKLM\SOFTWARE\Khronos\Vulkan\Drivers (LoaderDriverInterface).
+        # AETHER_VULKAN_LOADER opens the loader MSYS2 installed with that
+        # driver rather than the vulkan-1.dll the image keeps in System32,
+        # which the DLL search would take first.
+        lvp="$(cygpath -w /mingw64/share/vulkan/icd.d/lvp_icd.x86_64.json)"
+        MSYS2_ARG_CONV_EXCL='*' reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$lvp" /t REG_DWORD /d 0 /f
+        export AETHER_VULKAN_LOADER="$(cygpath -w /mingw64/bin/vulkan-1.dll)"
+        make contrib-check 2>&1 | tee contrib-windows.log
+        echo ""
+        echo "contrib/vulkan on this runner:"
+        grep -E '^\s+(PASS|SKIP|FAIL)\s+vulkan/' contrib-windows.log || \
+          echo "  no vulkan entries reported"
+
+    # The plain-C D32S8 draw of the Ubuntu 24.04 job, on the lavapipe
+    # registered above (aether#2410): crashes reported, not judged; a failure
+    # that is not a crash fails the job. The loader MSYS2 installed with
+    # lavapipe goes next to the program, ahead of System32's in the DLL search.
+    - name: D32S8 depth-stencil draws in plain C on lavapipe
+      timeout-minutes: 10
+      run: |
+        mkdir -p build/d32s8
+        gcc -O1 -g .github/scripts/lavapipe_d32s8_draw.c -o build/d32s8/lavapipe_d32s8_draw.exe -lvulkan-1 || exit 1
+        cp /mingw64/bin/vulkan-1.dll build/d32s8/
+        sh .github/scripts/lavapipe_d32s8_report.sh build/d32s8/lavapipe_d32s8_draw.exe 20 10
+
+    - name: Save SQLite amalgamation object cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.sqlite_obj_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/sqlite
+        key: sqlite-obj-windows-${{ hashFiles('contrib/sqlite/amalgamation.lock', 'tests/scripts/contrib_build.sh') }}
+
+    - name: Save libxmp archive cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.libxmp_obj_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache/libxmp
+        key: libxmp-obj-windows-${{ hashFiles('contrib/xmp/libxmp.lock', 'tests/scripts/contrib_build.sh') }}
+
+    # lavapipe is installed above, so a Vulkan entry that skipped would be
+    # coverage silently lost. The same assertion as the Linux leg's.
+    - name: Assert the Vulkan tests actually ran
+      run: |
+        # lavapipe was registered in the step above; the same loader again.
+        export AETHER_VULKAN_LOADER="$(cygpath -w /mingw64/bin/vulkan-1.dll)"
+        for name in offscreen formats compute raw sampling draws textures present ray-query mesh-shader; do
+          out="$(cd build/contrib-check/vulkan_${name}.rundir && ../vulkan_${name}.exe 2>&1 || true)"
+          echo "$out" | tail -4
+          passing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) passing.*/\1/p' | head -1)"
+          skipped="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) skipped.*/\1/p' | head -1)"
+          failing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) failing.*/\1/p' | head -1)"
+          if [ -z "$passing" ] || [ "$passing" -eq 0 ] || [ "${failing:-0}" -gt 0 ] || [ -n "$skipped" ]; then
+            echo "contrib/vulkan ${name} did not run on lavapipe"
+            echo "  passing=${passing:-none} failing=${failing:-0} skipped=${skipped:-0}"
+            # What the loader saw: which vulkan-1.dll the search found, and
+            # the loader's own account of the drivers it tried.
+            echo "vulkan-1.dll on the DLL search path:"
+            cmd //c "where vulkan-1.dll" || true
+            ls -l /c/Windows/System32/vulkan-1.dll 2>&1 || true
+            (cd build/contrib-check/vulkan_${name}.rundir &&
+             VK_LOADER_DEBUG=error,warn,driver ../vulkan_${name}.exe 2>&1 |
+             grep "Vulkan Loader" | grep -v "registry_entry" | head -40) || true
+            exit 1
+          fi
+        done
+
+    # Direct3D 12 needs no driver install: every Windows ships WARP, which is
+    # what a runner without a GPU renders on. A skip here would mean the
+    # module stopped finding Direct3D, so it fails the leg.
+    - name: Assert the Direct3D 12 tests actually ran
+      run: |
+        for name in core resources compute actors sampling draws textures present; do
+          out="$(cd build/contrib-check/d3d12_${name}.rundir && ../d3d12_${name}.exe 2>&1 || true)"
+          echo "$out" | tail -4
+          passing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) passing.*/\1/p' | head -1)"
+          skipped="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) skipped.*/\1/p' | head -1)"
+          failing="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) failing.*/\1/p' | head -1)"
+          if [ -z "$passing" ] || [ "$passing" -eq 0 ] || [ "${failing:-0}" -gt 0 ] || [ -n "$skipped" ]; then
+            echo "contrib/d3d12 ${name} did not run on WARP"
+            echo "  passing=${passing:-none} failing=${failing:-0} skipped=${skipped:-0}"
+            exit 1
+          fi
+        done
+
+  # ============================================================
+  # Windows: verify the latest release the way release.yml does
+  # release.yml's Windows leg checks the previous release with
+  # scripts/verify-release-asset.sh, from Git Bash, before the ABI matrix
+  # unpacks it. Only a release run reached that step, so 0.928.0 to 0.930.0
+  # each failed there after a full build. This job runs the same step on
+  # every PR. Keep its run block the same as release.yml's.
+  # ============================================================
+  ci-windows-release-verify:
+    name: Windows / verify the latest release (Git Bash)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: What a native program receives from Git Bash
+      shell: bash
+      run: |
+        # git.exe is a native Windows program, as gh.exe is, so it gets its
+        # arguments after Git Bash has rewritten what looks like a path.
+        tmp="$(cygpath -u "$RUNNER_TEMP")"
+        git rev-parse --sq-quote \
+          '^https://github\.com/o/r/\.github/workflows/release\.yml@refs/(heads/main|tags/v1\.2\.3)$' \
+          "$tmp/aether-x.zip"
+        # As verify-release-asset.sh calls gh: the rewriting off, the file
+        # given as a Windows path. Each argument should arrive as written.
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' git rev-parse --sq-quote \
+          '^https://github\.com/o/r/\.github/workflows/release\.yml@refs/(heads/main|tags/v1\.2\.3)$' \
+          "$(cygpath -m "$tmp/aether-x.zip")"
+        gh --version | head -n 1
+
+    - name: Download and verify the latest release (Windows)
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WF_SHA: ${{ github.sha }}
+      run: |
+        tmp="$(cygpath -u "$RUNNER_TEMP")"
+        prev_tag="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)"
+        gh release download "$prev_tag" --repo "${{ github.repository }}" --pattern "aether-*-windows-x86_64.zip" --dir "$tmp"
+        vra="$tmp/verify-release-asset.sh"
+        cp scripts/verify-release-asset.sh "$vra"
+        sh "$vra" "${{ github.repository }}" "$prev_tag" "$tmp"/aether-*-windows-x86_64.zip
+
+    # get.sh builds the same identity regex and hands it, and its files, to
+    # the same native cosign and gh. It installs no prebuilt on Windows, so
+    # this runs its gh_release_download on its own: first against stand-in
+    # native tools that log what they receive, then against the real release.
+    - name: get.sh hands native tools its arguments unchanged (Windows)
+      shell: bash
+      run: bash tests/integration/release_signing_workflow/test_getsh_native_args.sh
+
+    - name: get.sh verifies the latest release (Windows)
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tmp="$(cygpath -u "$RUNNER_TEMP")"
+        prev_tag="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)"
+        sh tests/integration/release_signing_workflow/getsh_download.sh "$prev_tag" "aether-${prev_tag#v}-windows-x86_64.zip" "$tmp/get-sh-asset.zip"
+        test -s "$tmp/get-sh-asset.zip"
+
+  # ============================================================
+  # Platform portability — cooperative scheduler, WASM, embedded
+  # Verifies Aether compiles and runs on threadless platforms.
+  # ============================================================
+  ci-coop:
+    name: Cooperative Scheduler (no pthreads)
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc
+
+    - name: Run cooperative scheduler CI
+      run: make ci-coop
+
+  ci-no-openssl:
+    name: Source build without OpenSSL
+    runs-on: ubuntu-22.04
+
+    # std.cryptography falls back to pure-Aether implementations when the
+    # toolchain is built without libcrypto -- the default for a Windows source
+    # build, and the configuration that leaves sha256(), std.cas and every
+    # caller that hashes either working or permanently broken. Every other leg
+    # in this matrix installs OpenSSL, so nothing exercised that fallback: it
+    # could rot to a stub and stay green everywhere. OPENSSL=0 forces the
+    # detection off regardless of what is installed on the runner.
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc
+
+    - name: Build without OpenSSL
+      run: make -j"$(nproc)" OPENSSL=0
+
+    - name: Confirm the build really has no libcrypto
+      run: |
+        if nm -u build/libaether.a 2>/dev/null | grep -q EVP_DigestInit; then
+          echo "OPENSSL=0 still linked libcrypto - this leg would prove nothing"
+          exit 1
+        fi
+        echo "confirmed: no OpenSSL symbols"
+
+    - name: Unit tests
+      run: make test
+
+    # The suites that must work on the pure path. They assert digests against
+    # published vectors and no longer accept a skip, so a fallback that stops
+    # answering fails here rather than reporting "skipped".
+    - name: Digest suites on the pure backend
+      run: |
+        set -e
+        for t in cryptography_digest_stream cryptography_sha cryptography_v2 \
+                 cryptography_random_hex; do
+          sh "tests/integration/$t/test_$t.sh"
+        done
+
+  # std.cryptography's secret-key operations must not branch on, or index
+  # memory with, a secret (#2600, #1298). The probe marks every secret input
+  # undefined for Valgrind's memcheck; memcheck reports each conditional jump
+  # and address computed from one, and any such report fails the job. The
+  # other legs have no valgrind and run the probe as a known-answer test.
+  #
+  # The same job, on the same build, runs the conformance corpora of the pure
+  # TLS stack (#1298), each pinned to a commit and a checksum and fetched
+  # into a cache rather than kept in the repository: x509-limbo and the
+  # bettertls suite it imports, against tls13_cert's path validation. Each
+  # step reports on its own; tests/conformance/*/expected.txt lists every
+  # case that is skipped or does not agree, with the reason.
+  ci-crypto-ct:
+    name: Crypto constant-time (Valgrind) and conformance corpora
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install toolchain
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make bc valgrind
+        scope: crypto-ct
+
+    - name: Build the toolchain
+      run: make -j"$(nproc)" compiler ae stdlib
+
+    - name: Constant-time probe under memcheck
+      run: CT_REQUIRE_VALGRIND=1 sh tests/integration/crypto_ct_valgrind/test_crypto_ct_valgrind.sh
+
+    # The corpora are fetched once from main's runs and read by every PR's
+    # (the key names the pins, so moving one fetches afresh); a miss only
+    # downloads them again.
+    - name: Restore the conformance corpora
+      id: conformance_cache
+      if: success() || failure()
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/aether-conformance
+        key: conformance-${{ hashFiles('tests/conformance/*/run.sh') }}
+
+    - name: x509-limbo (C2SP/x509-limbo, pinned)
+      if: success() || failure()
+      run: sh tests/conformance/x509_limbo/run.sh limbo
+
+    - name: bettertls (through x509-limbo's import)
+      if: success() || failure()
+      run: sh tests/conformance/x509_limbo/run.sh bettertls
+
+    - name: Save the conformance corpora
+      if: >-
+        (success() || failure())
+        && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.conformance_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/aether-conformance
+        key: conformance-${{ hashFiles('tests/conformance/*/run.sh') }}
+
+  ci-wasm:
+    name: WebAssembly (Emscripten)
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install Emscripten
+      uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+      with:
+        version: 3.1.51
+
+    - name: Install native GCC
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+
+    # Still needed after #1648 wired wasm32-wasi into `ae build`, and worth
+    # saying why: `ae build --target=wasm32-wasi --emit=obj` compiles the
+    # user's generated C only — it never touches the runtime. This step is the
+    # sole thing that compiles aether_panic.c for WASI, which is exactly the
+    # regression #1645 fixed. It keeps the hand-passed defines deliberately:
+    # `ae build` now injects the same two itself, so if this bare invocation
+    # ever needs a third, the divergence surfaces here rather than silently
+    # inside the build.
+    - name: Verify WASI panic runtime with Zig 0.16.0
+      run: |
+        ZIG="$(./scripts/get-zig.sh "$RUNNER_TEMP/zig")"
+        "$ZIG" cc -target wasm32-wasi -c runtime/actors/aether_panic.c \
+          -D_WASI_EMULATED_SIGNAL -D__wasm_exception_handling__=1 \
+          -Iruntime -Iruntime/actors -Istd/string \
+          -o "$RUNNER_TEMP/aether_panic_wasi.o"
+
+    - name: Run WASM CI
+      run: make ci-wasm
+
+    # #1655 asked for a leg that actually LINKS and RUNS a wasm32-wasi
+    # executable. Nothing did before: the step above compiles one runtime TU
+    # in isolation, and ci-wasm exercises the Emscripten backend, not the zig
+    # one. The failure this guards against is a silent HANG (wasi-libc's
+    # pthread_create stub returns EAGAIN, so a threaded build links and then
+    # spins on the scheduler's readiness barrier), which only running catches
+    # — hence the timeout, and hence asserting on the output rather than the
+    # exit code alone.
+    #
+    # The actor case is separate on purpose: it is what caught the
+    # computed-goto dispatch bug, which affected actors and nothing else.
+    - name: Link and RUN a wasm32-wasi executable
+      run: |
+        set -e
+        ZIG_BIN="$(./scripts/get-zig.sh "$RUNNER_TEMP/zig")"
+        export PATH="$(dirname "$ZIG_BIN"):$PATH"
+
+        # Pinned release tarball rather than `curl https://wasmtime.dev/install.sh
+        # | bash`: that installer produced NO output and NO binary on this
+        # runner, and because the pipe's exit status is the shell's, the step
+        # sailed on and died later with "wasmtime: No such file or directory" —
+        # a confusing failure a long way from its cause. A fixed URL is
+        # reproducible, and the existence check below turns a download problem
+        # into a message that says so.
+        WASMTIME_VER=v47.0.3
+        curl -sSfL -o "$RUNNER_TEMP/wasmtime.tar.xz" \
+          "https://github.com/bytecodealliance/wasmtime/releases/download/$WASMTIME_VER/wasmtime-$WASMTIME_VER-x86_64-linux.tar.xz"
+        tar -xJf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$RUNNER_TEMP"
+        WASMTIME="$RUNNER_TEMP/wasmtime-$WASMTIME_VER-x86_64-linux/wasmtime"
+        [ -x "$WASMTIME" ] || { echo "wasmtime not found at $WASMTIME"; ls -la "$RUNNER_TEMP"; exit 1; }
+        "$WASMTIME" --version
+
+        make -j"$(nproc)" ae stdlib
+
+        printf 'main() {\n    println("hello from wasi")\n}\n' > "$RUNNER_TEMP/hello.ae"
+        ./build/ae build --target=wasm32-wasi "$RUNNER_TEMP/hello.ae" -o "$RUNNER_TEMP/hello.wasm"
+        file "$RUNNER_TEMP/hello.wasm" | grep -q WebAssembly
+        out="$(timeout 60 "$WASMTIME" "$RUNNER_TEMP/hello.wasm")"
+        echo "hello -> $out"
+        [ "$out" = "hello from wasi" ]
+
+        ./build/ae build --target=wasm32-wasi examples/02-actors/02-state.ae \
+          -o "$RUNNER_TEMP/counter.wasm"
+        out="$(timeout 60 "$WASMTIME" "$RUNNER_TEMP/counter.wasm")"
+        echo "$out"
+        echo "$out" | grep -q 'Current value: 18'
+
+  ci-embedded:
+    name: Embedded ARM (Cortex-M4)
+    runs-on: ubuntu-22.04
+    # The job takes about a minute; a stalled mirror should fail it, not hold
+    # the PR for an hour (#2325).
+    timeout-minutes: 15
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # --no-install-recommends: Recommends pulls libstdc++-arm-none-eabi-newlib,
+    # 347 MB of C++ library this C-only build never links, and a slow Azure
+    # mirror trickled it for over forty minutes (#2325).
+    # The cache (#3602) keeps the toolchain's packages between runs: a mirror
+    # that stalled 47.7 MB into them cancelled this job at its 15 minutes.
+    - name: Install ARM cross-compiler
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make gcc-arm-none-eabi libnewlib-arm-none-eabi
+        options: --no-install-recommends
+        scope: embedded-arm
+
+    - name: Run embedded CI
+      run: make ci-embedded
+
+  # ============================================================
+  # ESP32 (Xtensa LX6, ~320 KB DRAM) under emulation. Builds a few
+  # programs into ESP-IDF firmware with xtensa-esp32-elf-gcc and boots
+  # them in Espressif's QEMU, checking their console output. The
+  # toolchain and qemu-xtensa come from the official espressif/idf
+  # image (8.6 GB unpacked, so the runner's unused SDKs go first).
+  # ============================================================
+  ci-esp32:
+    name: ESP32 (Xtensa, ESP-IDF + QEMU)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Free disk space for the ESP-IDF image
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        df -h / | tail -1
+
+    - name: Install build tools
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
+        sudo apt-get install -y --no-install-recommends gcc make
+
+    - name: Pull espressif/idf
+      run: docker pull docker.io/espressif/idf:v6.1
+
+    - name: Run ESP32 CI
+      env:
+        ESP32_ENGINE: docker
+      run: make ci-esp32
+
+  # ============================================================
+  # RISC-V 64-bit cross-compile + qemu-user-static (issue #397).
+  # Catches portability bugs that an x86_64-only matrix can't see —
+  # pointer-width / struct-padding / atomic-instruction differences
+  # between x86_64 and riscv64. The cross-compiler is a host x86_64
+  # binary; qemu-riscv64-static actually runs the cross-built
+  # aetherc / ae for a smoke check.
+  # ============================================================
+  ci-riscv64:
+    name: Linux / RISC-V 64 (cross via qemu)
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install RISC-V cross-toolchain + qemu
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user-static make bc pkg-config file
+        scope: riscv64
+
+    - name: Run RISC-V CI
+      run: make ci-riscv64

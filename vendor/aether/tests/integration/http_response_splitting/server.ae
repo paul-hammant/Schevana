@@ -1,0 +1,21 @@
+// A handler that tries to put a line ending into a response header, the way
+// an application reflecting user input into one would.
+
+import std.http
+
+handle(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_header(res, "X-Echo", "ok\r\nX-Injected: yes")
+    http.response_add_header(res, "X-Echo-Add", "ok\r\nX-Injected-Add: yes")
+    http.response_set_body(res, "hi")
+}
+
+main() {
+    s = http.server_create(18401)
+    // Loopback only: the default host is every interface, and on Windows
+    // each new executable listening there opens a firewall prompt (#2639).
+    http.server_set_host(s, "127.0.0.1")
+    http.server_get(s, "/", handle, 0)
+    _ = http.server_start(s)
+}

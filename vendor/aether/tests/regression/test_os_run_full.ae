@@ -1,0 +1,196 @@
+// Regression test for os.run_full — the three-way child-stdio primitive:
+// feed stdin (binary-safe) and capture stdout and stderr SEPARATELY,
+// the gap os.run_capture (stdout-only) leaves open.
+//
+// The child is this program: invoked with a first argument it acts as
+// `echo` (stdin to stdout), `split` (OUT on stdout, ERR on stderr),
+// `exit7`, `exit127`, or `echo-done` (stdin to stdout, then "done"). That keeps the
+// test off /bin/sh and cat, so the same cases run against the POSIX
+// poll(2) pump and the Windows reader-thread implementation alike; the
+// Windows backend used to be skipped here with a comment calling it
+// unsupported, which it has not been since it grew the reader threads.
+//
+// The 512 KB round trip is the one that matters: it is far past the OS
+// pipe buffer in both directions, and a write-all-then-read pump would
+// deadlock on it.
+
+import std.os
+import std.io
+import std.list
+import std.string
+import std.bytes
+import std.strbuilder
+
+extern exit(code: int)
+
+// Read fd 0 to EOF and return it as a string.
+slurp_stdin() -> string {
+    cap = 65536
+    buf = bytes.new(cap)
+    sb = strbuilder.new(cap)
+    while true {
+        n, e = io.fd_read_into(0, bytes.capacity_view(buf)[0..cap])
+        if e != "" || n <= 0 { break }
+        strbuilder.append_slice(sb, bytes.capacity_view(buf)[0..n])
+    }
+    bytes.free(buf)
+    return strbuilder.finish(sb)
+}
+
+child(mode: string) -> int {
+    if mode == "echo" {
+        _ = io.stdout_write(slurp_stdin())
+        return 0
+    }
+    if mode == "split" {
+        _ = io.stdout_write("OUT")
+        _ = io.stderr_write("ERR")
+        return 0
+    }
+    if mode == "exit7" { return 7 }
+    if mode == "exit127" { return 127 }
+    if mode == "echo-done" {
+        _ = io.stdout_write(slurp_stdin())
+        _ = io.stdout_write("done")
+        return 0
+    }
+    _ = io.stderr_write("unknown child mode ${mode}")
+    return 2
+}
+
+main() {
+    if os.args_count() > 1 {
+        exit(child(os.args_get(1)))
+    }
+    me = os.args_get(0)
+    println("=== os.run_full ===")
+
+    // --- stdin feed + stdout capture ---------------------------------
+    av0 = list.new()
+    list.add(av0, "echo")
+    out0, err0, code0, spawn0 = os.run_full(me, av0, null, "hello\nworld\n")
+    if spawn0 != "" {
+        println("  FAIL: echo spawn err=${spawn0}")
+        exit(1)
+    }
+    if out0 != "hello\nworld\n" {
+        println("  FAIL: echo stdout=[${out0}], expected the fed input")
+        exit(1)
+    }
+    if err0 != "" {
+        println("  FAIL: echo stderr=[${err0}], expected empty")
+        exit(1)
+    }
+    if code0 != 0 {
+        println("  FAIL: echo exit=${code0}, expected 0")
+        exit(1)
+    }
+    list.free(av0)
+    println("  PASS: stdin fed, stdout captured, stderr empty, exit 0")
+
+    // --- stdout and stderr captured SEPARATELY -----------------------
+    av1 = list.new()
+    list.add(av1, "split")
+    out1, err1, code1, spawn1 = os.run_full(me, av1, null, "")
+    if spawn1 != "" {
+        println("  FAIL: split spawn err=${spawn1}")
+        exit(1)
+    }
+    if out1 != "OUT" {
+        println("  FAIL: stdout=[${out1}], expected OUT")
+        exit(1)
+    }
+    if err1 != "ERR" {
+        println("  FAIL: stderr=[${err1}], expected ERR")
+        exit(1)
+    }
+    if code1 != 0 {
+        println("  FAIL: split exit=${code1}, expected 0")
+        exit(1)
+    }
+    list.free(av1)
+    println("  PASS: stdout and stderr captured separately")
+
+    // --- non-zero exit code, spawn still clean -----------------------
+    av2 = list.new()
+    list.add(av2, "exit7")
+    out2, err2, code2, spawn2 = os.run_full(me, av2, null, "")
+    if spawn2 != "" {
+        println("  FAIL: exit7 spawn err=${spawn2}")
+        exit(1)
+    }
+    if code2 != 7 {
+        println("  FAIL: exit7 exit=${code2}, expected 7")
+        exit(1)
+    }
+    list.free(av2)
+    println("  PASS: exit code 7 reported, no spawn err")
+
+    // --- stdin then more stdout: ordering through the pump ------------
+    av3 = list.new()
+    list.add(av3, "echo-done")
+    out3, err3, code3, spawn3 = os.run_full(me, av3, null, "abc")
+    if spawn3 != "" || out3 != "abcdone" || code3 != 0 {
+        println("  FAIL: echo-done stdout=[${out3}] exit=${code3} spawn=${spawn3}, expected abcdone / 0")
+        exit(1)
+    }
+    list.free(av3)
+    println("  PASS: stdin drained before the trailing stdout")
+
+    // --- large round trip: past the pipe buffer both ways ------------
+    big = "0123456789ABCDEF"
+    i = 0
+    while i < 15 {
+        big = string.concat(big, big)
+        i = i + 1
+    }
+    big_len = string.length(big)
+    av4 = list.new()
+    list.add(av4, "echo")
+    out4, err4, code4, spawn4 = os.run_full(me, av4, null, big)
+    if spawn4 != "" {
+        println("  FAIL: large echo spawn err=${spawn4}")
+        exit(1)
+    }
+    if string.length(out4) != big_len {
+        println("  FAIL: large round-trip stdout len=${string.length(out4)}, expected ${big_len}")
+        exit(1)
+    }
+    if !string.equals(out4, big) {
+        println("  FAIL: large round-trip content mismatch")
+        exit(1)
+    }
+    if code4 != 0 {
+        println("  FAIL: large echo exit=${code4}, expected 0")
+        exit(1)
+    }
+    list.free(av4)
+    println("  PASS: ${big_len}-byte round-trip, no deadlock")
+
+    // --- spawn failure: missing binary -------------------------------
+    // (-1, "program not found") on every platform (#3170): POSIX learns of
+    // the failed exec from the child on a close-on-exec pipe, Windows looks
+    // the program up in the parent. It used to be exit 127 and no err on
+    // POSIX, which a program that ran and exited 127 also gives.
+    av5 = list.new()
+    out5, err5, code5, spawn5 = os.run_full("/no/such/binary", av5, null, "")
+    if code5 != -1 || spawn5 != "program not found" {
+        println("  FAIL: missing binary exit=${code5} spawn=${spawn5}, expected -1 / program not found")
+        exit(1)
+    }
+    println("  PASS: missing binary → (-1, \"program not found\")")
+    list.free(av5)
+
+    // --- a program that ran and exited 127 ----------------------------
+    av6 = list.new()
+    list.add(av6, "exit127")
+    out6, err6, code6, spawn6 = os.run_full(me, av6, null, "")
+    if code6 != 127 || spawn6 != "" {
+        println("  FAIL: exit127 exit=${code6} spawn=${spawn6}, expected 127 and no err")
+        exit(1)
+    }
+    println("  PASS: a program that exits 127 → exit 127, no err")
+    list.free(av6)
+
+    println("=== All cases passed ===")
+}

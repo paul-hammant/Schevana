@@ -1,0 +1,80 @@
+// std.config — process-global immutable string→string KV store.
+// Import with: import std.config
+//
+// Models BEAM's persistent_term: set during program initialisation,
+// read from anywhere (including from inside @c_callback handlers
+// where Aether-typed parameters can't flow through the C void*
+// user_data slot). The canonical use case is CLI-flag values that
+// the request-handler path needs to consult on every entry.
+//
+//     import std.config
+//
+//     main() {
+//         config.put("user", "alice")
+//         config.put("token", "xyz")
+//     }
+//
+//     handle_request(req: ptr, res: ptr, ud: ptr) {
+//         user  = config.get("user")          // "alice"
+//         level = config.get_or("level", "info")  // fallback default
+//     }
+//
+// Storage: a single process-global hashmap behind a reader/writer
+// lock. Reads are concurrent (no contention with each other);
+// writes serialize. Values are duplicated on `put`, so the caller's
+// string lifetime doesn't matter. A string `get` / `get_or` returns is
+// the caller's own reference, taken under the read lock, so it stays
+// valid after a later `put` or `clear` of the same key, on this thread
+// or another one, and is released at scope exit like any owned string.
+//
+// Section 2 of nuther-ask-of-aether-team.md / Nico's reply.
+
+exports(
+    put, get, get_or, has, size, clear
+)
+
+// ---- Raw externs ----
+extern aether_config_store_put(key: string, value: string)
+// `@heap`: each returns a reference of the caller's own (a retained
+// counted string), so a concurrent `put` of the key cannot free it.
+extern aether_config_store_get(key: string) -> string @heap
+extern aether_config_store_get_or(key: string, default_value: string) -> string @heap
+extern aether_config_store_has(key: string) -> int
+extern aether_config_store_size() -> int
+extern aether_config_store_clear()
+
+// ---- Aether-side wrappers ----
+
+// Insert / overwrite. Both `key` and `value` are duplicated
+// internally; the caller's string lifetimes don't matter.
+put(key: string, value: string) {
+    aether_config_store_put(key, value)
+}
+
+// Retrieve. Returns "" if the key isn't set (matches Aether's
+// Go-style "" = absent convention).
+get(key: string) -> string {
+    return aether_config_store_get(key)
+}
+
+// Retrieve with a fallback. Returns the registered value if set,
+// otherwise `default_value`.
+get_or(key: string, default_value: string) -> string {
+    return aether_config_store_get_or(key, default_value)
+}
+
+// 1 if `key` has been put, 0 otherwise.
+has(key: string) -> int {
+    return aether_config_store_has(key)
+}
+
+// Number of keys currently registered. Mostly for tests / debug.
+size() -> int {
+    return aether_config_store_size()
+}
+
+// Wipe all keys. Tests use this for isolation; production code
+// almost never needs it.
+clear() {
+    aether_config_store_clear()
+}

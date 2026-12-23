@@ -1,0 +1,431 @@
+// std.sandbox — build a grant list and run code under it.
+// Import with: import std.sandbox
+//
+//   worker = sandbox.new("db-worker") {
+//       grant_fs_read("/etc/app/*")
+//       grant_tcp("db.internal", 5432)
+//       grant_env("DATABASE_URL")
+//   }
+//   sandbox.enforce(worker) callback {
+//       // std.fs / std.net / std.os calls here are checked against
+//       // worker's grants; anything not granted is refused
+//   }
+//   sandbox.enforce(worker, audit_log) callback {
+//       audit_log("started")   // trusted: runs with the caller's authority
+//   }
+//   sandbox.free(worker)
+//
+// The grant list is what docs/containment-sandbox.md describes: a list of
+// (category, pattern) pairs that the in-process checks in std and the
+// LD_PRELOAD library (libaether_sandbox.so) consult, and that the
+// host bridges take as their `perms` argument
+// (`stunt.run_sandboxed(worker, code)`). This module is the one place those
+// category names are spelt; a hand-written "fs-read" would match nothing
+// and deny silently.
+//
+// Patterns: "*" matches anything, "/etc/*" a prefix, "*.example.com" a
+// suffix, anything else exactly. A file-system path is matched where it
+// leads: ".." and symlinks in it are resolved first (an fs grant's directory
+// too, when it is made), and a path that cannot be resolved, such as a
+// dangling symlink, is refused. A grant list with no grants denies
+// everything; grant_all() allows everything. Nested enforce() blocks
+// intersect: an inner block can only narrow what the outer one allows.
+//
+// What is checked: std's own fs / net / os / udp entry points, and, under
+// the LD_PRELOAD library, libc's open / connect / listen / accept / execve
+// / dlopen. Code that bypasses libc (raw syscall(), statically linked
+// binaries, io_uring) is not contained by that layer; a child that
+// spawn_sandboxed or spawn_socket starts on Linux is held by a kernel layer
+// as well (Landlock and seccomp), and on FreeBSD std.capsicum adds kernel
+// enforcement. See docs/containment-sandbox.md.
+
+import std.list
+import std.string
+
+// Grants are stored as plain C strings, which is what the runtime's checker
+// and the host modules read (strcmp, no Aether string header), and as
+// copies the list owns: a caller's interpolated pattern ("${dir}/*") is a
+// temporary, and storing its pointer left a dangling grant.
+extern strdup(s: string) -> ptr
+// An fs grant's directory resolved as the checks resolve paths (runtime/
+// aether_sandbox_path.h), so "/var/x/*" covers what is under /private/var/x
+// on macOS and a grant named through a symlink covers where it leads.
+extern aether_sandbox_grant_pattern(category: string, pattern: string) -> ptr
+@extern("free") libc_free(p: ptr)
+// The shell a command string runs through (runtime/aether_sandbox_match.h):
+// /bin/sh, or on Windows what COMSPEC names (cmd.exe when unset).
+extern aether_sandbox_shell_path() -> string
+// grant_runtime asks an interpreter for its paths (os.run_capture's C half).
+extern os_run_capture_status_raw(prog: string, argv: ptr, env: ptr) -> (string @heap, int, string)
+// For freezing a grant list: an element's characters (a plain C string or an
+// Aether string), and a malloc'd copy of them.
+extern aether_string_raw_ptr(s: ptr) -> ptr
+@extern("strdup") strdup_raw(s: ptr) -> ptr
+
+// sandbox.spawn_socket's C half (runtime/sandbox/spawn_sandboxed_*.c), and
+// os.run_socket's, which spawn_socket_uncontained is.
+extern aether_sandbox_spawn_socket_raw(perms: ptr, prog: string, argv: ptr, env: ptr) -> (int, int, string)
+extern os_run_socket_raw(prog: string, argv: ptr, env: ptr) -> (int, int, string)
+
+exports(
+    Grants, new, enforce, enter, leave, free, spawn_socket, spawn_socket_uncontained,
+    grant_all, grant_fs_read, grant_fs_write, grant_fs, grant_exec, grant_shell,
+    grant_env, grant_tcp, grant_tcp_listen, grant_udp, grant_native, grant_fork,
+    grant_without_landlock, grant_runtime
+)
+
+// A grant list. Opaque: made by new(), filled by the grant_* calls in its
+// trailing block, used by enforce() and the contrib/host run_sandboxed
+// calls, released by free(). It is not a std.list a caller can edit; code
+// that has one can only pass it on.
+type Grants = distinct ptr
+
+fn add_grant(perms: Grants, category: string, pattern: string) {
+    p = perms as ptr
+    // null is what an enforce block receives (see enforce): a grant written
+    // there has no list to go into, and grants nothing.
+    if p == null { return }
+    list.add(p, strdup(category))
+    list.add(p, aether_sandbox_grant_pattern(category, pattern))
+}
+
+// A tcp/udp grant pattern: the host alone (any port) when port is 0, else
+// "host:port", with an IPv6 address in brackets ("[::1]:8080") so its own
+// colons are not read as the port's. The checks name resources the same
+// way (aether_net_resource in runtime/aether_sandbox_match.h).
+fn net_pattern(host: string, port: int) -> string {
+    // Checked here rather than with a `where` on the grant_* parameter: a
+    // contract on a builder setter's parameter currently stops the trailing
+    // block from passing its implicit context.
+    if port < 0 || port > 65535 {
+        panic("sandbox: a port is 0 (any) or 1..65535, got ${port}")
+    }
+    if port == 0 { return host }
+    if string.contains(host, ":") == 1 {
+        if string.starts_with(host, "[") == 0 { return "[${host}]:${port}" }
+    }
+    return "${host}:${port}"
+}
+
+// A new, empty grant list named `name` (the name is for the reader and for
+// denial logs; it does not change what is allowed). Give it grants in the
+// trailing block; with none it denies everything. Release with free().
+new(name: string) -> Grants {
+    _ = name
+    return list.new() as Grants
+}
+
+// Run `code` with `perms` in force: every sandbox-checked operation inside
+// it, and in anything it calls, must match one of the grants. The grants
+// stop applying when `code` returns.
+//
+// Trusted names: `sandbox.enforce(perms, audit_log, db) callback { ... }`.
+// A call written in the block to a named function (`audit_log(...)`), or into
+// a named module (`db.query(...)`), runs with the authority of the code that
+// wrote the enforce instead of the block's grants. The compiler handles the
+// extra names (compiler/analysis/sandbox_trust.c): it checks them, routes
+// those calls through wrappers, and leaves this two-argument function to do
+// the rest. Trust is lexical and narrow on purpose:
+//   - a trusted call's arguments are still evaluated inside the sandbox;
+//   - a function called from somewhere else, even one that calls a trusted
+//     name, stays sandboxed;
+//   - the names cannot be used as values in the block;
+//   - only Aether functions can be trusted, not C externs;
+//   - an enforce written by contained code records the sandboxed authority
+//     it runs under, so trusting a name there gains nothing.
+//
+// The grants are frozen when the block starts: enforce checks against its own
+// copy, which nothing else can reach, so changing `perms` afterwards (or a
+// grant_* call made with it from inside the block, by code it was passed to)
+// does not widen what the running block may do. For the same reason the block
+// is not given the list: its parameter is null.
+//
+// The grants apply to the thread that runs the block, and to every program
+// and library on the same runtime the block calls into on that thread: an
+// export of another library called from inside the block (through a host
+// service, say) is held to these grants too, and an enforce of its own can
+// only narrow them. A message the block sends is handled with no grants,
+// as an actor's thread handles it: also when the send steps an idle
+// receiver of the same core inline, on this thread, since a step puts the
+// thread's levels aside until it ends (#3393). A library built without
+// --shared-runtime on macOS or Windows has a runtime of its own and cannot
+// read these grants: called
+// from inside the block, its checked operations are refused, with a message
+// naming --shared-runtime (docs/containment-sandbox.md).
+enforce(perms: Grants, code: fn) {
+    frozen = freeze(perms as ptr)
+    defer free_list(frozen)
+    sandbox_push(frozen)
+    call(code, null)
+    sandbox_pop()
+}
+
+// enter / leave: enforce's two halves, for code whose sandboxed stretch is
+// not one block (a host's entry helper that puts a page's grants in force,
+// runs code it does not hold as a closure, and takes them off later):
+//
+//   sandbox.enter(worker)
+//   run_guest_entry()          // checked against worker's grants
+//   sandbox.leave()
+//
+// enter(perms) adds a level holding `perms` to this thread's levels, and
+// leave() takes the innermost level off again. Precisely:
+//   - enter LENDS the list: no copy is made, unlike enforce. A grant added
+//     to `perms` after enter applies at once, without entering again, and
+//     the list must stay alive (not freed) until the matching leave().
+//     Use enforce when the code inside must not be able to widen its own
+//     grants through the list.
+//   - Levels nest by intersection: inside an enforce block or another
+//     enter, an operation must match a grant of every level in force, so
+//     an inner level only narrows. null perms is a level that allows
+//     everything (narrows nothing); an empty list denies everything.
+//   - A thread holds at most 64 levels (enforce blocks, enter, trusted
+//     calls and host run_sandboxed calls together). The 65th panics rather
+//     than leave a level out.
+//   - leave() with no level in force on this thread is a no-op.
+//   - leave() takes off the innermost level whoever pushed it, so the
+//     caller must pair each enter with one leave on the same thread, on
+//     every path out (`defer sandbox.leave()` after the enter does it). An
+//     unpaired leave inside an enforce block takes that block's level off.
+//   - A panic caught by a try outside the enter takes the level off as it
+//     unwinds, as it does an enforce block's.
+//   - The levels are the calling thread's: an actor or a worker thread is
+//     not held by them (see enforce).
+enter(perms: Grants) {
+    sandbox_push(perms as ptr)
+}
+
+// Take off the innermost level this thread entered (see enter). A no-op
+// when none is in force.
+leave() {
+    sandbox_pop()
+}
+
+// A private copy of a grant list, with copies of its strings: what enforce
+// checks against. null stays null, an empty list stays empty (deny all).
+fn freeze(perms: ptr) -> ptr {
+    if perms == null { return null }
+    frozen = list.new()
+    n = list.size(perms)
+    i = 0
+    while i < n {
+        e = list.at(perms, i)
+        if e == null {
+            list.add(frozen, null)
+        } else {
+            list.add(frozen, strdup_raw(aether_string_raw_ptr(e)))
+        }
+        i = i + 1
+    }
+    return frozen
+}
+
+// Release a grant list made by new(), and the grant strings it owns.
+free(perms: Grants) {
+    free_list(perms as ptr)
+}
+
+fn free_list(perms: ptr) {
+    if perms == null { return }
+    n = list.size(perms)
+    i = 0
+    while i < n {
+        libc_free(list.at(perms, i))
+        i = i + 1
+    }
+    list.free(perms)
+}
+
+// ---- A sandboxed child process ----
+
+// Run `prog` in a child process held to `perms`, with a socket to talk to
+// it: os.run_socket's channel (the child's fd 3, AETHER_IPC_FD=3 and
+// AETHER_IPC_KIND=socket in its env, so std.ipc.parent_channel() finds it)
+// with spawn_sandboxed's containment. Returns (fd, pid, err): the parent's
+// end of the socket and the child's pid, or (-1, -1, reason) with no child
+// started. Reap the child with os.wait_pid(pid) and close fd when done.
+//
+//   argv   a std.list of the arguments after the program, or null
+//   env    a std.list of "KEY=VALUE", the child's whole environment, or
+//          null for this process's; the sandbox's own variables are added
+//
+// The child starts with libaether_sandbox.so in LD_PRELOAD, checking its
+// libc calls against `perms`, and a kernel layer under it that holds what
+// the preload cannot see (docs/containment-sandbox.md, "Kernel layer").
+//
+// It fails closed: where the child cannot be contained (macOS, Windows,
+// FreeBSD for now; on Linux, a kernel layer that cannot be set up as
+// asked) it returns an error and starts nothing. Running one uncontained
+// is spawn_socket_uncontained, by name.
+spawn_socket(perms: Grants, prog: string, argv: ptr, env: ptr) -> (int, int, string) {
+    return aether_sandbox_spawn_socket_raw(perms as ptr, prog, argv, env)
+}
+
+// spawn_socket with NO sandbox: plain os.run_socket. `perms` is taken and
+// ignored, so a host switches between the two by name and the uncontained
+// one is easy to find in review (grep for spawn_socket_uncontained). For
+// development on a platform spawn_socket refuses, never for a guest that
+// is not trusted.
+spawn_socket_uncontained(perms: Grants, prog: string, argv: ptr, env: ptr) -> (int, int, string) {
+    _ = perms
+    return os_run_socket_raw(prog, argv, env)
+}
+
+// ---- Grants: call these in new()'s trailing block ----
+
+// Everything: the equivalent of no sandbox.
+grant_all(_ctx: Grants) { add_grant(_ctx, "*", "*") }
+
+// Opening files for reading whose resolved path matches `path`.
+grant_fs_read(_ctx: Grants, path: string) { add_grant(_ctx, "fs_read", path) }
+
+// Opening, creating or writing files whose resolved path matches `path`.
+grant_fs_write(_ctx: Grants, path: string) { add_grant(_ctx, "fs_write", path) }
+
+// Reading and writing under `path`, plus directory operations on it (such
+// as os.chdir, which std checks under its own "fs" category).
+grant_fs(_ctx: Grants, path: string) {
+    add_grant(_ctx, "fs_read", path)
+    add_grant(_ctx, "fs_write", path)
+    add_grant(_ctx, "fs", path)
+}
+
+// Running commands whose command line matches `cmd`: a program os.run and
+// its family start ("echo", "/usr/bin/git"), or a command string os.system
+// and os.exec hand to the shell ("echo *"). A command string also needs
+// grant_shell, below.
+grant_exec(_ctx: Grants, cmd: string) { add_grant(_ctx, "exec", cmd) }
+
+// Running the shell: /bin/sh, or on Windows the program COMSPEC names
+// (cmd.exe). os.system and os.exec run their command string through it, and
+// the shell runs all of the string, not only the part an exec grant matched:
+// with grant_exec("echo *"), "echo hi; rm -rf ~" matches too. So a command
+// string needs this grant as well as its own, and the pair allows whatever
+// the shell can be told to run. Grant it only to code you would let run any
+// command; give the rest os.run with an argv, which runs no shell. A file
+// with no #! line that os.run starts also runs through the shell, and needs
+// this grant too (#3755).
+grant_shell(_ctx: Grants) { add_grant(_ctx, "exec", aether_sandbox_shell_path()) }
+
+// Reading the environment variables whose names match `name`.
+grant_env(_ctx: Grants, name: string) { add_grant(_ctx, "env", name) }
+
+// Outbound TCP to hosts matching `host` ("db.internal", "*.corp") on `port`,
+// or on any port when `port` is 0. The LD_PRELOAD layer sees only the
+// resolved address, so grant the IP too for code that connects outside
+// std.net.
+grant_tcp(_ctx: Grants, host: string, port: int) {
+    add_grant(_ctx, "tcp", net_pattern(host, port))
+}
+
+// Listening for and accepting inbound TCP connections, on any port.
+grant_tcp_listen(_ctx: Grants) { add_grant(_ctx, "tcp_listen", "*") }
+
+// UDP to and from hosts matching `host` on `port`, or any port when 0.
+grant_udp(_ctx: Grants, host: string, port: int) {
+    add_grant(_ctx, "udp", net_pattern(host, port))
+}
+
+// Loading native code (dlopen) from paths matching `path`.
+grant_native(_ctx: Grants, path: string) { add_grant(_ctx, "native", path) }
+
+// Starting new processes, in a child spawn_sandboxed starts: fork, vfork,
+// and a clone or clone3 that is not a thread. Without it the child can start
+// threads but no process; the kernel fence refuses the rest.
+grant_fork(_ctx: Grants) { add_grant(_ctx, "fork", "*") }
+
+// Let sandbox.spawn_socket start the child on a kernel with no Landlock
+// (before Linux 5.13, or with landlock left out of lsm=), held by the
+// preload and seccomp only. Without it spawn_socket refuses there, since a
+// raw syscall (ctypes, a static binary) could then open what the fs grants
+// do not allow. It is a grant so the choice sits in the host's grant list,
+// where a review reads it; it grants the child nothing.
+grant_without_landlock(_ctx: Grants) { add_grant(_ctx, "landlock", "optional") }
+
+// ---- grant_runtime: what a foreign interpreter needs to start ----
+//
+// A foreign interpreter in a sandboxed child (python3 under spawn_socket)
+// has to read its own library before it runs a line, and under the kernel
+// layer it reads nothing it is not granted. grant_runtime("python3") grants
+// that library, and nothing else, without a platform path in the host.
+//
+// How: it asks the interpreter, here in the unsandboxed host, when the
+// grant list is built: `python3 -I -c ...` prints the directories on its
+// sys.path (the standard library, its zip, lib-dynload, the system
+// site-packages; -I leaves out PYTHONPATH, the user's site-packages and the
+// current directory) and libpython's file. Each becomes a read grant:
+// fs_read "dir/*" for a directory, the file itself for a file, and a name
+// prefix for libpython (libpython3.14.so*). The interpreter knows where this
+// machine's install keeps them (a distribution's /usr/lib/python3.X, a
+// Homebrew or pyenv prefix, /usr/local), which a table of paths would only
+// guess and let go stale. The table here says only which interpreters can
+// be asked and how; for one it does not know, grant its library directories
+// with grant_fs_read.
+//
+// This is for foreign interpreters only. An Aether worker locks itself down
+// after it starts, with sandbox.enforce before its first step, and needs no
+// preset.
+//
+// It grants no exec: the interpreter is the program the spawn runs, and the
+// spawn's kernel layer lets the child execute that. The script the guest
+// runs is the host's to grant (grant_fs_read("guest.py")).
+//
+// Returns "" when the runtime's library was granted, or the reason it could
+// not be: a name the table does not know, or an interpreter that cannot be
+// asked (not installed, not on PATH, exited non-zero). Nothing is granted
+// then, so the list fails closed: the interpreter cannot read its library
+// in the child. Check the result where the list is built, to report the
+// reason rather than the child's failure. (Through 0.926.0 it panicked,
+// which took a host process down with it.)
+fn runtime_query(name: string) -> string {
+    if name == "python3" || name == "python" {
+        return "import os, sys, sysconfig\nfor p in sys.path:\n    if not p or '\\n' in p: continue\n    r = os.path.realpath(p)\n    if os.path.isdir(r): print('D ' + r)\n    elif os.path.isfile(r): print('F ' + r)\nd = sysconfig.get_config_var('LIBDIR')\nl = sysconfig.get_config_var('LDLIBRARY')\nif d and l and os.path.isfile(os.path.join(d, l)):\n    print('P ' + os.path.join(os.path.realpath(d), l))\n"
+    }
+    return ""
+}
+
+// The runtime's library, readable, or the reason it is not: see above.
+grant_runtime(_ctx: Grants, name: string) -> string {
+    query = runtime_query(name)
+    if query == "" {
+        return "sandbox: grant_runtime knows python3 and python, not '${name}'; grant its library directories with grant_fs_read"
+    }
+    argv = list.new()
+    list.add(argv, "-I")
+    list.add(argv, "-c")
+    list.add(argv, query)
+    out, code, err = os_run_capture_status_raw(name, argv, null)
+    list.free(argv)
+    if err != "" {
+        return "sandbox: grant_runtime(\"${name}\"): cannot ask ${name} for its paths: ${err}"
+    }
+    if code != 0 {
+        return "sandbox: grant_runtime(\"${name}\"): ${name} exited ${code} when asked for its paths"
+    }
+    rows = string.split(out, "\n")
+    n = string.array_size(rows)
+    i = 0
+    while i < n {
+        row = string.array_get(rows, i)
+        len = string.length(row)
+        // A line ends "\r\n" where the interpreter writes text the Windows
+        // way; the "\r" is not part of the path.
+        if len > 0 && string.ends_with(row, "\r") == 1 { len = len - 1 }
+        if len > 2 {
+            kind = string.substring(row, 0, 2)
+            path = string.substring(row, 2, len)
+            // A directory: what is under it, and the directory itself, which
+            // an interpreter lists to fill its import cache (an opendir is a
+            // read of the directory, and "dir/*" does not cover "dir").
+            if kind == "D " {
+                add_grant(_ctx, "fs_read", "${path}/*")
+                add_grant(_ctx, "fs_read", path)
+            }
+            if kind == "F " { add_grant(_ctx, "fs_read", path) }
+            if kind == "P " { add_grant(_ctx, "fs_read", "${path}*") }
+        }
+        i = i + 1
+    }
+    string.array_free(rows)
+    return ""
+}

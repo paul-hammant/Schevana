@@ -1,0 +1,77 @@
+// std.path - Path Utilities
+//
+// Pure, lexical path manipulation — no filesystem access, so every function
+// here works on paths that don't exist yet (e.g. computing an output path
+// before creating it; contrast fs.realpath, which hits the FS and fails on a
+// missing path). The implementations live in std/fs/aether_fs.c (compiled into
+// libaether.a) and are also re-exported from std.fs; this module is the
+// discoverable home for path work when you don't need the rest of std.fs.
+//
+//   import std.path
+//   import std.fs      (also carries these, alongside filesystem I/O)
+//
+// #1369: `clean` (lexical normalize), `rel`, `is_within_base`, and `separator`
+// used to live only under std.fs, so callers reaching for `import std.path` to
+// normalize a path couldn't find them. They are surfaced here now.
+
+exports(
+    // Short aliases (the std.fs surface uses these bare names too).
+    join, dirname, basename, extension, is_absolute,
+    clean, rel, is_within_base, separator, list_separator, join_clean
+)
+
+@c_include("aether_string_inline.h")
+@extern("aether_string_length_inline") string_length(s: string) -> int @c_import
+extern path_join(path1: string, path2: string) -> string @heap
+extern path_dirname(path: string) -> string @heap
+extern path_basename(path: string) -> string @heap
+extern path_extension(path: string) -> string @heap
+extern path_is_absolute(path: string) -> int
+
+// Lexical normalize: collapses `//`, resolves `.` and `..`, drops trailing
+// slashes — purely on the string, never touching the filesystem. Empty input
+// → ".". POSIX-separator aware (`/`); on Windows, normalise `\` to `/` first
+// if needed (see the module note / #1369).
+extern path_clean(path: string) -> string @heap
+
+// Relative path from `base` to `target`, lexically (no FS access).
+extern path_rel(base: string, target: string) -> string @heap
+
+// 1 if `target` is lexically within `base` (no `..` escape), else 0.
+extern path_is_within_base(base: string, target: string) -> int
+
+// The platform path separator: "/" on POSIX, "\\" on Windows. Use this
+// instead of hardcoding "/" when a separator is genuinely needed. (#1369)
+extern path_separator() -> string
+
+// The separator between entries of a PATH-style list (PATH, SSL_CERT_DIR):
+// ":" on POSIX, ";" on Windows, where ":" follows the drive letter. Decided
+// in the C runtime, not by a `when`, so the C aetherc emits is the same for
+// every target (#3890).
+extern path_list_separator() -> string
+
+// ---- short-name aliases -----------------------------------------------------
+// Mirror the bare names std.fs exposes, so `path.clean(...)` reads naturally.
+
+join(a: string, b: string) -> string { return path_join(a, b) }
+dirname(p: string) -> string { return path_dirname(p) }
+basename(p: string) -> string { return path_basename(p) }
+extension(p: string) -> string { return path_extension(p) }
+is_absolute(p: string) -> int { return path_is_absolute(p) }
+clean(p: string) -> string { return path_clean(p) }
+rel(base: string, target: string) -> string { return path_rel(base, target) }
+is_within_base(base: string, target: string) -> int { return path_is_within_base(base, target) }
+separator() -> string { return path_separator() }
+list_separator() -> string { return path_list_separator() }
+
+// Lexically-cleaned join: append `b` to `a`, then collapse `.` and `..`.
+// Use this rather than `join` wherever `b` is caller-supplied (an object
+// key, an archive entry name), so a traversal is resolved before the path
+// reaches the filesystem. Pair with `is_within_base` for the containment
+// check. Same function std.fs exports; surfaced here because std.path is
+// where path work is looked for (#1369).
+join_clean(a: string, b: string) -> string {
+    if string_length(a) == 0 { return path_clean(b) }
+    if string_length(b) == 0 { return path_clean(a) }
+    return path_clean(path_join(a, b))
+}

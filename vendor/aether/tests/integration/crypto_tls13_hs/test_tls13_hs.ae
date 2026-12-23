@@ -1,0 +1,374 @@
+// Validate std.cryptography.tls13_hs — the TLS 1.3 handshake message codec.
+// No recorded-transcript bytes are needed: we assert the ClientHello's wire
+// structure, and we build a ServerHello to the RFC 8446 §4.1.3 grammar and
+// round-trip it through the parser, checking every field (including the
+// server key_share echo).
+
+import std.cryptography.tls13_hs
+import std.bytes
+import std.string
+import std.io
+
+extern exit(code: int)
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+extern string_length(s: string) -> int
+
+fn hexval(h: int) -> int {
+    if h >= 48 && h <= 57 { return h - 48 }
+    if h >= 97 && h <= 102 { return h - 87 }
+    if h >= 65 && h <= 70 { return h - 55 }
+    return 0
+}
+fn from_hex(s: string) -> ptr {
+    sl = string_length(s)
+    n = sl / 2
+    b = bytes.new(n)
+    if n > 0 { bytes.set(b, n - 1, 0) }
+    i = 0
+    while i < n {
+        b_hi = hexval(string_char_at_n(s, sl, i * 2))
+        b_lo = hexval(string_char_at_n(s, sl, i * 2 + 1))
+        bytes.set(b, i, (b_hi << 4) | b_lo)
+        i = i + 1
+    }
+    return b
+}
+
+fn g8(b: ptr, off: int) -> int { return bytes.get(b, off) & 0xFF }
+fn g16(b: ptr, off: int) -> int { return ((bytes.get(b, off) & 0xFF) << 8) | (bytes.get(b, off + 1) & 0xFF) }
+fn g24(b: ptr, off: int) -> int {
+    return ((bytes.get(b, off) & 0xFF) << 16) | ((bytes.get(b, off + 1) & 0xFF) << 8) | (bytes.get(b, off + 2) & 0xFF)
+}
+
+// The offset and length of extension `t`'s body in the ClientHello message
+// `ch`, or (-1, 0) when it has none.
+fn ch_ext(ch: ptr, t: int) -> (int, int) {
+    p = 4 + 2 + 32
+    p = p + 1 + g8(ch, p)
+    p = p + 2 + g16(ch, p)
+    p = p + 1 + g8(ch, p)
+    end = p + 2 + g16(ch, p)
+    p = p + 2
+    while p + 4 <= end {
+        if g16(ch, p) == t { return p + 4, g16(ch, p + 2) }
+        p = p + 4 + g16(ch, p + 2)
+    }
+    return -1, 0
+}
+
+fn put16(b: ptr, off: int, v: int) -> int {
+    bytes.set(b, off, (v >> 8) & 0xFF)
+    bytes.set(b, off + 1, v & 0xFF)
+    return off + 2
+}
+fn put8(b: ptr, off: int, v: int) -> int {
+    bytes.set(b, off, v & 0xFF)
+    return off + 1
+}
+
+// Build a synthetic ServerHello selecting TLS 1.3 / ChaCha20-Poly1305 / an
+// x25519 key_share of 32 bytes (all 0x42). Mirrors the RFC 8446 §4.1.3 wire.
+fn build_server_hello(ks_fill: int) -> (ptr, int) {
+    buf = bytes.new(256)
+    bytes.set(buf, 255, 0)
+    body = 4
+    off = put16(buf, body, 0x0303) // legacy_version
+    i = 0
+    while i < 32 { // random[32]
+        bytes.set(buf, off + i, 0x11)
+        i = i + 1
+    }
+    off = off + 32
+    off = put8(buf, off, 0) // legacy_session_id_echo len 0
+    off = put16(buf, off, 0x1303) // cipher_suite = ChaCha20-Poly1305
+    off = put8(buf, off, 0) // compression = null
+
+    ext_len_pos = off
+    off = off + 2
+    ext_start = off
+    // supported_versions (43) = 0x0304
+    off = put16(buf, off, 43)
+    off = put16(buf, off, 2)
+    off = put16(buf, off, 0x0304)
+    // key_share (51): group x25519, key<32>
+    off = put16(buf, off, 51)
+    off = put16(buf, off, 36) // 2+2+32
+    off = put16(buf, off, 0x001d)
+    off = put16(buf, off, 32)
+    j = 0
+    while j < 32 {
+        bytes.set(buf, off + j, ks_fill)
+        j = j + 1
+    }
+    off = off + 32
+    put16(buf, ext_len_pos, off - ext_start)
+
+    body_len = off - 4
+    bytes.set(buf, 0, 2) // HS type = server_hello
+    bytes.set(buf, 1, (body_len >> 16) & 0xFF)
+    bytes.set(buf, 2, (body_len >> 8) & 0xFF)
+    bytes.set(buf, 3, body_len & 0xFF)
+    return buf, off
+}
+
+main() {
+    total_ok = 1
+
+    // --- ClientHello structure ---
+    random = bytes.new(32)
+    bytes.set(random, 31, 0)
+    r = 0
+    while r < 32 { bytes.set(random, r, 0xAB); r = r + 1 }
+    sid = bytes.new(32)
+    bytes.set(sid, 31, 0)
+    s = 0
+    while s < 32 { bytes.set(sid, s, 0xCD); s = s + 1 }
+    pub = bytes.new(32)
+    bytes.set(pub, 31, 0)
+    pp = 0
+    while pp < 32 { bytes.set(pub, pp, 0x42); pp = pp + 1 }
+
+    ch = tls13_hs.client_hello(random, bytes.view(sid)[0..32], pub)
+
+    if g8(ch, 0) != 1 {
+        println("FAIL CH: msg_type not client_hello (${g8(ch,0)})")
+        total_ok = 0
+    } else { println("ok   CH msg_type = client_hello") }
+
+    // handshake body length matches actual buffer length - 4
+    if g24(ch, 1) != bytes.length(ch) - 4 {
+        println("FAIL CH: body length ${g24(ch,1)} != ${bytes.length(ch) - 4}")
+        total_ok = 0
+    } else { println("ok   CH body length consistent") }
+
+    // legacy_version 0x0303 right after the 4-byte header
+    if g16(ch, 4) != 0x0303 {
+        println("FAIL CH: legacy_version ${g16(ch,4)}")
+        total_ok = 0
+    } else { println("ok   CH legacy_version 0x0303") }
+
+    // our 32-byte random echoes at offset 6
+    if g8(ch, 6) != 0xAB || g8(ch, 6 + 31) != 0xAB {
+        println("FAIL CH: random not embedded")
+        total_ok = 0
+    } else { println("ok   CH random embedded") }
+
+    // --- ServerHello round-trip ---
+    sh, sh_len = build_server_hello(0x42)
+    parsed = tls13_hs.ShParsed { version: 0, cipher_suite: 0, group: 0, key_share: null, key_share_len: 0, is_hello_retry: 0, psk_accepted: 0 }
+    err = tls13_hs.parse_server_hello(bytes.view(sh)[0..sh_len], &parsed)
+    if err != "" {
+        println("FAIL SH parse error: ${err}")
+        total_ok = 0
+    } else {
+        ok = 1
+        if parsed.version != 0x0304 { println("FAIL SH version ${parsed.version}"); ok = 0 }
+        if parsed.cipher_suite != 0x1303 { println("FAIL SH suite ${parsed.cipher_suite}"); ok = 0 }
+        if parsed.group != 0x001d { println("FAIL SH group ${parsed.group}"); ok = 0 }
+        if parsed.key_share_len != 32 { println("FAIL SH ks_len ${parsed.key_share_len}"); ok = 0 }
+        if parsed.key_share != null {
+            if bytes.get(parsed.key_share, 0) != 0x42 || bytes.get(parsed.key_share, 31) != 0x42 {
+                println("FAIL SH key_share bytes wrong"); ok = 0
+            }
+        } else {
+            println("FAIL SH key_share null"); ok = 0
+        }
+        if ok == 1 {
+            println("ok   SH parse: version/suite/group/key_share all correct")
+        } else {
+            total_ok = 0
+        }
+    }
+    if parsed.key_share != null { bytes.free(parsed.key_share) }
+
+    // --- ServerHello rejection: non-TLS-1.3 (drop supported_versions) ---
+    bad = bytes.new(16)
+    bytes.set(bad, 15, 0)
+    // type=2, len=0 body -> too short / no version -> must error
+    bytes.set(bad, 0, 2)
+    bytes.set(bad, 1, 0)
+    bytes.set(bad, 2, 0)
+    bytes.set(bad, 3, 6)
+    berr = tls13_hs.parse_server_hello(bytes.view(bad)[0..4], &parsed)
+    if berr == "" {
+        println("FAIL SH: accepted malformed/short server hello")
+        total_ok = 0
+    } else {
+        println("ok   SH rejects malformed (${berr})")
+    }
+
+    // --- HelloRetryRequest detection (RFC 8446 §4.1.3 special random) ---
+    // A minimal HRR: version 0303 + the SHA-256("HelloRetryRequest") random
+    // (RFC 8446 4.1.3, from the RFC) +
+    // empty sid + cipher 1301 + comp 00 + exts{ supported_versions, key_share=
+    // secp256r1(0x0017) }.
+    hrr = from_hex("020000340303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c00130100000c002b00020304003300020017")
+    hp = tls13_hs.ShParsed { version: 0, cipher_suite: 0, group: 0, key_share: null, key_share_len: 0, is_hello_retry: 0, psk_accepted: 0 }
+    herr = tls13_hs.parse_server_hello(bytes.view(hrr), &hp)
+    if string.equals(herr, "") == 1 {
+        if hp.is_hello_retry == 1 {
+            if hp.group == tls13_hs.GROUP_SECP256R1 {
+                println("ok   HelloRetryRequest detected, group = secp256r1")
+            } else { println("FAIL HRR group ${hp.group}"); total_ok = 0 }
+        } else { println("FAIL HRR not detected as retry"); total_ok = 0 }
+    } else { println("FAIL HRR parse: ${herr}"); total_ok = 0 }
+    if hp.key_share != null { bytes.free(hp.key_share) }
+    bytes.free(hrr)
+
+    // The HelloRetryRequest random is RFC 8446 4.1.3's, copied here from
+    // the RFC: the module had a mistyped constant (#3325), and this test
+    // the same one, so a real HelloRetryRequest read as a ServerHello.
+    rfc_hrr = from_hex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+    hsid = bytes.new(1)
+    bytes.set(hsid, 0, 7)
+    built = tls13_hs.hello_retry_request(bytes.view(hsid)[0..1], 0x1301, tls13_hs.GROUP_X25519)
+    rsame = 1
+    ri = 0
+    while ri < 32 {
+        if (bytes.get(built, 6 + ri) & 0xFF) != (bytes.get(rfc_hrr, ri) & 0xFF) { rsame = 0 }
+        ri = ri + 1
+    }
+    if rsame == 1 {
+        println("ok   hello_retry_request carries RFC 8446's HelloRetryRequest random")
+    } else { println("FAIL hello_retry_request's random is not RFC 8446's"); total_ok = 0 }
+    bytes.free(rfc_hrr); bytes.free(hsid); bytes.free(built)
+
+    // --- dual-keyshare ClientHello offers both x25519 and secp256r1 ---
+    // A secp256r1 65-byte uncompressed point placeholder (0x04 || 64 bytes).
+    p256pt = bytes.new(65)
+    p256pt_i = 0
+    while p256pt_i < 65 { bytes.set(p256pt, p256pt_i, 0x11); p256pt_i = p256pt_i + 1 }
+    bytes.set(p256pt, 0, 0x04)
+    dual = tls13_hs.client_hello_full(random, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519, bytes.view(pub)[0..32], tls13_hs.GROUP_SECP256R1, bytes.view(p256pt)[0..65], 0, null, "example.com")
+    // The CH must be a valid handshake message and larger than a single-share
+    // CH (it carries an extra 4 + 65 = 69-byte key_share entry + SNI).
+    if g8(dual, 0) == 1 {
+        println("ok   dual-keyshare CH builds (msg_type = client_hello, ${bytes.length(dual)} bytes)")
+    } else { println("FAIL dual CH msg_type ${g8(dual, 0)}"); total_ok = 0 }
+    // A full ClientHello offers psk_key_exchange_modes { psk_dhe_ke }: Go
+    // and BoringSSL servers send no ticket to a client that offers no mode
+    // (RFC 8446 4.2.9, #3363).
+    mo, ml = ch_ext(dual, 45)
+    if mo >= 0 && ml == 2 && g8(dual, mo) == 1 && g8(dual, mo + 1) == 1 {
+        println("ok   a full ClientHello offers psk_key_exchange_modes { psk_dhe_ke }")
+    } else { println("FAIL a full ClientHello offers no psk_key_exchange_modes { psk_dhe_ke } (#3363)"); total_ok = 0 }
+    bytes.free(p256pt)
+    bytes.free(dual)
+
+    // --- PSK resumption ClientHello (client_hello_psk) ---
+    // A 16-byte ticket + a 32-byte (SHA-256) binder placeholder. The builder
+    // must place pre_shared_key (41) LAST and report a binder offset inside the
+    // buffer whose placeholder bytes are zero, and a truncated length < the
+    // binder offset (the binder MACs the CH up to the binders length prefix).
+    tkt = bytes.new(16)
+    tkt_i = 0
+    while tkt_i < 16 { bytes.set(tkt, tkt_i, 0xAB); tkt_i = tkt_i + 1 }
+    pch = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+    tls13_hs.client_hello_psk(random, bytes.view(sid)[0..32], pub, "example.com", bytes.view(tkt)[0..16], 0, 32, 0, 0, &pch)
+    pok = 1
+    if g8(pch.buf, 0) != 1 { pok = 0 } // client_hello type
+    if pch.binder_off <= 0 { pok = 0 }
+    if pch.truncated_len <= 0 { pok = 0 }
+    if pch.truncated_len >= pch.binder_off { pok = 0 } // truncation precedes binder
+    // binder placeholder must be zero
+    z = 0
+    zi = 0
+    while zi < 32 { if bytes.get(pch.buf, pch.binder_off + zi) != 0 { z = 1 } zi = zi + 1 }
+    if z != 0 { pok = 0 }
+    // last extension must be pre_shared_key (0x0029): the final 32+1 bytes are
+    // the binder; before them the 2-byte binders length; the ext ends the CH.
+    if pok == 1 {
+        println("ok   PSK-resumption CH builds (pre_shared_key last, binder_off=${pch.binder_off}, trunc=${pch.truncated_len})")
+    } else { println("FAIL PSK CH structure"); total_ok = 0 }
+    bytes.free(tkt)
+    bytes.free(pch.buf)
+
+    // --- 0-RTT: PSK CH with early_data (42) extension is longer + still valid ---
+    tkt2 = bytes.new(16)
+    tk2i = 0
+    while tk2i < 16 { bytes.set(tkt2, tk2i, 0xCD); tk2i = tk2i + 1 }
+    pch_no = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+    pch_ed = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+    tls13_hs.client_hello_psk(random, bytes.view(sid)[0..32], pub, "example.com", bytes.view(tkt2)[0..16], 0, 32, 0, 0, &pch_no)
+    tls13_hs.client_hello_psk(random, bytes.view(sid)[0..32], pub, "example.com", bytes.view(tkt2)[0..16], 0, 32, 1, 0, &pch_ed)
+    // The early_data extension is 4 bytes (type 42 + zero length), so the
+    // 0-RTT CH is exactly 4 bytes longer and still begins with client_hello.
+    if g8(pch_ed.buf, 0) == 1 && pch_ed.buf_len == pch_no.buf_len + 4 {
+        println("ok   0-RTT CH adds early_data ext (+4 bytes)")
+    } else { println("FAIL 0-RTT CH len ${pch_ed.buf_len} vs ${pch_no.buf_len}"); total_ok = 0 }
+    bytes.free(tkt2)
+    bytes.free(pch_no.buf)
+    bytes.free(pch_ed.buf)
+
+    // --- external PSK: the SHA-256 suites alone (only_sha256) ---
+    // cipher_suites follows version(2), random(32) and the 32-byte session
+    // id; with only_sha256 it is 4 bytes, ChaCha20 then AES-128-GCM, and no
+    // TLS_AES_256_GCM_SHA384 (0x1302), which an external SHA-256 PSK cannot
+    // key; without it the list is the resumption's 6 bytes.
+    tkt3 = bytes.new(4)
+    bytes.set(tkt3, 0, 0)
+    bytes.set(tkt3, 1, 0x41)
+    bytes.set(tkt3, 2, 0)
+    bytes.set(tkt3, 3, 0x42)
+    pch_x = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+    pch_r = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+    tls13_hs.client_hello_psk(random, bytes.view(sid)[0..32], pub, "", bytes.view(tkt3)[0..4], 0, 32, 0, 1, &pch_x)
+    tls13_hs.client_hello_psk(random, bytes.view(sid)[0..32], pub, "", bytes.view(tkt3)[0..4], 0, 32, 0, 0, &pch_r)
+    cso = 4 + 2 + 32 + 1 + 32
+    xl = g16(pch_x.buf, cso)
+    rl = g16(pch_r.buf, cso)
+    xs1 = g16(pch_x.buf, cso + 2)
+    xs2 = g16(pch_x.buf, cso + 4)
+    if xl == 4 && rl == 6 && xs1 == 0x1303 && xs2 == 0x1301 && pch_x.buf_len == pch_r.buf_len - 2 {
+        println("ok   an external-PSK CH offers the SHA-256 suites alone")
+    } else { println("FAIL external-PSK CH suites: len ${xl} (${xs1}, ${xs2}), resumption len ${rl}"); total_ok = 0 }
+    // The identity goes in verbatim, NUL bytes included: 00 41 00 42.
+    po, pl = ch_ext(pch_x.buf, 41)
+    if po >= 0 && g16(pch_x.buf, po + 2) == 4 && g8(pch_x.buf, po + 4) == 0 && g8(pch_x.buf, po + 5) == 0x41 && g8(pch_x.buf, po + 6) == 0 && g8(pch_x.buf, po + 7) == 0x42 {
+        println("ok   a PSK identity with NUL bytes goes in whole")
+    } else { println("FAIL a PSK identity with NUL bytes was not carried whole (ext at ${po}, ${pl} bytes)"); total_ok = 0 }
+    bytes.free(tkt3)
+    bytes.free(pch_x.buf)
+    bytes.free(pch_r.buf)
+
+    // --- post-quantum X25519MLKEM768 ClientHello (client_hello_pq) ---
+    // Fake 1216-byte hybrid share (ML-KEM ek 1184 || x25519 pub 32).
+    hy = bytes.new(1216)
+    hyi = 0
+    while hyi < 1216 { bytes.set(hy, hyi, (hyi * 3 + 1) & 0xFF); hyi = hyi + 1 }
+    pqch = tls13_hs.client_hello_pq(random, bytes.view(sid)[0..32], hy, 1216, pub, "example.com")
+    // Must be a valid client_hello carrying the big hybrid key_share (so the CH
+    // is well over 1200 bytes) and advertise GROUP_X25519MLKEM768 (0x11EC).
+    pqok = 1
+    if g8(pqch, 0) != 1 { pqok = 0 }
+    if bytes.length(pqch) < 1250 { pqok = 0 } // hybrid share alone is 1216
+    // The group id 0x11EC (0x11, 0xEC) must appear in the buffer (supported_
+    // groups + key_share both name it).
+    found_pq = 0
+    scan = 0
+    while scan + 1 < bytes.length(pqch) {
+        if (bytes.get(pqch, scan) & 0xFF) == 0x11 {
+            if (bytes.get(pqch, scan + 1) & 0xFF) == 0xEC { found_pq = 1 }
+        }
+        scan = scan + 1
+    }
+    if found_pq != 1 { pqok = 0 }
+    if pqok == 1 {
+        println("ok   PQ ClientHello builds (X25519MLKEM768, ${bytes.length(pqch)} bytes)")
+    } else { println("FAIL PQ CH structure (len ${bytes.length(pqch)})"); total_ok = 0 }
+    bytes.free(hy)
+    bytes.free(pqch)
+
+    bytes.free(random)
+    bytes.free(sid)
+    bytes.free(pub)
+    bytes.free(ch)
+    bytes.free(sh)
+    bytes.free(bad)
+
+    if total_ok == 0 {
+        println("tls13_hs: FAILURES")
+        exit(1)
+    }
+    println("tls13_hs: all codec checks pass")
+}

@@ -1,0 +1,1162 @@
+// contrib.metal: cube maps, 2D arrays, and textures compute passes write
+// (#2387, #2388).
+//
+// Every check reads pixels back through a draw that samples the texture: a
+// face picked from a direction, a layer picked by number, a mip chain built
+// per layer, and what a compute pass wrote.
+//
+// Runs on macOS; elsewhere every case skips. MTL_DEBUG_LAYER=1 adds
+// Metal's API validation.
+
+import std.bytes
+import std.string
+import std.fs
+import contrib.metal
+import std.spec
+
+load_src(path: string) -> (string, int) {
+    data, length, err = fs.read_binary(path)
+    ok = err == ""
+    string.free(err)
+    if ok == 0 { return ("", 0) }
+    return (data, length)
+}
+
+// The seven-float quad layout of the textured vertex shader: x, y, a normal
+// it ignores, u, v. The quad covers the target, UV 0,0 at the top left:
+// Metal's y points up, so the top edge (y 1) has v 0.
+quad_layout() -> ptr {
+    lay = metal.layout_create()
+    _ = metal.layout_binding(lay, 0, 28, metal.PER_VERTEX)
+    _ = metal.layout_attr(lay, 0, 0, metal.FORMAT_R32G32_SFLOAT, 0)
+    _ = metal.layout_attr(lay, 1, 0, metal.FORMAT_R32G32B32_SFLOAT, 8)
+    _ = metal.layout_attr(lay, 2, 0, metal.FORMAT_R32G32_SFLOAT, 20)
+    return lay
+}
+
+write_fullscreen_quad(t: ptr) {
+    _ = metal.verts_reserve_n(t, 4, 7)
+    xs = [-1.0, 1.0, 1.0, -1.0]
+    ys = [-1.0, -1.0, 1.0, 1.0]
+    us = [0.0, 1.0, 1.0, 0.0]
+    vs = [1.0, 1.0, 0.0, 0.0]
+    i = 0
+    while i < 4 {
+        f = i * 7
+        _ = metal.verts_set_float(t, f, xs[i])
+        _ = metal.verts_set_float(t, f + 1, ys[i])
+        _ = metal.verts_set_float(t, f + 2, 0.0)
+        _ = metal.verts_set_float(t, f + 3, 0.0)
+        _ = metal.verts_set_float(t, f + 4, 1.0)
+        _ = metal.verts_set_float(t, f + 5, us[i])
+        _ = metal.verts_set_float(t, f + 6, vs[i])
+        i = i + 1
+    }
+    _ = metal.indices_reserve(t, 6)
+    order = [0, 1, 2, 2, 3, 0]
+    k = 0
+    while k < 6 {
+        _ = metal.indices_set(t, k, order[k])
+        k = k + 1
+    }
+}
+
+// A pipeline sampling binding 0 with `frag`, `push` bytes of push constants.
+sampling_pipeline(dev: ptr, t: ptr, tvs: string, tvl: int, fs: string, fl: int, push: int) -> ptr {
+    lay = quad_layout()
+    binds = metal.bindings_create()
+    _ = metal.bindings_texture(binds, 0)
+    pipe = metal.pipeline_create_ex(dev, t, tvs, tvl, fs, fl, lay, push, binds)
+    metal.bindings_destroy(binds)
+    metal.layout_destroy(lay)
+    return pipe
+}
+
+// A float target drawn with textured.frag (white tint), sampling `tex`.
+// Returns the pipeline; the caller destroys it.
+plain_pipeline(dev: ptr, t: ptr, tvs: string, tvl: int, tfs: string, tfl: int) -> ptr {
+    lay = quad_layout()
+    binds = metal.bindings_create()
+    _ = metal.bindings_texture(binds, 0)
+    _ = metal.bindings_uniform(binds, 1)
+    p = metal.pipeline_create_ex(dev, t, tvs, tvl, tfs, tfl, lay, 0, binds)
+    metal.bindings_destroy(binds)
+    metal.layout_destroy(lay)
+    if p != null {
+        _ = metal.uniform_floats(p, 1, 4)
+        j = 0
+        while j < 4 { _ = metal.uniform_float(p, 1, j, 1.0); j = j + 1 }
+    }
+    return p
+}
+
+// A byte buffer holding `vals`, repeated `times` times.
+bytes_of(vals: int[], n: int, times: int) -> ptr {
+    b = bytes.new(n * times)
+    _ = bytes.set_length(b, n * times)
+    k = 0
+    while k < times {
+        i = 0
+        while i < n {
+            _ = bytes.set(b, k * n + i, vals[i])
+            i = i + 1
+        }
+        k = k + 1
+    }
+    return b
+}
+
+close(a: float, b: float, tol: float) -> int {
+    d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    if d <= tol { return 1 }
+    return 0
+}
+
+// Draws `tex` over a w x h float target and returns the channel at x, y.
+sampled(dev: ptr, tex: ptr, w: int, h: int, x: int, y: int, ch: int,
+        tvs: string, tvl: int, tfs: string, tfl: int) -> float {
+    t = metal.target_create_format(dev, w, h, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1)
+    p = plain_pipeline(dev, t, tvs, tvl, tfs, tfl)
+    write_fullscreen_quad(t)
+    _ = metal.set_texture(p, 0, tex)
+    _ = metal.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+    v = metal.pixel_value(t, x, y, ch)
+    metal.pipeline_destroy(p)
+    metal.target_destroy(t)
+    return v
+}
+
+// A 4x4 texture of `n`-byte texels whose middle 2x2 is `zero` and the ring
+// around it `one`: its 1x1 level is three quarters of `one`.
+ring_bytes(one: int[], zero: int[], n: int) -> ptr {
+    b = bytes.new(16 * n)
+    _ = bytes.set_length(b, 16 * n)
+    i = 0
+    while i < 16 {
+        x = i % 4
+        y = i / 4
+        inner = 0
+        if x >= 1 && x <= 2 && y >= 1 && y <= 2 { inner = 1 }
+        k = 0
+        while k < n {
+            if inner == 1 {
+                _ = bytes.set(b, i * n + k, zero[k])
+            } else {
+                _ = bytes.set(b, i * n + k, one[k])
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return b
+}
+
+// The red of a mipmapped 4x4 ring texture in `format` drawn into one pixel,
+// which reads its 1x1 level; -1 when the texture is refused.
+chain_level(dev: ptr, format: int, one: int[], zero: int[], n: int,
+            tvs: string, tvl: int, tfs: string, tfl: int) -> float {
+    tex = metal.texture_create_format(dev, 4, 4, format, 1, 1, 0, 1)
+    if tex == null { return -1.0 }
+    px = ring_bytes(one, zero, n)
+    _ = metal.texture_upload(tex, bytes.data(px), 16 * n)
+    bytes.free(px)
+    v = sampled(dev, tex, 1, 1, 0, 0, 0, tvs, tvl, tfs, tfl)
+    metal.texture_destroy(tex)
+    return v
+}
+
+// A 1x1 white texture, for drawing a tint's colour with textured.frag.
+white_texture(dev: ptr) -> ptr {
+    tex = metal.texture_create(dev, 1, 1)
+    px = bytes_of([255, 255, 255, 255], 4, 1)
+    _ = metal.texture_upload(tex, bytes.data(px), 4)
+    bytes.free(px)
+    return tex
+}
+
+// Draws the bound white texture over the target's current layer in a
+// colour of bytes r, g, b.
+draw_tint(t: ptr, p: ptr, r: int, g: int, b: int) {
+    _ = metal.uniform_float(p, 1, 0, r / 255.0)
+    _ = metal.uniform_float(p, 1, 1, g / 255.0)
+    _ = metal.uniform_float(p, 1, 2, b / 255.0)
+    _ = metal.uniform_float(p, 1, 3, 1.0)
+    _ = metal.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+}
+
+// 0xRRGGBBAA for a byte colour.
+packed(r: int, g: int, b: int, a: int) -> long {
+    return r * 16777216 + g * 65536 + b * 256 + a
+}
+
+near(a: float, b: float) -> int {
+    d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    if d < 0.001 { return 1 }
+    return 0
+}
+
+main() {
+    fw = spec.init()
+
+    ready = 0
+    reason = "no Metal device"
+    dev = null
+    tvs = ""
+    tvl = 0
+    tfs = ""
+    tfl = 0
+    cfs = ""
+    cfl = 0
+    afs = ""
+    afl = 0
+    vfs = ""
+    vfl = 0
+    sws = ""
+    swl = 0
+    s3s = ""
+    s3l = 0
+    dafs = ""
+    dafl = 0
+    safs = ""
+    safl = 0
+    dcfs = ""
+    dcfl = 0
+    scfs = ""
+    scfl = 0
+    if metal.available() == 1 {
+        dev = metal.device_create()
+        if dev == null {
+            reason = "device_create failed (${metal.last_error()})"
+        } else {
+            tvs, tvl = load_src("contrib/metal/shaders/textured_vs.metal")
+            tfs, tfl = load_src("contrib/metal/shaders/textured_fs.metal")
+            cfs, cfl = load_src("contrib/metal/shaders/cube_fs.metal")
+            afs, afl = load_src("contrib/metal/shaders/array_fs.metal")
+            vfs, vfl = load_src("contrib/metal/shaders/volume_fs.metal")
+            sws, swl = load_src("contrib/metal/shaders/storage_write_cs.metal")
+            s3s, s3l = load_src("contrib/metal/shaders/storage_write3d_cs.metal")
+            dafs, dafl = load_src("contrib/metal/shaders/depth_array_fs.metal")
+            safs, safl = load_src("contrib/metal/shaders/shadow_array_fs.metal")
+            dcfs, dcfl = load_src("contrib/metal/shaders/depth_cube_fs.metal")
+            scfs, scfl = load_src("contrib/metal/shaders/shadow_cube_fs.metal")
+            if tvl == 0 || tfl == 0 || cfl == 0 || afl == 0 || vfl == 0 || swl == 0 || s3l == 0 ||
+               dafl == 0 || safl == 0 || dcfl == 0 || scfl == 0 {
+                reason = "Metal shaders not found"
+            } else {
+                ready = 1
+            }
+        }
+    } else {
+        reason = "no Metal device (${metal.last_error()})"
+    }
+
+    spec.describe(fw, "metal: cube maps") {
+        spec.it_when(ready, "picks the face and the texel from a direction", reason) callback {
+            cube = metal.texture_create_cube(dev, 2, 0, 0)
+            spec.assert_true(cube != null, "texture_create_cube (${metal.last_error()})")
+            spec.assert_eq(metal.texture_layers(cube), 6, "six faces")
+            // Face f, texel i (row-major): red f * 40, green i * 60, blue 200.
+            px = bytes.new(96)
+            _ = bytes.set_length(px, 96)
+            f = 0
+            while f < 6 {
+                i = 0
+                while i < 4 {
+                    o = (f * 4 + i) * 4
+                    _ = bytes.set(px, o, f * 40)
+                    _ = bytes.set(px, o + 1, i * 60)
+                    _ = bytes.set(px, o + 2, 200)
+                    _ = bytes.set(px, o + 3, 255)
+                    i = i + 1
+                }
+                f = f + 1
+            }
+            spec.assert_eq(metal.texture_upload(cube, bytes.data(px), 95), metal.ERR_ARG, "a short upload")
+            spec.assert_eq(metal.texture_upload(cube, bytes.data(px), 96), metal.OK, "six faces uploaded")
+            bytes.free(px)
+
+            t = metal.target_create(dev, 2, 2)
+            pipe = sampling_pipeline(dev, t, tvs, tvl, cfs, cfl, 16)
+            spec.assert_true(pipe != null, "the cube pipeline (${metal.last_error()})")
+            write_fullscreen_quad(t)
+            spec.assert_eq(metal.set_texture(pipe, 0, cube), metal.OK, "bound")
+            _ = metal.push_floats(t, 4)
+            // A direction, the face it lands on and the texel there, from the
+            // face-selection table the three APIs share.
+            dx = [1.0, 1.0, -1.0, 0.5, 0.5, 0.5, 0.5]
+            dy = [0.5, -0.5, 0.5, 1.0, -1.0, 0.5, 0.5]
+            dz = [0.5, -0.5, 0.5, 0.5, 0.5, 1.0, -1.0]
+            face = [0, 0, 1, 2, 3, 4, 5]
+            texel = [0, 3, 1, 3, 1, 1, 0]
+            k = 0
+            while k < 7 {
+                _ = metal.push_float(t, 0, dx[k])
+                _ = metal.push_float(t, 1, dy[k])
+                _ = metal.push_float(t, 2, dz[k])
+                _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+                want = packed(face[k] * 40, texel[k] * 60, 200, 255)
+                spec.assert_eq(metal.pixel(t, 0, 0), want,
+                    "direction ${k}: face ${face[k]}, texel ${texel[k]} (got ${metal.pixel(t, 0, 0)})")
+                k = k + 1
+            }
+            spec.assert_true(metal.texture_create_cube(dev, 0, 0, 0) == null, "a cube of size 0")
+
+            metal.pipeline_destroy(pipe)
+            metal.target_destroy(t)
+            metal.texture_destroy(cube)
+        }
+    }
+
+    spec.describe(fw, "metal: 2D arrays") {
+        spec.it_when(ready, "reads the layer asked for", reason) callback {
+            arr = metal.texture_create_array(dev, 2, 2, 3, 0, 0, 0)
+            spec.assert_true(arr != null, "texture_create_array (${metal.last_error()})")
+            spec.assert_eq(metal.texture_layers(arr), 3, "three layers")
+            reds = [255, 0, 0]
+            greens = [0, 255, 0]
+            blues = [0, 0, 255]
+            px = bytes.new(48)
+            _ = bytes.set_length(px, 48)
+            l = 0
+            while l < 3 {
+                i = 0
+                while i < 4 {
+                    o = (l * 4 + i) * 4
+                    _ = bytes.set(px, o, reds[l])
+                    _ = bytes.set(px, o + 1, greens[l])
+                    _ = bytes.set(px, o + 2, blues[l])
+                    _ = bytes.set(px, o + 3, 255)
+                    i = i + 1
+                }
+                l = l + 1
+            }
+            spec.assert_eq(metal.texture_upload(arr, bytes.data(px), 48), metal.OK, "uploaded")
+            bytes.free(px)
+
+            t = metal.target_create(dev, 2, 2)
+            pipe = sampling_pipeline(dev, t, tvs, tvl, afs, afl, 4)
+            write_fullscreen_quad(t)
+            _ = metal.set_texture(pipe, 0, arr)
+            _ = metal.push_floats(t, 1)
+            l = 0
+            while l < 3 {
+                _ = metal.push_float(t, 0, l * 1.0)
+                _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+                spec.assert_eq(metal.pixel(t, 1, 1), packed(reds[l], greens[l], blues[l], 255),
+                    "layer ${l} (got ${metal.pixel(t, 1, 1)})")
+                l = l + 1
+            }
+            metal.pipeline_destroy(pipe)
+            metal.target_destroy(t)
+            metal.texture_destroy(arr)
+        }
+
+        spec.it_when(ready, "builds a mip chain for every layer", reason) callback {
+            // Layer 0 a one-texel black and white checkerboard, layer 1 red,
+            // drawn four times smaller: the chain's last level is each
+            // layer's average.
+            arr = metal.texture_create_array(dev, 4, 4, 2, 1, 1, 0)
+            spec.assert_true(arr != null, "a mipmapped array (${metal.last_error()})")
+            px = bytes.new(128)
+            _ = bytes.set_length(px, 128)
+            i = 0
+            while i < 16 {
+                v = 0
+                if ((i / 4) + (i % 4)) % 2 == 0 { v = 255 }
+                _ = bytes.set(px, i * 4, v)
+                _ = bytes.set(px, i * 4 + 1, v)
+                _ = bytes.set(px, i * 4 + 2, v)
+                _ = bytes.set(px, i * 4 + 3, 255)
+                o = 64 + i * 4
+                _ = bytes.set(px, o, 255)
+                _ = bytes.set(px, o + 1, 0)
+                _ = bytes.set(px, o + 2, 0)
+                _ = bytes.set(px, o + 3, 255)
+                i = i + 1
+            }
+            spec.assert_eq(metal.texture_upload(arr, bytes.data(px), 128), metal.OK, "uploaded")
+            bytes.free(px)
+
+            t = metal.target_create(dev, 1, 1)
+            pipe = sampling_pipeline(dev, t, tvs, tvl, afs, afl, 4)
+            write_fullscreen_quad(t)
+            _ = metal.set_texture(pipe, 0, arr)
+            _ = metal.push_floats(t, 1)
+            _ = metal.push_float(t, 0, 0.0)
+            _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+            grey = metal.pixel_value(t, 0, 0, 0)
+            spec.assert_true(grey > 0.4, "layer 0 averages its checkerboard (${grey})")
+            spec.assert_true(grey < 0.6, "to grey (${grey})")
+            _ = metal.push_float(t, 0, 1.0)
+            _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(metal.pixel(t, 0, 0), packed(255, 0, 0, 255), "layer 1 stays red")
+            metal.pipeline_destroy(pipe)
+            metal.target_destroy(t)
+            metal.texture_destroy(arr)
+        }
+    }
+
+    spec.describe(fw, "metal: layered targets") {
+        spec.it_when(ready, "renders each layer and samples them as an array", reason) callback {
+            fmt = metal.FORMAT_R8G8B8A8_UNORM
+            spec.assert_true(metal.target_create_layered(dev, 2, 2, 0, fmt, 0, 0) == null, "no layers")
+            spec.assert_true(metal.target_create_layered(dev, 4, 2, 6, fmt, 0, 1) == null, "a cube's faces are square")
+            spec.assert_true(metal.target_create_layered(dev, 2, 2, 3, fmt, 0, 1) == null, "a cube has six faces")
+            lt = metal.target_create_layered(dev, 2, 2, 3, fmt, metal.DEPTH, 0)
+            spec.assert_true(lt != null, "a 3-layer target (${metal.last_error()})")
+            spec.assert_eq(metal.target_layers(lt), 3, "three layers")
+            spec.assert_eq(metal.target_set_layer(lt, 3), metal.ERR_ARG, "no layer 3")
+            plain = metal.target_create(dev, 2, 2)
+            spec.assert_eq(metal.target_set_layer(plain, 0), metal.ERR_ARG, "a target that is not layered")
+
+            white = white_texture(dev)
+            lp = plain_pipeline(dev, lt, tvs, tvl, tfs, tfl)
+            spec.assert_true(lp != null, "a pipeline drawing into it (${metal.last_error()})")
+            write_fullscreen_quad(lt)
+            _ = metal.set_texture(lp, 0, white)
+            reds = [255, 0, 0]
+            greens = [0, 255, 0]
+            blues = [0, 0, 255]
+            l = 0
+            while l < 3 {
+                _ = metal.target_set_layer(lt, l)
+                draw_tint(lt, lp, reds[l], greens[l], blues[l])
+                spec.assert_eq(metal.pixel(lt, 1, 1), packed(reds[l], greens[l], blues[l], 255),
+                    "layer ${l} read back as drawn (${metal.pixel(lt, 1, 1)})")
+                l = l + 1
+            }
+
+            sp = sampling_pipeline(dev, plain, tvs, tvl, afs, afl, 4)
+            write_fullscreen_quad(plain)
+            spec.assert_eq(metal.set_target(sp, 0, lt), metal.ERR_ARG, "a layered target is not one 2D image")
+            spec.assert_eq(metal.set_target_cube(sp, 0, lt), metal.ERR_ARG, "nor a cube")
+            spec.assert_eq(metal.set_target_array(sp, 0, plain), metal.ERR_ARG, "a plain target is not an array")
+            spec.assert_eq(metal.set_target_array(sp, 0, lt), metal.OK, "bound as an array")
+            _ = metal.push_floats(plain, 1)
+            l = 0
+            while l < 3 {
+                _ = metal.push_float(plain, 0, l * 1.0)
+                _ = metal.draw(plain, sp, 0.0, 0.0, 0.0, 1.0)
+                spec.assert_eq(metal.pixel(plain, 1, 1), packed(reds[l], greens[l], blues[l], 255),
+                    "layer ${l} through a sampler2DArray (${metal.pixel(plain, 1, 1)})")
+                l = l + 1
+            }
+
+            // Drawing one layer again leaves the others as they were.
+            _ = metal.target_set_layer(lt, 1)
+            draw_tint(lt, lp, 255, 255, 0)
+            wants = [packed(255, 0, 0, 255), packed(255, 255, 0, 255), packed(0, 0, 255, 255)]
+            l = 0
+            while l < 3 {
+                _ = metal.push_float(plain, 0, l * 1.0)
+                _ = metal.draw(plain, sp, 0.0, 0.0, 0.0, 1.0)
+                spec.assert_eq(metal.pixel(plain, 1, 1), wants[l],
+                    "after redrawing layer 1, layer ${l} (${metal.pixel(plain, 1, 1)})")
+                l = l + 1
+            }
+
+            metal.pipeline_destroy(sp)
+            metal.pipeline_destroy(lp)
+            metal.texture_destroy(white)
+            metal.target_destroy(plain)
+            metal.target_destroy(lt)
+        }
+
+        spec.it_when(ready, "renders each face of a cube and samples it as a cube", reason) callback {
+            ct = metal.target_create_layered(dev, 2, 2, 6, metal.FORMAT_R8G8B8A8_UNORM, 0, 1)
+            spec.assert_true(ct != null, "a cube target (${metal.last_error()})")
+            white = white_texture(dev)
+            lp = plain_pipeline(dev, ct, tvs, tvl, tfs, tfl)
+            write_fullscreen_quad(ct)
+            _ = metal.set_texture(lp, 0, white)
+            f = 0
+            while f < 6 {
+                _ = metal.target_set_layer(ct, f)
+                draw_tint(ct, lp, f * 40, 60, 200)
+                f = f + 1
+            }
+
+            t = metal.target_create(dev, 2, 2)
+            sp = sampling_pipeline(dev, t, tvs, tvl, cfs, cfl, 16)
+            write_fullscreen_quad(t)
+            spec.assert_eq(metal.set_target_cube(sp, 0, ct), metal.OK, "bound as a cube")
+            _ = metal.push_floats(t, 4)
+            // The directions the cube texture's case reads, and their faces.
+            dx = [1.0, 1.0, -1.0, 0.5, 0.5, 0.5, 0.5]
+            dy = [0.5, -0.5, 0.5, 1.0, -1.0, 0.5, 0.5]
+            dz = [0.5, -0.5, 0.5, 0.5, 0.5, 1.0, -1.0]
+            face = [0, 0, 1, 2, 3, 4, 5]
+            k = 0
+            while k < 7 {
+                _ = metal.push_float(t, 0, dx[k])
+                _ = metal.push_float(t, 1, dy[k])
+                _ = metal.push_float(t, 2, dz[k])
+                _ = metal.draw(t, sp, 0.0, 0.0, 0.0, 1.0)
+                spec.assert_eq(metal.pixel(t, 0, 0), packed(face[k] * 40, 60, 200, 255),
+                    "direction ${k}: face ${face[k]} (got ${metal.pixel(t, 0, 0)})")
+                k = k + 1
+            }
+            metal.pipeline_destroy(sp)
+            metal.target_destroy(t)
+            metal.pipeline_destroy(lp)
+            metal.texture_destroy(white)
+            metal.target_destroy(ct)
+        }
+    }
+
+    spec.describe(fw, "metal: a layered target's depth and samples") {
+        spec.it_when(ready, "reads each layer's depth as an array, raw and compared", reason) callback {
+            lt = metal.target_create_layered(dev, 2, 2, 3, metal.FORMAT_R8G8B8A8_UNORM, metal.DEPTH, 0)
+            t = metal.target_create_format(dev, 2, 2, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1)
+            write_fullscreen_quad(t)
+            rp = sampling_pipeline(dev, t, tvs, tvl, dafs, dafl, 8)
+            sp = sampling_pipeline(dev, t, tvs, tvl, safs, safl, 8)
+            spec.assert_true(rp != null && sp != null, "the reading pipelines (${metal.last_error()})")
+            spec.assert_eq(metal.set_target_depth_cube(rp, 0, lt, 0), metal.ERR_ARG, "not a cube")
+            spec.assert_eq(metal.set_target_depth_array(rp, 0, lt, 9), metal.ERR_ARG, "op 9")
+            spec.assert_eq(metal.set_target_depth_array(rp, 0, t, 0), metal.ERR_ARG, "a target that is not layered")
+            // Bound before drawing: the first binding of a target's depth
+            // makes it storable, which is new images.
+            spec.assert_eq(metal.set_target_depth_array(rp, 0, lt, 0), metal.OK, "the depth, raw")
+            spec.assert_eq(metal.set_target_depth_array(sp, 0, lt, metal.COMPARE_LESS_EQUAL), metal.OK,
+                "the depth, compared")
+
+            // Each layer a quad at its own depth: the viewport pins it.
+            white = white_texture(dev)
+            lp = plain_pipeline(dev, lt, tvs, tvl, tfs, tfl)
+            write_fullscreen_quad(lt)
+            _ = metal.set_texture(lp, 0, white)
+            _ = metal.batch_add(lt, null, 0, 6)
+            depths = [0.25, 0.5, 0.75]
+            l = 0
+            while l < 2 {
+                _ = metal.target_set_layer(lt, l)
+                _ = metal.batch_set_viewport(lt, 0, 0.0, 0.0, 2.0, 2.0, depths[l], depths[l])
+                draw_tint(lt, lp, 255, 255, 255)
+                l = l + 1
+            }
+            // Layer 2 is never drawn: it reads the far plane.
+            _ = metal.push_floats(t, 2)
+            wants = [0.25, 0.5, 1.0]
+            l = 0
+            while l < 3 {
+                _ = metal.push_float(t, 0, l * 1.0)
+                _ = metal.draw(t, rp, 0.0, 0.0, 0.0, 1.0)
+                v = metal.pixel_value(t, 1, 1, 0)
+                spec.assert_eq(close(v, wants[l], 0.0001), 1, "layer ${l}'s depth (${v})")
+                l = l + 1
+            }
+            // reference <= stored: 0.4 passes the layers at 0.5 and 1.
+            l = 0
+            while l < 3 {
+                _ = metal.push_float(t, 0, l * 1.0)
+                _ = metal.push_float(t, 1, 0.4)
+                _ = metal.draw(t, sp, 0.0, 0.0, 0.0, 1.0)
+                v = metal.pixel_value(t, 1, 1, 0)
+                want = 1.0
+                if l == 0 { want = 0.0 }
+                spec.assert_eq(close(v, want, 0.0001), 1, "layer ${l} compared with 0.4 (${v})")
+                l = l + 1
+            }
+            metal.pipeline_destroy(lp)
+            metal.texture_destroy(white)
+            metal.pipeline_destroy(sp)
+            metal.pipeline_destroy(rp)
+            metal.target_destroy(t)
+            metal.target_destroy(lt)
+        }
+
+        spec.it_when(ready, "reads a cube target's depth as a cube, raw and compared", reason) callback {
+            ct = metal.target_create_layered(dev, 2, 2, 6, metal.FORMAT_R8G8B8A8_UNORM, metal.DEPTH, 1)
+            t = metal.target_create_format(dev, 2, 2, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1)
+            write_fullscreen_quad(t)
+            rp = sampling_pipeline(dev, t, tvs, tvl, dcfs, dcfl, 16)
+            sp = sampling_pipeline(dev, t, tvs, tvl, scfs, scfl, 16)
+            spec.assert_eq(metal.set_target_depth_cube(rp, 0, ct, 0), metal.OK, "the depth, raw")
+            spec.assert_eq(metal.set_target_depth_cube(sp, 0, ct, metal.COMPARE_LESS_EQUAL), metal.OK,
+                "the depth, compared")
+
+            white = white_texture(dev)
+            lp = plain_pipeline(dev, ct, tvs, tvl, tfs, tfl)
+            write_fullscreen_quad(ct)
+            _ = metal.set_texture(lp, 0, white)
+            _ = metal.batch_add(ct, null, 0, 6)
+            f = 0
+            while f < 6 {
+                _ = metal.target_set_layer(ct, f)
+                _ = metal.batch_set_viewport(ct, 0, 0.0, 0.0, 2.0, 2.0, (f + 1) * 0.125, (f + 1) * 0.125)
+                draw_tint(ct, lp, 255, 255, 255)
+                f = f + 1
+            }
+            _ = metal.push_floats(t, 4)
+            dx = [1.0, -1.0, 0.5, 0.5, 0.5, 0.5]
+            dy = [0.5, 0.5, 1.0, -1.0, 0.5, 0.5]
+            dz = [0.5, 0.5, 0.5, 0.5, 1.0, -1.0]
+            f = 0
+            while f < 6 {
+                _ = metal.push_float(t, 0, dx[f])
+                _ = metal.push_float(t, 1, dy[f])
+                _ = metal.push_float(t, 2, dz[f])
+                _ = metal.push_float(t, 3, 0.3)
+                _ = metal.draw(t, rp, 0.0, 0.0, 0.0, 1.0)
+                v = metal.pixel_value(t, 0, 0, 0)
+                spec.assert_eq(close(v, (f + 1) * 0.125, 0.0001), 1, "face ${f}'s depth (${v})")
+                // 0.3 <= stored from face 2 (0.375) on.
+                _ = metal.draw(t, sp, 0.0, 0.0, 0.0, 1.0)
+                v = metal.pixel_value(t, 0, 0, 0)
+                want = 1.0
+                if f < 2 { want = 0.0 }
+                spec.assert_eq(close(v, want, 0.0001), 1, "face ${f} compared with 0.3 (${v})")
+                f = f + 1
+            }
+            metal.pipeline_destroy(lp)
+            metal.texture_destroy(white)
+            metal.pipeline_destroy(sp)
+            metal.pipeline_destroy(rp)
+            metal.target_destroy(t)
+            metal.target_destroy(ct)
+        }
+
+        spec.it_when(ready, "multisamples each layer and resolves it into its own", reason) callback {
+            fmt = metal.FORMAT_R8G8B8A8_UNORM
+            spec.assert_true(metal.target_create_layered_ex(dev, 2, 2, 2, fmt, 0, 0, 3) == null, "3 samples")
+            mt = metal.target_create_layered_ex(dev, 2, 2, 2, fmt, metal.DEPTH, 0, 4)
+            spec.assert_true(mt != null, "a 4x layered target (${metal.last_error()})")
+            white = white_texture(dev)
+            lp = plain_pipeline(dev, mt, tvs, tvl, tfs, tfl)
+            write_fullscreen_quad(mt)
+            _ = metal.set_texture(lp, 0, white)
+            _ = metal.target_set_layer(mt, 0)
+            draw_tint(mt, lp, 255, 0, 0)
+            spec.assert_eq(metal.pixel(mt, 1, 1), packed(255, 0, 0, 255), "layer 0 resolved (${metal.pixel(mt, 1, 1)})")
+            _ = metal.target_set_layer(mt, 1)
+            draw_tint(mt, lp, 0, 255, 0)
+            spec.assert_eq(metal.pixel(mt, 1, 1), packed(0, 255, 0, 255), "layer 1 resolved (${metal.pixel(mt, 1, 1)})")
+
+            t = metal.target_create(dev, 2, 2)
+            ap = sampling_pipeline(dev, t, tvs, tvl, afs, afl, 4)
+            write_fullscreen_quad(t)
+            spec.assert_true(metal.set_target_depth_array(ap, 0, mt, 0) != metal.OK,
+                "a multisampled depth is not sampled")
+            _ = metal.set_target_array(ap, 0, mt)
+            _ = metal.push_floats(t, 1)
+            wants = [packed(255, 0, 0, 255), packed(0, 255, 0, 255)]
+            l = 0
+            while l < 2 {
+                _ = metal.push_float(t, 0, l * 1.0)
+                _ = metal.draw(t, ap, 0.0, 0.0, 0.0, 1.0)
+                spec.assert_eq(metal.pixel(t, 1, 1), wants[l], "layer ${l} sampled (${metal.pixel(t, 1, 1)})")
+                l = l + 1
+            }
+            metal.pipeline_destroy(ap)
+            metal.target_destroy(t)
+            metal.pipeline_destroy(lp)
+            metal.texture_destroy(white)
+            metal.target_destroy(mt)
+        }
+    }
+
+    spec.describe(fw, "metal: texture formats") {
+        spec.it_when(ready, "samples each uncompressed format", reason) callback {
+            spec.assert_true(metal.texture_create_format(dev, 2, 2, 12345, 0, 0, 0, 1) == null,
+                "an unknown format")
+            spec.assert_true(metal.texture_create_format(dev, 2, 2, metal.FORMAT_R8_UNORM, 0, 0, 0, 0) == null,
+                "anisotropy 0")
+
+            r8 = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R8_UNORM, 0, 0, 0, 1)
+            spec.assert_true(r8 != null, "R8 (${metal.last_error()})")
+            px = bytes_of([0, 64, 128, 255], 4, 1)
+            spec.assert_eq(metal.texture_upload(r8, bytes.data(px), 3), metal.ERR_ARG, "a short upload")
+            spec.assert_eq(metal.texture_upload(r8, bytes.data(px), 4), metal.OK, "uploaded")
+            bytes.free(px)
+            v = sampled(dev, r8, 2, 2, 1, 0, 0, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 64.0 / 255.0, 0.002), 1, "R8 texel 1 reads 64 (${v})")
+            v = sampled(dev, r8, 2, 2, 1, 0, 1, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 0.0, 0.002), 1, "and green 0 (${v})")
+            metal.texture_destroy(r8)
+
+            rg = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R8G8_UNORM, 0, 0, 0, 1)
+            spec.assert_true(rg != null, "RG8 (${metal.last_error()})")
+            px = bytes_of([10, 20, 30, 40, 50, 60, 70, 80], 8, 1)
+            _ = metal.texture_upload(rg, bytes.data(px), 8)
+            bytes.free(px)
+            v = sampled(dev, rg, 2, 2, 0, 1, 1, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 60.0 / 255.0, 0.002), 1, "RG8 texel 2's green, 60 (${v})")
+
+            srgb = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R8G8B8A8_SRGB, 0, 0, 0, 1)
+            spec.assert_true(srgb != null, "sRGB (${metal.last_error()})")
+            px = bytes_of([188, 188, 188, 255], 4, 4)
+            _ = metal.texture_upload(srgb, bytes.data(px), 16)
+            bytes.free(px)
+            v = sampled(dev, srgb, 2, 2, 0, 0, 0, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 0.5029, 0.01), 1, "sRGB 188 reads linear 0.503 (${v})")
+
+            half = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R16G16B16A16_SFLOAT, 0, 0, 0, 1)
+            spec.assert_true(half != null, "RGBA16F (${metal.last_error()})")
+            px = bytes_of([0, 52, 0, 64, 0, 188, 0, 60], 8, 4)
+            _ = metal.texture_upload(half, bytes.data(px), 32)
+            bytes.free(px)
+            spec.assert_eq(close(sampled(dev, half, 2, 2, 1, 1, 1, tvs, tvl, tfs, tfl), 2.0, 0.0001), 1,
+                "RGBA16F keeps 2.0")
+            spec.assert_eq(close(sampled(dev, half, 2, 2, 1, 1, 2, tvs, tvl, tfs, tfl), -1.0, 0.0001), 1,
+                "and -1.0")
+
+            full = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 0, 0, 1)
+            spec.assert_true(full != null, "RGBA32F (${metal.last_error()})")
+            px = bytes_of([0, 0, 0, 62, 0, 0, 96, 64, 0, 0, 0, 192, 0, 0, 128, 63], 16, 4)
+            _ = metal.texture_upload(full, bytes.data(px), 64)
+            bytes.free(px)
+            spec.assert_eq(close(sampled(dev, full, 2, 2, 0, 1, 0, tvs, tvl, tfs, tfl), 0.125, 0.0), 1,
+                "RGBA32F keeps 0.125")
+            spec.assert_eq(close(sampled(dev, full, 2, 2, 0, 1, 1, tvs, tvl, tfs, tfl), 3.5, 0.0), 1, "and 3.5")
+
+            metal.texture_destroy(full)
+            metal.texture_destroy(half)
+            metal.texture_destroy(srgb)
+            metal.texture_destroy(rg)
+        }
+
+        spec.it_when(ready, "builds each format's mip chain", reason) callback {
+            // Three quarters of the level-0 texels are one, so the last
+            // level reads 0.75; an sRGB chain averaged as bytes rather than
+            // as light would read 0.52.
+            v = chain_level(dev, metal.FORMAT_R8_UNORM, [255], [0], 1, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 0.749, 0.01), 1, "R8 (${v}, ${metal.last_error()})")
+            v = chain_level(dev, metal.FORMAT_R8G8B8A8_SRGB, [255, 255, 255, 255], [0, 0, 0, 255], 4,
+                            tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 0.75, 0.01), 1, "sRGB averages light (${v}, ${metal.last_error()})")
+            v = chain_level(dev, metal.FORMAT_R16G16B16A16_SFLOAT, [0, 60, 0, 60, 0, 60, 0, 60],
+                            [0, 0, 0, 0, 0, 0, 0, 60], 8, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, 0.75, 0.001), 1, "RGBA16F (${v}, ${metal.last_error()})")
+            // Filtering 32-bit float is optional, and a chain needs it.
+            v = chain_level(dev, metal.FORMAT_R32G32B32A32_SFLOAT, [0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 128, 63],
+                            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63], 16, tvs, tvl, tfs, tfl)
+            if v < 0.0 {
+                println("    (this device cannot filter 32-bit float: ${metal.last_error()})")
+            } else {
+                spec.assert_eq(close(v, 0.75, 0.001), 1, "RGBA32F (${v})")
+            }
+        }
+
+        spec.it_when(ready, "decodes block-compressed formats", reason) callback {
+            if metal.texture_format_supported(dev, metal.FORMAT_BC1_RGBA_UNORM) == 0 {
+                spec.assert_true(metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC1_RGBA_UNORM, 0, 0, 0, 1) == null,
+                    "a device without BC refuses it")
+                println("    (this device samples no BC formats)")
+            } else {
+                // BC1: endpoints red and blue, texels 0..3 of row 0 at
+                // indices 0, 1, 2 and 3: red, blue, and the two thirds.
+                spec.assert_true(metal.texture_create_format(dev, 6, 4, metal.FORMAT_BC1_RGBA_UNORM, 0, 0, 0, 1) == null,
+                    "a size that is not whole blocks")
+                bc1 = metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC1_RGBA_UNORM, 0, 0, 0, 1)
+                spec.assert_true(bc1 != null, "BC1 (${metal.last_error()})")
+                px = bytes_of([0, 248, 31, 0, 228, 0, 0, 0], 8, 1)
+                spec.assert_eq(metal.texture_upload(bc1, bytes.data(px), 7), metal.ERR_ARG, "a short block")
+                spec.assert_eq(metal.texture_upload(bc1, bytes.data(px), 8), metal.OK, "one block")
+                bytes.free(px)
+                spec.assert_eq(close(sampled(dev, bc1, 4, 4, 0, 0, 0, tvs, tvl, tfs, tfl), 1.0, 0.03), 1, "index 0, red")
+                spec.assert_eq(close(sampled(dev, bc1, 4, 4, 1, 0, 2, tvs, tvl, tfs, tfl), 1.0, 0.03), 1, "index 1, blue")
+                v = sampled(dev, bc1, 4, 4, 2, 0, 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 0.6667, 0.03), 1, "index 2, two thirds red (${v})")
+                v = sampled(dev, bc1, 4, 4, 3, 0, 2, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 0.6667, 0.03), 1, "index 3, two thirds blue (${v})")
+                metal.texture_destroy(bc1)
+
+                // BC4: endpoints 1 and 0; texel 0 at index 0, texel 1 at 1.
+                bc4 = metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC4_UNORM, 0, 0, 0, 1)
+                px = bytes_of([255, 0, 8, 0, 0, 0, 0, 0], 8, 1)
+                _ = metal.texture_upload(bc4, bytes.data(px), 8)
+                bytes.free(px)
+                spec.assert_eq(close(sampled(dev, bc4, 4, 4, 0, 0, 0, tvs, tvl, tfs, tfl), 1.0, 0.01), 1, "BC4 index 0")
+                spec.assert_eq(close(sampled(dev, bc4, 4, 4, 1, 0, 0, tvs, tvl, tfs, tfl), 0.0, 0.01), 1, "BC4 index 1")
+                metal.texture_destroy(bc4)
+
+                // BC7 mode 6, one solid colour: 128, 0, 254, 254.
+                bc7 = metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC7_UNORM, 0, 0, 0, 1)
+                px = bytes_of([64, 32, 16, 0, 248, 255, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0], 16, 1)
+                _ = metal.texture_upload(bc7, bytes.data(px), 16)
+                bytes.free(px)
+                v = sampled(dev, bc7, 4, 4, 2, 2, 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 128.0 / 255.0, 0.01), 1, "BC7's red (${v})")
+                spec.assert_eq(close(sampled(dev, bc7, 4, 4, 2, 2, 2, tvs, tvl, tfs, tfl), 254.0 / 255.0, 0.01), 1,
+                    "and blue")
+                metal.texture_destroy(bc7)
+
+                // A block format's chain, level by level: three levels, one
+                // block each, and the texture binds once all three are there.
+                chain = metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC1_RGBA_UNORM, 1, 1, 0, 1)
+                spec.assert_eq(metal.texture_mip_levels(chain), 3, "three levels")
+                block = bytes_of([0, 248, 31, 0, 0, 0, 0, 0], 8, 1)
+                t = metal.target_create_format(dev, 4, 4, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1)
+                p = plain_pipeline(dev, t, tvs, tvl, tfs, tfl)
+                spec.assert_eq(metal.texture_upload_level(chain, 0, bytes.data(block), 8), metal.OK, "level 0")
+                spec.assert_eq(metal.texture_upload_level(chain, 1, bytes.data(block), 8), metal.OK, "level 1")
+                spec.assert_eq(metal.set_texture(p, 0, chain), metal.ERR_ARG, "not bound with level 2 missing")
+                spec.assert_eq(metal.texture_upload_level(chain, 3, bytes.data(block), 8), metal.ERR_ARG, "no level 3")
+                spec.assert_eq(metal.texture_upload_level(chain, 2, bytes.data(block), 8), metal.OK, "level 2")
+                spec.assert_eq(metal.set_texture(p, 0, chain), metal.OK, "bound once complete")
+                bytes.free(block)
+                metal.pipeline_destroy(p)
+                metal.target_destroy(t)
+                metal.texture_destroy(chain)
+            }
+        }
+
+        spec.it_when(ready, "samples the signed formats from -1 to 1", reason) callback {
+            r8 = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R8_SNORM, 0, 0, 0, 1)
+            spec.assert_true(r8 != null, "R8 signed (${metal.last_error()})")
+            // 127, -127, 64 and -128 as bytes.
+            px = bytes_of([127, 129, 64, 128], 4, 1)
+            _ = metal.texture_upload(r8, bytes.data(px), 4)
+            bytes.free(px)
+            wants = [1.0, -1.0, 0.5039, -1.0]
+            xs = [0, 1, 0, 1]
+            ys = [0, 0, 1, 1]
+            i = 0
+            while i < 4 {
+                v = sampled(dev, r8, 2, 2, xs[i], ys[i], 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, wants[i], 0.001), 1, "R8 signed texel ${i} (${v})")
+                i = i + 1
+            }
+            metal.texture_destroy(r8)
+
+            rg = metal.texture_create_format(dev, 2, 2, metal.FORMAT_R8G8_SNORM, 0, 0, 0, 1)
+            px = bytes_of([127, 129], 2, 4)
+            _ = metal.texture_upload(rg, bytes.data(px), 8)
+            bytes.free(px)
+            v = sampled(dev, rg, 2, 2, 1, 1, 1, tvs, tvl, tfs, tfl)
+            spec.assert_eq(close(v, -1.0, 0.001), 1, "RG8 signed green (${v})")
+            metal.texture_destroy(rg)
+
+            // A signed chain averages signed values: three quarters of -1.
+            ring = metal.texture_create_format(dev, 4, 4, metal.FORMAT_R8_SNORM, 1, 1, 0, 1)
+            if ring == null {
+                println("    (this device cannot build an R8 signed chain: ${metal.last_error()})")
+            } else {
+                px = ring_bytes([129], [0], 1)
+                _ = metal.texture_upload(ring, bytes.data(px), 16)
+                bytes.free(px)
+                v = sampled(dev, ring, 1, 1, 0, 0, 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, -0.75, 0.01), 1, "R8 signed chain's last level (${v})")
+                metal.texture_destroy(ring)
+            }
+        }
+
+        spec.it_when(ready, "decodes BC6H and the signed BC formats", reason) callback {
+            if metal.texture_format_supported(dev, metal.FORMAT_BC6H_UFLOAT) == 0 {
+                println("    (this device samples no BC formats)")
+            } else {
+                // BC6H mode 11, one solid colour: half 1.0, 0 and 0.5005.
+                hdr = metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC6H_UFLOAT, 0, 0, 0, 1)
+                spec.assert_true(hdr != null, "BC6H (${metal.last_error()})")
+                px = bytes_of([227, 61, 0, 156, 123, 15, 0, 231, 0, 0, 0, 0, 0, 0, 0, 0], 16, 1)
+                _ = metal.texture_upload(hdr, bytes.data(px), 16)
+                bytes.free(px)
+                v = sampled(dev, hdr, 4, 4, 1, 2, 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 1.0, 0.001), 1, "BC6H red (${v})")
+                v = sampled(dev, hdr, 4, 4, 1, 2, 1, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 0.0, 0.001), 1, "BC6H green (${v})")
+                v = sampled(dev, hdr, 4, 4, 1, 2, 2, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 0.5005, 0.001), 1, "BC6H blue (${v})")
+                metal.texture_destroy(hdr)
+
+                // BC4 signed: endpoints 127 and -127, texel 0 at index 0 and
+                // texel 1 at index 1.
+                bc4 = metal.texture_create_format(dev, 4, 4, metal.FORMAT_BC4_SNORM, 0, 0, 0, 1)
+                px = bytes_of([127, 129, 8, 0, 0, 0, 0, 0], 8, 1)
+                _ = metal.texture_upload(bc4, bytes.data(px), 8)
+                bytes.free(px)
+                v = sampled(dev, bc4, 4, 4, 0, 0, 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, 1.0, 0.01), 1, "BC4 signed index 0 (${v})")
+                v = sampled(dev, bc4, 4, 4, 1, 0, 0, tvs, tvl, tfs, tfl)
+                spec.assert_eq(close(v, -1.0, 0.01), 1, "BC4 signed index 1 (${v})")
+                metal.texture_destroy(bc4)
+            }
+        }
+
+        spec.it_when(ready, "decodes ETC2 and ASTC where the device has them", reason) callback {
+            if metal.texture_format_supported(dev, metal.FORMAT_ETC2_R8G8B8_UNORM) == 0 {
+                spec.assert_true(metal.texture_create_format(dev, 4, 4, metal.FORMAT_ETC2_R8G8B8_UNORM, 0, 0, 0, 1) == null,
+                    "a device without ETC2 refuses it")
+                println("    (this device samples no ETC2)")
+            } else {
+                // Individual mode, base colours 15, 0 and 8 with table 0 and
+                // index 0 everywhere: each base times 17, plus 2.
+                etc = metal.texture_create_format(dev, 4, 4, metal.FORMAT_ETC2_R8G8B8_UNORM, 0, 0, 0, 1)
+                spec.assert_true(etc != null, "ETC2 (${metal.last_error()})")
+                px = bytes_of([255, 0, 136, 0, 0, 0, 0, 0], 8, 1)
+                _ = metal.texture_upload(etc, bytes.data(px), 8)
+                bytes.free(px)
+                rgb = [1.0, 2.0 / 255.0, 138.0 / 255.0]
+                c = 0
+                while c < 3 {
+                    v = sampled(dev, etc, 4, 4, 2, 1, c, tvs, tvl, tfs, tfl)
+                    spec.assert_eq(close(v, rgb[c], 0.005), 1, "ETC2 channel ${c} (${v})")
+                    c = c + 1
+                }
+                metal.texture_destroy(etc)
+            }
+            if metal.texture_format_supported(dev, metal.FORMAT_ASTC_4x4_UNORM) == 0 {
+                spec.assert_true(metal.texture_create_format(dev, 4, 4, metal.FORMAT_ASTC_4x4_UNORM, 0, 0, 0, 1) == null,
+                    "a device without ASTC refuses it")
+                println("    (this device samples no ASTC)")
+            } else {
+                // A void-extent block: one colour, 1, 0, 0.5 and 1.
+                astc = metal.texture_create_format(dev, 4, 4, metal.FORMAT_ASTC_4x4_UNORM, 0, 0, 0, 1)
+                spec.assert_true(astc != null, "ASTC (${metal.last_error()})")
+                px = bytes_of([252, 253, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 128, 255, 255], 16, 1)
+                _ = metal.texture_upload(astc, bytes.data(px), 16)
+                bytes.free(px)
+                rgb = [1.0, 0.0, 0.5]
+                c = 0
+                while c < 3 {
+                    v = sampled(dev, astc, 4, 4, 3, 3, c, tvs, tvl, tfs, tfl)
+                    spec.assert_eq(close(v, rgb[c], 0.01), 1, "ASTC channel ${c} (${v})")
+                    c = c + 1
+                }
+                metal.texture_destroy(astc)
+            }
+        }
+
+        spec.it_when(ready, "makes cubes and arrays in any format", reason) callback {
+            // An sRGB array: layer 0 grey 188, which reads linear 0.503, and
+            // layer 1 red.
+            arr = metal.texture_create_array_format(dev, 2, 2, 2, metal.FORMAT_R8G8B8A8_SRGB, 0, 0, 0)
+            spec.assert_true(arr != null, "an sRGB array (${metal.last_error()})")
+            spec.assert_eq(metal.texture_layers(arr), 2, "two layers")
+            px = bytes.new(32)
+            _ = bytes.set_length(px, 32)
+            i = 0
+            while i < 4 {
+                _ = bytes.set(px, i * 4, 188)
+                _ = bytes.set(px, i * 4 + 1, 188)
+                _ = bytes.set(px, i * 4 + 2, 188)
+                _ = bytes.set(px, i * 4 + 3, 255)
+                _ = bytes.set(px, 16 + i * 4, 255)
+                _ = bytes.set(px, 16 + i * 4 + 1, 0)
+                _ = bytes.set(px, 16 + i * 4 + 2, 0)
+                _ = bytes.set(px, 16 + i * 4 + 3, 255)
+                i = i + 1
+            }
+            spec.assert_eq(metal.texture_upload(arr, bytes.data(px), 32), metal.OK, "both layers uploaded")
+            bytes.free(px)
+            t = metal.target_create_format(dev, 2, 2, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1)
+            pipe = sampling_pipeline(dev, t, tvs, tvl, afs, afl, 4)
+            write_fullscreen_quad(t)
+            _ = metal.set_texture(pipe, 0, arr)
+            _ = metal.push_floats(t, 1)
+            _ = metal.push_float(t, 0, 0.0)
+            _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+            v = metal.pixel_value(t, 1, 1, 0)
+            spec.assert_eq(close(v, 0.5029, 0.01), 1, "layer 0 reads linear light (${v})")
+            _ = metal.push_float(t, 0, 1.0)
+            _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+            v = metal.pixel_value(t, 1, 1, 0)
+            spec.assert_eq(close(v, 1.0, 0.001), 1, "layer 1's red (${v})")
+            metal.pipeline_destroy(pipe)
+            metal.target_destroy(t)
+            metal.texture_destroy(arr)
+
+            if metal.texture_format_supported(dev, metal.FORMAT_BC1_RGBA_UNORM) != 0 {
+                spec.assert_true(metal.texture_create_cube_format(dev, 2, metal.FORMAT_BC1_RGBA_UNORM, 0, 0) == null,
+                    "a block-compressed cube of a size that is not whole blocks")
+                // A BC1 cube, each face one solid block of its own colour.
+                cube = metal.texture_create_cube_format(dev, 4, metal.FORMAT_BC1_RGBA_UNORM, 0, 0)
+                spec.assert_true(cube != null, "a BC1 cube (${metal.last_error()})")
+                colours = [63488, 2016, 31, 65535, 65504, 2047]
+                px = bytes.new(48)
+                _ = bytes.set_length(px, 48)
+                f = 0
+                while f < 6 {
+                    c = colours[f]
+                    _ = bytes.set(px, f * 8, c % 256)
+                    _ = bytes.set(px, f * 8 + 1, c / 256)
+                    _ = bytes.set(px, f * 8 + 2, c % 256)
+                    _ = bytes.set(px, f * 8 + 3, c / 256)
+                    k = 4
+                    while k < 8 {
+                        _ = bytes.set(px, f * 8 + k, 0)
+                        k = k + 1
+                    }
+                    f = f + 1
+                }
+                spec.assert_eq(metal.texture_upload(cube, bytes.data(px), 48), metal.OK, "six blocks")
+                bytes.free(px)
+                t = metal.target_create(dev, 2, 2)
+                pipe = sampling_pipeline(dev, t, tvs, tvl, cfs, cfl, 16)
+                write_fullscreen_quad(t)
+                _ = metal.set_texture(pipe, 0, cube)
+                _ = metal.push_floats(t, 4)
+                dx = [1.0, -1.0, 0.5, 0.5, 0.5, 0.5]
+                dy = [0.5, 0.5, 1.0, -1.0, 0.5, 0.5]
+                dz = [0.5, 0.5, 0.5, 0.5, 1.0, -1.0]
+                // red, green, blue, white, yellow, cyan
+                wants = [packed(255, 0, 0, 255), packed(0, 255, 0, 255), packed(0, 0, 255, 255),
+                         packed(255, 255, 255, 255), packed(255, 255, 0, 255), packed(0, 255, 255, 255)]
+                f = 0
+                while f < 6 {
+                    _ = metal.push_float(t, 0, dx[f])
+                    _ = metal.push_float(t, 1, dy[f])
+                    _ = metal.push_float(t, 2, dz[f])
+                    _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+                    spec.assert_eq(metal.pixel(t, 0, 0), wants[f], "face ${f} (${metal.pixel(t, 0, 0)})")
+                    f = f + 1
+                }
+                metal.pipeline_destroy(pipe)
+                metal.target_destroy(t)
+                metal.texture_destroy(cube)
+            }
+        }
+
+        spec.it_when(ready, "filters anisotropically", reason) callback {
+            // One-texel vertical stripes, squeezed 16:1 vertically: an
+            // isotropic sampler picks the level the squeeze calls for and
+            // reads grey; an anisotropic one keeps the stripes. How sharp
+            // is the implementation's (the API leaves the approximation to
+            // it: a GPU keeps nearly all the contrast, lavapipe about a
+            // fifth), so the check is that it keeps clearly more.
+            n = 64 * 64 * 4
+            stripes = bytes.new(n)
+            _ = bytes.set_length(stripes, n)
+            i = 0
+            while i < 64 * 64 {
+                v = 0
+                if (i % 64) % 2 == 0 { v = 255 }
+                _ = bytes.set(stripes, i * 4, v)
+                _ = bytes.set(stripes, i * 4 + 1, v)
+                _ = bytes.set(stripes, i * 4 + 2, v)
+                _ = bytes.set(stripes, i * 4 + 3, 255)
+                i = i + 1
+            }
+            iso = metal.texture_create_format(dev, 64, 64, metal.FORMAT_R8G8B8A8_UNORM, 1, 1, 0, 1)
+            ani = metal.texture_create_format(dev, 64, 64, metal.FORMAT_R8G8B8A8_UNORM, 1, 1, 0, 16)
+            spec.assert_true(ani != null, "an anisotropic texture (${metal.last_error()})")
+            spec.assert_eq(metal.texture_anisotropy(iso), 1, "anisotropy 1 is none")
+            granted = metal.texture_anisotropy(ani)
+            spec.assert_true(granted > 1, "anisotropy granted (${granted})")
+            _ = metal.texture_upload(iso, bytes.data(stripes), n)
+            _ = metal.texture_upload(ani, bytes.data(stripes), n)
+            bytes.free(stripes)
+            a = sampled(dev, iso, 64, 4, 10, 2, 0, tvs, tvl, tfs, tfl)
+            b = sampled(dev, iso, 64, 4, 11, 2, 0, tvs, tvl, tfs, tfl)
+            blur = a - b
+            if blur < 0.0 { blur = 0.0 - blur }
+            spec.assert_true(blur < 0.05, "isotropic: the stripes blur to grey (${a}, ${b})")
+            a = sampled(dev, ani, 64, 4, 10, 2, 0, tvs, tvl, tfs, tfl)
+            b = sampled(dev, ani, 64, 4, 11, 2, 0, tvs, tvl, tfs, tfl)
+            kept = a - b
+            if kept < 0.0 { kept = 0.0 - kept }
+            println("    (stripe contrast: ${blur} isotropic, ${kept} anisotropic)")
+            spec.assert_true(kept > blur + 0.15, "anisotropic: the stripes stay (${a}, ${b})")
+            metal.texture_destroy(ani)
+            metal.texture_destroy(iso)
+        }
+    }
+
+    spec.describe(fw, "metal: textures compute passes write") {
+        spec.it_when(ready, "draws what a compute pass wrote into a 2D texture", reason) callback {
+            img = metal.texture_create_storage(dev, 4, 4, 1, metal.FORMAT_R32G32B32A32_SFLOAT)
+            spec.assert_true(img != null, "texture_create_storage (${metal.last_error()})")
+            spec.assert_true(metal.texture_create_storage(dev, 4, 4, 1, 12345) == null, "an unknown format")
+
+            out = metal.target_create_format(dev, 4, 4, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1)
+            lay = quad_layout()
+            binds = metal.bindings_create()
+            _ = metal.bindings_texture(binds, 0)
+            _ = metal.bindings_uniform(binds, 1)
+            pipe = metal.pipeline_create_ex(dev, out, tvs, tvl, tfs, tfl, lay, 0, binds)
+            _ = metal.uniform_floats(pipe, 1, 4)
+            j = 0
+            while j < 4 { _ = metal.uniform_float(pipe, 1, j, 1.0); j = j + 1 }
+            write_fullscreen_quad(out)
+            spec.assert_eq(metal.set_texture(pipe, 0, img), metal.OK, "bound for sampling")
+            _ = metal.draw(out, pipe, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(near(metal.pixel_value(out, 2, 1, 2), 0.0), 1, "zeroed before any pass")
+
+            cb = metal.bindings_create()
+            _ = metal.bindings_storage_texture(cb, 0)
+            spec.assert_true(metal.pipeline_create_ex(dev, out, tvs, tvl, tfs, tfl, lay, 0, cb) == null,
+                "a draw refuses a storage-texture binding")
+            c = metal.compute_create(dev, sws, swl, cb, 0)
+            if c != null { _ = metal.compute_set_group_size(c, 1, 1, 1) }
+            spec.assert_true(c != null, "the writer (${metal.last_error()})")
+            plain = metal.texture_create(dev, 4, 4)
+            spec.assert_eq(metal.compute_set_storage_texture(c, 0, plain), metal.ERR_ARG,
+                "a texture not made for storage")
+            spec.assert_eq(metal.compute_set_texture(c, 0, img), metal.ERR_ARG,
+                "a storage binding is not a sampled one")
+            spec.assert_eq(metal.compute_set_storage_texture(c, 0, img), metal.OK, "bound for writing")
+            spec.assert_eq(metal.dispatch(c, 4, 4, 1), metal.OK, "written (${metal.last_error()})")
+
+            _ = metal.draw(out, pipe, 0.0, 0.0, 0.0, 1.0)
+            ok = 1
+            y = 0
+            while y < 4 {
+                x = 0
+                while x < 4 {
+                    if near(metal.pixel_value(out, x, y, 0), x * 0.25) == 0 { ok = 0 }
+                    if near(metal.pixel_value(out, x, y, 1), y * 0.25) == 0 { ok = 0 }
+                    if near(metal.pixel_value(out, x, y, 2), 0.5) == 0 { ok = 0 }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            spec.assert_eq(ok, 1, "every texel the pass wrote (2,1: ${metal.pixel_value(out, 2, 1, 0)} ${metal.pixel_value(out, 2, 1, 1)})")
+
+            metal.compute_destroy(c)
+            metal.bindings_destroy(cb)
+            metal.pipeline_destroy(pipe)
+            metal.bindings_destroy(binds)
+            metal.layout_destroy(lay)
+            metal.texture_destroy(plain)
+            metal.target_destroy(out)
+            metal.texture_destroy(img)
+        }
+
+        spec.it_when(ready, "draws what a compute pass wrote into a 3D texture", reason) callback {
+            vol = metal.texture_create_storage(dev, 2, 2, 2, metal.FORMAT_R8G8B8A8_UNORM)
+            spec.assert_true(vol != null, "a 3D storage texture (${metal.last_error()})")
+            spec.assert_eq(metal.texture_depth(vol), 2, "two slices")
+            cb = metal.bindings_create()
+            _ = metal.bindings_storage_texture(cb, 0)
+            c = metal.compute_create(dev, s3s, s3l, cb, 0)
+            if c != null { _ = metal.compute_set_group_size(c, 1, 1, 1) }
+            _ = metal.compute_set_storage_texture(c, 0, vol)
+            spec.assert_eq(metal.dispatch(c, 2, 2, 2), metal.OK, "written (${metal.last_error()})")
+
+            t = metal.target_create(dev, 2, 2)
+            pipe = sampling_pipeline(dev, t, tvs, tvl, vfs, vfl, 4)
+            write_fullscreen_quad(t)
+            _ = metal.set_texture(pipe, 0, vol)
+            _ = metal.push_floats(t, 1)
+            _ = metal.push_float(t, 0, 0.25)
+            _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(metal.pixel(t, 0, 0), packed(0, 0, 0, 255), "slice 0 at 0,0: black")
+            spec.assert_eq(metal.pixel(t, 1, 0), packed(255, 0, 0, 255), "slice 0 at 1,0: red")
+            spec.assert_eq(metal.pixel(t, 0, 1), packed(0, 255, 0, 255), "slice 0 at 0,1: green")
+            _ = metal.push_float(t, 0, 0.75)
+            _ = metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(metal.pixel(t, 0, 0), packed(0, 0, 255, 255), "slice 1 at 0,0: blue")
+            spec.assert_eq(metal.pixel(t, 1, 1), packed(255, 255, 255, 255), "slice 1 at 1,1: white")
+
+            metal.pipeline_destroy(pipe)
+            metal.target_destroy(t)
+            metal.compute_destroy(c)
+            metal.bindings_destroy(cb)
+            metal.texture_destroy(vol)
+        }
+    }
+
+    string.free(tvs)
+    string.free(tfs)
+    string.free(cfs)
+    string.free(afs)
+    string.free(vfs)
+    string.free(sws)
+    string.free(s3s)
+    _rc = spec.run_summary(fw)
+    if dev != null { metal.device_destroy(dev) }
+    return _rc
+}

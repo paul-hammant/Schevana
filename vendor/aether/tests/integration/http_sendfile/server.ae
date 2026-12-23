@@ -1,0 +1,66 @@
+// std.http http_serve_file zero-copy fast path test driver (#383).
+//
+// Boots a static-file server on the configured port. The handler
+// invokes http.serve_file(res, path); the connection writer in
+// handle_one_request decides whether to take the sendfile(2) fast
+// path or fall back to the buffered read.
+
+import std.http
+import std.os
+import std.string
+
+extern exit(code: int)
+
+handle_static(req: ptr, res: ptr, ud: ptr) {
+    // Resolve path: /static/<filename> → <root>/<filename>.
+    p = http.request_path(req)
+    if p == null { p = "/" }
+    root = os.args_get(2)
+    if string.starts_with(p, "/static/") == 1 {
+        // Slice off "/static/" prefix manually because the wildcard
+        // route surface here is plain — no path params.
+        i = 8
+        plen = string.length(p)
+        sub = string.substring(p, i, plen)
+        full = "${root}/${sub}"
+        http.serve_file(res, full)
+        return
+    }
+    http.response_set_status(res, 404)
+    http.response_set_body(res, "not found")
+}
+
+message StartSrv { raw: ptr }
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    n = os.args_count()
+    if n < 3 {
+        println("usage: server <port> <root>")
+        exit(1)
+    }
+
+    s = http.server_create(0)
+    if s == 0 { println("FAIL: server_create"); exit(1) }
+    http.server_set_host(s, "127.0.0.1")
+    http.server_set_keepalive(s, 1, 0, 5000ms)
+    // Wildcard match — the handler does its own prefix check.
+    http.server_get(s, "/static/*", handle_static, 0)
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(s, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(s)}")
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: s }
+    sleep(60000)
+    exit(0)
+}

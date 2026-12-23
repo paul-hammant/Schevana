@@ -1,0 +1,69 @@
+// http.request_remote_port / local_addr / local_port / scheme /
+// is_tls / http_version — connection-level accessors that complement
+// remote_addr. Echoes every field as a pipe-separated string so the
+// shell runner can assert each independently.
+
+import std.http
+import std.os
+
+extern exit(code: int)
+
+handle_whoami(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    peer = http.request_remote_addr(req)
+    peer_port = http.request_remote_port(req)
+    local = http.request_local_addr(req)
+    local_port = http.request_local_port(req)
+    scheme = http.request_scheme(req)
+    is_tls = http.request_is_tls(req)
+    ver = http.request_http_version(req)
+    peer_port_nonzero = 0
+    if peer_port > 0 { peer_port_nonzero = 1 }
+    http.response_set_body(res,
+        "peer=${peer}|peer_port_nz=${peer_port_nonzero}|local=${local}|local_port=${local_port}|scheme=${scheme}|is_tls=${is_tls}|ver=${ver}")
+}
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    raw = http.server_create(0)
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 {
+        println("FAIL: server_create returned null")
+        exit(1)
+    }
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(raw, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(raw)}")
+
+    // Keep-alive on, so the multi-request half of the shell test actually
+    // reuses one connection. Without it curl reconnects per request, the
+    // per-connection address cache (#1719) is repopulated each time, and
+    // the assertion that cached values survive a reused connection would
+    // pass without testing anything.
+    ka_err = http.server_set_keepalive(raw, 1, 0, 10000ms)
+    if ka_err != "" {
+        println("FAIL: server_set_keepalive: ${ka_err}")
+        exit(1)
+    }
+
+    http.server_get(raw, "/whoami", handle_whoami, 0)
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    sleep(60000)
+    exit(0)
+}

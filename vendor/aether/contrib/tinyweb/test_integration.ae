@@ -1,0 +1,176 @@
+// TinyWeb integration spec — real HTTP server + client round-trips,
+// written against std.spec.
+//
+// One server instance with all routes registered upfront: stopping and
+// restarting on the same port between cases is unreliable because of
+// socket TIME_WAIT, so the server outlives the whole run.
+//
+// The original called exit(1) on the first mismatch, so a broken route
+// hid every later one — including the path-parameter cases at the end.
+// As specs each reports independently.
+
+import std.http
+import std.http.client
+import std.string
+import std.spec
+
+// ---- Handlers ----
+
+handle_hello(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_body(res, "Hello, World!")
+}
+
+handle_json(req: ptr, res: ptr, ud: ptr) {
+    http.response_json(res, "{\"status\":\"ok\"}")
+}
+
+handle_echo(req: ptr, res: ptr, ud: ptr) {
+    body = http.request_body(req)
+    http.response_set_status(res, 200)
+    http.response_set_body(res, "echo: ${body}")
+}
+
+handle_health(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_body(res, "ok")
+}
+
+handle_param(req: ptr, res: ptr, ud: ptr) {
+    p = http.get_path_param(req, "id")
+    http.response_set_status(res, 200)
+    http.response_set_body(res, "user: ${p}")
+}
+
+// ---- Server actor ----
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive {
+        StartSrv(raw) -> {
+            s = raw
+            // Runs the accept loop until http.server_stop.
+            err = http.server_start(raw)
+            if err != "" { println("tinyweb server: ${err}") }
+        }
+    }
+}
+
+// ---- Helpers ----
+
+// The whole response through std.http.client, so a spec can assert on the
+// status apart from the body: http.get and http.post turn anything but a
+// 2xx into an error string, which would leave the 404 case untestable. Null
+// when no response came back at all, which reads as status 0.
+_call(method: string, path: string, body: string) -> ptr {
+    req = client.request(method, "http://127.0.0.1:8080${path}")
+    if string.length(body) > 0 {
+        client.set_body(req, string.bytes(body), "text/plain")
+    }
+    resp, err = client.send_request(req)
+    client.request_free(req)
+    if err != "" { println("  ${method} ${path}: ${err}") }
+    return resp
+}
+
+_get(path: string) -> ptr {
+    return _call("GET", path, "")
+}
+
+_post(path: string, body: string) -> ptr {
+    return _call("POST", path, body)
+}
+
+// Assert status + exact body, then free. Freeing here rather than at each
+// call site is what keeps the specs readable.
+_expect(resp: ptr, code: int, body: string, msg: string) {
+    spec.assert_eq(client.response_status(resp), code, "${msg}: status")
+    spec.assert_str_eq(client.response_body(resp), body, "${msg}: body")
+    client.response_free(resp)
+}
+
+_expect_code(resp: ptr, code: int, msg: string) {
+    spec.assert_eq(client.response_status(resp), code, "${msg}: status")
+    client.response_free(resp)
+}
+
+main() {
+    fw = spec.init()
+
+    raw = http.server_create(8080)
+    // Loopback only: the default host is every interface, and on Windows
+    // each new executable listening there opens a firewall prompt (#2639).
+    http.server_set_host(raw, "127.0.0.1")
+    http.server_get(raw, "/hello", handle_hello, 0)
+    http.server_get(raw, "/json", handle_json, 0)
+    http.server_get(raw, "/health", handle_health, 0)
+    http.server_post(raw, "/echo", handle_echo, 0)
+    http.server_get(raw, "/users/:id", handle_param, 0)
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+    sleep(500)
+
+    spec.describe(fw, "tinyweb: request round-trips") {
+        spec.it(fw, "serves a plain GET") callback {
+            _expect(_get("/hello"), 200, "Hello, World!", "GET /hello")
+        }
+
+        spec.it(fw, "serves a JSON response") callback {
+            _expect(_get("/json"), 200, "{\"status\":\"ok\"}", "GET /json")
+        }
+
+        spec.it(fw, "serves a second distinct route") callback {
+            _expect(_get("/health"), 200, "ok", "GET /health")
+        }
+
+        // The POST body must reach the handler intact — the handler echoes
+        // it back, so a body that arrived empty or truncated shows up here
+        // rather than as a status-only pass.
+        spec.it(fw, "passes a POST body through to the handler") callback {
+            _expect(_post("/echo", "test data"), 200, "echo: test data", "POST /echo")
+        }
+    }
+
+    // ":id" is the router's parameter syntax (http_route_matches in
+    // std/net/aether_http_server.c). Two different values are asserted
+    // because a handler that ignored the parameter and returned a constant
+    // would satisfy a single case.
+    spec.describe(fw, "tinyweb: path parameters") {
+        spec.it(fw, "binds a path parameter") callback {
+            _expect(_get("/users/alice"), 200, "user: alice", "GET /users/alice")
+        }
+
+        spec.it(fw, "binds a different value for the same route") callback {
+            _expect(_get("/users/bob"), 200, "user: bob", "GET /users/bob")
+        }
+    }
+
+    spec.describe(fw, "tinyweb: routing misses") {
+        // An unrouted path must 404 rather than falling through to another
+        // handler or hanging the connection.
+        spec.it(fw, "returns 404 for an unknown path") callback {
+            _expect_code(_get("/nonexistent"), 404, "GET /nonexistent")
+        }
+    }
+
+    // The server must stay usable across requests — a per-request leak or
+    // a socket left in a bad state shows up as the second or third call
+    // failing where the first succeeded.
+    spec.describe(fw, "tinyweb: sequential requests") {
+        spec.it(fw, "handles several requests on one server") callback {
+            _expect(_get("/hello"), 200, "Hello, World!", "multi 1")
+            _expect(_get("/health"), 200, "ok", "multi 2")
+            _expect(_post("/echo", "again"), 200, "echo: again", "multi 3")
+        }
+    }
+
+    _rc = spec.run_summary(fw)
+
+    http.server_stop(raw)
+    sleep(200)
+    http.server_free(raw)
+    return _rc
+}

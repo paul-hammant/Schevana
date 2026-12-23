@@ -1,0 +1,81 @@
+// os.platform() returns a flat lowercase string identifying the
+// current OS (Go runtime.GOOS / Rust std::env::consts::OS values).
+//
+// Test strategy: we don't know which platform CI will run on, so we
+// just verify the value is in the documented set and never empty.
+// The CI matrix covers Linux GCC, Linux Clang, macOS ARM64, macOS
+// x86_64, Windows MSYS2 — between them, this exercises four of the
+// documented strings.
+
+import std.os
+import std.string
+
+main() {
+    p = os.platform()
+    if string.length(p) == 0 {
+        println("FAIL: platform() returned empty string")
+        exit(1)
+    }
+
+    // Set of values documented in the module.ae doc-comment plus
+    // "unknown". A future BSD / WASM port should add itself here.
+    is_known = 0
+    if p == "linux" { is_known = 1 }
+    if p == "darwin" { is_known = 1 }
+    if p == "windows" { is_known = 1 }
+    if p == "freebsd" { is_known = 1 }
+    if p == "openbsd" { is_known = 1 }
+    if p == "netbsd" { is_known = 1 }
+    if p == "dragonfly" { is_known = 1 }
+    if p == "solaris" { is_known = 1 }
+    if p == "wasm" { is_known = 1 }
+    if p == "unknown" { is_known = 1 }
+
+    if is_known == 0 {
+        println("FAIL: platform() returned unrecognized value '${p}'")
+        exit(1)
+    }
+
+    println("  PASS: platform() == '${p}'")
+
+    // os.arch() — the companion CPU-arch accessor. Same strategy: verify the
+    // value is in the documented, normalized set and never empty. The CI matrix
+    // (x86_64 + ARM64 hosts) exercises the two common values. Decided at compile
+    // time, so under a cross-compile it is the TARGET arch, not the host's.
+    a = os.arch()
+    if string.length(a) == 0 {
+        println("FAIL: arch() returned empty string")
+        exit(1)
+    }
+
+    arch_known = 0
+    if a == "x86_64" { arch_known = 1 }
+    if a == "arm64" { arch_known = 1 }
+    if a == "i386" { arch_known = 1 }
+    if a == "arm" { arch_known = 1 }
+    if a == "riscv64" { arch_known = 1 }
+    if a == "loongarch64" { arch_known = 1 }
+    if a == "ppc64le" { arch_known = 1 }
+    if a == "s390x" { arch_known = 1 }
+    if a == "wasm32" { arch_known = 1 }
+    if a == "wasm64" { arch_known = 1 }
+    if a == "unknown" { arch_known = 1 }
+
+    if arch_known == 0 {
+        println("FAIL: arch() returned unrecognized value '${a}'")
+        exit(1)
+    }
+
+    // The normalized vocabulary is the point: never the raw uname spellings.
+    if a == "amd64" {
+        println("FAIL: arch() must normalize amd64 -> x86_64")
+        exit(1)
+    }
+    if a == "aarch64" {
+        println("FAIL: arch() must normalize aarch64 -> arm64")
+        exit(1)
+    }
+
+    println("  PASS: arch() == '${a}'")
+    println("OK")
+}

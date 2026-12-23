@@ -1,0 +1,71 @@
+// #260 Tier 0: server-side TLS termination test driver.
+//
+// Spins up an HTTP server on a TLS-enabled ephemeral port with a route
+// that returns "pure-tls-vertical-ok". The shell runner verifies handshake +
+// response with curl --cacert.
+
+import std.http
+import std.os
+// Opt in to the pure TLS backend; std.http no longer pulls it in, because
+// doing so gave every std.http user an fs capability requirement.
+import std.cryptography.tls13_server
+
+extern exit(code: int)
+
+handle_root(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "pure-tls-vertical-ok")
+}
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    cert_path = os_getenv("CERT_PATH")
+    key_path = os_getenv("KEY_PATH")
+    if cert_path == 0 || key_path == 0 {
+        println("FAIL: CERT_PATH / KEY_PATH must be set")
+        exit(1)
+    }
+
+    raw = http.server_create(0)
+
+    // Bind all interfaces: `localhost` resolves to ::1 on some boxes and
+    // 127.0.0.1 on others, and the client must reach it either way.
+    // Bind :: so a client dialling "localhost" reaches us whether that
+    // resolves to ::1 or 127.0.0.1 -- it is ::1-only on some boxes.
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 {
+        println("FAIL: server_create returned null")
+        exit(1)
+    }
+
+    tls_err = http.server_set_tls(raw, cert_path, key_path)
+    if tls_err != "" {
+        println("FAIL: server_set_tls: ${tls_err}")
+        exit(1)
+    }
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(raw, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(raw)}")
+
+    http.server_get(raw, "/", handle_root, 0)
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    // Block forever (the runner sends SIGTERM after curl finishes).
+    sleep(60000)
+    exit(0)
+}

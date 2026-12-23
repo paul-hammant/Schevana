@@ -1,0 +1,675 @@
+// Validate std.cryptography.tls13_cert — the TLS 1.3 CertificateVerify
+// signature check (RFC 8446 §4.4.3) and the X.509 SPKI parse.
+//
+// No recorded transcript is needed: we PRODUCE valid CertificateVerify
+// signatures over the exact §4.4.3 content (with p256 and ed25519 keys we
+// generate here), confirm verify_cert_verify accepts them, and confirm a
+// tampered signature / wrong transcript is rejected. We also assert the
+// signed-content construction (64×0x20 || context || 0x00 || hash).
+
+import std.cryptography.tls13_cert
+import std.cryptography.p256
+import std.cryptography.ed25519
+import std.cryptography.sha2
+import std.cryptography.asn1
+import std.bytes
+import std.string
+import std.list
+import std.io
+
+extern exit(code: int)
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+extern string_length(s: string) -> int
+
+fn hexval(h: int) -> int {
+    if h >= 48 && h <= 57 { return h - 48 }
+    if h >= 97 && h <= 102 { return h - 87 }
+    if h >= 65 && h <= 70 { return h - 55 }
+    return 0
+}
+
+// SHA-256 of a std.bytes buffer (streaming path; sha256_bytes wants a string).
+fn sha256b(data: ptr, len: int) -> ptr {
+    ctx, err = sha2.new("sha256")
+    sha2.update(ctx, bytes.view(data)[0..len])
+    return sha2.final_bytes(ctx)
+}
+fn from_hex(s: string) -> ptr {
+    slen = string_length(s)
+    n = slen / 2
+    b = bytes.new(n)
+    if n == 0 { return b }
+    i = 0
+    while i < n {
+        bytes.set(b, i, (hexval(string_char_at_n(s, slen, i * 2)) << 4) | hexval(string_char_at_n(s, slen, i * 2 + 1)))
+        i = i + 1
+    }
+    return b
+}
+
+// Signature fixtures are retained beyond their original short validity
+// windows. Tests that exercise path mechanics pin only the parsed policy
+// window; the signed TBS bytes remain untouched.
+fn set_path_fixture_validity(c: *tls13_cert.LeafCert) {
+    bytes.free(c.not_before)
+    c.not_before = from_hex("3236303130313030303030305a")
+    c.not_before_len = 13
+    bytes.free(c.not_after)
+    c.not_after = from_hex("3335303130313030303030305a")
+    c.not_after_len = 13
+}
+
+// Parse a DER certificate and return its pathLenConstraint; -1 when its
+// basicConstraints is malformed (a negative pathLenConstraint is: the
+// certificate is then refused, not read as a looser limit); -999 when the
+// parse fails or the certificate has none.
+fn parsed_path_len(hex: string) -> int {
+    der = from_hex(hex)
+    c = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    err = tls13_cert.parse_certificate(bytes.view(der), &c)
+    v = -999
+    if string.equals(err, "") == 1 && (c.ext_bits & tls13_cert.EXT_PATHLEN) != 0 { v = c.path_len }
+    if string.equals(err, "") == 1 && (c.ext_bits & tls13_cert.EXT_MALFORMED) != 0 { v = -1 }
+    tls13_cert.free_leaf(&c); bytes.free(der)
+    return v
+}
+
+// Encode a DER INTEGER (with sign byte) from a 32-byte big-endian magnitude,
+// writing to `out` at `off`; returns new offset.
+fn der_int(out: ptr, off: int, mag32: ptr) -> int {
+    // find index of first non-zero byte (or 31 if all-zero -> value 0)
+    fn_start = 0
+    i = 0
+    found = 0
+    while i < 32 {
+        if found == 0 {
+            if (bytes.get(mag32, i) & 0xFF) != 0 { fn_start = i; found = 1 }
+        }
+        i = i + 1
+    }
+    if found == 0 { fn_start = 31 } // value 0 -> one 0x00 byte
+    mag_len = 32 - fn_start
+    need_pad = 0
+    if (bytes.get(mag32, fn_start) & 0x80) != 0 { need_pad = 1 }
+    content_len = mag_len + need_pad
+    bytes.set(out, off, 0x02) // INTEGER tag
+    bytes.set(out, off + 1, content_len)
+    p = off + 2
+    if need_pad == 1 {
+        bytes.set(out, p, 0)
+        p = p + 1
+    }
+    k = 0
+    while k < mag_len {
+        bytes.set(out, p + k, bytes.get(mag32, fn_start + k) & 0xFF)
+        k = k + 1
+    }
+    return p + mag_len
+}
+
+// Wrap (r32,s32) into a DER  SEQUENCE { INTEGER r, INTEGER s }.
+// Parse a DER ECDSA-Sig-Value SEQUENCE { INTEGER r, INTEGER s } into two
+// fresh 32-byte big-endian buffers (right-aligned, sign byte stripped).
+fn read_der_int_at(sig: ptr, off: int) -> (ptr, int) {
+    // sig[off] == 0x02 (INTEGER), sig[off+1] == length
+    ilen = bytes.get(sig, off + 1) & 0xFF
+    istart = off + 2
+    // strip a leading 0x00 sign byte
+    if ilen > 0 {
+        if (bytes.get(sig, istart) & 0xFF) == 0 { istart = istart + 1; ilen = ilen - 1 }
+    }
+    out = bytes.new(32)
+    z = 0
+    while z < 32 { bytes.set(out, z, 0); z = z + 1 }
+    dst = 32 - ilen
+    k = 0
+    while k < ilen { bytes.set(out, dst + k, bytes.get(sig, istart + k) & 0xFF); k = k + 1 }
+    return out, off + 2 + (bytes.get(sig, off + 1) & 0xFF)
+}
+fn split_der_ecdsa(sig: ptr) -> (ptr, ptr) {
+    // sig[0]=0x30 (SEQUENCE), sig[1]=seq_len, then INTEGER r, INTEGER s.
+    r, next = read_der_int_at(sig, 2)
+    s, _ = read_der_int_at(sig, next)
+    return r, s
+}
+
+fn der_ecdsa_sig(r32: ptr, s32: ptr) -> (ptr, int) {
+    tmp = bytes.new(80)
+    bytes.set(tmp, 79, 0)
+    inner = der_int(tmp, 2, r32)
+    inner = der_int(tmp, inner, s32)
+    seq_len = inner - 2
+    bytes.set(tmp, 0, 0x30)
+    bytes.set(tmp, 1, seq_len)
+    total = inner
+    return tmp, total
+}
+
+// Copy an ASCII string into a fresh bytes buffer of its exact length.
+fn str_to_bytes(s: string) -> ptr {
+    n = string_length(s)
+    b = bytes.new(n)
+    i = 0
+    while i < n {
+        bytes.set(b, i, string_char_at_n(s, n, i) & 0xFF)
+        i = i + 1
+    }
+    return b
+}
+
+// A LeafCert carrying only notBefore/notAfter times (for validity tests).
+fn mk_leaf_times(nb: string, na: string) -> tls13_cert.LeafCert {
+    lf = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: str_to_bytes(nb), not_before_len: string_length(nb), not_after: str_to_bytes(na), not_after_len: string_length(na), dns_names: null }
+    return lf
+}
+
+// A LeafCert carrying a single SAN dNSName (for hostname tests).
+fn mk_leaf_san(name: string) -> tls13_cert.LeafCert {
+    lf = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: list_new() }
+    _ = list.add(lf.dns_names, str_to_bytes(name))
+    return lf
+}
+
+main() {
+    total_ok = 1
+
+    // A fixed 32-byte transcript hash stand-in (SHA-256 output size).
+    th = from_hex("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+
+    // --- content construction ---
+    content, clen = tls13_cert.cert_verify_content(bytes.view(th)[0..32])
+    ctx = "TLS 1.3, server CertificateVerify"
+    ctx_len = string.length(ctx)
+    ok = 1
+    if clen != 64 + ctx_len + 1 + 32 { println("FAIL content length ${clen}"); ok = 0 }
+    i = 0
+    while i < 64 {
+        if bytes.get(content, i) != 0x20 { ok = 0 }
+        i = i + 1
+    }
+    if bytes.get(content, 64 + ctx_len) != 0 { println("FAIL missing 0x00 separator"); ok = 0 }
+    if bytes.get(content, clen - 1) != 0x99 { println("FAIL trailing transcript byte"); ok = 0 }
+    if ok == 1 { println("ok   cert_verify_content structure") } else { total_ok = 0 }
+    bytes.free(content)
+
+    // --- Ed25519 CertificateVerify ---
+    ed_seed = from_hex("9d61b19deffcbb00000000000000000000000000000000000000000000000000")
+    ed_pub = ed25519.publickey(ed_seed)
+    // Sign the exact §4.4.3 content ourselves, then verify via the module.
+    c2, c2len = tls13_cert.cert_verify_content(bytes.view(th)[0..32])
+    ed_sig = ed25519.sign(ed_seed, bytes.view(c2)[0..c2len])
+    bytes.free(c2)
+    if tls13_cert.verify_cert_verify(tls13_cert.SCHEME_ED25519, ed_pub, null, bytes.view(th)[0..32], bytes.view(ed_sig)[0..64]) == 1 {
+        println("ok   ed25519 CertificateVerify accepts valid sig")
+    } else {
+        println("FAIL ed25519 CertificateVerify rejected valid sig"); total_ok = 0
+    }
+    // Tamper the signature -> reject.
+    bytes.set(ed_sig, 0, (bytes.get(ed_sig, 0) ^ 0x01) & 0xFF)
+    if tls13_cert.verify_cert_verify(tls13_cert.SCHEME_ED25519, ed_pub, null, bytes.view(th)[0..32], bytes.view(ed_sig)[0..64]) == 0 {
+        println("ok   ed25519 CertificateVerify rejects tampered sig")
+    } else {
+        println("FAIL ed25519 CertificateVerify accepted tampered sig"); total_ok = 0
+    }
+    bytes.free(ed_seed)
+    bytes.free(ed_pub)
+    bytes.free(ed_sig)
+
+    // --- ECDSA-P256 CertificateVerify ---
+    priv = from_hex("c477f9f65c22cce20657faa5b2d1d8122336f851a508a1ed04e479c34985bf96")
+    px, py = p256.scalar_mult_base(priv)
+    c3, c3len = tls13_cert.cert_verify_content(bytes.view(th)[0..32])
+    digest = sha256b(c3, c3len)
+    bytes.free(c3)
+    r32, s32 = p256.ecdsa_sign(priv, digest)
+    dsig, dlen = der_ecdsa_sig(r32, s32)
+    if tls13_cert.verify_cert_verify(tls13_cert.SCHEME_ECDSA_P256_SHA256, px, py, bytes.view(th)[0..32], bytes.view(dsig)[0..dlen]) == 1 {
+        println("ok   ecdsa-p256 CertificateVerify accepts valid sig")
+    } else {
+        println("FAIL ecdsa-p256 CertificateVerify rejected valid sig"); total_ok = 0
+    }
+    // Wrong transcript hash -> reject.
+    th2 = from_hex("00bbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+    if tls13_cert.verify_cert_verify(tls13_cert.SCHEME_ECDSA_P256_SHA256, px, py, bytes.view(th2)[0..32], bytes.view(dsig)[0..dlen]) == 0 {
+        println("ok   ecdsa-p256 CertificateVerify rejects wrong transcript")
+    } else {
+        println("FAIL ecdsa-p256 accepted wrong transcript"); total_ok = 0
+    }
+
+    // --- mTLS: CLIENT CertificateVerify sign round-trip (RFC 8446 §4.4.3) ---
+    // Sign the client content with the client key, then verify the DER sig is a
+    // valid ECDSA-P256 signature over SHA-256(client content).
+    ccv_sig = tls13_cert.sign_client_cert_verify_ecdsa_p256(priv, bytes.view(th)[0..32])
+    ccv_content, ccv_clen = tls13_cert.client_cert_verify_content(bytes.view(th)[0..32])
+    ccv_digest = sha256b(ccv_content, ccv_clen)
+    // The client content differs from the server content (context string), so a
+    // sig over the CLIENT content must verify with the client digest...
+    crr, css = split_der_ecdsa(ccv_sig)
+    if p256.ecdsa_verify(px, py, ccv_digest, crr, css) == 1 {
+        println("ok   client CertificateVerify signs + verifies")
+    } else { println("FAIL client CertificateVerify sig"); total_ok = 0 }
+    // ...and must NOT verify against the SERVER content (different context).
+    if p256.ecdsa_verify(px, py, digest, crr, css) == 0 {
+        println("ok   client sig does not verify under server context")
+    } else { println("FAIL client sig verified under server context"); total_ok = 0 }
+    bytes.free(ccv_sig); bytes.free(ccv_content); bytes.free(ccv_digest)
+    bytes.free(crr); bytes.free(css)
+
+    // --- SERVER CertificateVerify sign (the pure server's path): the DER
+    // signature verifies as a server CertificateVerify, and a key outside
+    // [1, n-1] signs nothing.
+    scv_sig = tls13_cert.sign_server_cert_verify_ecdsa_p256(priv, bytes.view(th)[0..32])
+    if tls13_cert.verify_cert_verify(tls13_cert.SCHEME_ECDSA_P256_SHA256, px, py, bytes.view(th)[0..32], bytes.view(scv_sig)) == 1 {
+        println("ok   server CertificateVerify signs + verifies")
+    } else { println("FAIL server CertificateVerify sig"); total_ok = 0 }
+    bytes.free(scv_sig)
+    zkey = from_hex("0000000000000000000000000000000000000000000000000000000000000000")
+    if tls13_cert.sign_server_cert_verify_ecdsa_p256(zkey, bytes.view(th)[0..32]) == null {
+        println("ok   server CertificateVerify refuses a zero key")
+    } else { println("FAIL server CertificateVerify signed with a zero key"); total_ok = 0 }
+    bytes.free(zkey)
+    bytes.free(priv)
+    bytes.free(px)
+    bytes.free(py)
+    bytes.free(digest)
+    bytes.free(r32)
+    bytes.free(s32)
+    bytes.free(dsig)
+    bytes.free(th2)
+    bytes.free(th)
+
+    // --- validity-period check (Nic's "expired must fail") ---
+    // notBefore 2020, notAfter 2020 -> expired.
+    exp = mk_leaf_times("200101000000Z", "200102000000Z")
+    if string.equals(tls13_cert.check_validity(&exp), "") != 1 {
+        println("ok   expired cert rejected")
+    } else { println("FAIL expired cert accepted"); total_ok = 0 }
+    tls13_cert.free_leaf(&exp)
+    // notBefore 2030 -> not yet valid.
+    fut = mk_leaf_times("300101000000Z", "310101000000Z")
+    if string.equals(tls13_cert.check_validity(&fut), "") != 1 {
+        println("ok   not-yet-valid cert rejected")
+    } else { println("FAIL not-yet-valid cert accepted"); total_ok = 0 }
+    tls13_cert.free_leaf(&fut)
+    // notBefore 2020, notAfter 2040 -> currently valid.
+    val = mk_leaf_times("200101000000Z", "400101000000Z")
+    if string.equals(tls13_cert.check_validity(&val), "") == 1 {
+        println("ok   currently-valid cert accepted")
+    } else { println("FAIL currently-valid cert rejected"); total_ok = 0 }
+    tls13_cert.free_leaf(&val)
+
+    // --- hostname / SAN matching (Nic's "wrong host must fail") ---
+    hw = mk_leaf_san("*.example.com")
+    if string.equals(tls13_cert.check_hostname(&hw, "foo.example.com"), "") == 1 {
+        println("ok   *.example.com matches foo.example.com")
+    } else { println("FAIL wildcard rejected valid host"); total_ok = 0 }
+    if string.equals(tls13_cert.check_hostname(&hw, "example.com"), "") != 1 {
+        println("ok   *.example.com rejects bare example.com")
+    } else { println("FAIL wildcard matched bare domain"); total_ok = 0 }
+    if string.equals(tls13_cert.check_hostname(&hw, "a.b.example.com"), "") != 1 {
+        println("ok   *.example.com rejects a.b.example.com")
+    } else { println("FAIL wildcard spanned two labels"); total_ok = 0 }
+    tls13_cert.free_leaf(&hw)
+    // A wildcard over a top-level domain matches nothing (x509-limbo's
+    // public-suffix-wildcard-san, #1298).
+    htld = mk_leaf_san("*.com")
+    if string.equals(tls13_cert.check_hostname(&htld, "example.com"), "") != 1 {
+        println("ok   *.com matches nothing")
+    } else { println("FAIL *.com matched example.com"); total_ok = 0 }
+    tls13_cert.free_leaf(&htld)
+    he = mk_leaf_san("api.example.com")
+    if string.equals(tls13_cert.check_hostname(&he, "API.example.com"), "") == 1 {
+        println("ok   exact match is case-insensitive")
+    } else { println("FAIL exact match not case-insensitive"); total_ok = 0 }
+    if string.equals(tls13_cert.check_hostname(&he, "evil.com"), "") != 1 {
+        println("ok   exact SAN rejects wrong host")
+    } else { println("FAIL exact SAN matched wrong host"); total_ok = 0 }
+    tls13_cert.free_leaf(&he)
+
+    // --- chain building + self-signed rejection (Nic's "self-signed must fail") ---
+    // A small ECDSA-P256 PKI generated offline: eca signs eleaf; ess is a
+    // separate self-signed cert (issuer == subject, NOT signed by eca).
+    eca_der = from_hex("308201ac30820153a00302010202147adbec3ab8d2659db358913dcb52b94381dd1235300a06082a8648ce3d040302302c3115301306035504030c0c4543205465737420526f6f7431133011060355040a0c0a41657468657254657374301e170d3236303732383231333633325a170d3336303732353231333633325a302c3115301306035504030c0c4543205465737420526f6f7431133011060355040a0c0a416574686572546573743059301306072a8648ce3d020106082a8648ce3d03010703420004884a91e1b1ff9aade000eb19175b2222364773c348e3b926f6bafdd2aff0000645e7ad368930fd9241fca9c470f0bc2179543c0081e31e8fe099d8c0f43b6e33a3533051301d0603551d0e041604140096d04dcc2db8b08fb4a70f34d2431d03fe10b9301f0603551d230418301680140096d04dcc2db8b08fb4a70f34d2431d03fe10b9300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020347003044022019711a6e00867ff4bd34a8b9f49db4e20a449394a896f33b37222b7f9fdefe0b02203491f3dbdca8b042101f427cdb4a6bdf8304bd1853f46e429b44b05444293f49")
+    elf_der = from_hex("308201af30820155a0030201020214795024acd1f59d13ea26ee4bba4c458593d6f63b300a06082a8648ce3d040302302c3115301306035504030c0c4543205465737420526f6f7431133011060355040a0c0a41657468657254657374301e170d3236303732383231333633325a170d3237303732383231333633325a30293112301006035504030c096c6f63616c686f737431133011060355040a0c0a416574686572546573743059301306072a8648ce3d020106082a8648ce3d030107034200042b3e0fe701f9228fee88ca310d6b4ccde616ad50d7be20f226738027d49f9b691db45e3360408187f8d4e117773919fbc4821ebe52298e8144057d2dda935cc5a358305630140603551d11040d300b82096c6f63616c686f7374301d0603551d0e041604149d72e1349a900b4c8b972c2f2699c448425be1d2301f0603551d230418301680140096d04dcc2db8b08fb4a70f34d2431d03fe10b9300a06082a8648ce3d0403020348003045022100c3ed2bce214ebe239a7f3728b4d527751fb6e727a24ae305777c1ea66fbc7fbe022066eabc2c915a2de69eb7fe673beeb4875bd2c579299178fe8c1cd8b1a40e5d8a")
+    ess_der = from_hex("308201b230820157a00302010202140ecd8a7952500bc62290c557787f5e076f13d8ab300a06082a8648ce3d04030230233112301006035504030c096c6f63616c686f7374310d300b060355040a0c044576696c301e170d3236303732383231343034335a170d3237303732383231343034335a30233112301006035504030c096c6f63616c686f7374310d300b060355040a0c044576696c3059301306072a8648ce3d020106082a8648ce3d03010703420004831376b41fd5c5f61f2309e38372184e7c4e6a574b5ba139f3bbf283a88bb1ef3a42af8b407fe9db34a8883b7690646169a183f7ea2b00808dbaa5e1ed8fbddca3693067301d0603551d0e041604149b9ba9b9b18dcc35984a55192fa4d5a9ed8b6c75301f0603551d230418301680149b9ba9b9b18dcc35984a55192fa4d5a9ed8b6c75300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020349003046022100eed78b2a101f6712826acb3726f2a10710b146d90b792bcc39a2f4ea1c8e9025022100f0289c5029f09f47b2355fe24d3da04fc6c98362f28984f93869a9aeb3eb2f26")
+    eca = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    elf = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    ess = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(eca_der)[0..432], &eca)
+    tls13_cert.parse_certificate(bytes.view(elf_der)[0..435], &elf)
+    tls13_cert.parse_certificate(bytes.view(ess_der)[0..438], &ess)
+    trust = list_new()
+    _ = list.add(trust, &eca)
+    // Legit leaf chains to its CA.
+    if string.equals(tls13_cert.chain_verify(&elf, trust), "") == 1 {
+        println("ok   CA-signed leaf chains to anchor")
+    } else { println("FAIL legit leaf rejected by chain_verify"); total_ok = 0 }
+    // Self-signed cert does NOT chain to any anchor -> rejected.
+    if string.equals(tls13_cert.chain_verify(&ess, trust), "") != 1 {
+        println("ok   self-signed cert rejected (no trusted anchor)")
+    } else { println("FAIL self-signed cert accepted"); total_ok = 0 }
+    // Empty trust store rejects even the legit leaf.
+    empty = list_new()
+    if string.equals(tls13_cert.chain_verify(&elf, empty), "") != 1 {
+        println("ok   empty trust store rejects everything")
+    } else { println("FAIL empty trust store accepted a cert"); total_ok = 0 }
+    list_free(empty)
+    list_free(trust)
+    tls13_cert.free_leaf(&eca); tls13_cert.free_leaf(&elf); tls13_cert.free_leaf(&ess)
+    bytes.free(eca_der); bytes.free(elf_der); bytes.free(ess_der)
+
+    // --- RSA-PSS server CertificateVerify (SCHEME_RSA_PSS_RSAE_SHA256) ---
+    // A real RSA-2048 PSS(SHA-256, salt=32) signature over the RFC 8446
+    // §4.4.3 content for a fixed 32-byte transcript hash (0x00..0x1f),
+    // with the leaf RSAPublicKey SEQUENCE{n,e} as the SPKI key blob.
+    rsa_spki = from_hex("3082010a0282010100b2ea251f97391dec908f54e44ddd36bcb95d320a46bc6a39d9f54d14b263ebfd3bad694b68673072c55f717485ef79f7981e336560d3c79adbad07ca3e71969c749f8f9e7a360bc59acf6d502806203b71f6b34d86a6a6c82c86b6bf269e64a1ec1c5e1643ee17250c89ee4c58fc8445b34a1ed1b570ac8f0099001571ceb65122b4b5da8e92a10974a6cc7435a8a29d8abfab1289005aa8bf644fd378b5fb190b4185eb5c6c3fb828f80a06da4adab0f6a4a5e137b1c0093fb985f837a4160c8fc956ed4f46f58400e865d68e0277d925de3f3537e279fcde7d4ee39e13ddef81591f41b7acd9814406af93827b8a169143696dbe975a4129dd04718d8d038b0203010001")
+    rsa_sig = from_hex("59f2417a31649c0040504c1d58e5629c97ed5e6f790b538584390efb7ff870137e0363d5f5cea5b1aadf0a3935fbcbe56f20838bbb2a5342e46d3f9a4e16b9b53dcf1df588cb9213200a445b46273c1ef03da6ba9401db49bf81c18a7584907744ac625a429d4edfbe5adcf41fc3edfc3e78004d2d39ed52894716571657dee2cbbd3cc9d6ce4e3d8644db5147438f7bdca55cb841716d6294d9e8a76e34788dc39b849af51b6484ed46d350d05127e3611c2f0a1c47137a5d0ea68192ff8079885f5b13a99cce2aa830effbea500deb047bd04a2e250d8a3d5af76b14b59540173080258a57aa2d8f43b034bf0930ee1f3c7b732a5e89f2a8b970dc0da295fe")
+    rsa_th = from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    if tls13_cert.verify_cert_verify_rsa_pss(bytes.view(rsa_spki), bytes.view(rsa_th)[0..32], bytes.view(rsa_sig)) == 1 {
+        println("ok   RSA-PSS CertificateVerify accepts valid sig")
+    } else { println("FAIL RSA-PSS rejected valid sig"); total_ok = 0 }
+    bytes.set(rsa_sig, 0, (bytes.get(rsa_sig, 0) ^ 0x01) & 0xFF)
+    if tls13_cert.verify_cert_verify_rsa_pss(bytes.view(rsa_spki), bytes.view(rsa_th)[0..32], bytes.view(rsa_sig)) == 0 {
+        println("ok   RSA-PSS CertificateVerify rejects tampered sig")
+    } else { println("FAIL RSA-PSS accepted tampered sig"); total_ok = 0 }
+    bytes.free(rsa_spki); bytes.free(rsa_sig); bytes.free(rsa_th)
+
+    // --- intermediate-CA chain building (validate_chain) ---
+    // 3-level ECDSA PKI: leaf <- intermediate <- root. Only root is trusted;
+    // the intermediate is a server-sent CA the path must traverse. These
+    // fixtures were valid from 2026-07-28 to 2026-07-30, so the path is
+    // validated at a time inside that window (validate_chain checks every
+    // certificate's validity, as chain_verify_path does now, at the present).
+    at3 = "20260729120000"
+    cp_root = from_hex("3082017e30820123a00302010202145c702d3cc21d8183652f2cfa02e9b7f6844b8da5300a06082a8648ce3d04030230143112301006035504030c095465737420526f6f74301e170d3236303732383232353133325a170d3236303733313232353133325a30143112301006035504030c095465737420526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200041740254dfbb1c90c7ef083091d0f4c1622a202de87b55cedd2bb0f786b4f244c6bbde1bf3abb3ddb0e1644e8234a1aa3f867de35303edb156664c450800f2801a3533051301d0603551d0e04160414b27999d5d4667a7a87cc5357cb0a866c2236e699301f0603551d23041830168014b27999d5d4667a7a87cc5357cb0a866c2236e699300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020349003046022100ac69c0f3a06e882a53f23af02c53f176ec0f3bafe20e89ec59343a733ccddcc4022100be41ede785a8c707b48917082ffaa0cf3ccc4f99744eb3f83d0bbcd1c4de84a2")
+    cp_int = from_hex("3082018e30820135a00302010202144dabe3cd6d7512d3897ae34ff552226c0d16125a300a06082a8648ce3d04030230143112301006035504030c095465737420526f6f74301e170d3236303732383232353133335a170d3236303733313232353133335a301c311a301806035504030c115465737420496e7465726d6564696174653059301306072a8648ce3d020106082a8648ce3d030107034200041c75b3de45ad714bcbd377f4fc50a2f94b24e53632fa9478fe0ed1bd1fa4dbb403458519822dca095933ced4a4ec876661a6efa5682b55b8ecba92e15d045755a35d305b300c0603551d13040530030101ff300b0603551d0f040403020204301d0603551d0e041604140a74b333ea0cd034f90333f79cd1127feca903ab301f0603551d23041830168014b27999d5d4667a7a87cc5357cb0a866c2236e699300a06082a8648ce3d040302034700304402206fe0684b0bb4e4d3e85dae7d88267a3768a218c115e262f60ddd477e5535d08902204f1dd369a0e932cef441f6fdd923c4a430315aca27937f2cde1f8031e58be210")
+    cp_leaf = from_hex("3082018b30820130a003020102021402b286e4bdc746e47304f6935a264a8f9606f2d9300a06082a8648ce3d040302301c311a301806035504030c115465737420496e7465726d656469617465301e170d3236303732383232353133335a170d3236303733303232353133335a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d0301070342000410f1edfe0c66ec3ebe94f1689629f901d215e9592104da1e3f1dcfa8af65a8b882c14adb2d0379069c87545c81544b86a37ec3c8bbdd28d5bb799fdcb185ad66a358305630140603551d11040d300b82096c6f63616c686f7374301d0603551d0e04160414ef5c392fa331d2e00730805fc54a1083a45b1531301f0603551d230418301680140a74b333ea0cd034f90333f79cd1127feca903ab300a06082a8648ce3d0403020349003046022100f523de6be6de2fe0849888b1f5275e6ac437f64cbada051ba2c9529c0d66a301022100c86009498ab965939e733219e10175889c9ba1d501ba0febcaef880e96f430d9")
+    croot = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    cint = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    cleaf = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(cp_root), &croot)
+    tls13_cert.parse_certificate(bytes.view(cp_int), &cint)
+    tls13_cert.parse_certificate(bytes.view(cp_leaf), &cleaf)
+    set_path_fixture_validity(&cint)
+    canchors = list_new(); _ = list.add(canchors, &croot)
+    cinters = list_new(); _ = list.add(cinters, &cint)
+    cempty = list_new()
+    if string.equals(tls13_cert.validate_chain(&cleaf, cinters, canchors, at3, tls13_cert.PURPOSE_SERVER, -1), "") == 1 {
+        println("ok   leaf->intermediate->root path verified")
+    } else { println("FAIL intermediate chain rejected"); total_ok = 0 }
+    if string.equals(tls13_cert.validate_chain(&cleaf, cempty, canchors, at3, tls13_cert.PURPOSE_SERVER, -1), "") != 1 {
+        println("ok   leaf without intermediate rejected")
+    } else { println("FAIL leaf-alone accepted"); total_ok = 0 }
+    // The intermediate chains straight to the root, but its keyUsage is
+    // keyCertSign only, so it is no TLS leaf (#3309): refused for that, and
+    // not for want of a path.
+    ir = tls13_cert.validate_chain(&cint, cempty, canchors, at3, tls13_cert.PURPOSE_SERVER, -1)
+    if string.contains(ir, "keyUsage") == 1 {
+        println("ok   intermediate chains to root, refused as a TLS leaf (${ir})")
+    } else { println("FAIL intermediate as leaf: ${ir}"); total_ok = 0 }
+    if tls13_cert.leaf_is_ca(&cint) == 1 {
+        println("ok   intermediate has basicConstraints cA=TRUE")
+    } else { println("FAIL intermediate missing cA=TRUE"); total_ok = 0 }
+    if tls13_cert.leaf_key_cert_sign(&cint) == 1 {
+        println("ok   intermediate has keyCertSign asserted")
+    } else { println("FAIL intermediate missing keyCertSign"); total_ok = 0 }
+    if tls13_cert.leaf_is_ca(&cleaf) == 0 {
+        println("ok   leaf has cA=FALSE")
+    } else { println("FAIL leaf unexpectedly marked as CA"); total_ok = 0 }
+    // --- an issuing certificate must be a CA (#3303) ---
+    // Each signer below is issued by the trusted root and signs a certificate
+    // for victim.example. Every name and signature in all three chains is
+    // valid; only the signer's extensions differ. `openssl verify` rejects the
+    // first two ("invalid CA certificate") and accepts the third.
+    //   x_notca:  basicConstraints cA=FALSE, keyUsage digitalSignature
+    //   x_nosign: basicConstraints cA=TRUE,  keyUsage digitalSignature only
+    //   x_noku:   basicConstraints cA=TRUE,  no keyUsage extension
+    d_root = from_hex("3082019030820135a00302010202140a29bbd366ff167d9ef9737d0e2dfd40287e352d300a06082a8648ce3d04030230153113301106035504030c0a4c696d626f20526f6f74301e170d3236313032383038333432335a170d3336313032353038333432335a30153113301106035504030c0a4c696d626f20526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200047b78035b3243d3ea5ef621847f566fca7edb77021ca4bc3a903cd2922a25a6d1da874bb3e4f6c55d46c6c7e3a0a66759cf070c07d42cab4ec48a41221b6c2004a3633061301d0603551d0e04160414eeb9488716c940c6c5e6acca374b0cebf67443ff301f0603551d23041830168014eeb9488716c940c6c5e6acca374b0cebf67443ff300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d04030203490030460221008504165db5d46eb5ddb9460118a4de58bcc702e8a609e3658902a4482d7f79cd022100b6631f1596e1388f5574b1c17544ba6604a6cf499e0b86a5cdd027b44d73bc8f")
+    d_notca = from_hex("3082018b30820130a00302010202144662f7daf9691a8da0fc009950887d4c5683f36e300a06082a8648ce3d04030230153113301106035504030c0a4c696d626f20526f6f74301e170d3236313032383038333432335a170d3336313032353038333432335a30133111300f06035504030c084e6f7420412043413059301306072a8648ce3d020106082a8648ce3d03010703420004633bd9956861abf27e87f1589f581ef568389acc0da5212fc5fa8b3b3be02fd0aa984a0709652768af34dd3f90e1cca23597b0522587ef563c45eba4b6ce6a9aa360305e300c0603551d130101ff04023000300e0603551d0f0101ff040403020780301d0603551d0e04160414f37f47d890d9595a9429c94cf3f2799addcbaa17301f0603551d23041830168014eeb9488716c940c6c5e6acca374b0cebf67443ff300a06082a8648ce3d0403020349003046022100ae3fa9d6f34a73aa605ce0cd1e6f9a7064187e5957ecf51f8b5d60ee9a8ce2cd022100978a87651d3437666ec80560574885e1b76103f21d29efd9ac9fa5a125369ea4")
+    d_nosign = from_hex("3082019b30820141a00302010202144662f7daf9691a8da0fc009950887d4c5683f36f300a06082a8648ce3d04030230153113301106035504030c0a4c696d626f20526f6f74301e170d3236313032383038333432335a170d3336313032353038333432335a3021311f301d06035504030c16434120576974686f7574206b6579436572745369676e3059301306072a8648ce3d020106082a8648ce3d03010703420004aa5b417204f2d5dec33578340e6e1bae6dbecbe2a988f401c3438de49c23f51addbccf8361af9098551479830c21067e2c1d5cb80bf287df76a1a93d29ec2fb3a3633061300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020780301d0603551d0e04160414d921689daf000065be7b0328159a31434ae1d03c301f0603551d23041830168014eeb9488716c940c6c5e6acca374b0cebf67443ff300a06082a8648ce3d04030203480030450220403b9f6b0e7dff614a3170d1d3dfbc404866e2dfed9a9ac69f798f03480db34b02210082aaf387afa585aa054f91b337c391e3869ff5756531dbfbe1ec0e556a67f6e4")
+    d_noku = from_hex("308201883082012ea00302010202144662f7daf9691a8da0fc009950887d4c5683f370300a06082a8648ce3d04030230153113301106035504030c0a4c696d626f20526f6f74301e170d3236313032383038333433335a170d3336313032353038333433335a301e311c301a06035504030c13434120576974686f7574206b657955736167653059301306072a8648ce3d020106082a8648ce3d030107034200044509036cbbdb675cbdcb8eb833d65e4a97ac7ee460b722519a1aeff3aceccfeb40d61fc0aba47b91222905bcaf6bba47a00d4257d3c3a1e3dc65c53ce4a8fff6a3533051300f0603551d130101ff040530030101ff301d0603551d0e0416041442c54459f4b5ed925cb9a9af7271a09db5d0f099301f0603551d23041830168014eeb9488716c940c6c5e6acca374b0cebf67443ff300a06082a8648ce3d0403020348003045022100b9962f8dd30ccd29dc77df5c787234346812b2af843b035dbeb2eca9c27f87f702200e3f2a27a55d1ff906fd0e2ff7939d181b9eb729b8acc742a5baaeb618e9f8cd")
+    d_v_notca = from_hex("308201953082013ca00302010202141a95e24f105b25e80a6c673d6da1198307acdbb2300a06082a8648ce3d04030230133111300f06035504030c084e6f742041204341301e170d3236313032383038333432335a170d3336313032353038333432335a30193117301506035504030c0e76696374696d2e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200048a901e5f945b30dcdd2a6bbe4b7264e2f23957205be8d417169229d9080eb34fe72ac26868368db6535cbbf04990f45ec4204018cc1cc49e1bc5433bcef2d090a368306630190603551d1104123010820e76696374696d2e6578616d706c6530090603551d1304023000301d0603551d0e041604143381c29c605befd4602cb6fb81e1b91d11670337301f0603551d23041830168014f37f47d890d9595a9429c94cf3f2799addcbaa17300a06082a8648ce3d0403020347003044022005c900c5194ef208bf5e547e9d20de3d27571e694d0f8b0df765099f6a3050690220573843af3382dd7deb897c21044398794656c3abc99d258328ab296f8c17c0b2")
+    d_v_nosign = from_hex("308201a53082014aa0030201020214649c59edd6e759909f5ec28a3960d10aa35fa5dd300a06082a8648ce3d0403023021311f301d06035504030c16434120576974686f7574206b6579436572745369676e301e170d3236313032383038333432335a170d3336313032353038333432335a30193117301506035504030c0e76696374696d2e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200048a901e5f945b30dcdd2a6bbe4b7264e2f23957205be8d417169229d9080eb34fe72ac26868368db6535cbbf04990f45ec4204018cc1cc49e1bc5433bcef2d090a368306630190603551d1104123010820e76696374696d2e6578616d706c6530090603551d1304023000301d0603551d0e041604143381c29c605befd4602cb6fb81e1b91d11670337301f0603551d23041830168014d921689daf000065be7b0328159a31434ae1d03c300a06082a8648ce3d04030203490030460221008ad087e744e7e69fa9282f110aac599e9c77fae7134a3dfb0b24616c8c55721e022100bdf2cf8f3768c8ddaa56acb800f218bbc0cd16530ffa27ac3386282a6164abef")
+    d_v_noku = from_hex("308201a130820147a00302010202140f6e21e025af85138dc88ce1d39336b414849adc300a06082a8648ce3d040302301e311c301a06035504030c13434120576974686f7574206b65795573616765301e170d3236313032383038333433335a170d3336313032353038333433335a30193117301506035504030c0e76696374696d2e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200048a901e5f945b30dcdd2a6bbe4b7264e2f23957205be8d417169229d9080eb34fe72ac26868368db6535cbbf04990f45ec4204018cc1cc49e1bc5433bcef2d090a368306630190603551d1104123010820e76696374696d2e6578616d706c6530090603551d1304023000301d0603551d0e041604143381c29c605befd4602cb6fb81e1b91d11670337301f0603551d2304183016801442c54459f4b5ed925cb9a9af7271a09db5d0f099300a06082a8648ce3d04030203480030450221008ef54af85a4ed3267509480a98ae46240bec2adba6ae978e9ff0505f89b64a890220086de65a5a1aa0a5c9db8cb310df8a10eb11da9758dddf94c6540c536b12a2d9")
+    x_root = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    x_notca = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    x_nosign = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    x_noku = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    x_v_notca = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    x_v_nosign = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    x_v_noku = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(d_root), &x_root)
+    tls13_cert.parse_certificate(bytes.view(d_notca), &x_notca)
+    tls13_cert.parse_certificate(bytes.view(d_nosign), &x_nosign)
+    tls13_cert.parse_certificate(bytes.view(d_noku), &x_noku)
+    tls13_cert.parse_certificate(bytes.view(d_v_notca), &x_v_notca)
+    tls13_cert.parse_certificate(bytes.view(d_v_nosign), &x_v_nosign)
+    tls13_cert.parse_certificate(bytes.view(d_v_noku), &x_v_noku)
+    xanchors = list_new(); _ = list.add(xanchors, &x_root)
+    if tls13_cert.leaf_is_ca(&x_notca) == 0 {
+        println("ok   critical cA=FALSE parsed as not a CA")
+    } else { println("FAIL cA=FALSE certificate marked as CA"); total_ok = 0 }
+    if tls13_cert.leaf_is_ca(&x_nosign) == 1 && tls13_cert.leaf_key_cert_sign(&x_nosign) == 0 {
+        println("ok   cA=TRUE without keyCertSign parsed")
+    } else { println("FAIL cA/keyCertSign misparsed on x_nosign"); total_ok = 0 }
+    xi_notca = list_new(); _ = list.add(xi_notca, &x_notca)
+    if string.equals(tls13_cert.chain_verify_path(&x_v_notca, xi_notca, xanchors), "") != 1 {
+        println("ok   non-CA certificate rejected as an issuer")
+    } else { println("FAIL a non-CA certificate issued a trusted certificate"); total_ok = 0 }
+    xi_nosign = list_new(); _ = list.add(xi_nosign, &x_nosign)
+    if string.equals(tls13_cert.chain_verify_path(&x_v_nosign, xi_nosign, xanchors), "") != 1 {
+        println("ok   CA without keyCertSign rejected as an issuer")
+    } else { println("FAIL a CA without keyCertSign issued a trusted certificate"); total_ok = 0 }
+    xi_noku = list_new(); _ = list.add(xi_noku, &x_noku)
+    if string.equals(tls13_cert.chain_verify_path(&x_v_noku, xi_noku, xanchors), "") == 1 {
+        println("ok   CA with no keyUsage extension accepted as an issuer")
+    } else { println("FAIL a CA with no keyUsage extension was rejected"); total_ok = 0 }
+
+    pathlen_der = from_hex("308201943082013aa003020102021459562d737e1e060c34d015905f42155a6833c8ab300a06082a8648ce3d04030230163114301206035504030c0b506174684c656e5a65726f301e170d3236313032393037333731315a170d3336313032363037333731315a30163114301206035504030c0b506174684c656e5a65726f3059301306072a8648ce3d020106082a8648ce3d03010703420004390fc63d2b28603c5d079f1b36a221ed9416e328763445b2035b09263984e7e2e9005dafb8c1d0fbc41c9aa724108675ca327a375416cac1749fa49100db9a57a3663064301d0603551d0e041604140dc2001c67f67b04dab972449df9bdfb3fffd231301f0603551d230418301680140dc2001c67f67b04dab972449df9bdfb3fffd23130120603551d130101ff040830060101ff020100300e0603551d0f0101ff040403020204300a06082a8648ce3d0403020348003045022100ccb2eae5c09bca66b223921c843972eefb745b46d606bb1ca3ce6dddf86c969902205494af127cbfb2ee2ce27f31f94ce6466f25fb16ee2346fbd877f8a0b1e6fc05")
+    pathlen_cert = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    pathlen_err = tls13_cert.parse_certificate(bytes.view(pathlen_der), &pathlen_cert)
+    if string.equals(pathlen_err, "") == 1 && (pathlen_cert.ext_bits & tls13_cert.EXT_PATHLEN) != 0 && pathlen_cert.path_len == 0 {
+        println("ok   pathLenConstraint=0 parsed")
+    } else { println("FAIL pathLenConstraint=0 not parsed"); total_ok = 0 }
+    tls13_cert.free_leaf(&pathlen_cert); bytes.free(pathlen_der)
+
+    // pathLenConstraint=128 is DER INTEGER 00 80: the leading zero must not
+    // make it read as negative. 300 (01 2c) has no leading zero. The same
+    // certificate with the bytes changed to ff 80 (-128) must give the
+    // malformed -1: the certificate is refused. (Fixtures: openssl req -x509,
+    // prime256v1, pathlen:128/300.)
+    if parsed_path_len("3082017230820118a003020102021402e3400f60aba8e263948b45654d6cbe1889deca300a06082a8648ce3d04030230153113301106035504030c0a506174684c656e313238301e170d3236313032393037353832365a170d3336313032363037353832365a30153113301106035504030c0a506174684c656e3132383059301306072a8648ce3d020106082a8648ce3d030107034200042cce06783196bb7146e0a39b7dd2faa049a4cbcaf5cef3590cfde32a30fe66967479ba13f89f69b2806d74f2260df041e0fcf7b60adc0dd7dee9beb3a9d306fea3463044301d0603551d0e04160414b99719befb036c4a90681d1cb2d08fa30b35501b30130603551d130101ff040930070101ff02020080300e0603551d0f0101ff040403020204300a06082a8648ce3d0403020348003045022100ed34eefa744e8120877af33f75c9d17c63e26c8fa883f1f200c05d36d97b797202202ad4eca699a0b641a6687653a787cbb9c04f5b2f22fe617146efbb7baea10712") == 128 {
+        println("ok   pathLenConstraint=128 (00 80) parsed")
+    } else { println("FAIL pathLenConstraint=128 (00 80) misread"); total_ok = 0 }
+    if parsed_path_len("3082017330820118a00302010202143ac45b366b953d3b367dc2566c364f10b43abe76300a06082a8648ce3d04030230153113301106035504030c0a506174684c656e333030301e170d3236313032393037353832365a170d3336313032363037353832365a30153113301106035504030c0a506174684c656e3330303059301306072a8648ce3d020106082a8648ce3d030107034200042cce06783196bb7146e0a39b7dd2faa049a4cbcaf5cef3590cfde32a30fe66967479ba13f89f69b2806d74f2260df041e0fcf7b60adc0dd7dee9beb3a9d306fea3463044301d0603551d0e04160414b99719befb036c4a90681d1cb2d08fa30b35501b30130603551d130101ff040930070101ff0202012c300e0603551d0f0101ff040403020204300a06082a8648ce3d040302034900304602210085db7da35a750a83e979741ebf6e3202f203603d4c8349e22b2c1fb634f7b59c022100d7f734b746c5f0ed02ac92860a4fd454f7b58450f87b5e4f376a8d92008f77cb") == 300 {
+        println("ok   pathLenConstraint=300 parsed")
+    } else { println("FAIL pathLenConstraint=300 misread"); total_ok = 0 }
+    if parsed_path_len("3082017230820118a003020102021402e3400f60aba8e263948b45654d6cbe1889deca300a06082a8648ce3d04030230153113301106035504030c0a506174684c656e313238301e170d3236313032393037353832365a170d3336313032363037353832365a30153113301106035504030c0a506174684c656e3132383059301306072a8648ce3d020106082a8648ce3d030107034200042cce06783196bb7146e0a39b7dd2faa049a4cbcaf5cef3590cfde32a30fe66967479ba13f89f69b2806d74f2260df041e0fcf7b60adc0dd7dee9beb3a9d306fea3463044301d0603551d0e04160414b99719befb036c4a90681d1cb2d08fa30b35501b30130603551d130101ff040930070101ff0202ff80300e0603551d0f0101ff040403020204300a06082a8648ce3d0403020348003045022100ed34eefa744e8120877af33f75c9d17c63e26c8fa883f1f200c05d36d97b797202202ad4eca699a0b641a6687653a787cbb9c04f5b2f22fe617146efbb7baea10712") == -1 {
+        println("ok   a negative pathLenConstraint makes the certificate malformed (refused)")
+    } else { println("FAIL negative pathLenConstraint not rejected"); total_ok = 0 }
+    // A constraint of four bytes or more limits no path this code builds and
+    // reads as unbounded, as OpenSSL reads it (2^24 is INTEGER 01 00 00 00).
+    if parsed_path_len("308201953082013ba0030201020214277974184e4d89d1a391d2f7e3f20d019be5ac54300a06082a8648ce3d04030230153113301106035504030c0a506174684c656e426967301e170d3236313032393131313231315a170d3336313032363131313231315a30153113301106035504030c0a506174684c656e4269673059301306072a8648ce3d020106082a8648ce3d0301070342000479000f70cc7c75ae84f29b9cb098ee946f189c757fa0561d2f967e1633efda29a555b5d5b8b462a19960d1140c251987a32f1cc512196333d609f3fc1abdd6cda3693067301d0603551d0e041604146a1fd3240e3cf2a52de002a2d7ef6e123950e96d301f0603551d230418301680146a1fd3240e3cf2a52de002a2d7ef6e123950e96d30150603551d130101ff040b30090101ff020401000000300e0603551d0f0101ff040403020204300a06082a8648ce3d040302034800304502201b5d9447f6220daef9c023fa610073d3f6a96181b1c21c3eb1342a5409719ede02210089d4e84e8a9a69d7ed8beac8c8d5b17894417975d2cf50f79bbad1c222cf9ccc") == 2147483647 {
+        println("ok   a pathLenConstraint over three bytes (2^24) reads as unbounded")
+    } else { println("FAIL a pathLenConstraint over three bytes (2^24) not read as unbounded"); total_ok = 0 }
+    // 00 2c pads 44 with a zero it does not need: not DER, so refused.
+    if parsed_path_len("3082017330820118a00302010202143ac45b366b953d3b367dc2566c364f10b43abe76300a06082a8648ce3d04030230153113301106035504030c0a506174684c656e333030301e170d3236313032393037353832365a170d3336313032363037353832365a30153113301106035504030c0a506174684c656e3330303059301306072a8648ce3d020106082a8648ce3d030107034200042cce06783196bb7146e0a39b7dd2faa049a4cbcaf5cef3590cfde32a30fe66967479ba13f89f69b2806d74f2260df041e0fcf7b60adc0dd7dee9beb3a9d306fea3463044301d0603551d0e04160414b99719befb036c4a90681d1cb2d08fa30b35501b30130603551d130101ff040930070101ff0202002c300e0603551d0f0101ff040403020204300a06082a8648ce3d040302034900304602210085db7da35a750a83e979741ebf6e3202f203603d4c8349e22b2c1fb634f7b59c022100d7f734b746c5f0ed02ac92860a4fd454f7b58450f87b5e4f376a8d92008f77cb") == -1 {
+        println("ok   a zero-padded pathLenConstraint makes the certificate malformed (refused)")
+    } else { println("FAIL a zero-padded pathLenConstraint not rejected"); total_ok = 0 }
+    // basicConstraints { TRUE, INTEGER 0, INTEGER 300 }: a field repeated,
+    // where the last read as the limit (300); OpenSSL refuses it.
+    if parsed_path_len("3082016b30820111a00302010202146999b9510e204d6ffb4726086079ba68b0601751300a06082a8648ce3d0403023010310e300c06035504030c054243647570301e170d3236313032393132323734325a170d3336313032363132323734325a3010310e300c06035504030c0542436475703059301306072a8648ce3d020106082a8648ce3d0301070342000479000f70cc7c75ae84f29b9cb098ee946f189c757fa0561d2f967e1633efda29a555b5d5b8b462a19960d1140c251987a32f1cc512196333d609f3fc1abdd6cda349304730160603551d130101ff040c300a0101ff0201000202012c300e0603551d0f0101ff040403020106301d0603551d0e041604146a1fd3240e3cf2a52de002a2d7ef6e123950e96d300a06082a8648ce3d0403020348003045022100dbb1a3363187b7665c45adb235b56a49836462e53c4f515d9b60b9e74f29dc69022000e59e8cf2b2d37d58a10564fdc982d4ef902819442e8b6cc564b0696c2bf094") == -1 {
+        println("ok   a repeated pathLenConstraint makes the certificate malformed (refused)")
+    } else { println("FAIL a repeated pathLenConstraint not rejected"); total_ok = 0 }
+    // basicConstraints { INTEGER 300, TRUE }: the fields out of order.
+    if parsed_path_len("3082016c30820112a003020102021446a9b75cc80ce2b955ef026f22f18ac1669de5c0300a06082a8648ce3d04030230123110300e06035504030c0742436f72646572301e170d3236313032393132323734325a170d3336313032363132323734325a30123110300e06035504030c0742436f726465723059301306072a8648ce3d020106082a8648ce3d0301070342000479000f70cc7c75ae84f29b9cb098ee946f189c757fa0561d2f967e1633efda29a555b5d5b8b462a19960d1140c251987a32f1cc512196333d609f3fc1abdd6cda346304430130603551d130101ff040930070202012c0101ff300e0603551d0f0101ff040403020106301d0603551d0e041604146a1fd3240e3cf2a52de002a2d7ef6e123950e96d300a06082a8648ce3d0403020348003045022100e4477ed80ddcb98ef0debd3898009527947f286cc528df600c34ba45e74824d802207d7934b465b91e0d054b03172b16c3fec11b78e7706402ecbab52a88b71bdba3") == -1 {
+        println("ok   a pathLenConstraint before the cA makes the certificate malformed (refused)")
+    } else { println("FAIL a pathLenConstraint before the cA not rejected"); total_ok = 0 }
+    // basicConstraints SEQUENCE { TRUE } 00: a byte after the SEQUENCE in the
+    // extension's value, where nothing may follow it.
+    if parsed_path_len("308201693082010fa00302010202145059a6c88a79125ca556555bc49781efdbf81898300a06082a8648ce3d04030230123110300e06035504030c074243747261696c301e170d3236313032393133313835305a170d3336313032363133313835305a30123110300e06035504030c074243747261696c3059301306072a8648ce3d020106082a8648ce3d0301070342000479000f70cc7c75ae84f29b9cb098ee946f189c757fa0561d2f967e1633efda29a555b5d5b8b462a19960d1140c251987a32f1cc512196333d609f3fc1abdd6cda343304130100603551d130101ff040630030101ff00300e0603551d0f0101ff040403020106301d0603551d0e041604146a1fd3240e3cf2a52de002a2d7ef6e123950e96d300a06082a8648ce3d040302034800304502204bfa672d0c2023e11ae84ace2c5ca6f5290bb2d0953947051de3d59deed04ea50221008920e0e075e3709d7f741027381803d469e23f66d90f8ec424f8103f9216aae4") == -1 {
+        println("ok   a byte after basicConstraints makes the certificate malformed (refused)")
+    } else { println("FAIL a byte after basicConstraints not rejected"); total_ok = 0 }
+
+    // pathLenConstraint counts intermediate CAs, not the target certificate,
+    // even when that target happens to assert cA.
+    x_noku.ext_bits = x_noku.ext_bits | tls13_cert.EXT_PATHLEN
+    x_noku.path_len = 0
+    x_v_noku.is_ca = 1
+    if string.equals(tls13_cert.chain_verify_path(&x_v_noku, xi_noku, xanchors), "") == 1 {
+        println("ok   pathLenConstraint excludes the target certificate")
+    } else { println("FAIL pathLenConstraint counted the target certificate"); total_ok = 0 }
+    x_noku.ext_bits = x_noku.ext_bits & ~tls13_cert.EXT_PATHLEN
+    x_v_noku.is_ca = 0
+
+    // A dead-end certificate can share the subject and public key of the
+    // valid issuer. Path construction must try the next matching candidate.
+    bt_bad = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(d_noku), &bt_bad)
+    bytes.free(bt_bad.issuer)
+    bt_bad.issuer = from_hex("3000")
+    bt_bad.issuer_len = 2
+    bt_inters = list_new(); _ = list.add(bt_inters, &bt_bad); _ = list.add(bt_inters, &x_noku)
+    if string.equals(tls13_cert.chain_verify_path(&x_v_noku, bt_inters, xanchors), "") == 1 {
+        println("ok   path construction backtracks past a dead-end issuer")
+    } else { println("FAIL path construction stopped at a dead-end issuer"); total_ok = 0 }
+    list_free(bt_inters)
+    tls13_cert.free_leaf(&bt_bad)
+
+    // The issuing certificate's validity window is part of path validation.
+    iv_int = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(d_noku), &iv_int)
+    bytes.free(iv_int.not_after)
+    iv_int.not_after = from_hex("3236303130313030303030305a")
+    iv_int.not_after_len = 13
+    iv_inters = list_new(); _ = list.add(iv_inters, &iv_int)
+    if string.equals(tls13_cert.chain_verify_path(&x_v_noku, iv_inters, xanchors), "") != 1 {
+        println("ok   expired intermediate rejected")
+    } else { println("FAIL expired intermediate accepted"); total_ok = 0 }
+    list_free(iv_inters)
+    tls13_cert.free_leaf(&iv_int)
+
+    // Put a root-key clone between the ordinary intermediate and an aliased
+    // trust anchor. Its pathLenConstraint=0 forbids the subordinate CA.
+    pl_signer = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    pl_anchor = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(d_root), &pl_signer)
+    tls13_cert.parse_certificate(bytes.view(d_root), &pl_anchor)
+    bytes.free(pl_signer.issuer)
+    pl_signer.issuer = from_hex("3003310130")
+    pl_signer.issuer_len = 5
+    bytes.free(pl_anchor.subject)
+    pl_anchor.subject = from_hex("3003310130")
+    pl_anchor.subject_len = 5
+    pl_signer.ext_bits = pl_signer.ext_bits | tls13_cert.EXT_PATHLEN
+    pl_signer.path_len = 0
+    pl_inters = list_new(); _ = list.add(pl_inters, &x_noku); _ = list.add(pl_inters, &pl_signer)
+    pl_anchors = list_new(); _ = list.add(pl_anchors, &pl_anchor)
+    pl_err = tls13_cert.chain_verify_path(&x_v_noku, pl_inters, pl_anchors)
+    if string.equals(pl_err, "a CA's path length constraint is exceeded") == 1 {
+        println("ok   pathLenConstraint rejects excess subordinate CAs")
+    } else { println("FAIL pathLenConstraint and an excess subordinate CA: '${pl_err}'"); total_ok = 0 }
+    list_free(pl_inters); list_free(pl_anchors)
+    tls13_cert.free_leaf(&pl_signer); tls13_cert.free_leaf(&pl_anchor)
+
+    list_free(xi_notca); list_free(xi_nosign); list_free(xi_noku); list_free(xanchors)
+    tls13_cert.free_leaf(&x_root); bytes.free(d_root)
+    tls13_cert.free_leaf(&x_notca); bytes.free(d_notca)
+    tls13_cert.free_leaf(&x_nosign); bytes.free(d_nosign)
+    tls13_cert.free_leaf(&x_noku); bytes.free(d_noku)
+    tls13_cert.free_leaf(&x_v_notca); bytes.free(d_v_notca)
+    tls13_cert.free_leaf(&x_v_nosign); bytes.free(d_v_nosign)
+    tls13_cert.free_leaf(&x_v_noku); bytes.free(d_v_noku)
+    list_free(canchors); list_free(cinters); list_free(cempty)
+    tls13_cert.free_leaf(&croot); tls13_cert.free_leaf(&cint); tls13_cert.free_leaf(&cleaf)
+    bytes.free(cp_root); bytes.free(cp_int); bytes.free(cp_leaf)
+
+    // --- P-384 / SHA-384 chain hop (mirrors real CDN chains, e.g. Cloudflare) ---
+    // P-256 leaf (ecdsa-with-SHA384) <- P-384 intermediate <- P-384 root; the
+    // intermediate->root hop exercises ecdsa-with-SHA384 on a P-384 key.
+    p3_root = from_hex("308201bb30820140a00302010202143b4dd64f182548ee3b4db75b13a8056dcab225b0300a06082a8648ce3d04030330143112301006035504030c095033383420526f6f74301e170d3236303732383233323034375a170d3236303733313233323034375a30143112301006035504030c095033383420526f6f743076301006072a8648ce3d020106052b8104002203620004e8cec1ccdf3617fe9d5ed125213cbc44c59d042296aabd3e8f3ee254720218387186645288ce368b0f85a6de2fb6eb66a3bbc6cd8a7f6d9c69fa146cf2474d106c21371bb12d18140c8f56a9de6a27a175b5ac676f1fac3de0b8df425f123f2ba3533051301d0603551d0e041604143199a441395addd70ef98c40f0f9bb5deb258041301f0603551d230418301680143199a441395addd70ef98c40f0f9bb5deb258041300f0603551d130101ff040530030101ff300a06082a8648ce3d0403030369003066023100d92a730144a13a69cafe4fdb6aac0f11a73720c8c139398ed8b517b86a1745cbf843d7e6cafba79b0a69a35d8532d11a023100f760d19516a65ff3cffca412c3b7eb065dcbba060d5f6fa15d3877d19b5ad3aac4654f8939d8d38dc4ed2e3c0d650250")
+    p3_int = from_hex("308201bf30820145a00302010202147da90084287b98be35e8d0f8b0560f14551202ef300a06082a8648ce3d04030330143112301006035504030c095033383420526f6f74301e170d3236303732383233323034375a170d3236303733313233323034375a301c311a301806035504030c115033383420496e7465726d6564696174653076301006072a8648ce3d020106052b8104002203620004507484ddb93c1e5669110a6a4553908b10024d6f9815a14163766f345da99794408e172a6f41797d7ffa9932c8ea55045c2214780e4ca693c37cbec98cee36cab06035e40bfb8c7df4367ea24f730cbdeaffef55247d59ebf8b8b85a4065731ea350304e300c0603551d13040530030101ff301d0603551d0e04160414f454ad54fef131117122913fa2a9405e39590bd6301f0603551d230418301680143199a441395addd70ef98c40f0f9bb5deb258041300a06082a8648ce3d04030303680030650231009062c469e647bc1ed74dba16ad9dae64874e2553761f60e9b5ec9ba3d524235832c1e602dc338919ec8eb8e81d8f370b023021eb3efd29f65703132409340757ad5fcf261ea0ffac9f309b5bfc8ca3752a1b04b40d6242d592e070ac585e67af954e")
+    p3_leaf = from_hex("308201ab30820130a0030201020214630cdd4abcb25aefaa8c8ed4fd78f20890c307e0300a06082a8648ce3d040303301c311a301806035504030c115033383420496e7465726d656469617465301e170d3236303732383233323330365a170d3236303733303233323330365a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200042bd74544c6d2914d7014fdced7ee45c8eae202d5cf49683f507035853d293a7a91c7fbf62c6f775ed813995839e86438fa103a9e64c686b72580dccbc58c525ca358305630140603551d11040d300b82096c6f63616c686f7374301d0603551d0e04160414b794ef309a904f1e3ac5f8d0411edc36eaa2c0fb301f0603551d23041830168014f454ad54fef131117122913fa2a9405e39590bd6300a06082a8648ce3d04030303690030660231009c75af244bd359d8c9ee1ecb8dd109f88e624da9b4946d5895d23f284f7253bb8b8eda49bbd0165de5ee8079a01c456f023100a07599984a4a581989aa81222a33d1a7b7ba3bf8325320d16b087f0df2540229f7e8dc0c4c0d11daef1529d41740f52f")
+    p3r = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    p3i = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    p3l = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    tls13_cert.parse_certificate(bytes.view(p3_root), &p3r)
+    tls13_cert.parse_certificate(bytes.view(p3_int), &p3i)
+    tls13_cert.parse_certificate(bytes.view(p3_leaf), &p3l)
+    set_path_fixture_validity(&p3i)
+    p3anchors = list_new(); _ = list.add(p3anchors, &p3r)
+    p3inters = list_new(); _ = list.add(p3inters, &p3i)
+    if string.equals(tls13_cert.validate_chain(&p3l, p3inters, p3anchors, at3, tls13_cert.PURPOSE_SERVER, -1), "") == 1 {
+        println("ok   P-256 leaf <- P-384/SHA-384 intermediate <- P-384 root verified")
+    } else { println("FAIL P-384 chain hop rejected"); total_ok = 0 }
+    list_free(p3anchors); list_free(p3inters)
+    tls13_cert.free_leaf(&p3r); tls13_cert.free_leaf(&p3i); tls13_cert.free_leaf(&p3l)
+    bytes.free(p3_root); bytes.free(p3_int); bytes.free(p3_leaf)
+
+    // --- OCSP stapled-response status parse (RFC 6960) ---
+    // Real openssl-generated OCSP responses for the same leaf: one GOOD,
+    // one REVOKED. parse_ocsp_status must distinguish them so the client
+    // can fail closed on a revoked certificate.
+    ocsp_good = from_hex("308204e20a0100a08204db308204d706092b0601050507300101048204c8308204c4308192a11930173115301306035504030c0c4f4353502054657374204341180f32303236303732393138343930315a30643062304d300906052b0e03021a05000414aa7e92cd07a9c58fa500330dab7dba0aae40835f04145f4aa1e73e24d5121375e26ac5e75d2c228ba5c402140eedf3d3fbf5d097cc8df815a4bc7b776ed317598000180f32303236303732393138343930315a300d06092a864886f70d01010b0500038201010099992c9bb72be8968ae7b757d0bcdbaa19e2f7c6c199cdfbba84041d30c6b5dc2b5acfe0eeda41d32a0f418cef3379b56fe4af0c862c92dfca90decea58c2c9d30a500328af7fbed90143a7de7a9bc13ed47f820fd76a6fd719b024fde0bcad9fdddad35126d530ee6844c28e2f2095928b061232a51c4d90299d93f139475a5f4372965b3c0fea019c6d195714cc32d6bb5d69a85cf34ee15dc38db0f4f184de53e7fa69e9a6efd5b06685bdf66d2f215be6703baf46ea25172a63e9a9a0a046b3a97dab229afa850cde0977ffe5c468dfa2af9e457c74e51690799c7f9545296fb39cf454930f8a2a0596d14bc57ae785d0e9d33ccf3fc68a5a94e545ef8c6a0820317308203133082030f308201f7a003020102021407256f81c07bd6a9ba0e4cf664574e6cffdda8bc300d06092a864886f70d01010b050030173115301306035504030c0c4f4353502054657374204341301e170d3236303732393138343930305a170d3236303830313138343930305a30173115301306035504030c0c4f435350205465737420434130820122300d06092a864886f70d01010105000382010f003082010a0282010100c44ec06e5b27a5cd457bc7bbbd583c385322990b8ce61b0ee676cb8d0400f7d55c4eb97f88c3d9017ac6de591819adcbff4551ccf08859aaac445b8387c2ac2f4b5870270b85dc3d522f2029790710fd92b101cb3274d0a157ea3b71046d6b92a7045311e064225f2f4445880968c8e08673fb3ecac340a93beaa1f41fa9ab5a684c0299f79277b09f60c848b79f5f87fea1ee5f05b38d76f9d85fc71bfb04a0f003d4541d0f361f54444a78ea83558bca488a334d32061ff3e202760c6e53b07784312c4e0013c3c55da010f2f1e36147751593cefcfeab7e6b37d262f9cbffb22c95e5c46325befb6fb0cdc971f0b71546a32cd9f063343aea9dbd4800c3a90203010001a3533051301d0603551d0e041604145f4aa1e73e24d5121375e26ac5e75d2c228ba5c4301f0603551d230418301680145f4aa1e73e24d5121375e26ac5e75d2c228ba5c4300f0603551d130101ff040530030101ff300d06092a864886f70d01010b050003820101005969a78c9982e935c5045b33644a736bfbce110a18f3b8fd215fd0094a419fdc75c03151a3a75bdd71f8b28a7ef0af38ac07447f298fbb8917fadecde94dbb77ae6ff7f239418c5626b0a335e39edeff0ddcb01d91a58f6609ed385a15e63899cf1f5c4ed3e45cc877a5d8727f148e374836dcf5f28866ec6ab4cfeb0d8a7e955263d1364f7972583c39261221a42fb95734ad38184769be3e31358846e174de0d4f746de8427b4c1b45717578188257b2a9c45e18cf35d0876a325060cdd4019d8d758c5607c24ced2996da5c398b5a4d4831e4e2d59f0128c7e398e61877d636930937058fb9445bbc816d11f1b575a3e325587388636222767cfd14e282f2")
+    if tls13_cert.parse_ocsp_status(bytes.view(ocsp_good)[0..1254]) == tls13_cert.OCSP_GOOD {
+        println("ok   OCSP good response -> GOOD")
+    } else { println("FAIL OCSP good"); total_ok = 0 }
+    ocsp_rev = from_hex("308204f30a0100a08204ec308204e806092b0601050507300101048204d9308204d53081a3a11930173115301306035504030c0c4f4353502054657374204341180f32303236303732393138343930315a30753073304d300906052b0e03021a05000414aa7e92cd07a9c58fa500330dab7dba0aae40835f04145f4aa1e73e24d5121375e26ac5e75d2c228ba5c402140eedf3d3fbf5d097cc8df815a4bc7b776ed31759a111180f32303236303732393138343930315a180f32303236303732393138343930315a300d06092a864886f70d01010b05000382010100210c61438cc84bd9642d61fa81deedde83a6e93771f14acc0e2c9ca1f5c04934b55a62a0c587d13e172bd24c41ea25447f80e881155d44411eb33e36744a72fe180e54ae827c2142736ce9ac98f7d2673692d3d13554db49b76705c6778db5296238c88cd5717548f1677348aebb991ab0873734dccbe7839ae33aa3ef837568ba0c8501f56ef44d931347143852ce6269ea70e880fd2cf25cc5895c77583aa477d27ef45daeeaa54c65ebdfc54494ae66da48dd4e996921ae998af4a98c3b06fc079712fa41a4f62f303417b6be9d6485c138bf390adcf07f85b682a10fc5ba130847c88de575d9f9e38491089728a54badf267463e0136358d72c654eb45aba0820317308203133082030f308201f7a003020102021407256f81c07bd6a9ba0e4cf664574e6cffdda8bc300d06092a864886f70d01010b050030173115301306035504030c0c4f4353502054657374204341301e170d3236303732393138343930305a170d3236303830313138343930305a30173115301306035504030c0c4f435350205465737420434130820122300d06092a864886f70d01010105000382010f003082010a0282010100c44ec06e5b27a5cd457bc7bbbd583c385322990b8ce61b0ee676cb8d0400f7d55c4eb97f88c3d9017ac6de591819adcbff4551ccf08859aaac445b8387c2ac2f4b5870270b85dc3d522f2029790710fd92b101cb3274d0a157ea3b71046d6b92a7045311e064225f2f4445880968c8e08673fb3ecac340a93beaa1f41fa9ab5a684c0299f79277b09f60c848b79f5f87fea1ee5f05b38d76f9d85fc71bfb04a0f003d4541d0f361f54444a78ea83558bca488a334d32061ff3e202760c6e53b07784312c4e0013c3c55da010f2f1e36147751593cefcfeab7e6b37d262f9cbffb22c95e5c46325befb6fb0cdc971f0b71546a32cd9f063343aea9dbd4800c3a90203010001a3533051301d0603551d0e041604145f4aa1e73e24d5121375e26ac5e75d2c228ba5c4301f0603551d230418301680145f4aa1e73e24d5121375e26ac5e75d2c228ba5c4300f0603551d130101ff040530030101ff300d06092a864886f70d01010b050003820101005969a78c9982e935c5045b33644a736bfbce110a18f3b8fd215fd0094a419fdc75c03151a3a75bdd71f8b28a7ef0af38ac07447f298fbb8917fadecde94dbb77ae6ff7f239418c5626b0a335e39edeff0ddcb01d91a58f6609ed385a15e63899cf1f5c4ed3e45cc877a5d8727f148e374836dcf5f28866ec6ab4cfeb0d8a7e955263d1364f7972583c39261221a42fb95734ad38184769be3e31358846e174de0d4f746de8427b4c1b45717578188257b2a9c45e18cf35d0876a325060cdd4019d8d758c5607c24ced2996da5c398b5a4d4831e4e2d59f0128c7e398e61877d636930937058fb9445bbc816d11f1b575a3e325587388636222767cfd14e282f2")
+    if tls13_cert.parse_ocsp_status(bytes.view(ocsp_rev)[0..1271]) == tls13_cert.OCSP_REVOKED {
+        println("ok   OCSP revoked response -> REVOKED")
+    } else { println("FAIL OCSP revoked"); total_ok = 0 }
+    // A truncated / garbage response must be OCSP_ERROR, never GOOD.
+    ocsp_bad = from_hex("3003020100")
+    if tls13_cert.parse_ocsp_status(bytes.view(ocsp_bad)[0..5]) != tls13_cert.OCSP_GOOD {
+        println("ok   malformed OCSP not treated as GOOD")
+    } else { println("FAIL malformed OCSP accepted"); total_ok = 0 }
+    bytes.free(ocsp_good); bytes.free(ocsp_rev); bytes.free(ocsp_bad)
+
+    // --- malformed-cert parse must be REFUSED, not accepted (#1942) ---
+    // parse_tbs_fields dropped the error half of six TBS field reads (version,
+    // signature algId, issuer, validity, subject, SPKI), so a certificate
+    // truncated mid-TBS parsed "successfully" into a LeafCert built from a read
+    // that failed. Two assertions, and the pair is the point: a real
+    // certificate must still parse, and a truncated one must not. Every other
+    // parse_certificate call in this file discards the error it returns, so on
+    // its own the refusal check would also pass a fix that refused everything.
+    good_der = from_hex("308201af30820155a0030201020214795024acd1f59d13ea26ee4bba4c458593d6f63b300a06082a8648ce3d040302302c3115301306035504030c0c4543205465737420526f6f7431133011060355040a0c0a41657468657254657374301e170d3236303732383231333633325a170d3237303732383231333633325a30293112301006035504030c096c6f63616c686f737431133011060355040a0c0a416574686572546573743059301306072a8648ce3d020106082a8648ce3d030107034200042b3e0fe701f9228fee88ca310d6b4ccde616ad50d7be20f226738027d49f9b691db45e3360408187f8d4e117773919fbc4821ebe52298e8144057d2dda935cc5a358305630140603551d11040d300b82096c6f63616c686f7374301d0603551d0e041604149d72e1349a900b4c8b972c2f2699c448425be1d2301f0603551d230418301680140096d04dcc2db8b08fb4a70f34d2431d03fe10b9300a06082a8648ce3d0403020348003045022100c3ed2bce214ebe239a7f3728b4d527751fb6e727a24ae305777c1ea66fbc7fbe022066eabc2c915a2de69eb7fe673beeb4875bd2c579299178fe8c1cd8b1a40e5d8a")
+    good_len = bytes.length(good_der)
+    // Sanity: the untruncated cert parses cleanly, so a later failure is the
+    // truncation talking, not a bad fixture.
+    base = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    if string.equals(tls13_cert.parse_certificate(bytes.view(good_der)[0..good_len], &base), "") == 1 {
+        println("ok   full leaf DER parses (baseline)")
+    } else { println("FAIL baseline leaf DER did not parse"); total_ok = 0 }
+    tls13_cert.free_leaf(&base)
+    bytes.free(good_der)
+
+    // A Certificate whose TBS content stops after version + serialNumber. The
+    // outer Certificate SEQUENCE and the TBS SEQUENCE are both well-formed (their
+    // length headers match their bodies), so parse_certificate reaches
+    // parse_tbs_fields — but the TBS body ends before the signature-algId field,
+    // so that inner read_tlv hits end-of-input. Before the fix, parse_tbs_fields
+    // discarded that error and returned "", accepting a cert with empty issuer /
+    // subject / validity / SPKI; now the error propagates.
+    //   Certificate SEQUENCE (0x30 len)
+    //     TBS SEQUENCE (0x30 0x08)
+    //       [0] { INTEGER 2 }   A0 03 02 01 02   (version)
+    //       INTEGER 1           02 01 01         (serialNumber)
+    //   (no signatureAlgorithm / issuer / validity / subject / SPKI)
+    short_tbs = from_hex("300a3008a003020102020101")
+    stlf = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    sterr = tls13_cert.parse_certificate(bytes.view(short_tbs), &stlf)
+    if string.equals(sterr, "") != 1 {
+        println("ok   TBS truncated after serialNumber is refused")
+    } else {
+        println("FAIL cert with empty issuer/subject/SPKI accepted"); total_ok = 0
+    }
+    tls13_cert.free_leaf(&stlf)
+    bytes.free(short_tbs)
+
+    if total_ok == 0 {
+        println("tls13_cert: FAILURES")
+        exit(1)
+    }
+    println("tls13_cert: all checks pass")
+}

@@ -1,0 +1,107 @@
+// Regression for #1369: std.path surfaces the lexical helpers (clean/rel/
+// is_within_base) that previously lived only under std.fs, plus a separator
+// accessor so callers stop hardcoding "/". `clean` is a pure lexical normalize
+// (no filesystem access), so it works on paths that don't exist yet.
+
+import std.path
+import std.os
+import std.string
+import std.io
+
+extern exit(code: int)
+
+fn ck(got: string, want: string, label: string, ok: int) -> int {
+    if string.equals(got, want) == 1 {
+        println("ok   ${label}")
+        return ok
+    }
+    println("FAIL ${label}: got '${got}' want '${want}'")
+    return 0
+}
+
+main() {
+    total_ok = 1
+
+    // Lexical normalize on a path that does NOT exist (the whole point vs realpath).
+    total_ok = ck(path.clean("a/./b/../c"), "a/c", "clean collapses . and ..", total_ok)
+    total_ok = ck(path.clean("//x//y/"), "/x/y", "clean collapses // and trailing /", total_ok)
+    total_ok = ck(path.clean(""), ".", "clean('') -> '.'", total_ok)
+
+    // Separator accessor (POSIX '/'; on Windows this returns '\\').
+    sep = path.separator()
+    if string.equals(sep, "/") == 1 {
+        println("ok   path.separator() = '/'")
+    } else {
+        // Don't hard-fail on Windows where it is "\\"; just assert non-empty.
+        if string.length(sep) == 1 {
+            println("ok   path.separator() = '${sep}' (non-POSIX platform)")
+        } else {
+            println("FAIL path.separator() = '${sep}'"); total_ok = 0
+        }
+    }
+
+    // The helpers that were previously fs-only are reachable via std.path.
+    total_ok = ck(path.join("a", "b"), "a/b", "path.join", total_ok)
+    total_ok = ck(path.rel("/x", "/x/y/z"), "y/z", "path.rel", total_ok)
+    // A base that climbs above what target can be reached from has no
+    // relative path (Go's filepath.Rel errors). It used to give
+    // rel("../a", "b") = "../../b", which joined onto ../a is ../../b, not b.
+    total_ok = ck("${string.length(path.rel("../a", "b"))}", "0", "path.rel: base above target's root has no answer", total_ok)
+    total_ok = ck("${string.length(path.rel("/a", "b"))}", "0", "path.rel: absolute vs relative has no answer", total_ok)
+    // A leading '..' both sides share is just a common prefix.
+    total_ok = ck(path.rel("../a", "../a/b"), "b", "path.rel under a shared '..'", total_ok)
+    total_ok = ck(path.rel("../a", "../b"), "../b", "path.rel across a shared '..'", total_ok)
+
+    if path.is_within_base("/base", "/base/sub/f") == 1 {
+        println("ok   path.is_within_base true for a contained path")
+    } else {
+        println("FAIL path.is_within_base"); total_ok = 0
+    }
+    if path.is_within_base("/base", "/base/../escape") == 0 {
+        println("ok   path.is_within_base false for a .. escape")
+    } else {
+        println("FAIL path.is_within_base allowed a .. escape"); total_ok = 0
+    }
+
+    if total_ok == 1 {
+        // #1369: on Windows the lexical helpers must understand backslashes and
+        // drive letters. These assertions only run on the Windows CI job, which is
+        // the only place the branch is live; on POSIX a backslash is an ordinary
+        // filename byte and must NOT be treated as a separator.
+        if os.platform() == "windows" {
+            if path.clean("C:\\a\\b\\..\\c") != "C:/a/c" {
+                println("FAIL windows clean did not collapse .. in a backslash path")
+                exit(1)
+            }
+            if path.is_within_base("C:\\base", "C:\\base\\sub\\f") != 1 {
+                println("FAIL windows is_within_base rejected a contained path")
+                exit(1)
+            }
+            if path.is_within_base("C:\\base", "C:\\base\\..\\escape") != 0 {
+                println("FAIL windows is_within_base accepted an escape")
+                exit(1)
+            }
+            if path.separator() != "\\" {
+                println("FAIL windows separator is not a backslash")
+                exit(1)
+            }
+            println("ok   windows backslash + drive-letter handling")
+        } else {
+            if path.clean("a\\b") != "a\\b" {
+                println("FAIL posix treated a backslash as a separator")
+                exit(1)
+            }
+            println("ok   posix leaves a backslash as an ordinary byte")
+        }
+
+        if path.join_clean("bucket", "a/../b") != "bucket/b" && path.separator() == "/" {
+            println("FAIL path.join_clean not reachable from std.path")
+            exit(1)
+        }
+        println("ok   path.join_clean reachable from std.path")
+
+        println("path_clean_separator: all checks pass")
+    } else {
+        println("path_clean_separator: FAILURES"); exit(1)
+    }
+}

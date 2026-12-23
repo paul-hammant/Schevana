@@ -1,0 +1,1433 @@
+// std.http - HTTP Client & Server (alias for std.net)
+//
+// NB the pure-Aether TLS backends are deliberately NOT imported here.
+// std.cryptography.tls13_server reads the certificate and key with std.fs, so
+// importing it from this module gave every std.http user an fs/os capability
+// requirement they had not asked for -- `--emit=lib --with=net` started
+// rejecting `import std.http` because the graph now reached std.os. Serving
+// TLS genuinely does need file access, so the opt-in belongs at the
+// application that wants it:
+//
+//     import std.http
+//     import std.cryptography.tls13_server   // pure TLS server, needs --with=fs
+//
+// The C side reaches the implementation through weak symbols
+// (aether_pure_tls_server_* in aether_http_server.c), so the import is purely
+// what pulls the definitions into the link; nothing here calls them.
+//
+// This is a convenience module that re-exports HTTP functions from std.net.
+// You can use either:
+//   import std.http  (this module)
+//   import std.net   (consolidated networking module)
+//
+// The implementations are in std/net/aether_http.c and std/net/aether_http_server.c
+// which are compiled into libaether.a
+
+import std.string
+import std.url
+
+exports(
+    http_get_raw, http_get_with_timeout_raw, http_get_with_timeout_ns_raw,
+    http_post_raw, http_put_raw, http_delete_raw,
+    http_response_free, http_response_status_code,
+    http_response_body_str, http_response_headers_str,
+    http_response_status, http_response_body, http_response_headers,
+    http_response_error, http_response_ok,
+    get, get_with_timeout, post, put, delete, status_text,
+    TLS_KX_ANY, TLS_KX_PQ, TLS_KX_PQ1024, set_tls_key_exchange_policy,
+    http_server_create, http_server_bind_raw, http_server_error, http_server_port, http_server_start_raw,
+    server_set_host,
+    http_server_start_background_raw,
+    http_server_stop, http_server_free,
+    http_server_set_tls_raw, server_set_tls, http_server_set_tls_pem_raw, server_set_tls_pem,
+    http_server_set_tls_backend_raw, server_set_tls_backend,
+    http_server_set_keepalive_raw, server_set_keepalive,
+    http_server_set_max_body_raw, server_set_max_body,
+    http_server_set_head_timeout_raw, server_set_head_timeout,
+    http_server_set_body_timeout_raw, server_set_body_timeout,
+    http_server_set_body_rate_window_raw, server_set_body_rate_window,
+    http_server_set_tls_handshake_timeout_raw, server_set_tls_handshake_timeout,
+    http_server_set_h2_max_age_raw, server_set_h2_max_age,
+    http_server_set_loop_max_connections_raw, server_set_loop_max_connections,
+    http_server_set_park_max_connections_raw, server_set_park_max_connections,
+    http_server_set_max_connections_per_ip_raw, server_set_max_connections_per_ip,
+    http_server_set_h2_raw, server_set_h2,
+    http_server_allow_h2_older_nghttp2_raw, server_allow_h2_older_nghttp2,
+    http_server_set_multi_accept_raw, server_set_multi_accept,
+    http_server_set_h2_concurrent_dispatch_raw, server_set_h2_concurrent_dispatch,
+    http_server_drain_connection,
+    http_server_shutdown_graceful_raw, server_shutdown_graceful,
+    http_server_monitor_listening_raw, http_server_monitor_stopped_raw,
+    http_server_monitor_null_raw, http_server_has_monitor, http_server_monitor_tls,
+    monitor, listening, stopped, console_monitor, null_monitor,
+    http_server_set_health_probes_raw, server_set_health_probes,
+    http_server_set_access_log_raw, server_set_access_log,
+    http_server_set_metrics_raw, server_set_metrics,
+    server_sse,
+    http_response_sse_upgrade_raw,
+    sse_send, sse_send_id, sse_send_full, sse_comment, sse_close,
+    response_upgrade_sse,
+    response_begin_chunked, chunked_write, chunked_end,
+    server_websocket,
+    ws_connect, ws_client_free,
+    http_ws_message_length,
+    ws_send_text, ws_send_binary, ws_recv,
+    ws_recv_timeout, ws_poll, ws_fd,
+    ws_message, ws_message_bytes, ws_close,
+    http_ws_set_max_message_raw, ws_set_max_message,
+    http_server_set_ws_max_message_raw, server_set_ws_max_message,
+    server_bind, server_start, server_start_background,
+    http_server_add_route, http_server_get, http_server_post,
+    http_server_put, http_server_delete,
+    http_server_use_middleware, http_server_use_middleware_loop_safe,
+    http_get_header, http_get_query_param, http_get_path_param,
+    http_request_free,
+    http_response_create, http_response_set_status, http_response_get_status,
+    http_response_set_header, http_response_add_header,
+    http_response_clear_headers,
+    http_response_set_body, response_set_body_bytes,
+    response_accept_tunnel,
+    http_response_json, http_server_response_free,
+    http_server_set_actor_handler,
+    http_request_body_read_raw, http_get_request_body_read,
+    http_get_request_body_read_length, http_release_request_body_read,
+    request_body_read, request_body_complete,
+    http_mime_type,
+    serve_file, serve_static,
+    request_method, request_path, request_body,
+    request_body_length, request_body_bytes, request_query, query_param,
+    request_remote_addr, request_remote_port, request_conn_id,
+    server_on_conn_close,
+    request_local_addr, request_local_port,
+    request_scheme, request_is_tls, request_http_version,
+    request_header_count, request_header_name, request_header_value,
+    ae_io_cancel, await_io
+)
+
+// HTTP Client — raw ptr-returning externs.
+// These are the escape hatch for code that needs direct access to the
+// underlying HttpResponse struct (e.g. to inspect headers and body
+// together, or to implement custom retry logic). Most callers should
+// use the Go-style wrappers below.
+//
+// The one-line calls (get, post, put, delete) each open a connection of
+// their own and close it after the response. Connection reuse belongs to an
+// owner: std.http.client's pool_new, handed to each request that may share
+// its connections.
+
+extern http_get_raw(url: string) -> ptr
+// http.get with a per-call timeout. 0ns blocks forever
+// (matches http.get's default). Sub-second values are rounded UP to
+// whole seconds because the underlying SO_RCVTIMEO field is integer
+// seconds. Use this any time the target URL isn't local — a hung
+// DNS lookup or unresponsive server otherwise stalls the calling
+// actor's entire message handler.
+extern http_get_with_timeout_raw(url: string, timeout_ms: int) -> ptr
+extern http_get_with_timeout_ns_raw(url: string, timeout: Duration) -> ptr
+extern http_post_raw(url: string, body: string, content_type: string) -> ptr
+extern http_put_raw(url: string, body: string, content_type: string) -> ptr
+extern http_delete_raw(url: string) -> ptr
+extern http_response_free(response: @frees ptr)
+extern http_response_status_code(response: ptr) -> int
+extern http_response_body_str(response: ptr) -> string
+extern http_response_headers_str(response: ptr) -> string
+
+// HTTP Client - response accessors (used by both raw callers and the
+// Go-style wrappers below).
+extern http_response_status(response: ptr) -> int
+extern http_response_body(response: ptr) -> string @heap
+extern http_response_headers(response: ptr) -> string
+extern http_response_error(response: ptr) -> string
+extern http_response_ok(response: ptr) -> int
+extern http_status_text(code: int) -> string
+
+// string_concat used internally to duplicate borrowed strings before the
+// backing response is freed. The concat of any string with "" produces a
+// new heap-allocated copy that outlives the source.
+extern string_concat(a: string, b: string) -> string @heap
+
+// HTTP Client — Go-style result-type wrappers. These are the idiomatic
+// Aether-facing API: they auto-free the underlying response and return
+// `(body, err)` or `(status, err)` tuples.
+//
+// On success, the error string is empty ("") and the value is valid.
+// On failure, the value is a zero-value ("" or 0) and the error string
+// describes what went wrong: a transport failure (DNS, connect, send)
+// names its cause, and a status other than 2xx reads "HTTP 404 Not Found".
+
+// The reason phrase registered for a status code ("Not Found" for 404), or
+// "" for a code nobody registered. Names a status a std.http.client
+// response carries as well as the ones the wrappers below report.
+status_text(code: int) -> string {
+    return http_status_text(code)
+}
+
+// What every one-line call below returns for its response, which it frees:
+// the body and "" for a 2xx; "" and the transport error when there was no
+// response; "" and "HTTP 404 Not Found" (the status and its reason) for any
+// other status, so a caller can tell a missing page from a failing server.
+// std.http.client hands back the whole response instead.
+response_result(response: ptr) -> {
+    if response == null {
+        return "", "out of memory"
+    }
+    err = http_response_error(response)
+    if err != "" {
+        err_copy = string_concat(err, "")
+        http_response_free(response)
+        return "", err_copy
+    }
+    status = http_response_status(response)
+    if status < 200 || status >= 300 {
+        http_response_free(response)
+        reason = http_status_text(status)
+        if reason == "" {
+            return "", "HTTP ${status}"
+        }
+        return "", "HTTP ${status} ${reason}"
+    }
+    body = http_response_body(response)
+    body_copy = string_concat(body, "")
+    http_response_free(response)
+    return body_copy, ""
+}
+
+// GET a URL and return the response body. Most common case.
+get(url: string) -> {
+    return response_result(http_get_raw(url))
+}
+
+// GET a URL with a per-call timeout. Same return shape
+// as `get`. Use this for any third-party URL: without it, a hung
+// site stalls the calling actor's whole message handler. 0ns
+// preserves `get`'s "block forever" default; values <1000 are rounded
+// up to 1 second under the hood (the underlying socket-timeout field
+// is integer seconds today).
+get_with_timeout(url: string, timeout: Duration) -> {
+    return response_result(http_get_with_timeout_ns_raw(url, timeout))
+}
+
+// POST a body and return the response body.
+post(url: string, body: string, content_type: string) -> {
+    return response_result(http_post_raw(url, body, content_type))
+}
+
+// PUT a body and return the response body.
+put(url: string, body: string, content_type: string) -> {
+    return response_result(http_put_raw(url, body, content_type))
+}
+
+// DELETE a URL and return the response body.
+delete(url: string) -> {
+    return response_result(http_delete_raw(url))
+}
+
+// HTTP Server - lifecycle
+extern http_server_create(port: int) -> ptr
+extern http_server_bind_raw(server: ptr, host: string, port: int) -> int
+// Why the last bind or start failed, "" when it did not (#3131). The server
+// reports through this and the wrappers' error strings, never by printing.
+extern http_server_error(server: ptr) -> string
+// Resolved listening port. After binding with port 0 (OS-assigned),
+// returns the kernel-chosen port so dynamic-port users can discover it;
+// otherwise echoes the requested port. 0 if unbound.
+extern http_server_port(server: ptr) -> int
+// Set the bind address before server_start. Default is "0.0.0.0"
+// (all interfaces). Pass "127.0.0.1" to bind loopback only — useful
+// for tests because macOS / Windows firewalls don't prompt on
+// loopback binds. A host name binds the IPv4 address it resolves to,
+// and one that does not resolve fails the bind (#2639).
+extern http_server_set_host(server: ptr, host: string)
+// A start of a server that is already running is refused (-1, the reason in
+// http_server_error).
+extern http_server_start_raw(server: ptr) -> int
+extern http_server_start_background_raw(server: ptr) -> int
+// Stop waits until the server's run is over, whichever start began it and on
+// whatever thread, so a free may follow at once. On one of the server's own
+// threads (a handler, the monitor) it only signals, and a free there is fatal:
+// free it from the thread that started it.
+extern http_server_stop(server: ptr)
+extern http_server_free(server: @frees ptr)
+// TLS termination (#260 Tier 0). Loads the cert+key (PEM-encoded);
+// after this call every accepted connection completes a TLS handshake
+// before the HTTP parse runs. Returns "" on success, error string
+// otherwise. See server_set_tls below for the Aether-side wrapper.
+extern http_server_set_tls_raw(server: ptr, cert_path: string, key_path: string) -> string
+
+// Enable TLS termination on an HTTP server. Both paths must point at
+// PEM-encoded files; the cert and key are validated to match before
+// the server is marked TLS-enabled. Returns "" on success, an error
+// string on failure (file unreadable, parse error, mismatched key,
+// build without OpenSSL).
+//
+// Idempotent — calling twice with the same files is a no-op success;
+// calling with different files re-loads.
+//
+// Example:
+//     server = http.server_create(443)
+//     err = http.server_set_tls(server, "/etc/ssl/cert.pem", "/etc/ssl/key.pem")
+//     if err != "" { println("TLS setup failed: ${err}"); exit(1) }
+//     http.server_start(server)
+server_set_tls(server: ptr, cert_path: string, key_path: string) -> {
+    return http_server_set_tls_raw(server, cert_path, key_path)
+}
+
+extern http_server_set_tls_pem_raw(server: ptr, cert_pem: string, key_pem: string) -> string
+
+// server_set_tls with the certificate chain and private key as PEM text, for
+// a program that holds them in memory and should not write the key to disk
+// (#3362). The first certificate is the leaf, the rest its chain; the same
+// checks as server_set_tls, the same results, on both backends. The server
+// keeps its own copy of the text, wiped when it is replaced or the server is
+// freed. Returns "" or why not.
+//
+// Example:
+//     err = http.server_set_tls_pem(server, cert_pem, key_pem)
+//     if err != "" { println("TLS setup failed: ${err}"); exit(1) }
+server_set_tls_pem(server: ptr, cert_pem: string, key_pem: string) -> {
+    return http_server_set_tls_pem_raw(server, cert_pem, key_pem)
+}
+
+// Choose the server's TLS backend (#1298): "openssl", or "aether", the
+// pure-Aether TLS 1.3 server (std.cryptography.tls13_server); "" returns to
+// the default, which is OpenSSL wherever it is built in and the pure server
+// where it is not or when AETHER_PURE_TLS=1. A choice made here wins over
+// both. Call it before server_start, before or after server_set_tls (it
+// re-applies the certificate and key). The pure server must be linked:
+// `import std.cryptography.tls13_server` in the program. Returns "" or why
+// the backend cannot be used.
+//
+//     err = http.server_set_tls_backend(server, "aether")
+//     if err != "" { println("TLS backend: ${err}"); exit(1) }
+extern http_server_set_tls_backend_raw(server: ptr, name: string) -> string
+
+server_set_tls_backend(server: ptr, backend: string) -> string {
+    return http_server_set_tls_backend_raw(server, backend)
+}
+
+// TLS key exchange policies (the values of std.cryptography.tls13_hs's KX_*).
+// TLS_KX_ANY, the default, takes any group the two sides share. TLS_KX_PQ
+// takes only a group with ML-KEM in it (X25519MLKEM768 and the like), so no
+// session rests on an elliptic curve alone, whatever becomes of 256-bit
+// curves. TLS_KX_PQ1024 takes only the ML-KEM-1024 groups CNSA 2.0 names
+// (SecP384r1MLKEM1024, MLKEM1024). Either of the last two needs TLS 1.3.
+const TLS_KX_ANY = 0
+const TLS_KX_PQ = 1
+const TLS_KX_PQ1024 = 2
+
+extern aether_tls_kx_policy_set(side: int, policy: int) -> int
+
+// Set the key exchange policy for every TLS connection this process makes or
+// accepts from here on, client and server, on either backend: OpenSSL (each
+// connection gets the policy's groups and TLS 1.3 as its floor) and the pure
+// Aether one (tls13_client / tls13_server, which read the same setting). A
+// peer that cannot agree to an allowed group fails the handshake; an OpenSSL
+// without ML-KEM (before 3.5, LibreSSL) refuses every connection under
+// TLS_KX_PQ or TLS_KX_PQ1024, rather than make one without the policy.
+// "" or why not.
+//
+//     err = http.set_tls_key_exchange_policy(http.TLS_KX_PQ)
+set_tls_key_exchange_policy(policy: int) -> string {
+    if aether_tls_kx_policy_set(3, policy) != 0 { return "unknown key exchange policy ${policy}" }
+    return ""
+}
+
+// HTTP/2 (#260 Tier 2). When enabled:
+//   - the TLS context advertises "h2" via ALPN with "http/1.1" as
+//     the fallback, so HTTP/2-capable clients (curl --http2,
+//     browsers, fan-out gateways) negotiate the framed protocol
+//     while older clients stay on HTTP/1.1 transparently;
+//   - plain (non-TLS) connections honour h2c upgrade requests
+//     per RFC 7540 §3.2 (Upgrade: h2c + HTTP2-Settings header);
+//   - per-stream dispatch reuses the existing route table, so all
+//     middleware / metrics / access logs / health probes / response
+//     transformers (gzip, error_pages) apply uniformly across
+//     HTTP/1.1 and HTTP/2 traffic.
+//
+// max_concurrent_streams advertises SETTINGS_MAX_CONCURRENT_STREAMS
+// to the peer. Pass 0 for the default, 100, which is sent too: nghttp2's
+// own is unlimited (#3738). A stream whose request body passes the
+// server's limit (server_set_max_body) is reset (RST_STREAM). Negative
+// values return an error.
+//
+// Returns "" on success or an error string when the build doesn't
+// link libnghttp2 (the rest of the server keeps working in
+// HTTP/1.1-only mode), or links one older than 1.61.0 and the server
+// did not call server_allow_h2_older_nghttp2 first (#3750).
+//
+// Example (h2 over TLS):
+//     server = http.server_create(443)
+//     err1 = http.server_set_tls(server, "cert.pem", "key.pem")
+//     err2 = http.server_set_h2(server, 0)          // 0 = nghttp2 default
+//     if err1 != "" { println("TLS: ${err1}"); exit(1) }
+//     if err2 != "" { println("h2:  ${err2}"); exit(1) }
+//     http.server_start(server)
+extern http_server_set_h2_raw(server: ptr, max_concurrent_streams: int) -> string
+
+server_set_h2(server: ptr, max_concurrent_streams: int) -> {
+    return http_server_set_h2_raw(server, max_concurrent_streams)
+}
+
+// Let this server serve HTTP/2 against a libnghttp2 older than 1.61.0
+// (#3750). The server sets nghttp2's flood limits on every session, and
+// an older library lacks some of them: the rapid reset limit
+// (CVE-2023-44487) before 1.60.0 and the CONTINUATION limit
+// (CVE-2024-28182) before 1.61.0. So there server_set_h2 refuses until
+// this is called; the sessions then set every limit the library has and
+// go without the others. Call it for a distribution's libnghttp2 that
+// carries those fixes backported (Ubuntu 24.04's 1.59.0, 22.04's 1.43.0),
+// before server_set_h2. From 1.61.0 it changes nothing.
+//
+// Returns "", or "HTTP/2 unavailable: built without libnghttp2" when the
+// build has no libnghttp2 at all.
+extern http_server_allow_h2_older_nghttp2_raw(server: ptr) -> string
+
+server_allow_h2_older_nghttp2(server: ptr) -> {
+    return http_server_allow_h2_older_nghttp2_raw(server)
+}
+
+// Per-stream concurrent dispatch for HTTP/2. When `worker_count`
+// is greater than 0, each h2 connection spawns this many worker
+// threads so multiple streams can run their handlers in parallel.
+// Default 0 = sequential dispatch on the connection thread (legacy
+// behaviour). Returns "" on success, error string otherwise.
+//
+//   workers   typical use
+//   -------   --------------------------------------------------
+//   0         keep handlers on the connection thread (default)
+//   4         small fan-out — most servers
+//   8–16      heavy fan-out — handler runs DB queries / large I/O
+//   >16       diminishing returns; bound by the connection accept
+//             queue and the number of physical cores
+extern http_server_set_h2_concurrent_dispatch_raw(server: ptr, worker_count: int) -> string
+
+server_set_h2_concurrent_dispatch(server: ptr, worker_count: int) -> {
+    return http_server_set_h2_concurrent_dispatch_raw(server, worker_count)
+}
+
+// Multi-accept (#3194): in actor dispatch mode, one listener per core (up
+// to 16) on the server's one port, each with SO_REUSEPORT and an accept
+// thread of its own, the kernel spreading connections across them. For
+// connection rates where a single accept() is the bottleneck. `on` is 1 or
+// 0; off by default, and thread-pool mode does not use it. Call it before
+// server_start, after server_bind or without it: a bound socket is kept as
+// the first listener and gives the others its port (a port 0's included),
+// and without one a port 0 is resolved once, so server_port reports the
+// port every listener shares. Returns "" on success, or an error where the
+// kernel does not spread connections across the listeners: it does on Linux
+// and DragonFly (SO_REUSEPORT) and FreeBSD (SO_REUSEPORT_LB), not on
+// Windows, macOS, OpenBSD or NetBSD.
+extern http_server_set_multi_accept_raw(server: ptr, on: int) -> string
+
+server_set_multi_accept(server: ptr, on: int) -> {
+    return http_server_set_multi_accept_raw(server, on)
+}
+
+// HTTP/1.1 keep-alive (#260 Tier 0). When enabled, the server reads
+// multiple requests off one socket instead of closing after each.
+//   max_requests = 0  -> unlimited per connection
+//   idle_timeout = 0ns -> use the default 30s SO_RCVTIMEO
+// Returns "" on success.
+extern http_server_set_keepalive_raw(server: ptr, enabled: int, max_requests: int, idle_ns: long) -> string
+
+server_set_keepalive(server: ptr, enabled: int, max_requests: int, idle_timeout: Duration) -> {
+    return http_server_set_keepalive_raw(server, enabled, max_requests, idle_timeout.ns)
+}
+
+// The largest request body request_body buffers, in bytes (#3740); 64 MiB
+// unless set here. Past it request_body returns "", request_body_length
+// reports 0, and the server answers 413 whatever the handler set. The
+// limit is on buffering, not on uploads: a handler that reads its body with
+// request_body_read streams a body of any size. Returns "" or why the value
+// was refused (not positive).
+extern http_server_set_max_body_raw(server: ptr, max_bytes: long) -> string
+
+server_set_max_body(server: ptr, max_bytes: long) -> string {
+    return http_server_set_max_body_raw(server, max_bytes)
+}
+
+// The longest a request head may take to arrive whole, from its first byte
+// (#3737); 30 s unless set here. Past it the server answers 408 and closes
+// the connection. The idle timeout (server_set_keepalive) bounds each read
+// on its own, so without this a client that sent one byte of its head just
+// inside that bound, over and over, held a worker for as long as it liked.
+// 0ns turns the bound off. Returns "" or why the value was refused.
+extern http_server_set_head_timeout_raw(server: ptr, timeout_ns: long) -> string
+
+server_set_head_timeout(server: ptr, timeout: Duration) -> string {
+    return http_server_set_head_timeout_raw(server, timeout.ns)
+}
+
+// The budget for a request body (#3737): the server waits on the client for
+// the body no longer than `timeout`, plus one second for every
+// `min_rate_bytes` it has received, counting only the time it waits (not
+// the handler's between reads). 30 s and 500 bytes a second unless set here.
+// Past it a body the server reads before the handler runs is answered 408;
+// one the handler reads (request_body, request_body_read) ends short and the
+// response becomes 408. The connection closes either way. 0ns turns the
+// bound off; a rate of 0 makes `timeout` an absolute bound on the wait.
+// Returns "" or why the values were refused.
+extern http_server_set_body_timeout_raw(server: ptr, timeout_ns: long, min_rate: long) -> string
+
+server_set_body_timeout(server: ptr, timeout: Duration, min_rate_bytes: long) -> string {
+    return http_server_set_body_timeout_raw(server, timeout.ns, min_rate_bytes)
+}
+
+// The window over which the body's minimum rate is held (#3737); 60 s
+// unless set here. The bytes a client sends extend its body's budget
+// (server_set_body_timeout), but never so that what is left of it passes
+// this window: a client that sent a burst and then trickled below the
+// minimum rate is cut off within the window of falling behind, where the
+// burst's whole credit let it hold a worker for hours (60 MiB at 500 bytes
+// a second is 35 hours). A client at or above the rate is never cut off by
+// it. Applies on the worker path, the proxy event loop and HTTP/2. 0ns
+// keeps every byte's credit. Returns "" or why the value was refused.
+extern http_server_set_body_rate_window_raw(server: ptr, window_ns: long) -> string
+
+server_set_body_rate_window(server: ptr, window: Duration) -> string {
+    return http_server_set_body_rate_window_raw(server, window.ns)
+}
+
+// The longest a TLS handshake may take as a whole (#3737), on both TLS
+// backends; 30 s unless set here. Past it the connection is closed. The idle
+// timeout bounds each of its reads on its own, so without this a client
+// that sent its ClientHello a byte at a time held a worker for as long as
+// it liked. 0ns turns the bound off. Returns "" or why it was refused.
+extern http_server_set_tls_handshake_timeout_raw(server: ptr, timeout_ns: long) -> string
+
+server_set_tls_handshake_timeout(server: ptr, timeout: Duration) -> string {
+    return http_server_set_tls_handshake_timeout_raw(server, timeout.ns)
+}
+
+// How long an HTTP/2 connection may live (#3738); 1 h unless set here. Past
+// it the server sends GOAWAY, lets the streams it has finish, and closes no
+// later than the idle timeout after. An HTTP/2 connection with no stream
+// open closes after the idle timeout (server_set_keepalive) whatever this
+// is. 0ns turns the bound off. Returns "" or why the value was refused.
+extern http_server_set_h2_max_age_raw(server: ptr, timeout_ns: long) -> string
+
+server_set_h2_max_age(server: ptr, timeout: Duration) -> string {
+    return http_server_set_h2_max_age_raw(server, timeout.ns)
+}
+
+// The most connections the proxy event loop holds at once (#3750). The loop
+// runs on Linux and macOS for a server whose work is a reverse proxy to
+// plain upstreams. 0, the default, is half the process's open-file limit
+// less 64, read when the loop starts, since each proxied connection takes
+// an upstream descriptor too. At the bound the loop closes the connection
+// that has waited longest with nothing of a request sent, and answers a new
+// one 503 when there is none. Returns "" or why the value was refused.
+extern http_server_set_loop_max_connections_raw(server: ptr, max_connections: int) -> string
+
+server_set_loop_max_connections(server: ptr, max_connections: int) -> string {
+    return http_server_set_loop_max_connections_raw(server, max_connections)
+}
+
+// The most idle keep-alive connections the worker path's parking lot holds
+// (#3750); 0, the default, is the process's open-file limit less 64. The lot
+// is where an idle connection waits for its next request without a worker;
+// at the bound the one idle longest is closed to make room. Returns "" or
+// why the value was refused.
+extern http_server_set_park_max_connections_raw(server: ptr, max_connections: int) -> string
+
+server_set_park_max_connections(server: ptr, max_connections: int) -> string {
+    return http_server_set_park_max_connections_raw(server, max_connections)
+}
+
+// The most connections one client address may hold on the server (#3750),
+// the worker path and the proxy event loop together; 0, the default, for no
+// limit. Past it a new connection is answered 503 and closed (closed alone
+// over TLS). Off by default because behind a load balancer or a NAT every
+// client arrives from one address, and a limit would refuse real traffic,
+// which is why nginx's limit_conn is opt-in too. An IPv6 client counts by
+// its first `ipv6_prefix` bits (1 to 128): 64 counts each /64, the share
+// one host usually holds. Returns "" or why the values were refused.
+extern http_server_set_max_connections_per_ip_raw(server: ptr, max_connections: int, ipv6_prefix: int) -> string
+
+server_set_max_connections_per_ip(server: ptr, max_connections: int, ipv6_prefix: int) -> string {
+    return http_server_set_max_connections_per_ip_raw(server, max_connections, ipv6_prefix)
+}
+
+// Graceful shutdown (#260 Tier 3). Stops accepting new connections,
+// then waits up to `timeout` for in-flight ones to finish naturally.
+// Returns "" on clean drain, "timeout" if connections were still
+// active when the deadline passed. Typically wired into a SIGTERM
+// handler in the entry point.
+extern http_server_shutdown_graceful_raw(server: ptr, timeout_ns: long) -> string
+
+server_shutdown_graceful(server: ptr, timeout: Duration) -> {
+    return http_server_shutdown_graceful_raw(server, timeout.ns)
+}
+
+// The server's monitor (#3131). The server prints nothing itself: what it has
+// to say goes to closures the program registers before it starts the server.
+// One closure per event, each with typed arguments:
+//
+//     http.monitor(srv) {
+//         listening() |host: string, port: int| { println("up on ${host}:${port}") }
+//         stopped() |host: string, port: int| { metrics_flush() }
+//     }
+//
+// `monitor` starts an empty monitor, so an event the block does not name says
+// nothing. The stock monitors are console_monitor (the "Server running at"
+// banner) and null_monitor (silence). With no monitor chosen, server_start, a
+// foreground server, uses console_monitor, and server_start_background, an
+// embedded one, uses none.
+//
+// listening fires once the server accepts connections, and stopped when it
+// stops serving, each on the thread that runs the server: the caller's for
+// server_start, the server's own for server_start_background. Both fire in
+// every dispatch mode, pool or actor. listening comes after the server counts
+// as running, so a server_stop issued from it, or once it has fired, is never
+// lost; a host that must not return from its start until the server serves
+// waits for it. To act on the server from an event, capture it in the closure.
+extern http_server_monitor_listening_raw(server: ptr, f: @retain fn)
+extern http_server_monitor_stopped_raw(server: ptr, f: @retain fn)
+extern http_server_monitor_null_raw(server: ptr)
+extern http_server_has_monitor(server: ptr) -> int
+// Inside a monitor event: 1 when the server it reports on serves TLS (it has
+// a certificate and key from server_set_tls), else 0.
+extern http_server_monitor_tls() -> int
+extern string_contains(str: string, substring: string) -> int
+
+monitor(server: @into ptr) -> ptr {
+    http_server_monitor_null_raw(server)
+    return server
+}
+
+// Inside a monitor block, the server is the block's context.
+listening(_ctx: ptr, f: @keep fn) {
+    if _ctx != null {
+        http_server_monitor_listening_raw(_ctx, f)
+    }
+}
+
+stopped(_ctx: ptr, f: @keep fn) {
+    if _ctx != null {
+        http_server_monitor_stopped_raw(_ctx, f)
+    }
+}
+
+// The banner a foreground server has always printed, from the monitor. The
+// scheme is the server's when it starts listening, so a server_set_tls after
+// console_monitor still makes it https.
+console_monitor(server: ptr) {
+    http_server_monitor_listening_raw(server, | host: string, port: int | {
+            scheme = "http"
+            if http_server_monitor_tls() == 1 {
+                scheme = "https"
+            }
+            println("Server running at ${scheme}://${url_authority(host, port)}")
+            println("Press Ctrl+C to stop\n")
+        })
+}
+
+// A monitor that says nothing, for a foreground server that must keep stdout
+// to itself (a filter, a program whose stdout is data).
+null_monitor(server: ptr) {
+    http_server_monitor_null_raw(server)
+}
+
+// host:port as a URL writes it: an IPv6 address goes in brackets.
+url_authority(host: string, port: int) -> string {
+    if string_contains(host, ":") != 0 {
+        return "[${host}]:${port}"
+    }
+    return "${host}:${port}"
+}
+
+// Health-probe endpoints (#260 Tier 3). Registers two routes:
+//   live_path  — always 200 "ok" (process is up)
+//   ready_path — calls ready_check (1 -> 200 "ready", 0 -> 503 "not ready")
+// Either path may be "" to skip registration. ready_check may be null —
+// in that case ready_path returns 200 too.
+extern http_server_set_health_probes_raw(server: ptr,
+    live_path: string,
+    ready_path: string,
+    ready_check: ptr,
+    user_data: ptr) -> string
+
+server_set_health_probes(server: ptr, live_path: string, ready_path: string,
+    ready_check: ptr, user_data: ptr) -> {
+    return http_server_set_health_probes_raw(server, live_path, ready_path,
+        ready_check, user_data)
+}
+
+// Built-in access logger (#260 Tier 3 / F1). format: "combined" or
+// "json". output_path: file path (opened with "ab" — appends),
+// "-" for stderr, or "" to disable. Returns "" on success. One line per
+// response, a proxied one and one a middleware answered included (#3213).
+// Loop-safe (#3214): a gateway that logs keeps the proxy event loop, which
+// appends the line itself, as nginx writes its access log.
+extern http_server_set_access_log_raw(server: ptr, format: string, output_path: string) -> string
+
+server_set_access_log(server: ptr, format: string, output_path: string) -> {
+    return http_server_set_access_log_raw(server, format, output_path)
+}
+
+// Built-in per-route metrics (#260 Tier 3 / F2). Tracks request
+// counts, error rates, latency histograms; exposes the standard
+// Prometheus text format on the configured endpoint (default
+// "/metrics"). Returns "" on success. Loop-safe like the access logger
+// (#3214): the proxy event loop counts the responses it sends.
+extern http_server_set_metrics_raw(server: ptr, metrics_endpoint: string) -> string
+
+server_set_metrics(server: ptr, metrics_endpoint: string) -> {
+    return http_server_set_metrics_raw(server, metrics_endpoint)
+}
+
+// Server-Sent Events (#260 Tier 2). Register an SSE route — the
+// handler owns the connection lifetime and pushes events directly
+// to the client. The server sends `Content-Type: text/event-stream`
+// + `Connection: close` automatically before invoking the handler.
+//
+// Handler signature (declared as @c_callback on the Aether side):
+//     handler(req: ptr, sse: ptr, ud: ptr)
+//
+// Inside the handler, call sse_send / sse_send_id to push events,
+// or sse_close to terminate explicitly. The connection closes
+// when the handler returns.
+extern http_server_sse(server: ptr, path: string, handler: @retain ptr, user_data: ptr)
+extern http_sse_send_event(sse: ptr, event_name: string, data: string) -> int
+extern http_sse_send_event_id(sse: ptr, event_name: string, data: string, id: string) -> int
+extern http_sse_send_event_full(sse: ptr, event_name: string, data: string, id: string, retry_ms: int) -> int
+extern http_response_sse_upgrade_raw(res: ptr) -> ptr
+extern http_sse_close(sse: ptr)
+extern http_sse_send_comment(sse: ptr, text: string) -> int
+
+server_sse(server: ptr, path: string, handler: @keep ptr, user_data: ptr) {
+    http_server_sse(server, path, handler, user_data)
+}
+
+sse_send(sse: ptr, event_name: string, data: string) -> int {
+    return http_sse_send_event(sse, event_name, data)
+}
+
+sse_send_id(sse: ptr, event_name: string, data: string, id: string) -> int {
+    return http_sse_send_event_id(sse, event_name, data, id)
+}
+
+// Full SSE event, including `retry:` -- the spec's own reconnection-backoff
+// field (WHATWG HTML, server-sent events). Without it a client can only use
+// its default backoff and the server has no way to say otherwise, so an SSE
+// surface emitting id/event/data but not retry is incomplete rather than
+// merely minimal. 5 of the 20 Datastar cross-SDK conformance goldens require
+// it, which is how the gap surfaced.
+//
+// `retry_ms` <= 0 omits the field; sse_send and sse_send_id pass 0, so their
+// behaviour is unchanged. Field order on the wire is id, event, retry, data --
+// retry must precede the blank line that dispatches the event.
+sse_send_full(sse: ptr, event_name: string, data: string, id: string, retry_ms: int) -> int {
+    return http_sse_send_event_full(sse, event_name, data, id, retry_ms)
+}
+
+// Turn an in-flight ordinary response into an SSE stream.
+//
+// `server_sse` registers a whole ROUTE as SSE, which forces the decision
+// before the request is parsed -- so a handler that must be able to answer 400
+// on a malformed body and only THEN stream cannot use it. This is that seam.
+//
+// Unlike `response_accept_tunnel` this does NOT hand back a raw socket, so it
+// works over TLS: writes go through the connection's own send path.
+//
+// Contract when the handler has already touched `res`: headers set earlier are
+// DISCARDED (the SSE head is fixed, and a stale Content-Length would corrupt
+// the stream), and if a body was already set the upgrade is REFUSED -- that
+// body is data the caller believes it sent.
+//
+// Returns (sse, "") on success, (null, error) when the response is not on a
+// live connection, has already been taken over, or has a body.
+response_upgrade_sse(res: ptr) -> {
+    if res == null { return null, "no response" }
+    sse = http_response_sse_upgrade_raw(res)
+    if sse == null {
+        return null, "sse upgrade failed (no live connection, already taken over, or body already set)"
+    }
+    return sse, ""
+}
+
+sse_close(sse: ptr) {
+    http_sse_close(sse)
+}
+
+// An SSE comment (`: text`), which clients ignore: a keep-alive that a proxy
+// dropping idle connections sees as traffic (#3109). 0 when sent, -1 on a
+// closed stream, a failed write or a text with a line break.
+sse_comment(sse: ptr, text: string) -> int {
+    return http_sse_send_comment(sse, text)
+}
+
+// A chunked response (#3109): stream a body whose length is not known in
+// advance. response_begin_chunked sends the status and the headers the
+// handler has set (a Content-Length dropped; Transfer-Encoding: chunked and
+// Connection: close added) and takes the connection over, as
+// response_upgrade_sse does, over TLS too. Then each chunked_write(stream,
+// data) sends one chunk, and chunked_end(stream) ends the body. Returns
+// (stream, "") or (null, error) when the response is not on a live
+// connection, was already taken over, or has a body, or when the head
+// could not be sent (the connection then closes). The stream is valid
+// until the handler returns.
+//
+//     http.response_set_header(res, "Content-Type", "text/plain")
+//     stream, err = http.response_begin_chunked(res)
+//     if err == "" {
+//         _ = http.chunked_write(stream, string.bytes("part one\n"))
+//         _ = http.chunked_end(stream)
+//     }
+extern http_response_begin_chunked_raw(res: ptr) -> ptr
+extern http_chunked_write(stream: ptr, data: ptr, length: int) -> int
+extern http_chunked_end(stream: ptr) -> int
+
+response_begin_chunked(res: ptr) -> {
+    if res == null { return null, "no response" }
+    stream = http_response_begin_chunked_raw(res)
+    if stream == null {
+        return null, "chunked response refused (no live connection, already taken over, a body already set, or the head not sent)"
+    }
+    return stream, ""
+}
+
+// One chunk holding the bytes of `data`; an empty slice sends nothing.
+// 0 when sent, -1 on a closed stream or a failed write (the client left).
+chunked_write(stream: ptr, data: byte[]) -> int {
+    if data.len < 0 { panic("http.chunked_write: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    return http_chunked_write(stream, data, data.len)
+}
+
+// The end of the body. 0 when sent, -1 as chunked_write.
+chunked_end(stream: ptr) -> int {
+    return http_chunked_end(stream)
+}
+
+// WebSocket (#260 Tier 2 / E2 — RFC 6455). The handler owns the
+// connection lifetime — the server completes the upgrade handshake
+// then hands control to the user.
+//
+// Handler signature (declared @c_callback on the Aether side):
+//     handler(req: ptr, ws: ptr, ud: ptr)
+//
+// Inside the handler:
+//   ws_recv(ws) -> (kind, data) where kind = 1 (text) / 2 (binary) /
+//                 -1 (closed)
+//   ws_send_text(ws, text) -> int (0 OK, -1 transport error)
+//   ws_send_binary(ws, data) -> int        // data: byte[]
+//   ws_close(ws, code, reason) — 1000 = normal, 1001 = going away, ...
+//
+// Control frames (ping/pong) are auto-handled inside ws_recv. A control
+// frame over 125 bytes or fragmented closes the connection with 1002, and a
+// message past the cap (server_set_ws_max_message) with 1009; ws_recv
+// returns -1 for both.
+extern http_server_websocket(server: ptr, path: string, handler: @retain ptr, user_data: ptr)
+extern http_ws_send_text(ws: ptr, text: string) -> int
+extern http_ws_send_binary(ws: ptr, data: ptr, length: int) -> int
+extern http_ws_recv(ws: ptr) -> int
+extern http_ws_recv_timeout(ws: ptr, timeout_ms: int) -> int
+extern http_ws_poll(ws: ptr, timeout_ms: int) -> int
+extern http_ws_fd(ws: ptr) -> int
+extern http_ws_message_data(ws: ptr) -> string
+extern http_ws_message_length(ws: ptr) -> int
+extern http_ws_close(ws: ptr, code: int, reason: string) -> string
+extern http_ws_connect(url: string) -> ptr
+extern http_ws_client_free(ws: @frees ptr)
+extern http_ws_set_max_message_raw(ws: ptr, max_bytes: long) -> string
+extern http_server_set_ws_max_message_raw(server: ptr, max_bytes: long) -> string
+
+server_websocket(server: ptr, path: string, handler: @keep ptr, user_data: ptr) {
+    http_server_websocket(server, path, handler, user_data)
+}
+
+// The cap on one WebSocket message, in bytes (#3739). Every handle this
+// server upgrades starts with it; 64 MiB unless set here. A message past
+// it closes the connection with 1009 (message too big), checked against
+// the length each frame declares before any of it is read, so a peer
+// cannot make the server hold more than the cap. Returns "" or why the
+// value was refused (not positive, or past the 2 GiB a message length can
+// report).
+server_set_ws_max_message(server: ptr, max_bytes: long) -> string {
+    return http_server_set_ws_max_message_raw(server, max_bytes)
+}
+
+// The cap on one message for this handle alone, server or client, from the
+// next ws_recv on. A client handle from ws_connect starts at 64 MiB.
+ws_set_max_message(ws: ptr, max_bytes: long) -> string {
+    return http_ws_set_max_message_raw(ws, max_bytes)
+}
+
+// WebSocket CLIENT: dial a ws:// endpoint and complete the upgrade.
+//
+// The returned handle takes the same verbs as a server-side one --
+// ws_send_text / ws_recv / ws_message / ws_close -- because the frame codec
+// underneath is shared. The only difference is invisible: RFC 6455 requires a
+// client to mask every frame it sends, and this handle does.
+//
+// Returns null when the URL is malformed, the host is unreachable, the
+// response is not 101, or the Sec-WebSocket-Accept hash does not match the
+// key we sent. That last check matters: without it any 101 would be accepted,
+// including from a server that never saw our handshake.
+//
+// wss:// dials over TLS, reusing the HTTP client's trust store, so the same
+// system CA discovery and TLS floor apply as for https. The peer certificate
+// is verified AND pinned to the host in the URL; a cert with a valid chain
+// but the wrong host is refused. Default port follows the scheme: 80 for ws,
+// 443 for wss.
+//
+// Free with ws_client_free (NOT for server-side handles, which the request
+// loop owns).
+ws_connect(url: string) -> ptr {
+    return http_ws_connect(url)
+}
+
+ws_client_free(ws: @frees ptr) {
+    http_ws_client_free(ws)
+}
+
+ws_send_text(ws: ptr, text: string) -> int {
+    return http_ws_send_text(ws, text)
+}
+
+// The bytes behind a string (std.string): bounds a borrowed buffer the
+// server hands back typed `string` by the length C reports for it.
+extern aether_string_raw_ptr(s: ptr) -> ptr
+
+// Send one binary frame holding the bytes of `data` (#2301: a byte[] whose
+// length travels with it). Returns the send result, -1 on a closed socket.
+ws_send_binary(ws: ptr, data: byte[]) -> int {
+    if data.len < 0 { panic("http.ws_send_binary: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    return http_ws_send_binary(ws, data, data.len)
+}
+
+// Returns: 1 = text frame, 2 = binary, -1 = closed.
+// After 1 or 2, the message is accessible via ws_message (text) and
+// ws_message_bytes (a binary-safe byte[] view). Both are valid until the
+// next ws_recv / ws_send / ws_close call.
+ws_recv(ws: ptr) -> int {
+    return http_ws_recv(ws)
+}
+
+// Bounded receive, for a reader that multiplexes many logical streams over
+// one socket and so cannot park a thread in a blocking ws_recv. A
+// WebDriver-BiDi demux is the motivating shape: one reader routes each frame
+// to either an id-keyed pending-reply table or an event queue, and the caller
+// drives the wait with its own event loop.
+//
+// Returns 1 (text), 2 (binary), -1 (closed) exactly as ws_recv, plus 0 for
+// "nothing arrived in time". timeout_ms of 0 polls; negative blocks.
+//
+// The timeout bounds the wait for the START of a frame. Once a frame header
+// has been read the rest of that frame is read to completion, because
+// WebSocket framing is a byte stream with no resynchronisation point --
+// abandoning a half-read frame would leave the next read treating payload as
+// a header. Pings and continuation frames handled during the wait do not
+// restart the clock, so a chatty peer cannot extend the call indefinitely.
+ws_recv_timeout(ws: ptr, timeout_ms: int) -> int {
+    return http_ws_recv_timeout(ws, timeout_ms)
+}
+
+// Is a frame readable without blocking? 1 = yes, 0 = timed out,
+// -1 = closed/error. Consumes nothing, so a 1 is always followed by a
+// ws_recv that does not block.
+//
+// This asks all three places bytes can be waiting -- the connection's read
+// buffer, the TLS layer's decrypted-but-unread payload, and the socket -- so
+// unlike polling ws_fd yourself it cannot answer "not ready" while a complete
+// frame is already buffered above the socket.
+ws_poll(ws: ptr, timeout_ms: int) -> int {
+    return http_ws_poll(ws, timeout_ms)
+}
+
+// The underlying socket, for a native event loop (asyncio.add_reader, epoll,
+// kqueue). Returns -1 when closed.
+//
+// CONTRACT -- read this before using it. The descriptor is a readiness HINT,
+// not an authority: a frame can sit in the connection buffer, or decrypted
+// inside the TLS layer, with nothing pending on the socket. An event loop
+// that waits on this fd alone will eventually miss a frame that has already
+// arrived, and then block. The safe pattern is:
+//
+//   when your event loop reports the fd readable, drain it dry:
+//
+//     draining = 1
+//     while draining == 1 {
+//         k = http.ws_recv_timeout(ws, 0)   // never blocks
+//         if k == 0 { draining = 0 }        // nothing left; go back to waiting
+//         if k > 0 { route(k) }
+//         if k < 0 { draining = 0 }         // peer gone
+//     }
+//
+// i.e. treat readability as "go look", and let ws_recv_timeout(ws, 0) be the
+// authority on whether a frame is actually there. If you want one call that
+// answers authoritatively, use ws_poll instead.
+ws_fd(ws: ptr) -> int {
+    return http_ws_fd(ws)
+}
+
+ws_message(ws: ptr) -> string {
+    return http_ws_message_data(ws)
+}
+
+// The current message as a borrowed byte[] view (#2301): binary-safe, its
+// length is the message length. Valid until the next ws_recv / ws_send /
+// ws_close; copy it out (bytes.from_slice) to keep it.
+ws_message_bytes(ws: ptr) -> byte[] {
+    n = http_ws_message_length(ws)
+    if n <= 0 { return null }
+    return (aether_string_raw_ptr(http_ws_message_data(ws)) as byte[])[0..n]
+}
+
+// "" when the close frame went out (or the handle was already closed), else
+// why nothing was sent: a code a close frame may not carry (RFC 6455 7.4:
+// only 1000-1003, 1007-1014 and 3000-4999) or a reason that is not UTF-8.
+ws_close(ws: ptr, code: int, reason: string) -> string {
+    return http_ws_close(ws, code, reason)
+}
+
+// Drain a single accepted connection through the full HTTP lifecycle:
+// optional TLS handshake, request parsing loop with keep-alive, route
+// dispatch, response emission, socket close. This is the building
+// block that user-side actor step functions plug into when running
+// the server in actor-dispatch mode (set via
+// http_server_set_actor_handler) — the actor's step receives a
+// MSG_HTTP_CONNECTION with a client_fd and should call this helper
+// to get the same TLS / keep-alive / route-dispatch behaviour the
+// thread-pool worker path uses. (#260 Tier 0 / Phase C3.) Once the server
+// is stopping it closes the connection unserved, before any TLS handshake
+// (#3688).
+extern http_server_drain_connection(server: ptr, client_fd: int)
+
+// Go-style wrappers for server lifecycle. Return "" on success, error
+// string on failure.
+// The error names the reason: "cannot bind 0.0.0.0:8080: Address already in
+// use", "cannot resolve host nosuch.invalid".
+server_bind(server: ptr, host: string, port: int) -> {
+    rc = http_server_bind_raw(server, host, port)
+    if rc < 0 {
+        return server_error_or(server, "bind failed")
+    }
+    return ""
+}
+
+// http_server_error, or `fallback` when the C side recorded no reason.
+server_error_or(server: ptr, fallback: string) -> string {
+    why = http_server_error(server)
+    if why == "" {
+        return fallback
+    }
+    return string_concat(why, "")
+}
+
+// Set the bind host before server_start. Default is "0.0.0.0".
+// Pass "127.0.0.1" to bind loopback only, "::1" for IPv6 loopback, or "::"
+// for every interface of both families (IPv4 clients arrive as IPv4 peers).
+server_set_host(server: ptr, host: string) -> {
+    http_server_set_host(server, host)
+    return ""
+}
+
+server_start(server: ptr) -> {
+    if http_server_has_monitor(server) == 0 {
+        console_monitor(server)
+    }
+    rc = http_server_start_raw(server)
+    if rc < 0 {
+        return server_error_or(server, "server start failed")
+    }
+    return ""
+}
+
+// Start a server on a detached native thread. Useful for integration
+// tests and embedding hosts that need multiple local servers in one
+// process without tying up the Aether actor scheduler.
+server_start_background(server: ptr) -> {
+    rc = http_server_start_background_raw(server)
+    if rc < 0 {
+        return server_error_or(server, "server background start failed")
+    }
+    return ""
+}
+
+// HTTP Server - routing.
+//
+// The `user_data` slot is plumbed end-to-end (the C side stores it on
+// the route and passes it back as the 3rd arg of the registered
+// handler). To carry a per-route context — a DB handle, a config
+// struct, an auth scheme — declare a struct, `malloc`+init it, and
+// pass the resulting `ptr` as `user_data`. The handler casts the
+// `ud` arg back via `ud as *YourStruct`. Worked example at
+// `tests/integration/http_handler_user_data/server.ae` and in
+// `docs/http-handler-context.md`. (#633)
+//
+// The slot is per-route, so a server can host routes with distinct
+// contexts without coordination. Passing `0` for `user_data`
+// continues to work — opting in is purely additive.
+extern http_server_add_route(server: ptr, method: string, path: string, handler: @retain ptr, user_data: ptr)
+extern http_server_get(server: ptr, path: string, handler: @retain ptr, user_data: ptr)
+extern http_server_post(server: ptr, path: string, handler: @retain ptr, user_data: ptr)
+extern http_server_put(server: ptr, path: string, handler: @retain ptr, user_data: ptr)
+extern http_server_delete(server: ptr, path: string, handler: @retain ptr, user_data: ptr)
+
+// HTTP Server - middleware
+//
+// A middleware is a `@c_callback` (req, res, user_data) -> int: 1 to go on
+// down the chain, 0 when it answered into `res`. They run in registration
+// order, before the route handler.
+extern http_server_use_middleware(server: ptr, middleware: ptr, user_data: ptr)
+// The same for a middleware that never blocks: CPU work, a short mutex,
+// nothing that waits on I/O, a lock held elsewhere or another thread
+// (#3214). `release` runs on `user_data` when the server is freed, or pass
+// null to keep it yours. On Linux and macOS a server in front of a
+// std.http.proxy mount keeps serving its plain-HTTP connections from the
+// proxy event loop, which runs the middleware ahead of the mount itself,
+// only when every one of them is loop-safe; a middleware registered with
+// `server_use_middleware` may block (a database call in an auth check), so
+// one ahead of the mount gives each connection a worker thread instead. A
+// loop-safe middleware that blocks after all stalls every connection on its
+// loop thread. Elsewhere this is `server_use_middleware`.
+extern http_server_use_middleware_loop_safe(server: ptr, middleware: ptr, user_data: ptr, release: ptr)
+
+// HTTP Request - accessors
+extern http_get_header(req: ptr, name: string) -> string
+// The query parameter `name` as it came on the wire, still percent-encoded
+// (`?q=a%20b+c` gives "a%20b+c"), matched against the raw key; "" when the
+// request has none. A path parameter (get_path_param) is raw the same way.
+// For the decoded value, as a form field reads, use query_param.
+extern http_get_query_param(req: ptr, name: string) -> string
+extern http_get_path_param(req: ptr, name: string) -> string
+extern http_request_free(req: @frees ptr)
+
+// HTTP Response - building
+extern http_response_create() -> ptr
+extern http_response_set_status(res: ptr, code: int)
+// The status the response will be sent with (200 until a handler sets one).
+extern http_response_get_status(res: ptr) -> int
+extern http_response_set_header(res: ptr, name: string, value: string)
+// Append a header verbatim, even if a header with the same name already
+// exists. Use for protocols that allow/require repeated headers — e.g.
+// SVN's WebDAV uses 13+ `DAV:` headers per response. The replace-on-
+// duplicate behaviour of `set_header` collapses these into the last
+// value, breaking SVN clients. `add_header` preserves order and
+// multiplicity through to the wire serializer.
+extern http_response_add_header(res: ptr, name: string, value: string)
+// Drop every header on the response, including the `Content-Type` and
+// `Server` defaults injected by http_response_create. Used by VCR's
+// dispatcher to reset to a blank slate before emitting the tape's
+// recorded headers verbatim — record/replay must not have Aether's
+// defaults overlaid on the captured response.
+extern http_response_clear_headers(res: ptr)
+extern http_response_set_body(res: ptr, body: string)
+// Length-aware sibling — binary-safe set_body. Wrapped by
+// response_set_body_bytes; `body` is `ptr` and this is not exported
+// (#2301): the wrapper passes a byte[] slice's raw data pointer, and a heap
+// string passed to a `ptr` parameter would send its header. std.net no
+// longer declares it, so the two prototypes cannot disagree.
+extern http_response_set_body_n(res: ptr, body: ptr, length: int)
+
+// Set a binary-safe response body: the bytes of `body` (#2301: a byte[]
+// whose length travels with it — a string as `string.bytes(s)`, a
+// `std.bytes` buffer as `bytes.view(buf)`). The server copies it.
+response_set_body_bytes(res: ptr, body: byte[]) {
+    if body.len < 0 { panic("http.response_set_body_bytes: the `body` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    http_response_set_body_n(res, body, body.len)
+}
+// Send the current HTTP response immediately and take ownership of
+// the underlying cleartext HTTP/1.1 connection as a std.tcp socket.
+// Returns null if the response is not attached to a live connection,
+// the connection is TLS-wrapped, or the HTTP parser has buffered
+// bytes that a raw socket could not replay. The returned socket is
+// caller-owned and must be closed with tcp.close.
+extern http_response_accept_tunnel(res: ptr) -> ptr
+extern http_response_json(res: ptr, json: string)
+extern http_server_response_free(res: @frees ptr)
+
+response_accept_tunnel(res: ptr) -> ptr {
+    return http_response_accept_tunnel(res)
+}
+
+// HTTP Server - actor dispatch mode
+extern http_server_set_actor_handler(server: ptr, step_fn: ptr, send_fn: ptr, spawn_fn: ptr, release_fn: ptr)
+
+// HTTP Request - field accessors (for actor dispatch mode).
+// Raw externs first; `http.request_*` wrappers below give callers
+// the namespaced form so user code reads `http.request_path(req)`
+// rather than the bare `http_request_path` raw symbol.
+extern http_request_method(req: ptr) -> string
+extern http_request_path(req: ptr) -> string
+extern http_request_body(req: ptr) -> string
+// Byte length of the request body — sibling of `http_request_body`.
+// Returns 0 if the request has no body (or is null). Use this when
+// the body may contain embedded NULs (binary uploads, gzipped JSON,
+// svn PUT) — `string.length` on the body would `strlen` and truncate.
+// A long, as the offset below is: a streamed body can pass 2 GiB (#3761).
+extern http_request_body_length(req: ptr) -> long
+extern http_request_body_read_raw(req: ptr, offset: long, max: int) -> int
+// #644: 1 once the whole body has arrived (streaming request: every
+// declared byte pulled off the wire; buffered request: always 1 — the
+// dispatcher had the payload before the handler ran). Lets a chunked-
+// iteration loop detect "done" without comparing offsets against
+// request_body_length.
+extern http_request_body_complete(req: ptr) -> int
+extern http_get_request_body_read() -> ptr
+extern http_get_request_body_read_length() -> int
+extern http_release_request_body_read()
+extern string_new_with_length(data: ptr, length: size_t) -> string @heap
+extern http_request_query(req: ptr) -> string
+
+// Trusted TCP peer address — the IP `getpeername(2)` reports for the
+// connection that carried this request. Use this (NOT the
+// `X-Forwarded-For` header) when building an in-app source-IP
+// allow/deny list on a directly-exposed listener: clients can put
+// any value they like into the header, but only the kernel's
+// notion of the peer reflects reality. Behind a trusted reverse
+// proxy, `std.http.middleware.use_real_ip` remains the right tool.
+// Returns "" when unavailable (Unix-domain socket, syscall failed,
+// or req is null). Dotted-quad for IPv4 ("203.0.113.7"); the
+// inet_ntop AF_INET6 form for IPv6 ("2001:db8::1") — no brackets,
+// no scope id.
+extern http_request_remote_addr(req: ptr) -> string
+
+// Companion port — 0 when the address is unavailable too.
+extern http_request_remote_port(req: ptr) -> int
+extern http_request_conn_id(req: ptr) -> long
+extern http_server_on_conn_close(server: ptr, cb: ptr, user_data: ptr)
+
+// Server-side socket name from `getsockname(2)`. Needed when the
+// listener binds 0.0.0.0 and the handler wants to know which NIC
+// fielded this request (admin-on-loopback, multi-tenant per-IP
+// routing). Same return semantics as the remote-* pair.
+extern http_request_local_addr(req: ptr) -> string
+extern http_request_local_port(req: ptr) -> int
+
+// Transport scheme — "https" when this connection was TLS-wrapped
+// at accept/handshake time, "http" otherwise. Source of truth is
+// the local conn->ssl pointer, not anything in the wire bytes;
+// drives canonical-URL building, redirect targets, and cookie
+// Secure-flag decisions in app code. Behind a TLS-terminating
+// proxy use the X-Forwarded-Proto middleware instead — the value
+// here is what THIS server saw.
+extern http_request_scheme(req: ptr) -> string
+// Same flag as a 0/1 int — saves a string compare for callers
+// that just need a bool.
+extern http_request_is_tls(req: ptr) -> int
+
+// HTTP version on the request line — "HTTP/1.0", "HTTP/1.1", or
+// "HTTP/2.0". Surfaces a field the parser already captured.
+extern http_request_http_version(req: ptr) -> string
+
+// Request-header iteration. `http_get_header` only does a named lookup;
+// these enumerate every received header so a handler can capture an
+// unknown set (e.g. a faithful record/replay recorder). Order is wire
+// order with duplicates preserved — no sort/dedup. Index range is
+// [0, http_request_header_count); out-of-range returns "". Same 50-header
+// cap as parsing.
+extern http_request_header_count(req: ptr) -> int
+extern http_request_header_name(req: ptr, index: int) -> string
+extern http_request_header_value(req: ptr, index: int) -> string
+
+// Go-style wrappers for the request field accessors.
+request_method(req: ptr) -> string {
+    return http_request_method(req)
+}
+
+request_path(req: ptr) -> string {
+    return http_request_path(req)
+}
+
+// The whole request body. A body past the server's limit (server_set_max_body,
+// 64 MiB by default) is refused: "" here, and the server answers 413
+// (#3740). Stream a larger upload with request_body_read.
+request_body(req: ptr) -> string {
+    return http_request_body(req)
+}
+
+// The body's length in bytes, a long: a streamed upload may declare more
+// than an int holds, and its Content-Length is reported whole (#3761).
+request_body_length(req: ptr) -> long {
+    return http_request_body_length(req)
+}
+
+// The request body as a borrowed byte[] view (#2301): binary-safe, bounded
+// by the real body length. Like request_body it materialises a streaming
+// body first. Valid for the handler's duration. request_body_length is kept
+// separately: on a streaming request it reports the declared length
+// WITHOUT materialising, which the chunked request_body_read loop relies on.
+request_body_bytes(req: ptr) -> byte[] {
+    p = aether_string_raw_ptr(http_request_body(req))
+    n = http_request_body_length(req)
+    if n <= 0 { return null }
+    return (p as byte[])[0..n]
+}
+
+// Chunked-read access to the request body (#626). Reads up to `max`
+// bytes from `offset` into an owned AetherString. Returns
+// (bytes, n, "") on success — `n` may be less than `max` at EOF.
+// Returns ("", 0, error) on failure.
+//
+// RAM-bounded for large uploads (#626). A body larger than the 16 KiB
+// connection buffer is NOT buffered whole: the server parses headers,
+// then this accessor pulls each window straight off the socket. Reads
+// must be sequential (offset advances by the returned `n`, which the
+// loop below does naturally). Small bodies stay fully buffered and
+// support random-access offsets. Either way the loop below is
+// identical — peak server memory for a large PUT is one window per
+// connection, not the whole object.
+//
+// Pair with `request_body_length` to drive the loop. Both it and `offset`
+// are longs, so a body past 2 GiB is read whole when `off` starts as a long
+// (#3761):
+//
+//   total = http.request_body_length(req)
+//   off = 0 as long
+//   while off < total {
+//       chunk, n, err = http.request_body_read(req, off, 65536)
+//       if err != "" { ...handle... break }
+//       if n == 0 { break }
+//       fs.pwrite(out_file, string.bytes(chunk)[0..n], off)   // stream to disk
+//       off = off + n
+//   }
+request_body_read(req: ptr, offset: long, max: int) -> {
+    ok = http_request_body_read_raw(req, offset, max)
+    if ok == 0 {
+        return "", 0, "request_body_read failed"
+    }
+    raw = http_get_request_body_read()
+    n = http_get_request_body_read_length()
+    owned = string_new_with_length(raw, n)
+    http_release_request_body_read()
+    return owned, n, ""
+}
+
+// #644: has the request body fully arrived? 1 once every declared byte
+// has been received (streaming request: pulled off the wire by
+// request_body_read / request_body; buffered request: always 1). The
+// natural loop terminator for chunked iteration:
+//
+//   off = 0
+//   while http.request_body_complete(req) == 0 {
+//       chunk, n, err = http.request_body_read(req, off, 65536)
+//       if err != "" { ...handle... break }
+//       if n == 0 { break }
+//       ...consume chunk...
+//       off = off + n
+//   }
+request_body_complete(req: ptr) -> int {
+    return http_request_body_complete(req)
+}
+
+request_query(req: ptr) -> string {
+    return http_request_query(req)
+}
+
+// The query parameter `name`, decoded: percent-escapes resolved and '+' read
+// as a space, keys decoded before they are compared (`?a%20b=1` is "a b").
+// The first of a repeated key. Returns (value, ""), ("", "") when the
+// request has no such parameter, or ("", err) when the query string holds a
+// malformed percent-escape. get_query_param gives the raw value.
+query_param(req: ptr, name: string) -> (string, string) {
+    q, err = url.parse_query(http_request_query(req))
+    if err != "" {
+        return "", err
+    }
+    v = string.concat(url.query_get(q, name), "")
+    url.query_free(q)
+    return v, ""
+}
+
+request_remote_addr(req: ptr) -> string {
+    return http_request_remote_addr(req)
+}
+
+// The connection that carried this request, as an id unique among the
+// server's connections for as long as it runs (1, 2, ... in accept order).
+// For per-connection state: a proxy that pairs each client connection with
+// an upstream connection of its own (std.http.client's pool_new_pinned), so a
+// server that authenticates the connection (NTLM, Negotiate) sees one client
+// per connection. Unlike request_remote_port, an id is never reused while
+// the server runs. 0 when the server cannot say: a request the proxy event
+// loop served itself.
+request_conn_id(req: ptr) -> long {
+    return http_request_conn_id(req)
+}
+
+// Call `cb(conn_id, user_data)` when a connection closes, with the id
+// request_conn_id gave its requests: where per-connection state is let go.
+// `cb` is a `@c_callback` taking (conn_id: long, user_data: ptr); it runs on
+// the thread that closed the connection, after its last response, and
+// several may run at once, so state it touches needs a lock. Set it before
+// the server starts; null turns it off. A connection a handler took over (a
+// WebSocket, a tunnel) is not reported.
+server_on_conn_close(server: ptr, cb: ptr, user_data: ptr) {
+    http_server_on_conn_close(server, cb, user_data)
+}
+
+request_remote_port(req: ptr) -> int {
+    return http_request_remote_port(req)
+}
+
+request_local_addr(req: ptr) -> string {
+    return http_request_local_addr(req)
+}
+
+request_local_port(req: ptr) -> int {
+    return http_request_local_port(req)
+}
+
+request_scheme(req: ptr) -> string {
+    return http_request_scheme(req)
+}
+
+request_is_tls(req: ptr) -> int {
+    return http_request_is_tls(req)
+}
+
+request_http_version(req: ptr) -> string {
+    return http_request_http_version(req)
+}
+
+request_header_count(req: ptr) -> int {
+    return http_request_header_count(req)
+}
+
+request_header_name(req: ptr, index: int) -> string {
+    return http_request_header_name(req, index)
+}
+
+request_header_value(req: ptr, index: int) -> string {
+    return http_request_header_value(req, index)
+}
+
+// Static file serving — raw externs.
+extern http_serve_static(req: ptr, res: ptr, base_dir: string)
+extern http_serve_file(res: ptr, filepath: string)
+extern http_mime_type(path: string) -> string
+
+// Go-style wrappers for static file serving. Both return ""
+// implicitly (the underlying externs populate res with status
+// + headers + body / fd; failure paths set 4xx/5xx on res rather
+// than returning an error string).
+//
+// Issue #383 zero-copy: serve_file stages the file via open+fstat
+// when supported, lets the connection writer take the sendfile(2)
+// fast path, and falls back to a buffered read for TLS / HTTP/2
+// / Range requests / Windows. Callers see identical behaviour
+// either way.
+serve_file(res: ptr, filepath: string) {
+    http_serve_file(res, filepath)
+}
+
+serve_static(req: ptr, res: ptr, base_dir: string) {
+    http_serve_static(req, res, base_dir)
+}
+
+// Reactor-pattern async I/O. See std/net/module.ae for full docs.
+// Suspends the current actor until fd is readable. On wake, the
+// scheduler delivers `IoReady { fd: int, events: int }` to the
+// actor's mailbox.
+extern ae_io_await(fd: int) -> int
+extern ae_io_cancel(fd: int)
+
+await_io(fd: int) -> {
+    rc = ae_io_await(fd)
+    if rc < 0 {
+        return "await_io failed"
+    }
+    return ""
+}

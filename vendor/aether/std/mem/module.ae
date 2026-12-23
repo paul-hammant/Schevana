@@ -1,0 +1,626 @@
+// std.mem — byte-level access to caller-allocated raw pointers.
+//
+// Companion to std.bytes:
+//   std.bytes  — Aether-allocated mutable buffer with length/capacity
+//                tracking. Use for "I want to build up some bytes."
+//   std.mem    — raw caller-allocated pointer access. Use for "I have
+//                a void* / char* from elsewhere and need to read or
+//                write bytes at offsets."
+//
+// Module name: `std.mem` rather than `std.ptr` because `ptr` is a
+// reserved keyword in Aether (the raw-pointer type). `mem` reads
+// cleanly as "raw memory access."
+//
+// The split exists because Aether parses `p[i]` syntactically but
+// lowers it to `*(void*)p` which the C compiler rejects.
+// mem.get_byte / set_byte route the same intent through a same-
+// effect extern call. No bounds checking — the caller owns the
+// buffer and knows its size. NULL pointer is defended against;
+// out-of-range index is the caller's problem (same as POSIX
+// read/write).
+//
+// First consumer: the in-tree mquickjs port (ports a JS engine
+// from C to Aether; every UTF-8 decoder, bytecode interpreter,
+// packed-format parser fundamentally does `((uint8_t*)p)[i]`).
+//
+// Sized typed-array accessors (int8/uint8/int16/uint16/uint32/
+// float32/float64) shipped after mquickjs's TypedArray load/store
+// paths surfaced the need.  Future additions (pointer arithmetic
+// helpers, little-endian variants) ship when concrete uses surface.
+
+exports(
+    get_byte_unchecked, set_byte_unchecked, get_byte_sz_unchecked, set_byte_sz_unchecked,
+    get_ptr_unchecked, set_ptr_unchecked, get_int_unchecked, set_int_unchecked,
+    get_long_unchecked, set_long_unchecked, get_int8_unchecked, set_int8_unchecked,
+    get_uint8_unchecked, set_uint8_unchecked, get_int16_unchecked, set_int16_unchecked,
+    get_uint16_unchecked, set_uint16_unchecked, get_uint32_unchecked, set_uint32_unchecked,
+    get_float32_unchecked, set_float32_unchecked, get_float64_unchecked, set_float64_unchecked,
+    get_byte, set_byte, get_byte_sz, set_byte_sz, get_ptr, set_ptr, swap_ptrs,
+    get_int, set_int,
+    get_long, set_long,
+    get_int8, set_int8, get_uint8, set_uint8,
+    get_int16, set_int16, get_uint16, set_uint16,
+    get_uint32, set_uint32,
+    get_float32, set_float32, get_float64, set_float64,
+    bits_of_float, float_from_bits,
+    clz32, clz64,
+    udiv64_32,
+    call_fn3_int, call_fn3_void, call_fn2_void,
+    ptr_to_long, long_to_ptr,
+    copy, move, compare, set, wipe,
+    copy_at, move_at, fill_at, compare_at,
+    get_u16_le, get_u16_be, set_u16_le, set_u16_be,
+    get_u32_le, get_u32_be, set_u32_le, set_u32_be,
+    get_u64_le, get_u64_be, set_u64_le, set_u64_be,
+    read_u16_le, write_u16_le, read_u16_be, write_u16_be, read_u32_le, write_u32_le,
+    read_u32_be, write_u32_be, read_u64_le, write_u64_le, read_u64_be, write_u64_be, copy_slice, fill_slice,
+    compare_slice,
+    heap_in_use, heap_in_use_exact,
+    thread_epoch, steady_growth
+)
+
+// Read unsigned byte at offset `i` from raw pointer `p`. Returns
+// 0..255 on success, -1 if `p` is null. Negative or out-of-range
+// `i` is undefined behaviour (the caller owns the buffer and
+// knows its size; same contract as POSIX read into a char*).
+extern aether_mem_get_byte(p: ptr, i: int) -> int
+
+// Write the low 8 bits of `value` at offset `i` of `p`. Returns
+// 1 on success, 0 if `p` is null. As with get_byte, out-of-range
+// `i` is undefined behaviour.
+extern aether_mem_set_byte(p: ptr, i: int, value: int) -> int
+
+// size_t-indexed companions. The int variants top out at 2 GiB;
+// codebases whose natural index width is size_t (Redis SDS, lzf,
+// siphash, syncio, large mmap walkers) need the wider form. Aether
+// has no primitive narrowing via `as` so callers cannot convert
+// size_t to int at the call site — that's the gap these fill.
+// Same null defence; same out-of-range UB contract.
+extern aether_mem_get_byte_sz(p: ptr, i: size_t) -> int
+extern aether_mem_set_byte_sz(p: ptr, i: size_t, value: int) -> int
+
+// Read a pointer-sized value at byte offset `offset` from `p`.
+// Returns null if `p` is null OR the loaded value is null —
+// callers needing to distinguish should null-check `p` themselves.
+// `offset` must be pointer-aligned and the slot must be at least
+// `sizeof(void*)` bytes.
+//
+// Use for the C-side `*(void**)slot` read pattern — e.g. when a
+// C library hands back an out-parameter through a `T**` argument
+// the Aether caller filled with a malloc-d slot.
+extern aether_mem_get_ptr(p: ptr, offset: int) -> ptr
+
+// Write a pointer `value` into the slot at byte offset `offset`
+// of `p`. Returns 1 on success, 0 if `p` is null. Drives the
+// `*(void**)out_pp = value` pattern for out-parameter writes
+// across the FFI boundary.
+extern aether_mem_set_ptr(p: ptr, offset: int, value: ptr) -> int
+
+// Exchange the pointers at indices `i` and `j` of the pointer array `p`,
+// taking and releasing nothing: a permutation of an array of strings,
+// whichever side owns them.
+extern aether_mem_swap_ptrs(p: ptr, i: int, j: int)
+
+// Read int32 at byte offset `offset` of `p`. Returns 0 if `p` is
+// null (conflated with stored 0). Slot must be 4-byte aligned.
+// Driver case: C functions with `int *out` out-parameters
+// (mquickjs's get_pc2line et al, write line/col deltas).
+extern aether_mem_get_int(p: ptr, offset: int) -> int
+
+// Write int32 `value` at byte offset `offset` of `p`. Returns 1
+// on success, 0 if `p` is null.
+extern aether_mem_set_int(p: ptr, offset: int, value: int) -> int
+
+// Read int64-sized value at byte offset `offset` of `p`. Returns 0
+// if `p` is null (conflated with "stored value is 0" — null-check
+// `p` first if you need to distinguish). Slot must be 8-byte aligned.
+//
+// Driver case: C functions taking `size_t *out` parameters —
+// mquickjs's __unicode_from_utf8 writes the consumed-byte count
+// to a size_t* slot. On 64-bit Linux/macOS (mquickjs targets)
+// size_t is 8 bytes, matching int64_t.
+extern aether_mem_get_long(p: ptr, offset: int) -> long
+
+// Write int64-sized `value` at byte offset `offset` of `p`. Returns
+// 1 on success, 0 if `p` is null. Slot must be 8-byte aligned and
+// at least 8 bytes.
+extern aether_mem_set_long(p: ptr, offset: int, value: long) -> int
+
+// Sized typed-array accessors. Reads/writes at a byte offset with
+// a known C type. Driver case: porting C codebases (mquickjs's
+// TypedArray load/store paths) that walk packed numeric buffers —
+// every port that didn't have these added bespoke C helpers.
+//
+// `get_byte` already exists for unsigned-byte reads; `get_uint8` is
+// the parallel name for type-driven code (so the caller doesn't have
+// to mentally translate "byte" to "uint8"). `get_int8` is the
+// sign-extending variant returning -128..127.
+//
+// 16- and 32-bit accesses use memcpy internally so the offset doesn't
+// need to be naturally aligned (matters on strict-alignment ARM /
+// MIPS; a no-op on x86/x64). Modern compilers fold the memcpy into a
+// single load/store.
+//
+// Float reads widen to Aether `float` (= C `double`); float writes
+// narrow on store with IEEE-754 round-to-nearest.
+//
+// NULL `p` returns 0 (or 0.0); same conflation caveat as get_int /
+// get_long ("p is null" vs. "stored value is 0"). Out-of-range
+// offset is the caller's problem.
+extern aether_mem_get_int8(p: ptr, offset: int) -> int
+extern aether_mem_set_int8(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_uint8(p: ptr, offset: int) -> int
+extern aether_mem_set_uint8(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_int16(p: ptr, offset: int) -> int
+extern aether_mem_set_int16(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_uint16(p: ptr, offset: int) -> int
+extern aether_mem_set_uint16(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_uint32(p: ptr, offset: int) -> long
+extern aether_mem_set_uint32(p: ptr, offset: int, value: long) -> int
+extern aether_mem_get_float32(p: ptr, offset: int) -> float
+extern aether_mem_set_float32(p: ptr, offset: int, value: float) -> int
+extern aether_mem_get_float64(p: ptr, offset: int) -> float
+extern aether_mem_set_float64(p: ptr, offset: int, value: float) -> int
+
+// Reinterpret an IEEE-754 double's bit pattern as a 64-bit integer.
+// Bitwise type-pun (no value conversion) — preserves NaN payloads,
+// signed-zero, infinities exactly. Aether `float` lowers to C
+// `double` (binary64), so this is the standard 64-bit reinterpret.
+//
+// Driver case: porting C softfloat / IEEE-754 manipulation code
+// (mquickjs libm.c) which uses `float64_as_uint64(d)` everywhere
+// to access exponent/mantissa/sign bits.
+extern aether_mem_bits_of_float(value: float) -> long
+
+// Inverse of bits_of_float — reconstitute a double from its 64-bit
+// bit pattern. Same byte-level reinterpret. Used for the
+// `uint64_as_float64` direction in libm.c after softfloat ops.
+extern aether_mem_float_from_bits(bits: long) -> float
+
+// Count leading zeros in a 32-bit value. Wraps __builtin_clz.
+// Undefined behavior if `value` is 0 — caller must guard.
+// Driver case: bit-twiddling code in mquickjs's prop hash sizing,
+// dtoa's pow_ui, regexp range count rounding-up to log2.
+extern aether_mem_clz32(value: int) -> int
+
+// Count leading zeros in a 64-bit value. Wraps __builtin_clzll.
+// Same UB-on-zero contract as clz32.
+extern aether_mem_clz64(value: long) -> int
+
+// Unsigned 64-by-32-bit division. Returns the uint32 quotient
+// and writes the uint32 remainder to *premainder.
+//
+// Aether's `long` is signed int64; `long / int` sign-extends
+// the dividend, producing wrong results for values with bit 63
+// set. This primitive does the division as true unsigned at the
+// C boundary.
+//
+// Returns 0 if `premainder` is null or `divisor` is 0 (defensive
+// — caller is expected to provide both). Quotient sign-extends
+// to int return value but the bit pattern matches uint32 since
+// the result fits in 32 bits.
+//
+// Driver: dtoa.c's mp_div1 needs uint64 / uint32 in its inner
+// loop, where the dividend is `(remainder << 32) | next_limb`.
+extern aether_mem_udiv64_32(dividend: long, divisor: int, premainder: ptr) -> int
+
+// Invoke a C bare function pointer with a (size_t, size_t, void*)
+// signature, int return. Aether's `fn` lowers to a closure struct
+// (`{ fn, env }`) — incompatible with C's bare fnptr ABI. This
+// shim bridges: Aether receives the C fnptr as `ptr` (raw address)
+// and calls through this extern, which casts and invokes.
+//
+// Driver: porting C functions like rqsort_idx that take a
+// comparator + swap callback from C. Each shim only calls through `fn`
+// during the call (`@noescape`, #2523).
+extern aether_mem_call_fn3_int(fn: @noescape ptr, a: long, b: long, opaque: ptr) -> int
+
+// Same shape, void return (e.g. swap callbacks).
+extern aether_mem_call_fn3_void(fn: @noescape ptr, a: long, b: long, opaque: ptr)
+
+// Two-arg fnptr shim, void return. Driver case: GC user-finalizer
+// tables (`void (*)(JSContext*, void*)`) — both args cross the FFI
+// as ptr.
+extern aether_mem_call_fn2_void(fn: @noescape ptr, a: ptr, b: ptr)
+
+// Reinterpret a raw pointer as a 64-bit integer address. Returns the
+// machine address of `p`. Driver case: porting C tagged-pointer code
+// that needs to do bit arithmetic on a pointer (e.g. test the low
+// 3 bits to distinguish a JSValue's tag). Aether's `ptr` doesn't
+// support `&` directly, so the tag test routes through `long`.
+extern aether_mem_ptr_to_long(p: ptr) -> long
+
+// Inverse of aether_mem_ptr_to_long. Construct a `ptr` from a 64-bit
+// integer address. Used after stripping the tag bits from a tagged
+// pointer that was loaded as a long; the un-tagged address gets
+// converted back to ptr for indexed reads via mem.get_long /
+// mem.get_ptr. Caller's responsibility to ensure the address is a
+// valid pointer (same contract as POSIX read/write into a buffer).
+extern aether_mem_long_to_ptr(addr: long) -> ptr
+
+// Bulk operations — `mem.copy` / `mem.move` / `mem.compare` /
+// `mem.set`. These map directly onto libc memcpy / memmove / memcmp
+// / memset; length is a long (lowered to size_t on the C side).
+// Added per docs/redis-porting-language-gaps.md §P2; the Redis port
+// had to hand-roll byte loops or reach for libc shims for every
+// bulk move/compare.
+extern aether_mem_copy(dst: ptr, src: ptr, n: long) -> ptr
+extern aether_mem_move(dst: ptr, src: ptr, n: long) -> ptr
+extern aether_mem_compare(a: ptr, b: ptr, n: long) -> int
+extern aether_mem_set_bulk(dst: ptr, value: int, n: long) -> ptr
+extern aether_mem_wipe(dst: ptr, n: long)
+extern aether_mem_copy_at(dst: ptr, dst_off: long, src: ptr, src_off: long, n: long) -> ptr
+extern aether_mem_move_at(dst: ptr, dst_off: long, src: ptr, src_off: long, n: long) -> ptr
+extern aether_mem_fill_at(dst: ptr, off: long, value: int, n: long) -> ptr
+extern aether_mem_compare_at(a: ptr, a_off: long, b: ptr, b_off: long, n: long) -> int
+
+// Endian-aware 16/32/64 load/store at a byte offset. Unaligned-safe
+// (each access uses byte-by-byte composition). `_le` is little-
+// endian (low byte first); `_be` is big-endian.
+//
+// 32-bit and 64-bit loads return `long` so the full unsigned range
+// is representable — narrowing to Aether `int` truncates the same
+// way C `(int32_t)u32` does.
+extern aether_mem_get_u16_le(p: ptr, offset: int) -> int
+extern aether_mem_get_u16_be(p: ptr, offset: int) -> int
+extern aether_mem_set_u16_le(p: ptr, offset: int, value: int) -> int
+extern aether_mem_set_u16_be(p: ptr, offset: int, value: int) -> int
+
+extern aether_mem_get_u32_le(p: ptr, offset: int) -> long
+extern aether_mem_get_u32_be(p: ptr, offset: int) -> long
+extern aether_mem_set_u32_le(p: ptr, offset: int, value: long) -> int
+extern aether_mem_set_u32_be(p: ptr, offset: int, value: long) -> int
+
+extern aether_mem_get_u64_le(p: ptr, offset: int) -> long
+extern aether_mem_get_u64_be(p: ptr, offset: int) -> long
+extern aether_mem_set_u64_le(p: ptr, offset: int, value: long) -> int
+extern aether_mem_set_u64_be(p: ptr, offset: int, value: long) -> int
+
+// Aether-side wrappers — call shape consistent with the rest of
+// std.* (`mem.get_byte(p, 0)`, `mem.set_byte(p, 0, 0xff)`).
+get_byte(p: ptr, i: int) -> int { return aether_mem_get_byte(p, i) }
+set_byte(p: ptr, i: int, value: int) -> int { return aether_mem_set_byte(p, i, value) }
+get_byte_sz(p: ptr, i: size_t) -> int { return aether_mem_get_byte_sz(p, i) }
+set_byte_sz(p: ptr, i: size_t, value: int) -> int { return aether_mem_set_byte_sz(p, i, value) }
+get_ptr(p: ptr, offset: int) -> ptr { return aether_mem_get_ptr(p, offset) }
+set_ptr(p: ptr, offset: int, value: ptr) -> int { return aether_mem_set_ptr(p, offset, value) }
+swap_ptrs(p: ptr, i: int, j: int) { aether_mem_swap_ptrs(p, i, j) }
+get_int(p: ptr, offset: int) -> int { return aether_mem_get_int(p, offset) }
+set_int(p: ptr, offset: int, value: int) -> int { return aether_mem_set_int(p, offset, value) }
+get_long(p: ptr, offset: int) -> long { return aether_mem_get_long(p, offset) }
+set_long(p: ptr, offset: int, value: long) -> int { return aether_mem_set_long(p, offset, value) }
+get_int8(p: ptr, offset: int) -> int { return aether_mem_get_int8(p, offset) }
+set_int8(p: ptr, offset: int, value: int) -> int { return aether_mem_set_int8(p, offset, value) }
+get_uint8(p: ptr, offset: int) -> int { return aether_mem_get_uint8(p, offset) }
+set_uint8(p: ptr, offset: int, value: int) -> int { return aether_mem_set_uint8(p, offset, value) }
+get_int16(p: ptr, offset: int) -> int { return aether_mem_get_int16(p, offset) }
+set_int16(p: ptr, offset: int, value: int) -> int { return aether_mem_set_int16(p, offset, value) }
+get_uint16(p: ptr, offset: int) -> int { return aether_mem_get_uint16(p, offset) }
+set_uint16(p: ptr, offset: int, value: int) -> int { return aether_mem_set_uint16(p, offset, value) }
+get_uint32(p: ptr, offset: int) -> long { return aether_mem_get_uint32(p, offset) }
+set_uint32(p: ptr, offset: int, value: long) -> int { return aether_mem_set_uint32(p, offset, value) }
+get_float32(p: ptr, offset: int) -> float { return aether_mem_get_float32(p, offset) }
+set_float32(p: ptr, offset: int, value: float) -> int { return aether_mem_set_float32(p, offset, value) }
+get_float64(p: ptr, offset: int) -> float { return aether_mem_get_float64(p, offset) }
+set_float64(p: ptr, offset: int, value: float) -> int { return aether_mem_set_float64(p, offset, value) }
+bits_of_float(value: float) -> long { return aether_mem_bits_of_float(value) }
+float_from_bits(bits: long) -> float { return aether_mem_float_from_bits(bits) }
+clz32(value: int) -> int { return aether_mem_clz32(value) }
+clz64(value: long) -> int { return aether_mem_clz64(value) }
+udiv64_32(dividend: long, divisor: int, premainder: ptr) -> int { return aether_mem_udiv64_32(dividend, divisor, premainder) }
+call_fn3_int(fn: ptr, a: long, b: long, opaque: ptr) -> int { return aether_mem_call_fn3_int(fn, a, b, opaque) }
+call_fn3_void(fn: ptr, a: long, b: long, opaque: ptr) { aether_mem_call_fn3_void(fn, a, b, opaque) }
+call_fn2_void(fn: ptr, a: ptr, b: ptr) { aether_mem_call_fn2_void(fn, a, b) }
+ptr_to_long(p: ptr) -> long { return aether_mem_ptr_to_long(p) }
+long_to_ptr(addr: long) -> ptr { return aether_mem_long_to_ptr(addr) }
+
+// Bulk wrappers — call shape `mem.copy(dst, src, n)`, etc.
+// `set` mirrors libc memset (NOT to be confused with `set_byte` /
+// `set_int` etc, which write a single value at an offset).
+copy(dst: ptr, src: ptr, n: long) -> ptr { return aether_mem_copy(dst, src, n) }
+move(dst: ptr, src: ptr, n: long) -> ptr { return aether_mem_move(dst, src, n) }
+compare(a: ptr, b: ptr, n: long) -> int { return aether_mem_compare(a, b, n) }
+set(dst: ptr, value: int, n: long) -> ptr { return aether_mem_set_bulk(dst, value, n) }
+
+// Zero `n` bytes at `dst` so the writes happen even right before a free,
+// where a plain set is a dead store the C compiler may drop. The raw-memory
+// counterpart of bytes.wipe, for a struct a module frees itself, such as a
+// hash context holding secret state (#3402).
+wipe(dst: ptr, n: long) { aether_mem_wipe(dst, n) }
+
+// Offset forms of the bulk operations (#1733).
+//
+// The four above can only start at byte 0 of each buffer, and Aether has no
+// pointer arithmetic — so a bulk operation on an INTERIOR span had no
+// spelling at all. Copying one scanline out of a larger framebuffer, or
+// filling a rect's row, meant going byte at a time even though the operation
+// is memcpy-shaped.
+//
+// Contracts match their offset-less twins exactly: a null buffer is a no-op
+// returning `dst` (0 for compare), and offsets are the caller's problem in
+// the same way `n` already is — no range checking is added here, because
+// none exists in the offset-less forms and a bulk primitive that silently
+// clamped would be worse than one that does as it is told.
+//
+// `move_at` matters as much as `copy_at`: an image scrolling within its own
+// buffer is an OVERLAPPING interior copy, so a copy_at-only surface would
+// leave the common case undefined.
+copy_at(dst: ptr, dst_off: long, src: ptr, src_off: long, n: long) -> ptr {
+    return aether_mem_copy_at(dst, dst_off, src, src_off, n)
+}
+move_at(dst: ptr, dst_off: long, src: ptr, src_off: long, n: long) -> ptr {
+    return aether_mem_move_at(dst, dst_off, src, src_off, n)
+}
+fill_at(dst: ptr, off: long, value: int, n: long) -> ptr {
+    return aether_mem_fill_at(dst, off, value, n)
+}
+compare_at(a: ptr, a_off: long, b: ptr, b_off: long, n: long) -> int {
+    return aether_mem_compare_at(a, a_off, b, b_off, n)
+}
+
+// Endian-aware wrappers.
+get_u16_le(p: ptr, offset: int) -> int { return aether_mem_get_u16_le(p, offset) }
+get_u16_be(p: ptr, offset: int) -> int { return aether_mem_get_u16_be(p, offset) }
+set_u16_le(p: ptr, offset: int, value: int) -> int { return aether_mem_set_u16_le(p, offset, value) }
+set_u16_be(p: ptr, offset: int, value: int) -> int { return aether_mem_set_u16_be(p, offset, value) }
+get_u32_le(p: ptr, offset: int) -> long { return aether_mem_get_u32_le(p, offset) }
+get_u32_be(p: ptr, offset: int) -> long { return aether_mem_get_u32_be(p, offset) }
+set_u32_le(p: ptr, offset: int, value: long) -> int { return aether_mem_set_u32_le(p, offset, value) }
+set_u32_be(p: ptr, offset: int, value: long) -> int { return aether_mem_set_u32_be(p, offset, value) }
+get_u64_le(p: ptr, offset: int) -> long { return aether_mem_get_u64_le(p, offset) }
+get_u64_be(p: ptr, offset: int) -> long { return aether_mem_get_u64_be(p, offset) }
+set_u64_le(p: ptr, offset: int, value: long) -> int { return aether_mem_set_u64_le(p, offset, value) }
+set_u64_be(p: ptr, offset: int, value: long) -> int { return aether_mem_set_u64_be(p, offset, value) }
+
+// ---- how much the heap holds (#2310; runtime/aether_process_mem.c) ----
+extern aether_heap_in_use() -> long
+
+// The bytes the C allocator has handed out and not taken back: every
+// malloc in the process, Aether's (heap.new, strings, closures,
+// collections) and the ones C code reached through an extern makes, from
+// the allocator's own statistics. -1 where the platform's allocator keeps
+// none (musl), and where the platform's allocator is not the one serving
+// malloc (under valgrind, or with an allocator preloaded in front of
+// glibc's): its statistics would stand still while the program allocates.
+//
+// For a same-process leak check, run the workload a few rounds and compare
+// two later rounds: the growth is what each round leaks. glibc, macOS and
+// jemalloc count freed blocks parked in per-thread caches as in use, and on
+// a churning workload those settle over many rounds, so there a single
+// before/after, or even two rounds, can grow without a leak.
+// heap_in_use_exact() says where the count is exact.
+heap_in_use() -> long {
+    return aether_heap_in_use()
+}
+
+extern aether_heap_in_use_exact() -> int
+
+// True where heap_in_use() counts exactly the blocks the program holds:
+// Windows (a walk of the process's heaps) and a sanitizer's allocator. Any
+// growth between steady rounds is then a leak. False where it reads an
+// allocator's statistics (glibc, macOS, FreeBSD), under Wine (whose heap
+// walk counts a low-fragmentation group whole) or has no answer: a leak
+// check there belongs to a leak tool (leaks, valgrind, LeakSanitizer).
+heap_in_use_exact() -> bool {
+    return aether_heap_in_use_exact() != 0
+}
+
+extern aether_thread_epoch() -> long
+
+// A number that changes whenever a thread starts or ends in the process. On
+// Windows it counts every start and end the loader reports: the program's
+// threads and the ones the system starts in it (a thread-pool worker); and
+// it moves when a thread the loader does not report runs (the parallel
+// loader's workers, whose first run allocates about 1 KB). On
+// Linux, macOS and FreeBSD it is the number of threads, which a start and an
+// end between two reads leave as it was. -1 where the platform gives
+// neither. A thread holds heap blocks of its own while it lives (the OS's
+// and the C runtime's, about 1 KB on Windows), so heap_in_use() moves when
+// one starts, whoever started it.
+thread_epoch() -> long {
+    return aether_thread_epoch()
+}
+
+// The growth heap_in_use() shows for one run of `round`, once the work has
+// reached its steady state: `round` is compared up to `tries` times, each
+// run between two reads, and the answer is 0 as soon as one run leaves the
+// count exactly as it found it, whatever threads did meanwhile: a leak
+// grows every run, and a thread's blocks only add to the count. A run
+// during which a thread started or ended (thread_epoch) that does not leave
+// the count as it found it is not compared, and does not use up a try: it
+// is run again, up to 8 such runs in all, so `tries` 1 still compares one
+// run. A round that starts and joins a thread of its own (a probe thread, a
+// worker) is such a run every time, and is answered by the runs that leave
+// the count as they found it. A leak grows every run, so then the answer is
+// the growth of the last run compared (of the last run, if none could be);
+// a one-time allocation, or a buffer still growing to its high-water mark,
+// lands in some runs and then settles. Meaningful where heap_in_use_exact()
+// is true.
+steady_growth(round: fn, tries: int) -> long {
+    long last = 0
+    compared = 0
+    i = 0
+    spoiled = 0
+    while i < tries {
+        e0 = aether_thread_epoch()
+        h0 = aether_heap_in_use()
+        call(round)
+        h1 = aether_heap_in_use()
+        e1 = aether_thread_epoch()
+        if h1 == h0 { return 0 }
+        if e0 == e1 {
+            last = h1 - h0
+            compared = 1
+            i = i + 1
+        } else {
+            if compared == 0 {
+                last = h1 - h0
+            }
+            spoiled = spoiled + 1
+            if spoiled >= 8 {
+                i = i + 1
+            }
+        }
+    }
+    return last
+}
+
+// ---- slices (#2301) ----
+// The raw accessors above take a pointer and trust the offset. These take a
+// `byte[]` and check that the whole field lies inside it: an access past
+// either end is a panic naming the offset, the width and the length, where
+// the pointer form would read or write past the buffer. Widths and byte
+// order are the pointer forms' (u32 reads come back as a long).
+
+fn slice_span(fname: string, s: byte[], off: int, width: int) {
+    if s.len < 0 {
+        panic("mem.${fname}: the slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`")
+    }
+    if off < 0 || off > s.len - width {
+        panic("mem.${fname}: ${width} bytes at offset ${off} are outside a slice of ${s.len}")
+    }
+}
+
+read_u16_le(s: byte[], off: int) -> int {
+    slice_span("read_u16_le", s, off, 2)
+    return aether_mem_get_u16_le(s, off)
+}
+
+write_u16_le(s: byte[], off: int, value: int) {
+    slice_span("write_u16_le", s, off, 2)
+    aether_mem_set_u16_le(s, off, value)
+}
+
+read_u16_be(s: byte[], off: int) -> int {
+    slice_span("read_u16_be", s, off, 2)
+    return aether_mem_get_u16_be(s, off)
+}
+
+write_u16_be(s: byte[], off: int, value: int) {
+    slice_span("write_u16_be", s, off, 2)
+    aether_mem_set_u16_be(s, off, value)
+}
+
+read_u32_le(s: byte[], off: int) -> long {
+    slice_span("read_u32_le", s, off, 4)
+    return aether_mem_get_u32_le(s, off)
+}
+
+write_u32_le(s: byte[], off: int, value: long) {
+    slice_span("write_u32_le", s, off, 4)
+    aether_mem_set_u32_le(s, off, value)
+}
+
+read_u32_be(s: byte[], off: int) -> long {
+    slice_span("read_u32_be", s, off, 4)
+    return aether_mem_get_u32_be(s, off)
+}
+
+write_u32_be(s: byte[], off: int, value: long) {
+    slice_span("write_u32_be", s, off, 4)
+    aether_mem_set_u32_be(s, off, value)
+}
+
+read_u64_le(s: byte[], off: int) -> long {
+    slice_span("read_u64_le", s, off, 8)
+    return aether_mem_get_u64_le(s, off)
+}
+
+write_u64_le(s: byte[], off: int, value: long) {
+    slice_span("write_u64_le", s, off, 8)
+    aether_mem_set_u64_le(s, off, value)
+}
+
+read_u64_be(s: byte[], off: int) -> long {
+    slice_span("read_u64_be", s, off, 8)
+    return aether_mem_get_u64_be(s, off)
+}
+
+write_u64_be(s: byte[], off: int, value: long) {
+    slice_span("write_u64_be", s, off, 8)
+    aether_mem_set_u64_be(s, off, value)
+}
+
+// Copy all of `src` to the start of `dst` (the two may overlap, as within one
+// buffer). `dst` must be at least as long as `src`. Returns src.len.
+copy_slice(dst: byte[], src: byte[]) -> int {
+    slice_span("copy_slice", src, 0, src.len)
+    slice_span("copy_slice", dst, 0, src.len)
+    aether_mem_move(dst, src, src.len)
+    return src.len
+}
+
+// Set every byte of `s` to `value` (its low 8 bits).
+fill_slice(s: byte[], value: int) {
+    slice_span("fill_slice", s, 0, s.len)
+    aether_mem_set_bulk(s, value, s.len)
+}
+
+// Lexicographic byte comparison, <0 / 0 / >0 as mem.compare: compares the
+// overlapping prefix (the shorter of the two lengths) first, and if every
+// shared byte matches, the shorter slice sorts first. Two different-length
+// slices are therefore never "equal" even when one is a prefix of the
+// other — check `.len` yourself first if that is the equality you want.
+compare_slice(a: byte[], b: byte[]) -> int {
+    n = a.len
+    if b.len < n { n = b.len }
+    c = aether_mem_compare(a, b, n)
+    if c != 0 { return c }
+    if a.len < b.len { return -1 }
+    if a.len > b.len { return 1 }
+    return 0
+}
+
+// Native-endian scalar accessors without a null check (#2379).
+// The caller must supply a non-null pointer to a valid slot, with the
+// same size and alignment as the checked counterpart. Null is undefined
+// behaviour; setters return 1. These wrappers lower inline as well.
+extern aether_mem_get_byte_unchecked(p: ptr, i: int) -> int
+extern aether_mem_set_byte_unchecked(p: ptr, i: int, value: int) -> int
+extern aether_mem_get_byte_sz_unchecked(p: ptr, i: size_t) -> int
+extern aether_mem_set_byte_sz_unchecked(p: ptr, i: size_t, value: int) -> int
+extern aether_mem_get_ptr_unchecked(p: ptr, offset: int) -> ptr
+extern aether_mem_set_ptr_unchecked(p: ptr, offset: int, value: ptr) -> int
+extern aether_mem_get_int_unchecked(p: ptr, offset: int) -> int
+extern aether_mem_set_int_unchecked(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_long_unchecked(p: ptr, offset: int) -> long
+extern aether_mem_set_long_unchecked(p: ptr, offset: int, value: long) -> int
+extern aether_mem_get_int8_unchecked(p: ptr, offset: int) -> int
+extern aether_mem_set_int8_unchecked(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_uint8_unchecked(p: ptr, offset: int) -> int
+extern aether_mem_set_uint8_unchecked(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_int16_unchecked(p: ptr, offset: int) -> int
+extern aether_mem_set_int16_unchecked(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_uint16_unchecked(p: ptr, offset: int) -> int
+extern aether_mem_set_uint16_unchecked(p: ptr, offset: int, value: int) -> int
+extern aether_mem_get_uint32_unchecked(p: ptr, offset: int) -> long
+extern aether_mem_set_uint32_unchecked(p: ptr, offset: int, value: long) -> int
+extern aether_mem_get_float32_unchecked(p: ptr, offset: int) -> float
+extern aether_mem_set_float32_unchecked(p: ptr, offset: int, value: float) -> int
+extern aether_mem_get_float64_unchecked(p: ptr, offset: int) -> float
+extern aether_mem_set_float64_unchecked(p: ptr, offset: int, value: float) -> int
+
+get_byte_unchecked(p: ptr, i: int) -> int { return aether_mem_get_byte_unchecked(p, i) }
+set_byte_unchecked(p: ptr, i: int, value: int) -> int { return aether_mem_set_byte_unchecked(p, i, value) }
+get_byte_sz_unchecked(p: ptr, i: size_t) -> int { return aether_mem_get_byte_sz_unchecked(p, i) }
+set_byte_sz_unchecked(p: ptr, i: size_t, value: int) -> int { return aether_mem_set_byte_sz_unchecked(p, i, value) }
+get_ptr_unchecked(p: ptr, offset: int) -> ptr { return aether_mem_get_ptr_unchecked(p, offset) }
+set_ptr_unchecked(p: ptr, offset: int, value: ptr) -> int { return aether_mem_set_ptr_unchecked(p, offset, value) }
+get_int_unchecked(p: ptr, offset: int) -> int { return aether_mem_get_int_unchecked(p, offset) }
+set_int_unchecked(p: ptr, offset: int, value: int) -> int { return aether_mem_set_int_unchecked(p, offset, value) }
+get_long_unchecked(p: ptr, offset: int) -> long { return aether_mem_get_long_unchecked(p, offset) }
+set_long_unchecked(p: ptr, offset: int, value: long) -> int { return aether_mem_set_long_unchecked(p, offset, value) }
+get_int8_unchecked(p: ptr, offset: int) -> int { return aether_mem_get_int8_unchecked(p, offset) }
+set_int8_unchecked(p: ptr, offset: int, value: int) -> int { return aether_mem_set_int8_unchecked(p, offset, value) }
+get_uint8_unchecked(p: ptr, offset: int) -> int { return aether_mem_get_uint8_unchecked(p, offset) }
+set_uint8_unchecked(p: ptr, offset: int, value: int) -> int { return aether_mem_set_uint8_unchecked(p, offset, value) }
+get_int16_unchecked(p: ptr, offset: int) -> int { return aether_mem_get_int16_unchecked(p, offset) }
+set_int16_unchecked(p: ptr, offset: int, value: int) -> int { return aether_mem_set_int16_unchecked(p, offset, value) }
+get_uint16_unchecked(p: ptr, offset: int) -> int { return aether_mem_get_uint16_unchecked(p, offset) }
+set_uint16_unchecked(p: ptr, offset: int, value: int) -> int { return aether_mem_set_uint16_unchecked(p, offset, value) }
+get_uint32_unchecked(p: ptr, offset: int) -> long { return aether_mem_get_uint32_unchecked(p, offset) }
+set_uint32_unchecked(p: ptr, offset: int, value: long) -> int { return aether_mem_set_uint32_unchecked(p, offset, value) }
+get_float32_unchecked(p: ptr, offset: int) -> float { return aether_mem_get_float32_unchecked(p, offset) }
+set_float32_unchecked(p: ptr, offset: int, value: float) -> int { return aether_mem_set_float32_unchecked(p, offset, value) }
+get_float64_unchecked(p: ptr, offset: int) -> float { return aether_mem_get_float64_unchecked(p, offset) }
+set_float64_unchecked(p: ptr, offset: int, value: float) -> int { return aether_mem_set_float64_unchecked(p, offset, value) }

@@ -1,0 +1,46 @@
+// Regression: #1301, scheduler-barrier half. The per-step panic
+// barrier uses the same frame machinery as try/catch, so a panicking
+// actor's step-scoped allocations drain through the same journal
+// before the actor is marked dead.
+//
+// #2333: Shouter panics with a message built at run time. The barrier
+// owns it and releases it after the death hook; LeakSanitizer sees the
+// leak if it does not.
+
+import std.string
+
+message Work { n: int }
+
+actor Grinder {
+    state seen = 0
+    receive {
+        Work(n) -> {
+            seen = seen + 1
+            chunk = string.concat("chunk-", string.from_int(n))
+            if string.length(chunk) > 3 {
+                panic("step boom")
+            }
+        }
+    }
+}
+
+actor Shouter {
+    receive {
+        Work(n) -> {
+            panic("shout ${n}")
+        }
+    }
+}
+
+main() {
+    sh = spawn(Shouter())
+    sh ! Work { n: 7 }
+    g = spawn(Grinder())
+    i = 0
+    while i < 300 {
+        g ! Work { n: i }
+        i = i + 1
+    }
+    wait_for_idle()
+    println("panicking actor drained; survivors kept running")
+}

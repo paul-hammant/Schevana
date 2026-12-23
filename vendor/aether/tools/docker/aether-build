@@ -1,0 +1,487 @@
+#!/bin/sh
+# aether-build — compile Aether .ae sources through a container, on a
+# host that has podman (or docker) but no Aether toolchain installed.
+#
+# The chicken-and-egg target: Bazzite / Silverblue / CoreOS / similar
+# immutable-host workflows where `dnf install gcc` is not on the table
+# but `podman run` is. This script is the entire bridge.
+#
+#
+# ── USAGE ──────────────────────────────────────────────────────────
+#
+#   aether-build hello.ae                  # → ./out/hello
+#   aether-build hello.ae greeter          # → ./out/greeter
+#   aether-build hello.ae mylib --emit=lib # → ./out/libmylib.so
+#
+#   aether-build --aeb                     # run aeb in cwd (needs writable
+#                                          #   /work bind; auto-applied)
+#   aether-build --aeb tools/.build.ae     # run aeb against a target file
+#
+#   aether-build --rebuild-image           # force image rebuild (e.g. after
+#                                          #   bumping AETHER_REF below)
+#
+# Hosted languages: the --with=<lang> layers (perl, ruby, java, duktape,
+#   tcl, tinygo) are gone with the contrib/host bridges they built; those
+#   bridges live in aether-guest-languages now
+#   (https://github.com/aether-lang-dev/aether-guest-languages), added to a
+#   project with `ae add` and built with it. `--with=` is refused.
+#
+#   --image-name=<custom>                  # override the image tag
+#                                          #   (default: aether-builder:slim)
+#
+# Override via env vars:
+#   AETHER_BUILDER_IMAGE=aether-builder:slim     # image tag (default; same
+#                                                #   effect as --image-name=)
+#   AETHER_WORK_DIR=/path/to/sources             # default: $PWD
+#   AETHER_OUT_DIR=/path/to/dropoff              # default: $PWD/out
+#   AETHER_REF=v0.203.0                          # Aether release to bake in
+#   AETHER_TARBALL=/path/to/aether-0.203.0.tgz   # skip download, use this
+#   AETHER_USERNS=""                             # drop --userns flag entirely
+#                                                #   (auto-detected on Bazzite /
+#                                                #   SELinux+crun hosts; set
+#                                                #   explicitly to force on
+#                                                #   other hosts where the
+#                                                #   default crashes)
+#   AETHER_SELINUX_LABEL=Z                       # bind-mount SELinux label;
+#                                                #   set to "" on non-SELinux
+#                                                #   hosts if it causes issues,
+#                                                #   or to "z" for shared label
+#
+#
+# ── SOURCE ACQUISITION ─────────────────────────────────────────────
+#
+# At image-bootstrap time the script needs the Aether source. The
+# acquisition is tried in this order, falling through on failure:
+#
+#   1. $AETHER_TARBALL — explicit path to a release tarball. Useful
+#      for air-gapped installs (scp the script + tarball, set the
+#      env var, build the image with zero network).
+#   2. ~/.cache/aether-build/aether-${AETHER_REF}.tar.gz — cached
+#      from a previous run. Subsequent --rebuild-image calls re-use
+#      this cache, no re-download.
+#   3. Download from GitHub release tarball URL into the cache,
+#      then COPY into the image. Needs network on the host (but
+#      not the container).
+#   4. Fall back to `git clone` inside the image. Needs network
+#      inside the container at build time.
+#
+#
+# ── WHAT'S IN THE IMAGE ────────────────────────────────────────────
+#
+# A debian:bookworm-slim base with:
+#   - gcc + libc6-dev + the -dev packages Aether-emitted C links
+#     against (libssl, libnghttp2, libpcre2, libexpat, libsqlite3, zlib)
+#   - The Aether toolchain (aetherc, ae, libaether.a, stdlib) installed
+#     from the AETHER_REF release via `make install`
+#   - libaether_sqlite.a (always — sqlite is a real-link bridge and
+#     libsqlite3-dev is already in the base apt-install)
+#
+# No hosted-language bridges: those moved to aether-guest-languages.
+#
+#
+# ── ENGINE NOTES ───────────────────────────────────────────────────
+#
+# podman (rootless): script auto-detects and uses --userns=keep-id so
+# bind-mounted host dirs (work, out) are writable.
+# docker: script auto-detects and uses -u $(id -u):$(id -g) instead.
+
+set -eu
+
+# ── Configuration ─────────────────────────────────────────────────
+
+IMAGE_OVERRIDE="${AETHER_BUILDER_IMAGE:-}"
+WORK="${AETHER_WORK_DIR:-$PWD}"
+OUT="${AETHER_OUT_DIR:-$PWD/out}"
+AETHER_REF="${AETHER_REF:-v0.203.0}"
+
+# Record the image-name override; refuse the retired --with=.
+IMAGE_NAME_OVERRIDE=""
+PASSTHROUGH_ARGS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --with=*)
+            echo "aether-build: $1: the hosted-language layers are gone; the bridges moved to" >&2
+            echo "  https://github.com/aether-lang-dev/aether-guest-languages (ae add it in your project)" >&2
+            exit 1
+            ;;
+        --image-name=*)
+            IMAGE_NAME_OVERRIDE="${1#--image-name=}"
+            shift
+            ;;
+        *)
+            # Preserve other args (including --aeb, --rebuild-image, the
+            # source file, etc.) in the same order for downstream handling.
+            PASSTHROUGH_ARGS="$PASSTHROUGH_ARGS $1"
+            shift
+            ;;
+    esac
+done
+
+# Derive image name.
+#   --image-name=… wins (explicit override).
+#   else AETHER_BUILDER_IMAGE env var (pre-existing override).
+#   else aether-builder:slim.
+if [ -n "$IMAGE_NAME_OVERRIDE" ]; then
+    IMAGE="$IMAGE_NAME_OVERRIDE"
+elif [ -n "$IMAGE_OVERRIDE" ]; then
+    IMAGE="$IMAGE_OVERRIDE"
+else
+    IMAGE="aether-builder:slim"
+fi
+
+# Reinstate the original arg list (minus --image-name=) so
+# the existing flag-handling case-statements still work as written.
+# shellcheck disable=SC2086
+set -- $PASSTHROUGH_ARGS
+
+# ── Container engine detection ────────────────────────────────────
+
+detect_engine() {
+    if command -v podman >/dev/null 2>&1; then
+        echo "podman"
+    elif command -v docker >/dev/null 2>&1; then
+        echo "docker"
+    else
+        echo "aether-build: no container engine (podman or docker) on PATH" >&2
+        echo "aether-build: install one and retry (Bazzite has podman pre-installed)" >&2
+        exit 1
+    fi
+}
+
+ENGINE="$(detect_engine)"
+
+if [ "$ENGINE" = "podman" ]; then
+    # Rootless podman maps the container's UID 0 into a subuid range
+    # on the host, not the calling user. We want bind-mounted host
+    # dirs to be writable by the calling user. Three paths to that
+    # ownership outcome, picked in this order:
+    #
+    #   1. If the host is SELinux-enforcing AND the runtime is crun
+    #      (the Bazzite / Fedora Silverblue / RHEL-family default),
+    #      DON'T pass any --userns flag. Bazzite's crun crashes on
+    #      both the bare keep-id form and the explicit
+    #      keep-id:uid=…,gid=… form ("crun: readlink ``: No such
+    #      file or directory" — confirmed by downstream retest
+    #      against both forms). Without the flag, ownership comes
+    #      out right anyway when the bind mounts have the SELinux
+    #      :Z label (see SELabel section below).
+    #
+    #   2. On other rootless setups, default to the explicit
+    #      keep-id:uid=,gid= form — accepted by every crun version
+    #      we've seen outside Bazzite and gives 1:1 UID mapping so
+    #      the calling user owns the bind-mounted output.
+    #
+    #   3. Override either default via $AETHER_USERNS:
+    #         AETHER_USERNS=""                    drop the flag
+    #         AETHER_USERNS=--userns=<whatever>   pass through
+    if [ -n "${AETHER_USERNS+set}" ]; then
+        # Explicit override (including empty = no flag) wins.
+        USERNS_FLAGS="$AETHER_USERNS"
+    elif [ -f /sys/fs/selinux/enforce ] \
+         && [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = "1" ] \
+         && podman info --format '{{.Host.OCIRuntime.Name}}' 2>/dev/null \
+             | grep -q '^crun$'; then
+        # Bazzite / Silverblue / similar — keep-id crashes crun;
+        # the :Z-relabeled bind mounts get correct ownership
+        # without a userns flag.
+        USERNS_FLAGS=""
+    else
+        USERNS_FLAGS="--userns=keep-id:uid=$(id -u),gid=$(id -g)"
+    fi
+else
+    # docker (rootful by default): just run as the calling user.
+    USERNS_FLAGS="-u $(id -u):$(id -g)"
+fi
+
+# ── Source acquisition ────────────────────────────────────────────
+
+# Acquire the Aether source for the image build, in priority order:
+#   1. $AETHER_TARBALL env var — explicit path to a release tarball
+#      (useful for air-gapped installs: `AETHER_TARBALL=~/foo.tgz
+#      aether-build hello.ae`).
+#   2. ~/.cache/aether-build/aether-${AETHER_REF}.tar.gz — cached
+#      download from a previous run.
+#   3. Download from GitHub release URL into the cache, then use it.
+#   4. Fall back to `git clone` inside the image (requires the
+#      image's network access to reach github.com at build time).
+#
+# Sets $SOURCE_STAGE to the Containerfile fragment that brings the
+# source into /src — either a COPY of the staged tarball, or a
+# git-clone inside the image.
+
+acquire_source() {
+    BUILDCTX="$1"
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/aether-build"
+    mkdir -p "$CACHE_DIR"
+
+    # Step 1: explicit env-var tarball.
+    if [ -n "${AETHER_TARBALL:-}" ]; then
+        if [ ! -f "$AETHER_TARBALL" ]; then
+            echo "aether-build: AETHER_TARBALL=$AETHER_TARBALL not found" >&2
+            exit 1
+        fi
+        echo "aether-build: using AETHER_TARBALL=$AETHER_TARBALL" >&2
+        cp "$AETHER_TARBALL" "$BUILDCTX/aether-src.tar.gz"
+        SOURCE_STAGE='COPY aether-src.tar.gz /src.tar.gz
+RUN mkdir -p /src && tar xzf /src.tar.gz -C /src --strip-components=1 && rm /src.tar.gz'
+        return
+    fi
+
+    # Step 2 + 3: cached tarball, downloading first if absent.
+    TARBALL="$CACHE_DIR/aether-${AETHER_REF}.tar.gz"
+    if [ ! -f "$TARBALL" ]; then
+        URL="https://github.com/aether-lang-dev/aether/archive/refs/tags/${AETHER_REF}.tar.gz"
+        echo "aether-build: fetching $URL" >&2
+        echo "aether-build:   → $TARBALL" >&2
+        if command -v curl >/dev/null 2>&1; then
+            if ! curl -L --fail -o "$TARBALL.partial" "$URL"; then
+                rm -f "$TARBALL.partial"
+                echo "aether-build: curl download failed; falling back to in-image git clone" >&2
+            else
+                mv "$TARBALL.partial" "$TARBALL"
+            fi
+        elif command -v wget >/dev/null 2>&1; then
+            if ! wget -O "$TARBALL.partial" "$URL"; then
+                rm -f "$TARBALL.partial"
+                echo "aether-build: wget download failed; falling back to in-image git clone" >&2
+            else
+                mv "$TARBALL.partial" "$TARBALL"
+            fi
+        else
+            echo "aether-build: neither curl nor wget available; will git-clone in the image" >&2
+        fi
+    else
+        echo "aether-build: using cached $TARBALL" >&2
+    fi
+
+    if [ -f "$TARBALL" ]; then
+        cp "$TARBALL" "$BUILDCTX/aether-src.tar.gz"
+        SOURCE_STAGE='COPY aether-src.tar.gz /src.tar.gz
+RUN mkdir -p /src && tar xzf /src.tar.gz -C /src --strip-components=1 && rm /src.tar.gz'
+        return
+    fi
+
+    # Step 4: fallback — git clone inside the image. The image build
+    # needs network access to github.com at this point.
+    SOURCE_STAGE="RUN git clone --depth 1 --branch ${AETHER_REF} \\
+        https://github.com/aether-lang-dev/aether.git /src"
+}
+
+# ── Image bootstrap (one-time) ────────────────────────────────────
+
+# If the image doesn't exist locally, build it from the embedded
+# Containerfile heredoc. This is the chicken-and-egg break: the
+# script IS the build recipe, so a single `curl` of this file is
+# enough to get a working toolchain.
+
+bootstrap_image() {
+    echo "aether-build: image '$IMAGE' not present locally, building it now." >&2
+    echo "aether-build: this is a one-time setup (~5 minutes, ~330 MB)." >&2
+
+    BUILDCTX="$(mktemp -d)"
+    # The trap fires on script exit so the temp dir is cleaned up
+    # even if the build fails partway.
+    trap 'rm -rf "$BUILDCTX"' EXIT
+
+    # Stage the Aether source — sets $SOURCE_STAGE (a Containerfile
+    # fragment). Caching + offline-capable per acquire_source's
+    # priority list above.
+    acquire_source "$BUILDCTX"
+
+    cat > "$BUILDCTX/Containerfile" <<CONTAINERFILE
+# Auto-generated by aether-build — see the embedded heredoc in that
+# script for the source of truth.
+#
+# Image name: $IMAGE
+
+FROM debian:bookworm-slim
+
+# Base toolchain + the -dev packages Aether-emitted C wants at
+# link time. gcc + libc6-dev (not build-essential — we don't need
+# g++ or dpkg-dev).
+RUN apt-get update && apt-get install -y --no-install-recommends \\
+        gcc make libc6-dev ca-certificates git pkg-config \\
+        libssl-dev zlib1g-dev libnghttp2-dev libpcre2-dev \\
+        libexpat1-dev libsqlite3-dev \\
+ && rm -rf /var/lib/apt/lists/*
+
+# Source-acquisition stage — either a COPY of a cached / supplied
+# tarball, or a git-clone inside the image. Decided by the host-side
+# acquire_source() in aether-build before this Containerfile was
+# rendered.
+${SOURCE_STAGE}
+
+# Build & install Aether from the staged source. Do NOT remove /src
+# yet — the sqlite layer below needs it for make contrib.
+RUN cd /src \\
+ && make \\
+ && make install
+
+# sqlite is unconditional: it's a real-link bridge (libsqlite3 linked
+# at end-user build time, NO dlopen), needs the base libsqlite3-dev
+# already in this image's apt-install above, and is small. Layer
+# stays even in the bare "aether-builder:slim" image.
+RUN cd /src \\
+ && make contrib MODULES=sqlite \\
+ && make install-contrib
+
+# Cleanup: /src no longer needed.
+RUN rm -rf /src
+
+# Bind-mount points: source comes in at /work, products land at /out.
+RUN mkdir -p /work /out
+WORKDIR /work
+
+# The entrypoint dispatches direct-ae-build vs aeb modes; see the
+# script's case statement that invokes \`docker run ... <args>\`.
+COPY aether-build-entry.sh /usr/local/bin/aether-build-entry.sh
+RUN chmod +x /usr/local/bin/aether-build-entry.sh
+ENTRYPOINT ["/usr/local/bin/aether-build-entry.sh"]
+CONTAINERFILE
+
+    # Drop the container's entrypoint dispatcher alongside the
+    # Containerfile so the image build can COPY it in.
+    cat > "$BUILDCTX/aether-build-entry.sh" <<'ENTRYPOINT_EOF'
+#!/bin/sh
+# Container-side dispatcher. The host-side `aether-build` script
+# decides whether this gets called as "ae build hello.ae" or as
+# "aeb [target]" and passes the right args. We just route.
+set -eu
+
+case "${1:-}" in
+    --aeb)
+        shift
+        if [ ! -w /work ]; then
+            echo "aether-build (container): /work read-only; aeb needs to write target/" >&2
+            exit 1
+        fi
+        if ! command -v aeb >/dev/null 2>&1; then
+            # --aeb is a guarded extension seam: this base image
+            # ships ae/aetherc but NOT aeb. aeb's own Docker layer
+            # is expected to FROM this base, install aeb, and
+            # inherit this entrypoint so the --aeb branch goes
+            # live. Point the user at how to get there rather than
+            # dead-ending them.
+            echo "aether-build (container): --aeb needs an aeb-bearing image."  >&2
+            echo "  The base aether-builder image ships ae/aetherc but NOT aeb."  >&2
+            echo "  Layer aeb on top: see aeb's tools/container/Containerfile.aeb-toolchain" >&2
+            echo "  ( https://github.com/aether-lang-dev/aeb )"                   >&2
+            echo "  Then re-run with the aeb image:"                              >&2
+            echo "    AETHER_BUILDER_IMAGE=aeb-toolchain:slim aether-build --aeb <target>"  >&2
+            exit 1
+        fi
+        aeb "$@"
+        # Copy produced artifacts to /out.
+        if [ -d /work/target ]; then
+            find /work/target -type f \( -perm -u+x -o -name '*.so' -o -name '*.a' -o -name '*.jar' \) \
+                -exec sh -c 'install -D "$1" "/out/${1#/work/target/}"' _ {} \;
+        fi
+        ;;
+    *)
+        src="$1"; shift
+        out_name="${1:-}"
+        if [ -n "$out_name" ]; then shift; else out_name="$(basename "$src" .ae)"; fi
+        if [ ! -f "/work/$src" ]; then
+            echo "aether-build (container): /work/$src not found" >&2
+            exit 1
+        fi
+        ae build "/work/$src" -o "/out/$out_name" "$@"
+        ;;
+esac
+ENTRYPOINT_EOF
+
+    "$ENGINE" build -t "$IMAGE" -f "$BUILDCTX/Containerfile" "$BUILDCTX"
+    trap - EXIT
+    rm -rf "$BUILDCTX"
+    echo "aether-build: image '$IMAGE' ready" >&2
+}
+
+# ── Flag handling ─────────────────────────────────────────────────
+
+case "${1:-}" in
+    --rebuild-image)
+        # Force rebuild — useful when bumping AETHER_REF.
+        "$ENGINE" rmi "$IMAGE" 2>/dev/null || true
+        bootstrap_image
+        echo "aether-build: image rebuilt; run again with your build args." >&2
+        exit 0
+        ;;
+    --help|-h|"")
+        # Strip the leading shebang + comment block out of this file
+        # and print it. The shebang line is line 1; the usage block
+        # starts at line 2 and ends at the first non-comment line.
+        sed -n '2,/^[^#]/p' "$0" | sed 's/^# \{0,1\}//' | head -n -1
+        exit 0
+        ;;
+esac
+
+# ── Image bootstrap if missing ────────────────────────────────────
+
+if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
+    bootstrap_image
+fi
+
+# ── Run ──────────────────────────────────────────────────────────
+
+mkdir -p "$OUT"
+
+# Refuse to bind-mount $HOME directly — SELinux-enforcing hosts
+# (Bazzite, Fedora Silverblue, etc.) refuse `:Z` relabeling of $HOME
+# itself, and even without :Z the surface area of mounting the
+# whole home dir into a build container is undesirable. Force the
+# user to point at a subdir.
+if [ "$WORK" = "$HOME" ] || [ "$OUT" = "$HOME" ]; then
+    echo "aether-build: refusing to bind-mount \$HOME directly (\$WORK or \$OUT == \$HOME)" >&2
+    echo "aether-build: use a subdirectory — e.g. mkdir ~/aebuild && cd ~/aebuild" >&2
+    echo "aether-build: (SELinux-enforcing hosts reject :Z relabeling of \$HOME; safer to scope the mount anyway)" >&2
+    exit 1
+fi
+
+# SELinux label option on bind mounts.
+# `:Z` relabels the host dir with a private container-shared label;
+# necessary on SELinux-enforcing hosts (Bazzite, Fedora Silverblue,
+# RHEL/CentOS Stream) — without it, the container can't read the
+# source dir and the entrypoint reports "/work/<src> not found"
+# (misleading: SELinux denied the read).
+# `:z` is the shared-label variant — fine if multiple containers
+# share the mount, slightly less isolation.
+# On non-SELinux hosts (Debian/Ubuntu/Arch desktop) the option is
+# a no-op, so defaulting to `:Z` is safe.
+# Override via AETHER_SELINUX_LABEL=z, or =""(empty) to disable.
+#
+# Construction subtlety: podman parses -v as
+# `host:container[:opt[,opt...]]` — the FIRST option after the
+# container path is separated with a COLON, subsequent ones with a
+# COMMA. So we can't blindly append ",Z" — when there's no other
+# option (the /out mount), the suffix must be ":Z" to land at /out
+# instead of the literal container path "/out,Z". mount_opts()
+# below builds the correct separator-aware string for each mount.
+SELABEL="${AETHER_SELINUX_LABEL-Z}"
+
+# mount_opts <ro-flag-or-empty>
+#   Emits the option suffix that follows the container path —
+#   ":ro,Z", ":ro", ":Z", or "" — handling separator placement.
+mount_opts() {
+    _ro="${1:-}"
+    if [ -n "$_ro" ] && [ -n "$SELABEL" ]; then
+        printf ':%s,%s' "$_ro" "$SELABEL"
+    elif [ -n "$_ro" ]; then
+        printf ':%s' "$_ro"
+    elif [ -n "$SELABEL" ]; then
+        printf ':%s' "$SELABEL"
+    fi
+}
+
+# aeb mode needs /work writable (target/ lands next to sources).
+# Direct ae build mode uses /work read-only as a defensive default.
+case "${1:-}" in
+    --aeb) WORK_OPTS="$(mount_opts)" ;;
+    *)     WORK_OPTS="$(mount_opts ro)" ;;
+esac
+OUT_OPTS="$(mount_opts)"
+
+exec "$ENGINE" run --rm $USERNS_FLAGS \
+    -v "$WORK:/work$WORK_OPTS" \
+    -v "$OUT:/out$OUT_OPTS" \
+    "$IMAGE" \
+    "$@"

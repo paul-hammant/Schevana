@@ -1,0 +1,4038 @@
+// MIT License (https://opensource.org/licenses/MIT)
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.cryptography.tls13_client — a pure-Aether TLS 1.3 client (RFC 8446) for
+// the #1298 subset, driving the handshake end-to-end over std.net TCP. NO
+// externs to OpenSSL. This composes the six pure-Aether TLS building blocks:
+//   x25519 (ECDHE), tls13_ks (key schedule), tls13_hs (message codec),
+//   tls13_cert (CertificateVerify), tls13_record (record protection),
+//   and sha2 (transcript hash).
+//
+// Subset (matches #1298):
+//   - TLS 1.3 only; key shares for X25519MLKEM768 (post-quantum hybrid,
+//     RFC 10024), x25519 and secp256r1 in every ClientHello, so the server
+//     picks without a HelloRetryRequest; SecP384r1MLKEM1024 and MLKEM1024
+//     (the ML-KEM-1024 groups of CNSA 2.0) and secp384r1 named without a
+//     share, for a server that asks for one in a HelloRetryRequest;
+//     conn_group() reports its choice
+//   - cipher suites: TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_128_GCM_SHA256
+//     (negotiated from the ServerHello)
+//   - server CertificateVerify: ECDSA-P256, ECDSA-P384, or RSA-PSS-rsae-SHA256
+//   - full chain validation (see SERVER AUTHENTICATION below)
+//   - an external PSK (connect_psk, connect_socket_psk): a SHA-256 key given
+//     to both ends out of band, psk_dhe_ke, no certificate (see below)
+//   - session resumption (PSK) + 0-RTT early data; TLS alerts; OCSP-staple
+//     revocation check; mTLS via connect_mtls (presents an ECDSA-P256 client
+//     cert + CertificateVerify) or an empty-cert decline on connect()
+//
+// SERVER AUTHENTICATION. connect() fails closed unless ALL of the following
+// hold, in order (RFC 8446 §4.4.3 + RFC 5280/6125):
+//   1. the server's CertificateVerify signature verifies against the leaf's
+//      public key (the peer proves it holds that key);
+//   2. the leaf is within its validity window (not expired / not-yet-valid);
+//   3. the requested hostname matches a leaf SAN dNSName (exact or a single
+//      leftmost-label wildcard; SAN-only, no CN fallback);
+//   4. there is a valid path from the leaf through the server-sent
+//      certificates to a trusted anchor (tls13_cert.validate_chain): every
+//      hop's DN match and signature, every certificate's validity, every
+//      issuer a v3 CA allowed to sign certificates within its path length,
+//      extendedKeyUsage serverAuth wherever it is listed, name constraints,
+//      no unknown critical extension; every candidate path is tried. Before
+//      #3303 only the DNs and signatures were checked.
+// A self-signed, expired, wrong-host, or untrusted cert is rejected. The trust
+// store is the system CA bundle (SSL_CERT_FILE, else the OS default path); if
+// it cannot be loaded, connect() fails closed rather than proceeding unauthed.
+// Verified end-to-end against openssl s_server: a valid+trusted+matching cert
+// (including a leaf→intermediate→root chain) connects; self-signed, wrong-host,
+// and expired certs are each rejected.
+//
+// The CertificateVerify accepts ECDSA-P256 and RSA-PSS-rsae-SHA256; the chain
+// signature verify additionally handles RSA-PKCS#1-SHA256 and ECDSA-P384-SHA384
+// (common on modern intermediates/roots). The record layer negotiates
+// ChaCha20-Poly1305, AES-128-GCM, or AES-256-GCM-SHA384 (the key schedule is
+// hash-parameterised: SHA-256 or SHA-384). The ClientHello sends SNI and offers
+// ALPN http/1.1. Verified end-to-end against real HTTPS servers: github.com
+// (ChaCha20) and openssl s_server on every suite incl. AES-256-GCM-SHA384 —
+// X25519 handshake, full chain authentication, hostname + validity, decrypted
+// HTTP response.
+//
+// Key exchange: x25519 and secp256r1 (both key_shares pre-offered, so a
+// P-256-preferring server completes without a round-trip; HelloRetryRequest is
+// handled as a fallback).
+//
+// RESUMPTION (RFC 8446 §2.2): conn_get_ticket captures a NewSessionTicket;
+// connect_resume performs an abbreviated PSK handshake. connect_resume_0rtt
+// additionally sends 0-RTT early data in the first flight (RFC 8446 §2.3),
+// degrading to a plain resume if the ticket forbids it and completing 1-RTT if
+// the server rejects 0-RTT.
+//
+// ALERTS (RFC 8446 §6): connect() sends a fatal alert naming the reason on an
+// auth failure (not a silent RST); close_conn sends close_notify; conn_recv
+// surfaces inbound alerts as typed errors. REVOCATION: a stapled OCSP response
+// (RFC 6960) is verified — the responder signature is checked against the leaf's
+// issuer (direct) or a stapled OCSPSigning-EKU delegate (RFC 6960 §4.2.2.2), and
+// an authentic REVOKED fails the handshake closed. A staple whose signature does
+// not verify is ignored (fail-open), so a forged REVOKED can't DoS the
+// handshake. Remaining limits: mTLS presents an ECDSA-P256 client cert only (no
+// RSA/Ed25519 client key yet, single-cert chain); OCSP is stapling-only (no CRL
+// / no OCSP fetch); no thisUpdate/nextUpdate freshness enforcement.
+//
+// This module separates the PURE state machine (transcript, key derivation,
+// flight assembly — offline-testable) from the SOCKET DRIVER (connect + the
+// record read/write loop). The socket driver needs a live TLS 1.3 server to
+// exercise; the pure pieces are unit-tested against RFC 8448.
+//
+// Import with:  import std.cryptography.tls13_client
+//
+//   connect(host, port, x25519_priv32) -> (ClientConn, string)
+//       perform the handshake; returns a live connection or an error.
+//   connect_psk(host, port, identity, key) / connect_socket_psk(sock, identity, key)
+//       an external-PSK handshake (RFC 8446 2.2): no certificates, the key
+//       is the authentication.
+//   connect_socket(sock, host, cafile) / connect_socket_mtls(..., cert, len, key)
+//       the same over a socket the caller connected (a protocol that
+//       starts in the clear: Postgres' SSLRequest, MySQL's handshake);
+//       connect_socket_insecure_skip_verify and
+//       connect_socket_mtls_insecure_skip_verify skip server verification.
+//   send(conn, data, len) / recv(conn) — application-data records
+//   close(conn)
+//
+// DEADLINES AND CANCELLATION: the dialling connects take `due_ms` (an
+// absolute time on os.now_monotonic_ms's clock) and `cancel` (a
+// tcp.cancel_new handle), defaulted to none; the socket variants honour what
+// the caller bound with tcp.set_deadline; conn_set_deadline rebinds after
+// the handshake. A stop ends the call with tcp.DEADLINE_EXCEEDED or
+// tcp.CANCELLED exactly and ends the connection
+// (docs/design/tcp-tls-deadlines-and-cancellation.md).
+//
+// PLUS pure helpers exposed for testing:
+//   transcript_new() / transcript_add(t, msg) / transcript_hash(t)
+
+// CONVENTION, and the one that costs people time: every buffer argument and
+// return in this module is a std.bytes HANDLE -- what bytes.new() gives you --
+// and never bytes.data(b). Aether has no separate type for the two, so they
+// both spell as `ptr`, and passing the raw data pointer compiles cleanly and
+// then segfaults somewhere unrelated. conn_recv likewise RETURNS a handle
+// ("fresh bytes; caller frees"), so read it with bytes.to_string(p, n) rather
+// than bytes.string_from_ptr.
+//
+//     rb = bytes.new(n)                       // fill it
+//     tls13_client.conn_send(conn, rb, n)     // right
+//     tls13_client.conn_send(conn, bytes.data(rb), n)   // compiles, crashes
+
+import std.bytes
+import std.string
+import std.cryptography.sha2
+import std.cryptography.hmac
+import std.cryptography.x25519
+import std.cryptography.mlkem
+import std.cryptography.p256
+import std.cryptography.p384
+import std.cryptography.tls13_kdf
+import std.cryptography.tls13_ks
+import std.cryptography.tls13_hs
+import std.cryptography.tls13_cert
+import std.cryptography.tls13_record
+import std.cryptography
+import std.tcp
+import std.list
+import std.os
+import std.fs
+// SELECTIVE, not `import std.mem`. A whole-module import drags std.mem's
+// types into the shared struct namespace, and that collided with a local in
+// std/cryptography/tls13_cert -- its `octet` began typing as `void*`, so
+// `octet * 10` failed to compile in a file this one never touches. The
+// selective form takes the three functions and nothing else.
+import std.mem(copy, ptr_to_long, long_to_ptr)
+
+extern malloc(size: int) -> ptr
+@extern("free") libc_free(p: ptr)
+// Adopt an already-connected fd (the http client hands us one, possibly a
+// forward-proxy CONNECT tunnel). Declared here as the server module does.
+extern tcp_socket_adopt_fd(fd: int) -> ptr
+// 1 when the last receive on a socket failed because the peer reset the
+// connection, as the socket recorded it then (std/net/aether_net.h).
+extern tcp_reset_raw(sock: ptr) -> int
+// 1 when the last send on a socket that waits for room (tcp.write_all)
+// ended because its send timeout passed with nothing taken.
+extern tcp_send_timed_out_raw(sock: ptr) -> int
+@c_include("aether_string_inline.h")
+@extern("aether_string_length_inline") string_length(s: string) -> int @c_import
+
+exports(
+    transcript_new, transcript_add, transcript_hash, transcript_free,
+    Transcript,
+    derive_handshake_keys, HsKeys, free_hs_keys,
+    hs_client_key, hs_client_iv, hs_server_key, hs_server_iv,
+    finished_key, finished_verify_data,
+    hs_msg_type, hs_msg_len, hs_msg_total,
+    HS_ENCRYPTED_EXTENSIONS, HS_CERTIFICATE, HS_CERTIFICATE_VERIFY, HS_FINISHED,
+    connect, connect_mtls, connect_pq, connect_socket, connect_socket_mtls,
+    connect_socket_insecure_skip_verify, connect_socket_mtls_insecure_skip_verify, conn_group, conn_set_deadline,
+    set_key_exchange_policy, key_exchange_policy, connect_psk, connect_socket_psk, connect_resume, connect_resume_0rtt, close_conn, conn_send, conn_recv,
+    conn_key_update, conn_early_accepted,
+    conn_get_ticket, free_ticket, SessionTicket,
+    ticket_len, ticket_nonce_len, ticket_lifetime, ticket_max_early_data, ticket_cipher_suite,
+    verify_flight_auth,
+    // Shared with std.cryptography.tls13_server
+    transcript_hash_algo, finished_verify_data_algo, ALERT_CLOSE_NOTIFY, alert_name,
+    alert_event, transcript_retry, EV_NONE, EV_CLOSED, EV_ERROR, EV_TIMEOUT
+)
+
+// Handshake message types (RFC 8446 §4) seen in the server's flight.
+const HS_ENCRYPTED_EXTENSIONS = 8
+const HS_CERTIFICATE = 11
+const HS_CERTIFICATE_REQUEST = 13
+const HS_CERTIFICATE_VERIFY = 15
+const HS_FINISHED = 20
+
+// Record-cipher key lengths for the negotiable suites.
+const CHACHA_KEY_LEN = 32
+const AES_128_KEY_LEN = 16
+const AES_256_KEY_LEN = 32
+
+// Map a negotiated cipher_suite to its record AEAD id, AEAD key length, key-
+// schedule hash algo, and that hash's length. Returns (aead, key_len, hash_algo,
+// hash_len, "") or (0,0,"",0,err) for an unsupported suite. The SHA-256 suites
+// use 32-byte secrets; TLS_AES_256_GCM_SHA384 uses SHA-384 (48-byte secrets)
+// throughout the key schedule and a 32-byte AES-256 record key.
+fn suite_params(cipher_suite: int) -> (int, int, string, int, string) {
+    if cipher_suite == tls13_hs.TLS_CHACHA20_POLY1305_SHA256 {
+        return tls13_record.AEAD_CHACHA20_POLY1305, CHACHA_KEY_LEN, "sha256", 32, ""
+    }
+    if cipher_suite == tls13_hs.TLS_AES_128_GCM_SHA256 {
+        return tls13_record.AEAD_AES_128_GCM, AES_128_KEY_LEN, "sha256", 32, ""
+    }
+    if cipher_suite == tls13_hs.TLS_AES_256_GCM_SHA384 {
+        return tls13_record.AEAD_AES_256_GCM, AES_256_KEY_LEN, "sha384", 48, ""
+    }
+    return 0, 0, "", 0, "server chose an unsupported cipher suite"
+}
+
+// ---- transcript hash accumulator ----
+//
+// TLS 1.3 keys off the Transcript-Hash of the concatenated handshake messages
+// at several checkpoints (after SH, after Certificate, after Finished). sha2's
+// final_bytes CONSUMES its ctx and there is no ctx-snapshot, so instead of one
+// streaming hash we accumulate the raw handshake bytes in a growable buffer
+// and hash the accumulated prefix on demand. A handshake is a few KB, so the
+// re-hash cost is negligible.
+
+struct Transcript {
+    buf: ptr // std.bytes, grows via copy_from_bytes
+    len: int // bytes written so far
+}
+
+transcript_new() -> ptr {
+    t = malloc(sizeof(Transcript)) as *Transcript
+    t.buf = bytes.new(512)
+    // Force the backing buffer to exist; length grows as messages are added.
+    bytes.set(t.buf, 0, 0)
+    t.len = 0
+    return t as ptr
+}
+
+// Append a complete handshake message (including its 4-byte header) to the
+// running transcript.
+transcript_add(t: ptr, msg: byte[]) {
+    if msg.len < 0 { panic("tls13_client.transcript_add: the `msg` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int msg_len = msg.len
+    tt = t as *Transcript
+    // copy_from_bytes grows the destination as needed.
+    bytes.copy_from_slice(tt.buf, tt.len, msg[0..msg_len])
+    tt.len = tt.len + msg_len
+}
+
+// SHA-256 of the accumulated transcript so far (fresh 32-byte buffer; caller
+// frees). Uses the streaming update_bytes path (sha256_bytes takes a string).
+// Transcript-Hash with an explicit algorithm ("sha256" or "sha384", matching
+// the negotiated cipher suite). transcript_hash keeps the sha256 default for
+// the existing pure-piece tests.
+transcript_hash(t: ptr) -> ptr {
+    return transcript_hash_algo(t, "sha256")
+}
+
+transcript_hash_algo(t: ptr, algo: string) -> ptr {
+    tt = t as *Transcript
+    ctx, err = sha2.new(algo)
+    if err != "" { return null }
+    sha2.update(ctx, bytes.view(tt.buf)[0..tt.len])
+    return sha2.final_bytes(ctx)
+}
+
+transcript_free(t: @frees ptr) {
+    tt = t as *Transcript
+    bytes.wipe_free(tt.buf)
+    libc_free(t)
+}
+
+// ---- handshake key derivation ----
+//
+// Given the ECDHE shared secret and the transcript hash at ServerHello, derive
+// the client/server handshake-traffic secrets and their record {key, iv}. This
+// is the RFC 8446 §7.1 key schedule wired through tls13_ks, and is validated
+// byte-for-byte against RFC 8448 §3 in the tests.
+
+struct HsKeys {
+    client_hs_secret: ptr // 32 bytes
+    server_hs_secret: ptr
+    client_key: ptr // 32 bytes (ChaCha20-Poly1305)
+    client_iv: ptr // 12 bytes
+    server_key: ptr
+    server_iv: ptr
+    handshake_secret: ptr // kept for deriving the master secret later
+}
+
+// derive_handshake_keys(ecdhe32, transcript_hash_ch_sh) -> HsKeys.
+// `ecdhe` is the 32-byte X25519 shared secret; `th` is Transcript-Hash(CH..SH).
+// All output buffers are fresh (freed via free_hs_keys).
+derive_handshake_keys(ecdhe: byte[], th: byte[], key_len: int) -> ptr {
+    return derive_handshake_keys_algo(ecdhe, th, key_len, "sha256")
+}
+
+// hash_algo is the key-schedule hash ("sha256" or "sha384") from the negotiated
+// suite. derive_handshake_keys keeps the sha256 default for the pure tests.
+derive_handshake_keys_algo(ecdhe: byte[], th: byte[], key_len: int, hash_algo: string) -> ptr {
+    if ecdhe.len < 0 { panic("tls13_client.derive_handshake_keys_algo: the `ecdhe` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if th.len < 0 { panic("tls13_client.derive_handshake_keys_algo: the `th` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    early = tls13_ks.early_secret(hash_algo)
+    hs = tls13_ks.handshake_secret(hash_algo, early, ecdhe)
+
+    c_hs = tls13_ks.traffic_secret(hash_algo, hs, "c hs traffic", th)
+    s_hs = tls13_ks.traffic_secret(hash_algo, hs, "s hs traffic", th)
+    hl = bytes.length(c_hs)
+
+    ck = tls13_ks.write_key(hash_algo, bytes.view(c_hs)[0..hl], key_len)
+    civ = tls13_ks.write_iv(hash_algo, c_hs)
+    sk = tls13_ks.write_key(hash_algo, bytes.view(s_hs)[0..hl], key_len)
+    siv = tls13_ks.write_iv(hash_algo, s_hs)
+
+    k = malloc(sizeof(HsKeys)) as *HsKeys
+    k.client_hs_secret = c_hs
+    k.server_hs_secret = s_hs
+    k.client_key = ck
+    k.client_iv = civ
+    k.server_key = sk
+    k.server_iv = siv
+    k.handshake_secret = hs
+
+    bytes.wipe_free(early)
+    return k as ptr
+}
+
+// Handshake keys for RESUMPTION: identical to derive_handshake_keys_algo but the
+// Early Secret is HKDF-Extract(0, PSK) instead of HKDF-Extract(0, 0).
+fn derive_handshake_keys_psk(psk: byte[], ecdhe: byte[], th: byte[], key_len: int, hash_algo: string) -> ptr {
+    if psk.len < 0 { panic("tls13_client.derive_handshake_keys_psk: the `psk` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if ecdhe.len < 0 { panic("tls13_client.derive_handshake_keys_psk: the `ecdhe` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if th.len < 0 { panic("tls13_client.derive_handshake_keys_psk: the `th` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    early = tls13_ks.early_secret_psk(hash_algo, psk)
+    hs = tls13_ks.handshake_secret(hash_algo, early, ecdhe)
+
+    c_hs = tls13_ks.traffic_secret(hash_algo, hs, "c hs traffic", th)
+    s_hs = tls13_ks.traffic_secret(hash_algo, hs, "s hs traffic", th)
+    hl = bytes.length(c_hs)
+
+    ck = tls13_ks.write_key(hash_algo, bytes.view(c_hs)[0..hl], key_len)
+    civ = tls13_ks.write_iv(hash_algo, c_hs)
+    sk = tls13_ks.write_key(hash_algo, bytes.view(s_hs)[0..hl], key_len)
+    siv = tls13_ks.write_iv(hash_algo, s_hs)
+
+    k = malloc(sizeof(HsKeys)) as *HsKeys
+    k.client_hs_secret = c_hs
+    k.server_hs_secret = s_hs
+    k.client_key = ck
+    k.client_iv = civ
+    k.server_key = sk
+    k.server_iv = siv
+    k.handshake_secret = hs
+
+    bytes.wipe_free(early)
+    return k as ptr
+}
+
+// ---- Finished message (RFC 8446 §4.4.4) ----
+//
+//   finished_key = HKDF-Expand-Label(BaseKey, "finished", "", Hash.length)
+//   verify_data  = HMAC(finished_key, Transcript-Hash(handshake up to but
+//                       not including this Finished))
+// BaseKey is the sender's handshake-traffic secret. The client verifies the
+// server's Finished with the server hs secret, and sends its own computed with
+// the client hs secret.
+
+// finished_key(traffic_secret) -> Hash.length key. The sha256/32 default keeps
+// the existing tests; _algo takes the negotiated hash + its length.
+finished_key(secret: ptr) -> ptr {
+    return finished_key_algo(secret, "sha256", 32)
+}
+
+finished_key_algo(secret: ptr, hash_algo: string, hlen: int) -> ptr {
+    empty = bytes.new(1)
+    bytes.set(empty, 0, 0)
+    fk = tls13_kdf.expand_label(hash_algo, bytes.view(secret)[0..hlen], "finished", bytes.view(empty)[0..0], hlen)
+    bytes.wipe_free(empty)
+    return fk
+}
+
+// finished_verify_data(traffic_secret, transcript_hash) -> Hash.length MAC.
+finished_verify_data(secret: ptr, th: byte[]) -> ptr {
+    return finished_verify_data_algo(secret, th, "sha256", 32)
+}
+
+finished_verify_data_algo(secret: ptr, th: byte[], hash_algo: string, hlen: int) -> ptr {
+    fk = finished_key_algo(secret, hash_algo, hlen)
+    vd = hmac.bytes(hash_algo, bytes.view(fk)[0..hlen], th)
+    bytes.wipe_free(fk)
+    return vd
+}
+
+// ---- handshake message framing (RFC 8446 §4) ----
+//
+// A handshake message is  msg_type(1) || length(uint24) || body. A decrypted
+// record's fragment may carry one or more concatenated handshake messages;
+// these helpers read the framing so the flight can be split and each message
+// fed to the right parser (and added to the transcript in wire order).
+
+// Message type at offset `off` in a handshake-message buffer.
+hs_msg_type(buf: ptr, off: int) -> int {
+    return bytes.get(buf, off) & 0xFF
+}
+
+// Body length (uint24) of the handshake message at `off`.
+hs_msg_len(buf: ptr, off: int) -> int {
+    return ((bytes.get(buf, off + 1) & 0xFF) << 16) |
+    ((bytes.get(buf, off + 2) & 0xFF) << 8) |
+    (bytes.get(buf, off + 3) & 0xFF)
+}
+
+// Total on-wire size of the handshake message at `off` (4-byte header + body).
+hs_msg_total(buf: ptr, off: int) -> int {
+    return 4 + hs_msg_len(buf, off)
+}
+
+// Accessors (so callers/tests don't cast to the struct type).
+hs_client_key(k: ptr) -> ptr { kk = k as *HsKeys; return kk.client_key }
+hs_client_iv(k: ptr) -> ptr { kk = k as *HsKeys; return kk.client_iv }
+hs_server_key(k: ptr) -> ptr { kk = k as *HsKeys; return kk.server_key }
+hs_server_iv(k: ptr) -> ptr { kk = k as *HsKeys; return kk.server_iv }
+
+free_hs_keys(k: ptr) {
+    kk = k as *HsKeys
+    bytes.wipe_free(kk.client_hs_secret)
+    bytes.wipe_free(kk.server_hs_secret)
+    bytes.wipe_free(kk.client_key)
+    bytes.wipe_free(kk.client_iv)
+    bytes.wipe_free(kk.server_key)
+    bytes.wipe_free(kk.server_iv)
+    bytes.wipe_free(kk.handshake_secret)
+    libc_free(k)
+}
+
+// ============================================================================
+// Socket-driven handshake (RFC 8446). Drives a full TLS 1.3 handshake for the
+// subset over a std.net TCP socket: connect, ClientHello, ServerHello, key
+// derivation, decrypt the server's encrypted flight, verify the server
+// Finished, send the client Finished, then exchange application-data records.
+// ============================================================================
+
+// A record-framing buffer over a raw TCP socket. TCP is a byte stream, so we
+// buffer received bytes and only surface COMPLETE TLS records (5-byte header +
+// declared length). Bytes past a record boundary carry over to the next read.
+struct RecordIO {
+    sock: ptr
+    buf: ptr // std.bytes accumulator
+    len: int // valid bytes in buf
+    off: int // consumed-so-far offset (records already returned)
+    alert: int // the alert recio_next says to send, when it refuses a record
+    ccs: int // the dummy change_cipher_spec records read in the handshake (#3379)
+    // 1 when the last read timed out (recio_fill): the socket's receive
+    // timeout, which its owner set (#3703).
+    timed_out: int
+}
+
+fn recio_new(sock: @keep ptr) -> *RecordIO {
+    r = malloc(sizeof(RecordIO)) as *RecordIO
+    r.sock = sock
+    r.buf = bytes.new(4096)
+    bytes.set(r.buf, 0, 0)
+    r.len = 0
+    r.off = 0
+    r.alert = 0
+    r.ccs = 0
+    r.timed_out = 0
+    return r
+}
+
+fn recio_free(r: *RecordIO) {
+    bytes.wipe_free(r.buf)
+    libc_free(r as ptr)
+}
+
+// Drop what has been consumed before reading more (#3379): back to the
+// start when everything was consumed, else, once the consumed part is
+// past RECIO_COMPACT_AT bytes and at least half of what is held, the rest
+// moved to a fresh buffer. A connection then holds about one record and
+// one read however long it lives, not everything it ever received.
+const RECIO_COMPACT_AT = 16384
+
+fn recio_compact(r: *RecordIO) {
+    if r.off == 0 { return }
+    if r.off >= r.len {
+        r.off = 0
+        r.len = 0
+        return
+    }
+    if r.off < RECIO_COMPACT_AT || r.off * 2 < r.len { return }
+    rest = r.len - r.off
+    nb = bytes.new(rest + 4096)
+    bytes.copy_from_bytes(nb, 0, r.buf, r.off, rest)
+    bytes.wipe_free(r.buf)
+    r.buf = nb
+    r.off = 0
+    r.len = rest
+}
+
+// Pull more bytes from the socket into the buffer. Returns the bytes read,
+// 0 for the server's close, -1 for an error, or -2 (r.timed_out set) when
+// the read timed out.
+//
+// A timed-out read is the socket's own receive timeout: the socket is a
+// blocking one (std.http's client adopts its descriptor with the request's
+// timeouts, tcp_socket_adopt_fd; std.tcp's own carry 30 s), and std.tcp
+// takes a read again when a signal interrupts it, so the read has waited
+// that whole timeout for a server that sent nothing. It ends the wait, in
+// the handshake and after it, as the OpenSSL client's does, so a timeout
+// the caller set means the same on both backends (#3703). Read 50 times
+// over, as it was (RECIO_MAX_TIMEOUT_RETRIES, from when a descriptor could
+// arrive non-blocking and a pause read as a timeout at once), a 500 ms
+// request timeout waited 25 s for a stalled response, and std.tcp's 30 s
+// 25 minutes. After the handshake the connection survives it: conn_recv
+// reports "timeout" and the caller may wait again (EV_TIMEOUT).
+fn recio_fill(r: *RecordIO) -> int {
+    recio_compact(r)
+    r.timed_out = 0
+    chunk, n, err = tcp.read_n(r.sock, 4096)
+    if string.equals(err, "") == 1 {
+        if n <= 0 { return n }
+        bytes.copy_from_string(r.buf, r.len, chunk, n)
+        r.len = r.len + n
+        return n
+    }
+    if string.equals(err, "timeout") == 1 {
+        r.timed_out = 1
+        return -2
+    }
+    return -1
+}
+
+// The ServerHello, whatever records it came in, as one record: a 5-byte
+// header, then the message (RFC 8446 5.1: a handshake message may be split
+// across records, #3321). The one dummy change_cipher_spec (the byte 1)
+// is dropped, a second or another unexpected_message (#3379);
+// an alert record is the server refusing the ClientHello; anything else
+// is unexpected_message, as are bytes after the message in its last
+// record (a key change follows the ServerHello) and a message over 2^16
+// bytes. r.alert says what to send on an error.
+fn recio_next_hs(r: *RecordIO) -> (ptr, int, string) {
+    acc = bytes.new(0)
+    alen = 0
+    while 1 == 1 {
+        rec, rlen, err = recio_next(r)
+        if string.equals(err, "") != 1 {
+            bytes.wipe_free(acc)
+            return null, 0, err
+        }
+        ct = bytes.get(rec, 0) & 0xFF
+        if ct == 0x14 {
+            // The one dummy change_cipher_spec of compatibility mode, the
+            // single byte 1 (RFC 8446 5, D.4); any other, or a second, is
+            // unexpected_message (#3379).
+            ok = 0
+            if rlen == 6 && (bytes.get(rec, 5) & 0xFF) == 1 && r.ccs == 0 && alen == 0 { ok = 1 }
+            bytes.wipe_free(rec)
+            if ok == 0 {
+                bytes.wipe_free(acc)
+                r.alert = ALERT_UNEXPECTED_MESSAGE
+                return null, 0, "record: a change_cipher_spec other than the one compatibility mode allows"
+            }
+            r.ccs = 1
+        } else if ct == 0x15 {
+            // A plaintext Alert where the ServerHello belongs: the server
+            // refused the ClientHello outright, usually because it does not
+            // speak TLS 1.3 (protocol_version from OpenSSL) or shares no
+            // cipher suite (handshake_failure).
+            aerr = server_hello_alert_error(rec, rlen)
+            bytes.wipe_free(rec)
+            bytes.wipe_free(acc)
+            return null, 0, aerr
+        } else if ct != 0x16 {
+            bytes.wipe_free(rec)
+            bytes.wipe_free(acc)
+            r.alert = ALERT_UNEXPECTED_MESSAGE
+            return null, 0, "record: a record of type ${ct} where the ServerHello belongs"
+        } else {
+            bytes.copy_from_bytes(acc, alen, rec, 5, rlen - 5)
+            alen = alen + rlen - 5
+            bytes.wipe_free(rec)
+            if alen >= 4 {
+                ml = ((bytes.get(acc, 1) & 0xFF) << 16) | ((bytes.get(acc, 2) & 0xFF) << 8) | (bytes.get(acc, 3) & 0xFF)
+                if ml > 65536 {
+                    bytes.wipe_free(acc)
+                    r.alert = ALERT_UNEXPECTED_MESSAGE
+                    return null, 0, "handshake: a ServerHello over 2^16 bytes"
+                }
+                if alen >= 4 + ml {
+                    if alen != 4 + ml {
+                        bytes.wipe_free(acc)
+                        r.alert = ALERT_UNEXPECTED_MESSAGE
+                        return null, 0, "handshake: data after the ServerHello in its record"
+                    }
+                    out = bytes.new(5 + alen)
+                    bytes.set(out, 0, 0x16)
+                    bytes.set(out, 1, 0x03)
+                    bytes.set(out, 2, 0x03)
+                    bytes.set(out, 3, (alen >> 8) & 0xFF)
+                    bytes.set(out, 4, alen & 0xFF)
+                    bytes.copy_from_bytes(out, 5, acc, 0, alen)
+                    bytes.wipe_free(acc)
+                    return out, 5 + alen, ""
+                }
+            }
+        }
+    }
+}
+
+// The error for a plaintext Alert record received instead of a ServerHello.
+fn server_hello_alert_error(rec: ptr, rlen: int) -> string {
+    if rlen < 7 { return "server sent a malformed alert instead of a ServerHello" }
+    desc = bytes.get(rec, 6) & 0xFF
+    name = alert_name(desc)
+    if desc == ALERT_PROTOCOL_VERSION {
+        return "server does not support TLS 1.3 (it answered with alert protocol_version); this client speaks TLS 1.3 only"
+    }
+    if desc == ALERT_HANDSHAKE_FAILURE {
+        return "server refused the handshake (alert handshake_failure): it may not support TLS 1.3, which is all this client speaks, or shares no cipher suite or group with it"
+    }
+    return "server refused the handshake with alert ${name} (${desc})"
+}
+
+// Read exactly one complete TLS record. Returns (record_bytes, total_len, "")
+// where record_bytes is a fresh buffer of the whole record (header + payload),
+// or (null, 0, err). Blocks (via recio_fill) until a full record is available.
+fn recio_next(r: *RecordIO) -> (ptr, int, string) {
+    loop = 1
+    while loop == 1 {
+        avail = r.len - r.off
+        if avail >= 5 {
+            // We have the 5-byte header; read the declared payload length.
+            // The header alone says whether to read on (#3317): a type TLS
+            // 1.3 does not know or a length over the limit ends it here.
+            ha, herr = tls13_record.check_header(bytes.view(r.buf)[r.off..r.off + 5])
+            if ha != 0 {
+                r.alert = ha
+                return null, 0, herr
+            }
+            plen = ((bytes.get(r.buf, r.off + 3) & 0xFF) << 8) | (bytes.get(r.buf, r.off + 4) & 0xFF)
+            total = 5 + plen
+            if avail >= total {
+                rec = bytes.new(total)
+                bytes.set(rec, total - 1, 0)
+                bytes.copy_from_bytes(rec, 0, r.buf, r.off, total)
+                r.off = r.off + total
+                return rec, total, ""
+            }
+        }
+        // Need more bytes.
+        got = recio_fill(r)
+        if got == -2 {
+            return null, 0, "record: no reply from the server within the timeout"
+        }
+        if got <= 0 {
+            // A deadline or cancel bound to the socket (tcp.set_deadline)
+            // says so exactly; the socket is still whole, its owner closes.
+            why = tcp.stopped(r.sock)
+            if why != "" { return null, 0, why }
+            return null, 0, "record: connection closed before a full record"
+        }
+    }
+    return null, 0, "unreachable"
+}
+
+// A live TLS 1.3 client connection after a completed handshake.
+struct ClientConn {
+    sock: ptr
+    rio: ptr // *RecordIO
+    // application-data record contexts (client write / server read), keyed
+    // with the application-traffic secrets after the handshake completes.
+    app_send: ptr // *tls13_record.RecordCtx
+    app_recv: ptr
+    // Resumption state (RFC 8446 §4.6.1): the resumption_master_secret and the
+    // negotiated hash, so a NewSessionTicket can be turned into a PSK later.
+    res_master: ptr // resumption_master_secret (Hash.len) or null
+    res_hash_algo: ptr // hash name as bytes ("sha256"/"sha384") or null
+    res_hash_len: int
+    group: int // the key exchange group negotiated (conn_group)
+    suite: int // the negotiated cipher suite, which a ticket from it records (#3339)
+    // The application traffic secrets the record contexts are keyed from;
+    // each KeyUpdate moves one on (RFC 8446 7.2, #3320).
+    send_secret: ptr
+    recv_secret: ptr
+    // Post-handshake handshake bytes of a message not yet whole (a message
+    // may span records, 5.1), or null.
+    hs_pend: ptr
+    hs_pend_len: int
+    ticket: ptr // the latest NewSessionTicket not yet taken (*SessionTicket), or null
+    held: ptr // application data read while conn_get_ticket waited, or null
+    held_len: int
+    empties: int // empty application-data records in a row (#3317)
+    key_updates: int // KeyUpdates since the last application data (#3320)
+    warnings: int // user_canceled alerts since the last application data (#3323)
+    ku_pending: int // 1 when the server asked for a KeyUpdate not yet sent (#3320)
+    closed: int // 0 open, 1 after the server's close_notify, 2 after an error
+    early_accepted: int // 1 when the server took this resumption's 0-RTT data (#3336)
+}
+
+// A ClientConn over `sock` and `rio` for `suite`, keyed with the
+// application traffic secrets `c_ap` (client write) and `s_ap` (server
+// write); it keeps both secrets, `res_master` and the socket.
+fn new_client_conn(sock: @keep ptr, rio: @keep ptr, suite: int, c_ap: @keep ptr, s_ap: @keep ptr, res_master: @keep ptr, group: int) -> ptr {
+    aead, key_len, hash_algo, hash_len, _serr = suite_params(suite)
+    ck = tls13_ks.write_key(hash_algo, bytes.view(c_ap)[0..hash_len], key_len)
+    civ = tls13_ks.write_iv(hash_algo, c_ap)
+    sk = tls13_ks.write_key(hash_algo, bytes.view(s_ap)[0..hash_len], key_len)
+    siv = tls13_ks.write_iv(hash_algo, s_ap)
+    conn = malloc(sizeof(ClientConn)) as *ClientConn
+    conn.sock = sock
+    conn.rio = rio
+    conn.app_send = tls13_record.new_aead(aead, bytes.view(ck)[0..key_len], civ) as ptr
+    conn.app_recv = tls13_record.new_aead(aead, bytes.view(sk)[0..key_len], siv) as ptr
+    conn.res_master = res_master
+    conn.res_hash_algo = str_to_bytes_local(hash_algo)
+    conn.res_hash_len = hash_len
+    conn.group = group
+    conn.suite = suite
+    conn.send_secret = c_ap
+    conn.recv_secret = s_ap
+    conn.hs_pend = null
+    conn.hs_pend_len = 0
+    conn.ticket = null
+    conn.held = null
+    conn.held_len = 0
+    conn.empties = 0
+    conn.key_updates = 0
+    conn.warnings = 0
+    conn.ku_pending = 0
+    conn.closed = 0
+    conn.early_accepted = 0
+    tls13_ks.free_secret(ck); tls13_ks.free_secret(civ); tls13_ks.free_secret(sk); tls13_ks.free_secret(siv)
+    return conn as ptr
+}
+
+// Send the record `rec` on `sock`, a borrowed view of its buffer with no
+// string copy (#2301), every byte of it however many sends that takes
+// (#3108): a short send left the peer holding part of a record. Returns the
+// record's length, or -1 on failure.
+fn cli_send_view(sock: ptr, rec: byte[]) -> int {
+    sent, err = tcp.write_all(sock, rec)
+    if err != "" {
+        return -1
+    }
+    return sent
+}
+
+// `msg` of `content_type` under `ctx` in as many records as it takes
+// (tls13_record.seal_records), sent: 1, or 0 when a record cannot be sealed
+// or the send falls short (#3380).
+fn cli_send_sealed(sock: ptr, ctx: ptr, content_type: int, msg: byte[]) -> int {
+    recs = tls13_record.seal_records(ctx, content_type, msg)
+    if recs == null { return 0 }
+    rl = bytes.length(recs)
+    n = cli_send_view(sock, bytes.view(recs)[0..rl])
+    bytes.wipe_free(recs)
+    if n != rl { return 0 }
+    return 1
+}
+
+// The dummy change_cipher_spec record of middlebox compatibility mode (RFC
+// 8446 D.4): 14 03 03 00 01 01. The client always sends a non-empty
+// legacy_session_id, which 4.1.2 ties to that mode, so it sends this record
+// too: right after the ClientHello when it offers early data, else right
+// before its second flight, which is an alert when it refuses the server's
+// flight (#3322). BoringSSL refuses a client that does not.
+fn send_dummy_ccs(sock: ptr) {
+    ccs = bytes.new(6)
+    bytes.set(ccs, 0, 0x14)
+    bytes.set(ccs, 1, 0x03)
+    bytes.set(ccs, 2, 0x03)
+    bytes.set(ccs, 3, 0x00)
+    bytes.set(ccs, 4, 0x01)
+    bytes.set(ccs, 5, 0x01)
+    cli_send_view(sock, bytes.view(ccs)[0..6])
+    bytes.wipe_free(ccs)
+}
+
+// Send a plaintext handshake record: type 0x16 (handshake), legacy version
+// 0x0301 for the very first flight (RFC 8446 §5.1 allows 0x0301/0x0303).
+fn send_plaintext_handshake(sock: ptr, msg: byte[]) -> string {
+    return send_plaintext_handshake_v(sock, msg, 0x01)
+}
+
+// The same, with legacy_record_version 0x03 `minor`: a ClientHello after a
+// HelloRetryRequest goes at 0x0303 (RFC 8446 5.1, #3325).
+fn send_plaintext_handshake_v(sock: ptr, msg: byte[], minor: int) -> string {
+    if msg.len < 0 { panic("tls13_client.send_plaintext_handshake: the `msg` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int msg_len = msg.len
+    total = 5 + msg_len
+    rec = bytes.new(total)
+    bytes.set(rec, total - 1, 0)
+    bytes.set(rec, 0, 0x16) // handshake
+    bytes.set(rec, 1, 0x03)
+    bytes.set(rec, 2, minor) // legacy_record_version
+    bytes.set(rec, 3, (msg_len >> 8) & 0xFF)
+    bytes.set(rec, 4, msg_len & 0xFF)
+    bytes.copy_from_slice(rec, 5, msg[0..msg_len])
+    n = cli_send_view(sock, bytes.view(rec)[0..total])
+    bytes.wipe_free(rec)
+    if n != total { return "failed to send handshake record" }
+    return ""
+}
+
+// A std.bytes buffer of n CSPRNG bytes, or null when the CSPRNG fails or
+// returns short. The callers MUST check: these bytes become the ephemeral
+// key-share scalars and the client random, and handing back zeros instead
+// would make every session's keys predictable.
+fn rand_into(n: int) -> ptr {
+    b, err = cryptography.random_buffer(n)
+    if string.equals(err, "") != 1 { return null }
+    return b
+}
+
+// A fresh secp256r1 private scalar in [1, n-1] (32 random bytes fall outside
+// it with probability about 2^-32: draw again), or null without randomness.
+fn fresh_p256_priv() -> ptr {
+    while true {
+        k = rand_into(32)
+        if k == null { return null }
+        if p256.private_key_valid(k) == 1 { return k }
+        bytes.wipe_free(k)
+    }
+}
+
+// A fresh secp384r1 private scalar in [1, n-1], or null without randomness,
+// for the share a HelloRetryRequest asks for (#3369).
+fn fresh_p384_priv() -> ptr {
+    while true {
+        k = rand_into(48)
+        if k == null { return null }
+        if p384.private_key_valid(k) == 1 { return k }
+        bytes.wipe_free(k)
+    }
+}
+
+// Free the key exchange secrets of a full handshake (each may be null).
+fn free_hello_keys(dk: @frees ptr, p256_priv: @frees ptr, p384_priv: @frees ptr) {
+    if dk != null { bytes.wipe_free(dk) }
+    if p256_priv != null { bytes.wipe_free(p256_priv) }
+    if p384_priv != null { bytes.wipe_free(p384_priv) }
+}
+
+// Close the socket of a handshake that failed once what the server has
+// already sent is read and dropped (#3368, tcp.close_drained): closing a
+// socket that holds unread bytes sends a TCP reset, and a peer that gets
+// one may discard the alert just sent before reading it.
+fn close_drained(sock: ptr) {
+    tcp.close_drained(sock)
+}
+
+fn cleanup_hello(pub: ptr, rnd: ptr, sid: ptr, ch: ptr) {
+    bytes.wipe_free(pub); bytes.wipe_free(rnd); bytes.wipe_free(sid); bytes.wipe_free(ch)
+}
+
+// Build the client key_share public value for `group` from its private
+// scalar. x25519 -> the 32-byte public; secp256r1 -> 04 || X(32) || Y(32),
+// secp384r1 -> 04 || X(48) || Y(48) (the uncompressed points, 65 and 97
+// bytes). Returns (pubkey, pubkey_len).
+fn keyshare_for_group(group: int, priv: ptr) -> (ptr, int) {
+    if group == tls13_hs.GROUP_SECP256R1 || group == tls13_hs.GROUP_SECP384R1 {
+        cl = 32
+        px = null
+        py = null
+        if group == tls13_hs.GROUP_SECP256R1 {
+            px, py = p256.scalar_mult_base(priv)
+        } else {
+            cl = 48
+            px, py = p384.scalar_mult_base(priv)
+        }
+        pt = bytes.new(1 + 2 * cl)
+        bytes.set(pt, 2 * cl, 0)
+        bytes.set(pt, 0, 0x04)
+        bytes.copy_from_bytes(pt, 1, px, 0, cl)
+        bytes.copy_from_bytes(pt, 1 + cl, py, 0, cl)
+        bytes.wipe_free(px); bytes.wipe_free(py)
+        return pt, 1 + 2 * cl
+    }
+    // default: x25519
+    pub = x25519.base_point(priv)
+    return pub, 32
+}
+
+// Compute the ECDHE shared secret for `group` from our private scalar and the
+// server's key_share. x25519 -> agree(); secp256r1 and secp384r1 -> the ECDH
+// x coordinate from the server's uncompressed point, which ecdh refuses off
+// the curve. Returns (shared, "") or (null, err).
+fn ecdhe_shared(group: int, priv: ptr, server_ks: ptr, server_ks_len: int) -> (ptr, string) {
+    if group == tls13_hs.GROUP_SECP256R1 || group == tls13_hs.GROUP_SECP384R1 {
+        cl = 32
+        name = "secp256r1"
+        if group == tls13_hs.GROUP_SECP384R1 {
+            cl = 48
+            name = "secp384r1"
+        }
+        if server_ks_len != 1 + 2 * cl { return null, "${name} key_share not a ${1 + 2 * cl}-byte point" }
+        if (bytes.get(server_ks, 0) & 0xFF) != 0x04 { return null, "${name} key_share not uncompressed" }
+        sx = bytes.new(cl); bytes.set(sx, cl - 1, 0)
+        sy = bytes.new(cl); bytes.set(sy, cl - 1, 0)
+        bytes.copy_from_bytes(sx, 0, server_ks, 1, cl)
+        bytes.copy_from_bytes(sy, 0, server_ks, 1 + cl, cl)
+        sh = null
+        if group == tls13_hs.GROUP_SECP256R1 { sh = p256.ecdh(priv, sx, sy) } else { sh = p384.ecdh(priv, sx, sy) }
+        bytes.wipe_free(sx); bytes.wipe_free(sy)
+        if sh == null { return null, "${name} ECDH failed" }
+        return sh, ""
+    }
+    return x25519.agree(priv, server_ks)
+}
+
+// ---- full handshake ----
+//
+// connect(host, port, x25519_priv32) -> (ClientConn ptr, "") on a completed,
+// verified handshake, or (null, error). Drives the whole subset handshake:
+//   ClientHello -> ServerHello -> ECDHE + handshake keys
+//   -> decrypt EncryptedExtensions/Certificate/CertificateVerify/Finished
+//   -> verify server Finished MAC
+//   -> master secret + application traffic keys
+//   -> send client Finished (encrypted with client handshake keys)
+// The returned ClientConn holds the application-data record contexts for
+// send()/recv().
+//
+// After the flight is read, connect() authenticates the server (see the
+// module header): CertificateVerify signature, validity window, hostname/SAN,
+// and chain to a trusted anchor — failing closed on any of them — before the
+// Finished MACs confirm both sides agree on keys.
+connect(host: string, port: int, x25519_priv: ptr, due_ms: long = 0, cancel: ptr = null) -> (ptr, string) {
+    return connect_ex(host, port, x25519_priv, null, 0, null, due_ms, cancel)
+}
+
+// Mutual-TLS connect: like connect(), but when the server sends a
+// CertificateRequest the client presents `client_cert` (leaf DER) + a
+// CertificateVerify signed with `client_key` (a 32-byte ECDSA-P256 scalar;
+// SignatureScheme ecdsa_secp256r1_sha256). All the same server authentication
+// applies. If the server does NOT request a client cert, behaves exactly like
+// connect() (the cert/key are simply unused).
+connect_mtls(host: string, port: int, x25519_priv: ptr, client_cert: ptr, client_cert_len: int, client_key: ptr, due_ms: long = 0, cancel: ptr = null) -> (ptr, string) {
+    return connect_ex(host, port, x25519_priv, client_cert, client_cert_len, client_key, due_ms, cancel)
+}
+
+// connect_socket(sock, host, cafile) -> (ClientConn ptr, "") or (null,
+// error): the handshake and verification of connect() for `host`, over
+// `sock`, an already-connected std.tcp socket that the connection then owns
+// (it is closed on failure too), trusting the PEM bundle `cafile` instead of
+// the system store when it is not "". For a program that puts its own bytes
+// on the connection before TLS starts, or runs TLS through a tunnel it
+// built; the BoGo shim (tests/conformance/bogo, #1298) is one.
+connect_socket(sock: @keep ptr, host: string, cafile: string) -> (ptr, string) {
+    return connect_socket_ex(sock, host, cafile, null, 0, null, 0)
+}
+
+// connect_socket with a client certificate, for a server that asks for one
+// (mutual TLS): when the server sends a CertificateRequest the client
+// presents `client_cert` (the leaf's DER, `client_cert_len` bytes) and a
+// CertificateVerify signed with `client_key` (a 32-byte ECDSA-P256 scalar),
+// as connect_mtls does on a connection it dials itself. The server is
+// verified exactly as connect_socket verifies it, against `cafile` or the
+// system store. A server that asks for no certificate gets none.
+// tls13_server.parse_cert_chain_pem and parse_ec_private_key_pem read the
+// two from PEM files.
+connect_socket_mtls(sock: @keep ptr, host: string, cafile: string, client_cert: ptr, client_cert_len: int, client_key: ptr) -> (ptr, string) {
+    if client_cert == null || client_cert_len <= 0 || client_key == null {
+        if sock != null { tcp.close(sock) }
+        return null, "connect_socket_mtls: the client certificate or key is missing"
+    }
+    return connect_socket_ex(sock, host, cafile, client_cert, client_cert_len, client_key, 0)
+}
+
+// connect_socket WITHOUT VERIFYING THE SERVER: no certificate chain, no
+// validity window, no hostname, no CertificateVerify signature. The
+// connection is encrypted but not authenticated, so anyone on the path can
+// read and change it undetected. It is for a peer whose certificate cannot
+// be verified and that is reached over a path already trusted: a database
+// in a test container with a certificate it made itself at start-up, a
+// loopback test server. The name is long on purpose; the http client's
+// equivalent is set_insecure.
+connect_socket_insecure_skip_verify(sock: @keep ptr, host: string) -> (ptr, string) {
+    return connect_socket_ex(sock, host, "", null, 0, null, 1)
+}
+
+// connect_socket_mtls without verifying the server (see
+// connect_socket_insecure_skip_verify): the client still presents its
+// certificate and proves it holds the key.
+connect_socket_mtls_insecure_skip_verify(sock: @keep ptr, host: string, client_cert: ptr, client_cert_len: int, client_key: ptr) -> (ptr, string) {
+    if client_cert == null || client_cert_len <= 0 || client_key == null {
+        if sock != null { tcp.close(sock) }
+        return null, "connect_socket_mtls_insecure_skip_verify: the client certificate or key is missing"
+    }
+    return connect_socket_ex(sock, host, "", client_cert, client_cert_len, client_key, 1)
+}
+
+fn connect_socket_ex(sock: @keep ptr, host: string, cafile: string, client_cert: ptr, client_cert_len: int, client_key: ptr, insecure: int) -> (ptr, string) {
+    if sock == null { return null, "connect_socket: the socket is null" }
+    priv = rand_into(32)
+    if priv == null {
+        tcp.close(sock)
+        return null, "no randomness for the key share"
+    }
+    conn, err = connect_full(host, 443, priv, client_cert, client_cert_len, client_key, sock, insecure, cafile, 0, null)
+    bytes.wipe_free(priv)
+    return conn, err
+}
+
+fn connect_ex(host: string, port: int, x25519_priv: ptr, client_cert: ptr, client_cert_len: int, client_key: ptr, due_ms: long, cancel: ptr) -> (ptr, string) {
+    return connect_full(host, port, x25519_priv, client_cert, client_cert_len, client_key, null, 0, "", due_ms, cancel)
+}
+
+// The socket a handshake runs over: `adopt_sock` when the caller gave one,
+// whatever deadline and cancel it has bound (tcp.set_deadline), else a dial
+// of host:port, bounded by `due_ms` and `cancel` when either is set
+// (tcp.connect_until), which then stay bound to the connection.
+fn dial_bounded(host: string, port: int, adopt_sock: @keep ptr, due_ms: long, cancel: ptr) -> (ptr, string) {
+    if adopt_sock != null { return adopt_sock, "" }
+    if due_ms != 0 || cancel != null {
+        return tcp.connect_until(host, port, due_ms, cancel)
+    }
+    return tcp.connect(host, port)
+}
+
+// The end of a handshake over `sock`: on success the connection owns the
+// socket; on failure the socket is closed here, the one place (after what
+// the server sent is drained, so an alert just sent is not lost to a
+// reset, #3368), and when a bound deadline or cancel is what stopped it
+// the error is tcp.DEADLINE_EXCEEDED or tcp.CANCELLED exactly, whatever
+// step it cut short.
+fn finish_handshake(sock: ptr, conn: @into ptr, err: string) -> (ptr, string) {
+    if conn != null { return conn, err }
+    why = tcp.stopped(sock)
+    close_drained(sock)
+    if why != "" { return null, why }
+    return null, err
+}
+
+// The full-control entry point. Everything above funnels here.
+//
+//   adopt_sock  an ALREADY-CONNECTED socket to run the handshake over, or
+//               null to dial `host:port`. Adoption is what lets std.http.client
+//               drive this over a forward-proxy CONNECT tunnel (#1849): the
+//               tunnel is established in C, and the handshake then runs
+//               end-to-end against `host` through it.
+//   insecure    a bit set (the bridge's verify_mode): 1 skips certificate
+//               verification entirely, for parity with the OpenSSL backend's
+//               set_insecure, exactly as dangerous here as there; 2 lets any
+//               trusted certificate end a path (set_partial_chain, #3311).
+//   cafile      a PEM bundle to trust INSTEAD of the system store (parity with
+//               set_cafile), or "" for the normal resolution.
+fn connect_full(host: string, port: int, x25519_priv: ptr, client_cert: ptr, client_cert_len: int, client_key: ptr, adopt_sock: @keep ptr, insecure: int, cafile: string, due_ms: long, cancel: ptr) -> (ptr, string) {
+    if client_cert != null && client_key != null && p256.private_key_valid(client_key) == 0 {
+        if adopt_sock != null { tcp.close(adopt_sock) }
+        return null, "the client key is not a P-256 private key (32 bytes, in [1, n-1])"
+    }
+    sock, dial_err = dial_bounded(host, port, adopt_sock, due_ms, cancel)
+    if sock == null { return null, dial_err }
+    conn, err = connect_full_on(sock, host, x25519_priv, client_cert, client_cert_len, client_key, insecure, cafile)
+    return finish_handshake(sock, conn, err)
+}
+
+// connect_full's handshake over `sock`, which it never closes: on failure
+// the caller (finish_handshake) does, once it has read why it failed.
+fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert: ptr, client_cert_len: int, client_key: ptr, insecure: int, cafile: string) -> (ptr, string) {
+    // Offer every group we implement, each with a key share, so the server
+    // can pick one without a HelloRetryRequest round trip (#2483):
+    // X25519MLKEM768 first (the hybrid post-quantum group, RFC 10024), then
+    // x25519 and secp256r1. The hybrid share reuses the caller's x25519
+    // scalar, as Chrome and Go do, so one X25519 public covers both entries.
+    // SecP384r1MLKEM1024, MLKEM1024 and secp384r1 are named too, without a
+    // share, as BoringSSL does for secp384r1: a server that wants one asks
+    // in a HelloRetryRequest (#3369). An ML-KEM-1024 share is 1568 bytes or
+    // more, which every ClientHello would carry for the few servers that
+    // prefer it.
+    p256_priv = fresh_p256_priv()
+    rnd = rand_into(32)
+    sid = rand_into(32)
+    if p256_priv == null || rnd == null || sid == null {
+        if p256_priv != null { bytes.wipe_free(p256_priv) }
+        if rnd != null { bytes.wipe_free(rnd) }
+        if sid != null { bytes.wipe_free(sid) }
+        return null, "no randomness available for the handshake"
+    }
+    // The key exchange policy picks the ClientHello's groups: KX_ANY the
+    // set above; KX_PQ the X25519MLKEM768 share alone, naming the
+    // ML-KEM-1024 groups; KX_PQ1024 a SecP384r1MLKEM1024 share up front (the
+    // server may take nothing else, so a HelloRetryRequest would only cost a
+    // round trip), naming MLKEM1024. `shares` and `named` are the groups the
+    // ClientHello has a share for and names, for check_hello_fields.
+    pol = key_exchange_policy()
+    p384_priv = null
+    dk = null
+    ek = null
+    kerr = ""
+    if pol == tls13_hs.KX_PQ1024 {
+        p384_priv = fresh_p384_priv()
+        if p384_priv == null { kerr = "no randomness available for the handshake" }
+        if kerr == "" {
+            ek, dk, kerr = mlkem.mlkem1024_keygen()
+        }
+    } else {
+        ek, dk, kerr = mlkem.mlkem768_keygen()
+    }
+    if kerr != "" {
+        if ek != null { bytes.wipe_free(ek) }
+        free_hello_keys(dk, p256_priv, p384_priv)
+        bytes.wipe_free(rnd); bytes.wipe_free(sid)
+        return null, kerr
+    }
+    x_pub, x_pub_len = keyshare_for_group(tls13_hs.GROUP_X25519, x25519_priv)
+    empty = bytes.new(0)
+    ch = null
+    shares = GB_ALL
+    named = GB_ALL | GB_NAMED
+    if pol == tls13_hs.KX_PQ1024 {
+        kem, kem_len = pq1024_client_share(tls13_hs.GROUP_SECP384R1MLKEM1024, p384_priv, ek)
+        bytes.wipe_free(ek) // dk carries what decapsulation needs
+        ch = tls13_hs.client_hello_offer(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_SECP384R1MLKEM1024, bytes.view(kem)[0..kem_len], 0, bytes.view(empty)[0..0], 0, bytes.view(empty)[0..0], host, tls13_hs.GROUP_MLKEM1024)
+        bytes.wipe_free(kem)
+        shares = GB_SECP384R1MLKEM1024
+        named = GB_SECP384R1MLKEM1024 | GB_MLKEM1024
+    } else {
+        // Client hybrid share = ML-KEM ek (1184) || X25519 pub (32) = 1216 bytes.
+        ek_len = bytes.length(ek)
+        hybrid = bytes.new(ek_len + 32)
+        bytes.set(hybrid, ek_len + 32 - 1, 0)
+        bytes.copy_from_bytes(hybrid, 0, ek, 0, ek_len)
+        bytes.copy_from_bytes(hybrid, ek_len, x_pub, 0, 32)
+        bytes.wipe_free(ek) // dk carries what decapsulation needs
+        if pol == tls13_hs.KX_PQ {
+            ch = tls13_hs.client_hello_offer(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519MLKEM768, bytes.view(hybrid)[0..ek_len + 32], 0, bytes.view(empty)[0..0], 0, bytes.view(empty)[0..0], host, tls13_hs.GROUP_SECP384R1MLKEM1024, tls13_hs.GROUP_MLKEM1024)
+            shares = GB_X25519MLKEM768
+            named = GB_X25519MLKEM768 | GB_SECP384R1MLKEM1024 | GB_MLKEM1024
+        } else {
+            p_pub, p_pub_len = keyshare_for_group(tls13_hs.GROUP_SECP256R1, p256_priv)
+            ch = tls13_hs.client_hello_offer(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519MLKEM768, bytes.view(hybrid)[0..ek_len + 32], tls13_hs.GROUP_X25519, bytes.view(x_pub)[0..x_pub_len], tls13_hs.GROUP_SECP256R1, bytes.view(p_pub)[0..p_pub_len], host, tls13_hs.GROUP_SECP384R1MLKEM1024, tls13_hs.GROUP_MLKEM1024, tls13_hs.GROUP_SECP384R1)
+            bytes.wipe_free(p_pub)
+        }
+        bytes.wipe_free(hybrid) // copied into the CH
+    }
+    bytes.wipe_free(empty)
+    pub = x_pub // cleanup_hello frees this
+    ch_len = bytes.length(ch)
+    tr = transcript_new()
+    transcript_add(tr, bytes.view(ch)[0..ch_len])
+    serr = send_plaintext_handshake(sock, bytes.view(ch)[0..ch_len])
+    if string.equals(serr, "") != 1 {
+        free_hello_keys(dk, p256_priv, p384_priv)
+        cleanup_hello(pub, rnd, sid, ch); transcript_free(tr)
+        return null, serr
+    }
+    rio = recio_new(sock)
+
+    // The ServerHello, after at most one HelloRetryRequest (RFC 8446 4.1.4,
+    // #3325). The groups named without a share are the ones a
+    // HelloRetryRequest may ask for (#3369), or it asks for a cookie; the
+    // second ClientHello is the first with that share alone, or the cookie.
+    // `shares` are the groups the ClientHello the server answers has shares
+    // for: a ServerHello must pick one of them (4.2.8).
+    retried = 0
+    hrr_suite = 0
+    ccs_sent = 0
+    sh = null
+    shrec = null
+    sh_msg_len = 0
+    parsed = tls13_hs.ShParsed { version: 0, cipher_suite: 0, group: 0, key_share: null, key_share_len: 0, is_hello_retry: 0, psk_accepted: 0, alert: 0 }
+    reading = 1
+    while reading == 1 {
+        shrec2, shlen, sherr = recio_next_hs(rio)
+        if string.equals(sherr, "") != 1 {
+            if rio.alert != 0 { send_plain_alert(sock, rio.alert) }
+            free_hello_keys(dk, p256_priv, p384_priv)
+            cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
+            return null, sherr
+        }
+        shrec = shrec2
+        sh_msg_len = shlen - 5
+        sh = bytes.new(sh_msg_len)
+        bytes.copy_from_bytes(sh, 0, shrec, 5, sh_msg_len)
+        perr = tls13_hs.parse_server_hello(bytes.view(sh)[0..sh_msg_len], &parsed)
+        if string.equals(perr, "") == 1 {
+            ha, herr = check_hello_fields(&parsed, sh, sid, retried, hrr_suite, named, shares)
+            if ha != 0 {
+                parsed.alert = ha
+                perr = herr
+            }
+        }
+        if string.equals(perr, "") == 1 && parsed.psk_accepted == 1 {
+            // A full handshake offers no PSK (RFC 8446 4.2, #3315).
+            parsed.alert = ALERT_UNSUPPORTED_EXTENSION
+            perr = "server hello: pre_shared_key answers nothing the client sent"
+        }
+        if string.equals(perr, "") != 1 {
+            // The alert the ServerHello earned, in the clear (#3315).
+            if parsed.alert != 0 { send_plain_alert(sock, parsed.alert) }
+            free_hello_keys(dk, p256_priv, p384_priv)
+            if parsed.key_share != null { bytes.wipe_free(parsed.key_share) }
+            bytes.wipe_free(sh); bytes.wipe_free(shrec)
+            cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
+            return null, perr
+        }
+        if parsed.is_hello_retry == 1 {
+            // Transcript: message_hash(ClientHello1), the HelloRetryRequest,
+            // then the second ClientHello (4.4.1); the change_cipher_spec
+            // goes before it (D.4), and its record says 0x0303 (5.1).
+            _ha, _hk, halgo, _hh, _he = suite_params(parsed.cipher_suite)
+            tr = transcript_retry(tr, bytes.view(ch)[0..ch_len], bytes.view(sh)[0..sh_msg_len], halgo)
+            pch = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+            // check_hello_fields let through only a group named without a
+            // share, whose share replaces the others (4.1.2). After it the
+            // ServerHello may be for that group alone, so an ML-KEM-1024
+            // decapsulation key takes the ML-KEM-768 one's place in `dk`.
+            share = bytes.new(0)
+            share_len = 0
+            if parsed.group != 0 {
+                rerr = ""
+                if parsed.group == tls13_hs.GROUP_SECP384R1 || parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 {
+                    p384_priv = fresh_p384_priv()
+                    if p384_priv == null { rerr = "no randomness available for the handshake" }
+                }
+                if rerr == "" && (parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 || parsed.group == tls13_hs.GROUP_MLKEM1024) {
+                    ek2, dk2, kerr2 = mlkem.mlkem1024_keygen()
+                    if kerr2 != "" {
+                        rerr = kerr2
+                    } else {
+                        bytes.wipe_free(dk)
+                        dk = dk2
+                        bytes.wipe_free(share)
+                        share, share_len = pq1024_client_share(parsed.group, p384_priv, ek2)
+                        bytes.wipe_free(ek2)
+                    }
+                } else if rerr == "" {
+                    bytes.wipe_free(share)
+                    share, share_len = keyshare_for_group(tls13_hs.GROUP_SECP384R1, p384_priv)
+                }
+                if rerr != "" {
+                    bytes.wipe_free(share)
+                    free_hello_keys(dk, p256_priv, p384_priv)
+                    bytes.wipe_free(sh); bytes.wipe_free(shrec)
+                    cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
+                    return null, rerr
+                }
+                shares = group_bit(parsed.group)
+            }
+            tls13_hs.client_hello_retry(bytes.view(ch)[0..ch_len], parsed.group, bytes.view(share)[0..share_len], bytes.view(sh)[parsed.cookie_off..parsed.cookie_off + parsed.cookie_len], &pch)
+            bytes.wipe_free(share)
+            bytes.wipe_free(ch)
+            ch = pch.buf
+            ch_len = pch.buf_len
+            transcript_add(tr, bytes.view(ch)[0..ch_len])
+            send_dummy_ccs(sock)
+            ccs_sent = 1
+            serr2 = send_plaintext_handshake_v(sock, bytes.view(ch)[0..ch_len], 0x03)
+            bytes.wipe_free(sh); bytes.wipe_free(shrec)
+            sh = null
+            shrec = null
+            if string.equals(serr2, "") != 1 {
+                free_hello_keys(dk, p256_priv, p384_priv)
+                cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
+                return null, serr2
+            }
+            retried = 1
+            hrr_suite = parsed.cipher_suite
+        } else {
+            reading = 0
+        }
+    }
+
+    transcript_add(tr, bytes.view(sh)[0..sh_msg_len])
+
+    // The shared secret for the group the server chose: the one it names
+    // must be offered (illegal_parameter), its share must be there
+    // (missing_extension) and a valid point (illegal_parameter, RFC 8446
+    // 4.2.8, 7.4.2).
+    shared = null
+    shared_len = 32
+    agerr = ""
+    ag_alert = ALERT_ILLEGAL_PARAMETER
+    if parsed.key_share == null {
+        agerr = "server hello: no key_share"
+        ag_alert = ALERT_MISSING_EXTENSION
+    } else if parsed.group == tls13_hs.GROUP_X25519MLKEM768 {
+        shared, agerr = hybrid_shared(dk, x25519_priv, parsed.key_share, parsed.key_share_len)
+        shared_len = 64
+    } else if parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 || parsed.group == tls13_hs.GROUP_MLKEM1024 {
+        shared, shared_len, agerr = pq1024_shared(parsed.group, dk, p384_priv, parsed.key_share, parsed.key_share_len)
+    } else if parsed.group == tls13_hs.GROUP_X25519 || parsed.group == tls13_hs.GROUP_SECP256R1 || parsed.group == tls13_hs.GROUP_SECP384R1 {
+        priv = x25519_priv
+        if parsed.group == tls13_hs.GROUP_SECP256R1 { priv = p256_priv }
+        if parsed.group == tls13_hs.GROUP_SECP384R1 {
+            priv = p384_priv
+            shared_len = 48
+        }
+        shared, agerr = ecdhe_shared(parsed.group, priv, parsed.key_share, parsed.key_share_len)
+    } else {
+        agerr = "server chose a group we did not offer"
+    }
+    free_hello_keys(dk, p256_priv, p384_priv)
+    if string.equals(agerr, "") != 1 || shared == null {
+        if string.equals(agerr, "") == 1 { agerr = "key exchange failed" }
+        send_plain_alert(sock, ag_alert)
+        if shared != null { bytes.wipe_free(shared) }
+        if parsed.key_share != null { bytes.wipe_free(parsed.key_share) }
+        bytes.wipe_free(sh); bytes.wipe_free(shrec)
+        cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
+        return null, agerr
+    }
+
+    // Derive keys from the shared secret (32 bytes classical or MLKEM1024,
+    // 48 for secp384r1, 64 X25519MLKEM768, 80 SecP384r1MLKEM1024) and run the shared post-ServerHello handshake
+    // tail (flight read, auth, Finished). check_hello_fields made sure the
+    // suite is one offered.
+    offered = tls13_hs.OFFER_ALPN | tls13_hs.OFFER_STATUS
+    if string.length(host) > 0 { offered = offered | tls13_hs.OFFER_SNI }
+    result, result_err = run_handshake_tail(sock, rio, tr, host, bytes.view(shared)[0..shared_len], parsed.cipher_suite, client_cert, client_cert_len, client_key, insecure, cafile, offered, ccs_sent)
+
+    bytes.wipe_free(shared)
+    if parsed.key_share != null { bytes.wipe_free(parsed.key_share) }
+    bytes.wipe_free(sh); bytes.wipe_free(shrec)
+    cleanup_hello(pub, rnd, sid, ch); transcript_free(tr)
+    if result == null {
+        recio_free(rio)
+    } else {
+        rc = result as *ClientConn
+        rc.group = parsed.group
+    }
+    return result, result_err
+}
+
+// The groups a ClientHello names in supported_groups, and the ones it
+// carries a key share for, as bits (check_hello_fields). GB_ALL are the
+// full handshake's shares; it names GB_NAMED without one (#3369).
+const GB_X25519MLKEM768 = 1
+const GB_X25519 = 2
+const GB_SECP256R1 = 4
+const GB_ALL = 7
+const GB_SECP384R1 = 8
+const GB_SECP384R1MLKEM1024 = 16
+const GB_MLKEM1024 = 32
+const GB_NAMED = 56
+
+// The key exchange policy every handshake from here on keeps
+// (tls13_hs.KX_ANY, KX_PQ or KX_PQ1024). Process-wide: set it once, before
+// the first connection.
+// The setting lives in the runtime (aether_cryptography.c), one per side and
+// shared by both TLS backends: this module's handshakes and std.http's OpenSSL
+// connections read the same one. So set_key_exchange_policy here covers an
+// OpenSSL client connection too, as http.set_tls_key_exchange_policy (both
+// sides) covers this module.
+extern aether_tls_kx_policy_client() -> int
+extern aether_tls_kx_policy_set(side: int, policy: int) -> int
+
+// Set the key exchange policy for the full handshake: tls13_hs.KX_ANY (the
+// default: X25519MLKEM768, x25519 and secp256r1 shares, the ML-KEM-1024
+// groups and secp384r1 named), KX_PQ (the X25519MLKEM768 share alone, the
+// ML-KEM-1024 groups named: no session is classical alone) or KX_PQ1024 (a
+// SecP384r1MLKEM1024 share, MLKEM1024 named: CNSA 2.0). A server that will
+// not agree to one of them fails the handshake: the ServerHello names a
+// group the client did not offer (illegal_parameter), or the server says
+// handshake_failure. "" or why not.
+set_key_exchange_policy(policy: int) -> string {
+    if policy < tls13_hs.KX_ANY || policy > tls13_hs.KX_PQ1024 { return "unknown key exchange policy ${policy}" }
+    aether_tls_kx_policy_set(1, policy)
+    return ""
+}
+
+key_exchange_policy() -> int {
+    return aether_tls_kx_policy_client()
+}
+
+fn group_bit(g: int) -> int {
+    if g == tls13_hs.GROUP_X25519MLKEM768 { return GB_X25519MLKEM768 }
+    if g == tls13_hs.GROUP_X25519 { return GB_X25519 }
+    if g == tls13_hs.GROUP_SECP256R1 { return GB_SECP256R1 }
+    if g == tls13_hs.GROUP_SECP384R1 { return GB_SECP384R1 }
+    if g == tls13_hs.GROUP_SECP384R1MLKEM1024 { return GB_SECP384R1MLKEM1024 }
+    if g == tls13_hs.GROUP_MLKEM1024 { return GB_MLKEM1024 }
+    return 0
+}
+
+// The client share of SecP384r1MLKEM1024 (the secp384r1 point of
+// `p384_priv`, 97 bytes, then the ML-KEM-1024 encapsulation key `ek`,
+// 1568) or MLKEM1024 (`ek` alone): (fresh bytes, length).
+fn pq1024_client_share(group: int, p384_priv: ptr, ek: ptr) -> (ptr, int) {
+    if group == tls13_hs.GROUP_MLKEM1024 {
+        out = bytes.new(1568); bytes.set(out, 1567, 0)
+        bytes.copy_from_bytes(out, 0, ek, 0, 1568)
+        return out, 1568
+    }
+    pt, pt_len = keyshare_for_group(tls13_hs.GROUP_SECP384R1, p384_priv)
+    out = bytes.new(pt_len + 1568); bytes.set(out, pt_len + 1567, 0)
+    bytes.copy_from_bytes(out, 0, pt, 0, pt_len)
+    bytes.copy_from_bytes(out, pt_len, ek, 0, 1568)
+    bytes.wipe_free(pt)
+    return out, pt_len + 1568
+}
+
+// The shared secret of SecP384r1MLKEM1024 or MLKEM1024 (tls13_hs says how
+// each is laid out) from the server's share: the secp384r1 ECDH secret (48)
+// then the ML-KEM-1024 one (32), or the ML-KEM one alone. (secret, its
+// length, "") or (null, 0, why).
+fn pq1024_shared(group: int, dk: ptr, p384_priv: ptr, server_ks: ptr, server_ks_len: int) -> (ptr, int, string) {
+    ct_at = 0
+    want = 1568
+    name = "MLKEM1024"
+    if group == tls13_hs.GROUP_SECP384R1MLKEM1024 {
+        ct_at = 97
+        want = 1665
+        name = "SecP384r1MLKEM1024"
+    }
+    if server_ks_len != want { return null, 0, "${name} server share is not ${want} bytes" }
+    ct = bytes.new(1568); bytes.set(ct, 1567, 0)
+    bytes.copy_from_bytes(ct, 0, server_ks, ct_at, 1568)
+    mlk_ss, merr = mlkem.mlkem1024_decaps(dk, ct)
+    bytes.wipe_free(ct)
+    if merr != "" || mlk_ss == null {
+        if mlk_ss != null { bytes.wipe_free(mlk_ss) }
+        if merr == "" { merr = "decapsulation failed" }
+        return null, 0, merr
+    }
+    if group == tls13_hs.GROUP_MLKEM1024 { return mlk_ss, 32, "" }
+    pt = bytes.new(97); bytes.set(pt, 96, 0)
+    bytes.copy_from_bytes(pt, 0, server_ks, 0, 97)
+    ec_ss, eerr = ecdhe_shared(tls13_hs.GROUP_SECP384R1, p384_priv, pt, 97)
+    bytes.wipe_free(pt)
+    if eerr != "" || ec_ss == null {
+        bytes.wipe_free(mlk_ss)
+        if ec_ss != null { bytes.wipe_free(ec_ss) }
+        if eerr == "" { eerr = "secp384r1 agreement failed" }
+        return null, 0, eerr
+    }
+    shared = bytes.new(80); bytes.set(shared, 79, 0)
+    bytes.copy_from_bytes(shared, 0, ec_ss, 0, 48)
+    bytes.copy_from_bytes(shared, 48, mlk_ss, 0, 32)
+    bytes.wipe_free(ec_ss); bytes.wipe_free(mlk_ss)
+    return shared, 80, ""
+}
+
+// The ServerHello or HelloRetryRequest `p` (parsed from `sh`) against the
+// ClientHello it answers, whose legacy_session_id is the 32 bytes of `sid`,
+// whose supported_groups are the bits `named` and whose shares are the
+// bits `shared`; `retried` 1 after a HelloRetryRequest for suite
+// `hrr_suite`. (0, "") or the alert and why, all illegal_parameter (RFC
+// 8446 4.1.3, 4.1.4; #3318, #3325): a session id echo that is not the one
+// sent; a suite the client did not offer; a second HelloRetryRequest
+// (unexpected_message); a HelloRetryRequest naming a group not offered or
+// one with a share already, or changing nothing; a ServerHello after one
+// with another suite, or whose key_share is for a group the ClientHello
+// has no share of: after a HelloRetryRequest that asked for a group, any
+// other (4.2.8, #3369).
+fn check_hello_fields(p: *ShParsed, sh: ptr, sid: ptr, retried: int, hrr_suite: int, named: int, shared: int) -> (int, string) {
+    if p.session_id_len != 32 || bytes_equal(sid, bytes.view(sh)[p.session_id_off..p.session_id_off + 32]) != 1 {
+        return ALERT_ILLEGAL_PARAMETER, "server hello: legacy_session_id_echo is not the session id the client sent"
+    }
+    _a, _k, _h, _hl, serr = suite_params(p.cipher_suite)
+    if serr != "" { return ALERT_ILLEGAL_PARAMETER, "server hello: cipher suite ${p.cipher_suite} was not offered" }
+    if p.is_hello_retry == 1 {
+        if retried == 1 { return ALERT_UNEXPECTED_MESSAGE, "hello retry request: a second one" }
+        if p.group != 0 {
+            gb = group_bit(p.group)
+            if gb == 0 || (named & gb) == 0 { return ALERT_ILLEGAL_PARAMETER, "hello retry request: group ${p.group} was not offered" }
+            if (shared & gb) != 0 { return ALERT_ILLEGAL_PARAMETER, "hello retry request: group ${p.group} has a key share in the ClientHello already" }
+        } else if p.cookie_len == 0 {
+            return ALERT_ILLEGAL_PARAMETER, "hello retry request: it asks for no change to the ClientHello"
+        }
+        return 0, ""
+    }
+    if retried == 1 && p.cipher_suite != hrr_suite {
+        return ALERT_ILLEGAL_PARAMETER, "server hello: cipher suite ${p.cipher_suite}, not the HelloRetryRequest's ${hrr_suite}"
+    }
+    if p.key_share != null && (shared & group_bit(p.group)) == 0 {
+        return ALERT_ILLEGAL_PARAMETER, "server hello: group ${p.group} has no key share in the ClientHello"
+    }
+    return 0, ""
+}
+
+// The transcript after a HelloRetryRequest (RFC 8446 4.4.1): `tr`, which
+// held the first ClientHello `ch1`, freed, and a new one holding
+// message_hash (254, a 24-bit Hash.length, Hash(ch1)) and then `hrr`,
+// hashed with `algo`, the HelloRetryRequest's suite's.
+transcript_retry(tr: @frees ptr, ch1: byte[], hrr: byte[], algo: string) -> ptr {
+    transcript_free(tr)
+    h = hash_bytes_algo(ch1, algo)
+    hl = bytes.length(h)
+    mh = bytes.new(4 + hl)
+    bytes.set(mh, 0, 254)
+    bytes.set(mh, 1, 0)
+    bytes.set(mh, 2, 0)
+    bytes.set(mh, 3, hl)
+    bytes.copy_from_bytes(mh, 4, h, 0, hl)
+    bytes.wipe_free(h)
+    t = transcript_new()
+    transcript_add(t, bytes.view(mh)[0..4 + hl])
+    transcript_add(t, hrr)
+    bytes.wipe_free(mh)
+    return t
+}
+
+// X25519MLKEM768 shared secret (RFC 10024): the server share is the ML-KEM
+// ciphertext (1088) followed by its X25519 public (32), and the secret is the
+// ML-KEM shared secret followed by the X25519 one, 64 bytes. ML-KEM comes
+// first in both, the reverse of the group's name.
+fn hybrid_shared(dk: ptr, x25519_priv: ptr, server_ks: ptr, server_ks_len: int) -> (ptr, string) {
+    if server_ks_len != 1120 { return null, "X25519MLKEM768 server share is not 1120 bytes" }
+    ct = bytes.new(1088); bytes.set(ct, 1087, 0)
+    bytes.copy_from_bytes(ct, 0, server_ks, 0, 1088)
+    sxpub = bytes.new(32); bytes.set(sxpub, 31, 0)
+    bytes.copy_from_bytes(sxpub, 0, server_ks, 1088, 32)
+    mlk_ss, merr = mlkem.mlkem768_decaps(dk, ct)
+    bytes.wipe_free(ct)
+    if merr != "" {
+        bytes.wipe_free(sxpub)
+        return null, merr
+    }
+    x_ss, xerr = ecdhe_shared(tls13_hs.GROUP_X25519, x25519_priv, sxpub, 32)
+    bytes.wipe_free(sxpub)
+    if xerr != "" || x_ss == null {
+        bytes.wipe_free(mlk_ss)
+        if x_ss != null { bytes.wipe_free(x_ss) }
+        if xerr == "" { xerr = "x25519 agreement failed" }
+        return null, xerr
+    }
+    shared = bytes.new(64); bytes.set(shared, 63, 0)
+    bytes.copy_from_bytes(shared, 0, mlk_ss, 0, 32)
+    bytes.copy_from_bytes(shared, 32, x_ss, 0, 32)
+    bytes.wipe_free(mlk_ss); bytes.wipe_free(x_ss)
+    return shared, ""
+}
+
+// The key exchange group the handshake settled on: tls13_hs.GROUP_X25519MLKEM768
+// (0x11EC), GROUP_X25519 (0x001D), GROUP_SECP256R1 (0x0017) or, after a
+// HelloRetryRequest, GROUP_SECP384R1 (0x0018), GROUP_SECP384R1MLKEM1024
+// (0x11ED) or GROUP_MLKEM1024 (0x0202).
+conn_group(conn: ptr) -> int {
+    if conn == null { return 0 }
+    c = conn as *ClientConn
+    return c.group
+}
+
+// Bind the absolute deadline `due_ms` (os.now_monotonic_ms's clock, 0 for
+// none) and the cancel handle `cancel` (tcp.cancel_new, null for none) to
+// the connection's socket, replacing what was bound: every conn_send,
+// conn_recv, conn_get_ticket, conn_key_update and close_conn after is held
+// to them (tcp.set_deadline). A connection a deadline or cancel stopped is
+// over (a send may have been cut inside a record): its calls say
+// "send: the connection failed earlier" / "recv: ..." after the first
+// tcp.DEADLINE_EXCEEDED or tcp.CANCELLED, and rebinding does not revive
+// it; close it. "" or why not.
+conn_set_deadline(conn: ptr, due_ms: long, cancel: ptr) -> string {
+    if conn == null { return "conn_set_deadline: the connection is null" }
+    c = conn as *ClientConn
+    return tcp.set_deadline(c.sock, due_ms, cancel)
+}
+
+// Post-quantum connect, kept for callers written before connect() offered
+// X25519MLKEM768 itself (#2483): connect() with a fresh x25519 scalar.
+connect_pq(host: string, port: int) -> (ptr, string) {
+    priv = rand_into(32)
+    if priv == null { return null, "no randomness available for the key share" }
+    conn, err = connect(host, port, priv)
+    bytes.wipe_free(priv)
+    return conn, err
+}
+
+// The shared post-ServerHello handshake tail: derive handshake keys from the
+// ECDHE/hybrid `shared` secret (`shared_len` = 32 classical, 64 for the PQ
+// hybrid), read + authenticate the server flight (Certificate / CertificateVerify
+// / Finished — failing closed with a fatal alert on any policy failure), verify
+// the server Finished, send the client Finished, and return a live ClientConn.
+// The caller owns and frees sock/rio/tr on the null-result path via its own
+// cleanup; on success ownership of sock+rio moves into the returned conn.
+// Returns (conn, "") or (null, err). Does NOT free `shared`, `tr`, sh/shrec,
+// or the ClientHello — the caller does.
+// insecure: the verify_mode bits (connect_full): 1 skips server
+// authentication entirely (set_insecure parity), 2 asks for partial chains.
+// cafile:   a PEM bundle to trust instead of the system store, or "".
+// ccs_sent: 1 when the dummy change_cipher_spec went already, before a
+//           second ClientHello (#3325).
+fn run_handshake_tail(sock: @keep ptr, rio: @keep ptr, tr: ptr, host: string, shared: byte[], cipher_suite: int, client_cert: ptr, client_cert_len: int, client_key: ptr, insecure: int, cafile: string, offered: int, ccs_sent: int) -> (ptr, string) {
+    rec_aead, rec_key_len, hash_algo, hash_len, suite_err = suite_params(cipher_suite)
+    if string.equals(suite_err, "") != 1 { return null, suite_err }
+
+    th_chsh = transcript_hash_algo(tr, hash_algo)
+    keys = derive_handshake_keys_algo(shared, bytes.view(th_chsh)[0..hash_len], rec_key_len, hash_algo)
+    srv_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_server_key(keys))[0..rec_key_len], hs_server_iv(keys))
+
+    fl = bytes.new(16384)
+    bytes.set(fl, 0, 0)
+    fllen = 0
+    th_before_finished = null
+    th_through_cert = null
+    server_verify_data = null
+    _svd_len = 0
+    ferr = ""
+    fllen, ferr, falert = read_flight(rio, srv_ctx, fl)
+    // The second flight, an alert or the client's own, starts with the
+    // dummy change_cipher_spec (RFC 8446 D.4, #3322), unless it came before
+    // a second ClientHello.
+    if ccs_sent == 0 { send_dummy_ccs(sock) }
+    if string.equals(ferr, "") != 1 && falert != 0 {
+        fa_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+        send_alert_hs(sock, fa_ctx, ALERT_LEVEL_FATAL, falert)
+        tls13_record.free_ctx(fa_ctx)
+    }
+
+    // The flight's messages in their order, each parsed to its last byte;
+    // the extensions answer only what the ClientHello offered, each where
+    // it may appear (RFC 8446 4.2, #3315, #3316, #3324).
+    if string.equals(ferr, "") == 1 {
+        ee_alert, ee_err = check_flight(fl, fllen, offered, 1, hash_len)
+        if ee_alert != 0 {
+            ferr = ee_err
+            ee_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+            send_alert_hs(sock, ee_ctx, ALERT_LEVEL_FATAL, ee_alert)
+            tls13_record.free_ctx(ee_ctx)
+        }
+    }
+
+    if string.equals(ferr, "") == 1 {
+        th_before_finished, th_through_cert = add_flight_capture_prefinished(tr, fl, fllen, hash_algo)
+        server_verify_data, _svd_len = extract_server_finished(fl, fllen)
+    }
+
+    result = null
+    result_err = ferr
+    if string.equals(ferr, "") == 1 {
+        auth_err = ""
+        auth_alert = 0
+        if (insecure & 1) != 0 {
+            // set_insecure parity: no chain, no validity window, no hostname
+            // pin. The connection is encrypted but UNAUTHENTICATED, so an
+            // active attacker is undetectable -- exactly as dangerous as the
+            // OpenSSL backend's equivalent, and offered for the same reason.
+            auth_err = ""
+        } else {
+            anchors, tsErr = load_trust_anchors(cafile)
+            if anchors == null {
+                // Say WHY. trust_store_load reports the reason (missing file,
+                // unreadable, nothing parsed out of it) and that was dropped,
+                // leaving an operator with a bare "cannot load trust store"
+                // for every one of those causes (#1942).
+                auth_err = "cannot load trust store"
+                if string.equals(tsErr, "") != 1 {
+                    auth_err = "cannot load trust store: ${tsErr}"
+                }
+            } else {
+                purpose = tls13_cert.PURPOSE_SERVER
+                if (insecure & 2) != 0 { purpose = purpose | tls13_cert.TRUST_PARTIAL_CHAIN }
+                auth_alert, auth_err = authenticate_server(fl, fllen, th_through_cert, hash_len, host, anchors, purpose)
+                tls13_cert.free_anchors(anchors)
+            }
+        }
+        if string.equals(auth_err, "") != 1 {
+            result_err = auth_err
+            if auth_alert == 0 { auth_alert = alert_for_auth_error(auth_err) }
+            alert_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+            send_alert_hs(sock, alert_ctx, ALERT_LEVEL_FATAL, auth_alert)
+            tls13_record.free_ctx(alert_ctx)
+        } else {
+            expected = finished_verify_data_algo(hs_server_secret(keys), bytes.view(th_before_finished)[0..hash_len], hash_algo, hash_len)
+            if bytes_equal(expected, bytes.view(server_verify_data)[0..hash_len]) != 1 {
+                result_err = "server Finished MAC verification failed"
+                fctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+                send_alert_hs(sock, fctx, ALERT_LEVEL_FATAL, ALERT_DECRYPT_ERROR)
+                tls13_record.free_ctx(fctx)
+            } else {
+                cli_hs_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+                // Application-traffic secrets are derived over the transcript
+                // through the SERVER Finished (RFC 8446 §7.1), i.e. BEFORE any
+                // client message. Capture th_sf first so the app keys match the
+                // server's regardless of a client Certificate that follows.
+                th_sf = transcript_hash_algo(tr, hash_algo)
+                ms = tls13_ks.master_secret(hash_algo, hs_handshake_secret(keys))
+                c_ap = tls13_ks.traffic_secret(hash_algo, ms, "c ap traffic", bytes.view(th_sf)[0..hash_len])
+                s_ap = tls13_ks.traffic_secret(hash_algo, ms, "s ap traffic", bytes.view(th_sf)[0..hash_len])
+
+                // Mutual TLS: if the server sent a CertificateRequest, the client
+                // MUST send its own Certificate before Finished (RFC 8446 §4.4.2),
+                // folded into the transcript AFTER th_sf (so it doesn't disturb
+                // the app-traffic keys). Two cases:
+                //   - client_cert + client_key given: present the cert, then a
+                //     CertificateVerify signing the transcript through the client
+                //     Certificate with the client key (§4.4.3, "client" context).
+                //   - otherwise: send an EMPTY Certificate (the correct decline).
+                // Every message of the client's flight is sealed and sent in
+                // as many records as it takes; `sent` says whether all went
+                // (#3380).
+                sent = 1
+                cv_refused = ""
+                if flight_has_cert_request(fl, fllen) == 1 {
+                    if client_cert != null && client_key != null {
+                        ccert = build_client_certificate(bytes.view(client_cert)[0..client_cert_len])
+                        sent = sent & cli_send_sealed(sock, cli_hs_ctx, tls13_record.CONTENT_HANDSHAKE, bytes.view(ccert))
+                        transcript_add(tr, bytes.view(ccert))
+                        // CertificateVerify: sign the transcript-through-client-
+                        // Certificate. ECDSA-P256 only in this cut, the
+                        // nonce RFC 6979's hedged with fresh bytes, and the
+                        // signature checked against the client's own
+                        // certificate before it is sent (#3376): one that
+                        // does not verify ends the handshake with
+                        // internal_error, and no Finished follows.
+                        th_ccv = transcript_hash_algo(tr, hash_algo)
+                        cvsig, cv_why = sign_client_cert_verify_checked(client_cert, client_cert_len, client_key, bytes.view(th_ccv)[0..hash_len])
+                        if cvsig == null {
+                            send_alert_hs(sock, cli_hs_ctx, ALERT_LEVEL_FATAL, ALERT_INTERNAL_ERROR)
+                            cv_refused = cv_why
+                            sent = 0
+                        } else {
+                            ccv = build_cert_verify_msg(0x0403, bytes.view(cvsig))
+                            sent = sent & cli_send_sealed(sock, cli_hs_ctx, tls13_record.CONTENT_HANDSHAKE, bytes.view(ccv))
+                            transcript_add(tr, bytes.view(ccv))
+                            bytes.wipe_free(cvsig); bytes.wipe_free(ccv)
+                        }
+                        bytes.wipe_free(th_ccv); bytes.wipe_free(ccert)
+                    } else {
+                        ccert = build_empty_certificate()
+                        sent = sent & cli_send_sealed(sock, cli_hs_ctx, tls13_record.CONTENT_HANDSHAKE, bytes.view(ccert))
+                        transcript_add(tr, bytes.view(ccert))
+                        bytes.wipe_free(ccert)
+                    }
+                }
+                // Client Finished MAC is over the transcript through the client
+                // Certificate (if any) — RFC 8446 §4.4.4.
+                th_cvd = transcript_hash_algo(tr, hash_algo)
+                cvd = finished_verify_data_algo(hs_client_secret(keys), bytes.view(th_cvd)[0..hash_len], hash_algo, hash_len)
+                bytes.wipe_free(th_cvd)
+                cfin = build_finished_msg(cvd)
+                if cv_refused == "" {
+                    sent = sent & cli_send_sealed(sock, cli_hs_ctx, tls13_record.CONTENT_HANDSHAKE, bytes.view(cfin))
+                }
+                transcript_add(tr, bytes.view(cfin))
+                th_cf = transcript_hash_algo(tr, hash_algo)
+                res_master = tls13_kdf.derive_secret(hash_algo, bytes.view(ms)[0..hash_len], "res master", bytes.view(th_cf)[0..hash_len])
+                bytes.wipe_free(th_cf)
+                // The connection keeps c_ap and s_ap for KeyUpdate (#3320);
+                // connect_full sets its group.
+                if sent == 1 {
+                    result = new_client_conn(sock, rio as ptr, cipher_suite, c_ap, s_ap, res_master, 0)
+                } else {
+                    tls13_ks.free_secret(c_ap); tls13_ks.free_secret(s_ap); tls13_ks.free_secret(res_master)
+                    result_err = "handshake: the client's flight could not be sent"
+                    if cv_refused != "" { result_err = "handshake: ${cv_refused}" }
+                }
+                bytes.wipe_free(cvd); bytes.wipe_free(cfin)
+                tls13_record.free_ctx(cli_hs_ctx)
+                tls13_ks.free_secret(ms); bytes.wipe_free(th_sf)
+            }
+            bytes.wipe_free(expected)
+        }
+    }
+
+    if th_through_cert != null { bytes.wipe_free(th_through_cert) }
+    if th_before_finished != null { bytes.wipe_free(th_before_finished) }
+    if server_verify_data != null { bytes.wipe_free(server_verify_data) }
+    bytes.wipe_free(fl)
+    tls13_record.free_ctx(srv_ctx)
+    free_hs_keys(keys)
+    bytes.wipe_free(th_chsh)
+    return result, result_err
+}
+
+// ---- connect() helpers ----
+
+// Did the server send a CertificateRequest (type 13) in this flight? That is
+// the mutual-TLS ask — the client must then send its own Certificate (empty if
+// it has none) before its Finished (RFC 8446 §4.3.2 / §4.4.2).
+fn flight_has_cert_request(fl: ptr, flen: int) -> int {
+    p = 0
+    while p + 4 <= flen {
+        mt = bytes.get(fl, p) & 0xFF
+        ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+        if p + 4 + ml > flen { return 0 }
+        if mt == HS_CERTIFICATE_REQUEST { return 1 }
+        p = p + 4 + ml
+    }
+    return 0
+}
+
+// An empty client Certificate message (RFC 8446 §4.4.2): handshake type 11,
+// body = certificate_request_context<1> (empty) || certificate_list<3> (empty).
+// Sent when the server sent a CertificateRequest but we have no client cert —
+// the correct decline, letting the server decide whether to proceed.
+fn build_empty_certificate() -> ptr {
+    m = bytes.new(8)
+    bytes.set(m, 7, 0)
+    bytes.set(m, 0, HS_CERTIFICATE) // msg type 11
+    bytes.set(m, 1, 0) // uint24 length = 4
+    bytes.set(m, 2, 0)
+    bytes.set(m, 3, 4)
+    bytes.set(m, 4, 0) // certificate_request_context<1> = empty
+    bytes.set(m, 5, 0) // certificate_list<3> = empty (len 0)
+    bytes.set(m, 6, 0)
+    bytes.set(m, 7, 0)
+    return m
+}
+
+// Fold every complete handshake message in the flight into the transcript, in
+// wire order, AND return the transcript hash captured just BEFORE the final
+// Finished message (needed for the server Finished MAC). The transcript ends
+// up including the Finished (needed for app keys + client Finished).
+fn add_flight_capture_prefinished(tr: ptr, fl: ptr, flen: int, hash_algo: string) -> (ptr, ptr) {
+    fin_off = last_msg_offset(fl, flen)
+    th_pre = null
+    th_cert = null
+    p = 0
+    cont = 1
+    while cont == 1 {
+        if p + 4 > flen { cont = 0 } else {
+            mt = bytes.get(fl, p) & 0xFF
+            ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+            total = 4 + ml
+            if p + total > flen { cont = 0 } else {
+                // Capture the pre-Finished transcript hash right before adding
+                // the last (Finished) message.
+                if p == fin_off { th_pre = transcript_hash_algo(tr, hash_algo) }
+                sub = bytes.new(total)
+                bytes.set(sub, total - 1, 0)
+                bytes.copy_from_bytes(sub, 0, fl, p, total)
+                transcript_add(tr, bytes.view(sub)[0..total])
+                bytes.wipe_free(sub)
+                // Snapshot the hash THROUGH Certificate (used by CertificateVerify).
+                if mt == HS_CERTIFICATE { th_cert = transcript_hash_algo(tr, hash_algo) }
+                p = p + total
+            }
+        }
+    }
+    return th_pre, th_cert
+}
+
+// Offset of the last complete handshake message in the flight buffer.
+fn last_msg_offset(fl: ptr, flen: int) -> int {
+    p = 0
+    last = 0
+    cont = 1
+    while cont == 1 {
+        if p + 4 > flen { cont = 0 } else {
+            ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+            if p + 4 + ml > flen { cont = 0 } else {
+                last = p
+                p = p + 4 + ml
+            }
+        }
+    }
+    return last
+}
+
+// Extract the server Finished's verify_data (the Finished body) from the flight.
+fn extract_server_finished(fl: ptr, flen: int) -> (ptr, int) {
+    off = last_msg_offset(fl, flen)
+    ml = ((bytes.get(fl, off + 1) & 0xFF) << 16) | ((bytes.get(fl, off + 2) & 0xFF) << 8) | (bytes.get(fl, off + 3) & 0xFF)
+    vd = bytes.new(ml)
+    if ml > 0 { bytes.set(vd, ml - 1, 0) }
+    bytes.copy_from_bytes(vd, 0, fl, off + 4, ml)
+    return vd, ml
+}
+
+// Build a Finished handshake message: type(20) || uint24(len) || verify_data.
+// EndOfEarlyData handshake message (RFC 8446 §4.5): type 5, empty body.
+fn build_end_of_early_data() -> ptr {
+    m = bytes.new(4)
+    bytes.set(m, 0, 5) // end_of_early_data
+    bytes.set(m, 1, 0)
+    bytes.set(m, 2, 0)
+    bytes.set(m, 3, 0)
+    return m
+}
+
+// Scan a decrypted handshake flight for an EncryptedExtensions (type 8) message
+// carrying an early_data extension (42) — the server's 0-RTT acceptance signal.
+// Returns 1 if present.
+fn flight_has_early_data_ext(fl: ptr, flen: int) -> int {
+    p = 0
+    while p + 4 <= flen {
+        mt = bytes.get(fl, p) & 0xFF
+        ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+        if p + 4 + ml > flen { return 0 }
+        if mt == HS_ENCRYPTED_EXTENSIONS {
+            // EE body = extensions<2>.
+            q = p + 4
+            if q + 2 <= flen {
+                ext_total = ((bytes.get(fl, q) & 0xFF) << 8) | (bytes.get(fl, q + 1) & 0xFF)
+                q = q + 2
+                ee_end = q + ext_total
+                if ee_end > flen { ee_end = flen }
+                while q + 4 <= ee_end {
+                    et = ((bytes.get(fl, q) & 0xFF) << 8) | (bytes.get(fl, q + 1) & 0xFF)
+                    el = ((bytes.get(fl, q + 2) & 0xFF) << 8) | (bytes.get(fl, q + 3) & 0xFF)
+                    if et == 42 { return 1 }
+                    q = q + 4 + el
+                }
+            }
+        }
+        p = p + 4 + ml
+    }
+    return 0
+}
+
+// A client Certificate message (RFC 8446 §4.4.2) carrying ONE certificate:
+// type 11, body = context<1>(empty) || certificate_list<3> where the single
+// CertificateEntry is cert_data<3> || extensions<2>(empty). `cert_der` is the
+// client's leaf certificate DER. (Single-cert chain; intermediates would append
+// more entries — out of scope for the first cut.)
+fn build_client_certificate(cert_der: byte[]) -> ptr {
+    if cert_der.len < 0 { panic("tls13_client.build_client_certificate: the `cert_der` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int cert_len = cert_der.len
+    // entry = cert_data<3>(cert) + extensions<2>(0) = 3 + cert_len + 2
+    entry_len = 3 + cert_len + 2
+    // body = context<1>(0) + certificate_list<3>(entry) = 1 + 3 + entry_len
+    body_len = 1 + 3 + entry_len
+    total = 4 + body_len
+    m = bytes.new(total)
+    bytes.set(m, total - 1, 0)
+    bytes.set(m, 0, HS_CERTIFICATE)
+    bytes.set(m, 1, (body_len >> 16) & 0xFF)
+    bytes.set(m, 2, (body_len >> 8) & 0xFF)
+    bytes.set(m, 3, body_len & 0xFF)
+    p = 4
+    bytes.set(m, p, 0) // certificate_request_context<1> empty
+    p = p + 1
+    bytes.set(m, p, (entry_len >> 16) & 0xFF) // certificate_list<3> length
+    bytes.set(m, p + 1, (entry_len >> 8) & 0xFF)
+    bytes.set(m, p + 2, entry_len & 0xFF)
+    p = p + 3
+    bytes.set(m, p, (cert_len >> 16) & 0xFF) // cert_data<3> length
+    bytes.set(m, p + 1, (cert_len >> 8) & 0xFF)
+    bytes.set(m, p + 2, cert_len & 0xFF)
+    p = p + 3
+    bytes.copy_from_slice(m, p, cert_der[0..cert_len])
+    p = p + cert_len
+    bytes.set(m, p, 0) // extensions<2> empty
+    bytes.set(m, p + 1, 0)
+    return m
+}
+
+// The client CertificateVerify signature with `key` (a P-256 scalar) over
+// `transcript_hash`, checked against the key of the client's own certificate
+// (`cert`, DER) before it is given back (#3376): a signature computed wrongly
+// can disclose the key, so one that does not verify is wiped and never sent.
+// The signature and "", or null and why.
+fn sign_client_cert_verify_checked(cert: ptr, cert_len: int, key: ptr, transcript_hash: byte[]) -> (ptr, string) {
+    sig = tls13_cert.sign_client_cert_verify_ecdsa_p256(key, transcript_hash)
+    if sig == null { return null, "the client's private key could not sign (not a P-256 scalar, or no randomness)" }
+    leaf = tls13_cert.LeafCert { tbs: null }
+    tls13_cert.init_leaf(&leaf)
+    perr = tls13_cert.parse_certificate(bytes.view(cert)[0..cert_len], &leaf)
+    ok = 0
+    if string.equals(perr, "") == 1 {
+        ok = tls13_cert.client_cert_verify_holds(&leaf, transcript_hash, bytes.view(sig))
+    }
+    tls13_cert.free_leaf(&leaf)
+    if ok != 1 {
+        bytes.wipe_free(sig)
+        if string.equals(perr, "") != 1 { return null, "the client's certificate does not parse: ${perr}" }
+        return null, "the client's signature does not verify with its certificate's key, so it was not sent (a fault while signing, or a key that is not the certificate's)"
+    }
+    return sig, ""
+}
+
+// A client CertificateVerify message (RFC 8446 §4.4.3): type 15, body =
+// SignatureScheme(2) || signature<2>. `scheme` is the code point (e.g. 0x0403);
+// `sig`/`sig_len` is the DER signature.
+fn build_cert_verify_msg(scheme: int, sig: byte[]) -> ptr {
+    if sig.len < 0 { panic("tls13_client.build_cert_verify_msg: the `sig` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int sig_len = sig.len
+    body_len = 2 + 2 + sig_len
+    total = 4 + body_len
+    m = bytes.new(total)
+    bytes.set(m, total - 1, 0)
+    bytes.set(m, 0, HS_CERTIFICATE_VERIFY)
+    bytes.set(m, 1, (body_len >> 16) & 0xFF)
+    bytes.set(m, 2, (body_len >> 8) & 0xFF)
+    bytes.set(m, 3, body_len & 0xFF)
+    bytes.set(m, 4, (scheme >> 8) & 0xFF)
+    bytes.set(m, 5, scheme & 0xFF)
+    bytes.set(m, 6, (sig_len >> 8) & 0xFF)
+    bytes.set(m, 7, sig_len & 0xFF)
+    bytes.copy_from_slice(m, 8, sig[0..sig_len])
+    return m
+}
+
+fn build_finished_msg(vd: ptr) -> ptr {
+    vlen = bytes.length(vd)
+    m = bytes.new(4 + vlen)
+    bytes.set(m, 4 + vlen - 1, 0)
+    bytes.set(m, 0, HS_FINISHED)
+    bytes.set(m, 1, (vlen >> 16) & 0xFF)
+    bytes.set(m, 2, (vlen >> 8) & 0xFF)
+    bytes.set(m, 3, vlen & 0xFF)
+    bytes.copy_from_bytes(m, 4, vd, 0, vlen)
+    return m
+}
+
+// Constant-time-ish equality of the first n bytes.
+fn bytes_equal(a: ptr, b: byte[]) -> int {
+    if b.len < 0 { panic("tls13_client.bytes_equal: the `b` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int n = b.len
+    diff = 0
+    i = 0
+    while i < n {
+        diff = diff | ((bytes.get(a, i) ^ b[i]) & 0xFF)
+        i = i + 1
+    }
+    if diff == 0 { return 1 }
+    return 0
+}
+
+// HsKeys secret accessors.
+fn hs_server_secret(k: ptr) -> ptr { kk = k as *HsKeys; return kk.server_hs_secret }
+fn hs_client_secret(k: ptr) -> ptr { kk = k as *HsKeys; return kk.client_hs_secret }
+fn hs_handshake_secret(k: ptr) -> ptr { kk = k as *HsKeys; return kk.handshake_secret }
+
+// ---- application data over a completed connection ----
+
+// Send application data, in encrypted records of at most 2^14 bytes each
+// (#3380).
+//
+// `data` is a std.bytes HANDLE, not bytes.data(b) -- see the module header.
+// Passing the raw data pointer compiles and segfaults inside seal_record.
+//
+// A KeyUpdate the server asked for goes first (RFC 8446 4.6.3, #3320).
+conn_send(conn: ptr, data: byte[]) -> string {
+    if data.len < 0 { panic("tls13_client.conn_send: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    c = conn as *ClientConn
+    if c.closed == 2 { return "send: the connection failed earlier" }
+    if c.ku_pending == 1 {
+        kerr = send_key_update(c, tls13_hs.KEY_UPDATE_NOT_REQUESTED)
+        if kerr != "" { return kerr }
+    }
+    // Data over 2^14 bytes goes in several records (#3380).
+    rec = tls13_record.seal_records(c.app_send as ptr, tls13_record.CONTENT_APPLICATION_DATA, data)
+    if rec == null { return "send: the record could not be sealed" }
+    n = cli_send_view(c.sock, bytes.view(rec))
+    tot = bytes.length(rec)
+    bytes.wipe_free(rec)
+    if n != tot {
+        // A deadline or cancel cut the send short, maybe inside a record:
+        // the stream is broken, so the connection ends (close it).
+        why = tcp.stopped(c.sock)
+        if why != "" {
+            c.closed = 2
+            return why
+        }
+        return "send failed"
+    }
+    return ""
+}
+
+// ---- TLS alerts (RFC 8446 §6) ----
+//
+// An Alert is a 2-byte body { AlertLevel level, AlertDescription description }.
+// In TLS 1.3 every alert is fatal EXCEPT close_notify and user_canceled, but
+// the level byte is still sent (1 = warning, 2 = fatal) for compatibility.
+
+const ALERT_LEVEL_WARNING = 1
+const ALERT_LEVEL_FATAL = 2
+
+const ALERT_CLOSE_NOTIFY = 0
+const ALERT_UNEXPECTED_MESSAGE = 10
+const ALERT_BAD_RECORD_MAC = 20
+const ALERT_RECORD_OVERFLOW = 22
+const ALERT_HANDSHAKE_FAILURE = 40
+const ALERT_BAD_CERTIFICATE = 42
+const ALERT_CERTIFICATE_EXPIRED = 45
+const ALERT_CERTIFICATE_UNKNOWN = 46
+const ALERT_ILLEGAL_PARAMETER = 47
+const ALERT_DECODE_ERROR = 50
+const ALERT_DECRYPT_ERROR = 51
+const ALERT_PROTOCOL_VERSION = 70
+const ALERT_INTERNAL_ERROR = 80
+const ALERT_UNSUPPORTED_EXTENSION = 110
+// A server that requires a client certificate and got none (RFC 8446 6.2).
+const ALERT_CERTIFICATE_REQUIRED = 116
+const ALERT_NO_APPLICATION_PROTOCOL = 120
+const ALERT_USER_CANCELED = 90
+const ALERT_MISSING_EXTENSION = 109
+
+// Seal + send an encrypted TLS alert on an established connection (uses the
+// client's application write context). Best-effort: a send failure is ignored
+// (we're usually tearing down anyway). Returns "" on success.
+fn send_alert_conn(c: *ClientConn, level: int, desc: int) -> string {
+    body = bytes.new(2)
+    bytes.set(body, 0, level & 0xFF)
+    bytes.set(body, 1, desc & 0xFF)
+    rec = tls13_record.seal_record(c.app_send as ptr, tls13_record.CONTENT_ALERT, bytes.view(body)[0..2])
+    bytes.wipe_free(body)
+    // A context at its sequence limit seals nothing (#3380).
+    if rec == null { return "alert: the record could not be sealed" }
+    cli_send_view(c.sock, bytes.view(rec))
+    bytes.wipe_free(rec)
+    return ""
+}
+
+// Send a fatal alert during the HANDSHAKE (before app keys exist), using the
+// given handshake write context. Same wire shape; best-effort.
+// A fatal alert in the clear, before any handshake key exists.
+fn send_plain_alert(sock: ptr, desc: int) {
+    b = bytes.new(7)
+    bytes.set(b, 0, 0x15)
+    bytes.set(b, 1, 0x03)
+    bytes.set(b, 2, 0x03)
+    bytes.set(b, 3, 0x00)
+    bytes.set(b, 4, 0x02)
+    bytes.set(b, 5, ALERT_LEVEL_FATAL)
+    bytes.set(b, 6, desc & 0xFF)
+    cli_send_view(sock, bytes.view(b)[0..7])
+    bytes.wipe_free(b)
+}
+
+// Read the server's encrypted flight (EncryptedExtensions through Finished)
+// into `fl` under `srv_ctx`: (its length, "", 0), or (0, why, the alert to
+// send). RFC 8446 5 (#3317): one dummy change_cipher_spec (the single
+// byte 1) may come before the encrypted records and is dropped, and any
+// other, a plaintext record, application data or an empty handshake record
+// is unexpected_message; the record that ends with the Finished must end
+// there, as a handshake message may not span the key change that follows
+// it (5.1). An alert from the server ends the flight with its name.
+//
+// The flight may come in records of any size, down to one byte each (5.1,
+// #3366), so what bounds it is its bytes, not its records: at most
+// MAX_FLIGHT_BYTES, each message within flight_scan's limits. Every record
+// read either adds a byte, is the one change_cipher_spec or a counted
+// warning alert, or ends the flight, so the loop ends.
+const MAX_FLIGHT_BYTES = 524288
+
+fn read_flight(rio: *RecordIO, srv_ctx: ptr, fl: ptr) -> (int, string, int) {
+    fllen = 0
+    warnings = 0
+    while 1 == 1 {
+        rec, rlen, err = recio_next(rio)
+        if string.equals(err, "") != 1 { return 0, err, rio.alert }
+        ct = bytes.get(rec, 0) & 0xFF
+        if ct == 0x14 {
+            ok = 0
+            // One in the whole handshake: one before the ServerHello counts
+            // (recio_next_hs, #3379).
+            if rlen == 6 && (bytes.get(rec, 5) & 0xFF) == 1 && rio.ccs == 0 && fllen == 0 { ok = 1 }
+            bytes.wipe_free(rec)
+            if ok == 0 { return 0, "record: a change_cipher_spec other than the one compatibility mode allows", ALERT_UNEXPECTED_MESSAGE }
+            rio.ccs = 1
+        } else if ct != 0x17 {
+            bytes.wipe_free(rec)
+            return 0, "record: a plaintext record of type ${ct} inside the encrypted flight", ALERT_UNEXPECTED_MESSAGE
+        } else {
+            opened = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0, alert: 0 }
+            oerr = tls13_record.open_record(srv_ctx, bytes.view(rec)[0..rlen], &opened)
+            bytes.wipe_free(rec)
+            if string.equals(oerr, "") != 1 { return 0, oerr, opened.alert }
+            t = opened.content_type
+            n = opened.plaintext_len
+            if t == tls13_record.CONTENT_HANDSHAKE && n > 0 {
+                bytes.copy_from_bytes(fl, fllen, opened.plaintext, 0, n)
+                fllen = fllen + n
+                bytes.wipe_free(opened.plaintext)
+                if fllen > MAX_FLIGHT_BYTES { return 0, "handshake: the server's flight is over ${MAX_FLIGHT_BYTES} bytes", ALERT_UNEXPECTED_MESSAGE }
+                fin_end, salert, swhy = flight_scan(fl, fllen)
+                if salert != 0 { return 0, swhy, salert }
+                if fin_end >= 0 {
+                    if fin_end != fllen { return 0, "handshake: data after the server Finished in its record", ALERT_UNEXPECTED_MESSAGE }
+                    return fllen, "", 0
+                }
+            } else if t == tls13_record.CONTENT_ALERT {
+                // As after the handshake (alert_event, #3323): a warning
+                // user_canceled is read past, a close_notify here ends the
+                // handshake unfinished, any other alert is an error.
+                level = -1
+                d = 0
+                if n == 2 {
+                    level = bytes.get(opened.plaintext, 0) & 0xFF
+                    d = bytes.get(opened.plaintext, 1) & 0xFF
+                }
+                if opened.plaintext != null { bytes.wipe_free(opened.plaintext) }
+                if level < 0 { return 0, "alert: a record that is not two bytes", ALERT_DECODE_ERROR }
+                aev, aal, awhy = alert_event(level, d, warnings)
+                if aev == EV_CLOSED { return 0, "the server closed the connection during the handshake", 0 }
+                if aev == EV_ERROR {
+                    if aal == 0 { return 0, "the server sent alert ${alert_name(d)}", 0 }
+                    return 0, awhy, aal
+                }
+                warnings = warnings + 1
+            } else {
+                if opened.plaintext != null { bytes.wipe_free(opened.plaintext) }
+                return 0, "handshake: a record of type ${t} (or an empty one) inside the server's flight", ALERT_UNEXPECTED_MESSAGE
+            }
+        }
+    }
+}
+
+// The largest message the server's flight may hold, and the largest
+// Certificate (a chain of several large certificates).
+const MAX_FLIGHT_MESSAGE = 65536
+const MAX_FLIGHT_CERTIFICATE = 262144
+
+// The messages of the server's flight so far, fl[0, flen): (the offset just
+// past the first complete Finished, or -1 when there is none yet, 0, "");
+// or (-1, the alert, why), as soon as a message's header is in, for a
+// message whose header says more bytes than its kind may have (#3366), or
+// of a type the flight cannot hold (unexpected_message, RFC 8446 6.2,
+// #3367): only EncryptedExtensions, CertificateRequest, Certificate,
+// CertificateVerify and Finished belong there, so waiting for a Finished
+// past any other would wait for a message that is not coming. Their order
+// is check_flight's.
+fn flight_scan(fl: ptr, flen: int) -> (int, int, string) {
+    p = 0
+    while p + 4 <= flen {
+        mt = bytes.get(fl, p) & 0xFF
+        ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+        if mt != HS_ENCRYPTED_EXTENSIONS && mt != HS_CERTIFICATE_REQUEST && mt != HS_CERTIFICATE && mt != HS_CERTIFICATE_VERIFY && mt != HS_FINISHED {
+            return -1, ALERT_UNEXPECTED_MESSAGE, "handshake: a message of type ${mt} in the server's flight"
+        }
+        limit = MAX_FLIGHT_MESSAGE
+        if mt == HS_CERTIFICATE { limit = MAX_FLIGHT_CERTIFICATE }
+        if ml > limit { return -1, ALERT_UNEXPECTED_MESSAGE, "handshake: a message of type ${mt} and ${ml} bytes in the server's flight, over ${limit}" }
+        if p + 4 + ml > flen { return -1, 0, "" }
+        if mt == HS_FINISHED { return p + 4 + ml, 0, "" }
+        p = p + 4 + ml
+    }
+    return -1, 0, ""
+}
+
+// The server flight's EncryptedExtensions, which must come first, against
+// what the ClientHello offered (RFC 8446 4.2, #3315): (0, "") or the alert
+// and why. The one protocol ALPN may name is the one offered, http/1.1.
+fn check_flight_ee(fl: ptr, flen: int, offered: int) -> (int, string) {
+    if flen < 4 || (bytes.get(fl, 0) & 0xFF) != HS_ENCRYPTED_EXTENSIONS {
+        return ALERT_UNEXPECTED_MESSAGE, "the server's encrypted flight does not start with EncryptedExtensions"
+    }
+    ml = ((bytes.get(fl, 1) & 0xFF) << 16) | ((bytes.get(fl, 2) & 0xFF) << 8) | (bytes.get(fl, 3) & 0xFF)
+    if 4 + ml > flen || ml < 2 {
+        return ALERT_DECODE_ERROR, "encrypted extensions: truncated"
+    }
+    el = ((bytes.get(fl, 4) & 0xFF) << 8) | (bytes.get(fl, 5) & 0xFF)
+    if 2 + el != ml {
+        return ALERT_DECODE_ERROR, "encrypted extensions: the extensions do not fill the message"
+    }
+    a, err = tls13_hs.check_extensions(tls13_hs.MSG_ENCRYPTED_EXTENSIONS, bytes.view(fl)[6..6 + el], offered)
+    if a != 0 { return a, "encrypted extensions: ${err}" }
+    p = 6
+    while p + 4 <= 6 + el {
+        t = ((bytes.get(fl, p) & 0xFF) << 8) | (bytes.get(fl, p + 1) & 0xFF)
+        n = ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+        if t == 16 && alpn_is_http11(fl, p + 7, n - 3) == 0 {
+            return ALERT_ILLEGAL_PARAMETER, "encrypted extensions: ALPN names a protocol the client did not offer"
+        }
+        p = p + 4 + n
+    }
+    return 0, ""
+}
+
+// The server's encrypted flight, message by message, in the order RFC 8446
+// 2 gives it: EncryptedExtensions; then, in a full handshake (`full` 1), an
+// optional CertificateRequest, the Certificate and the CertificateVerify;
+// then the Finished, which read_flight made sure ends the flight. (0, "")
+// or the alert and why: unexpected_message for a message out of its place
+// (#3324); decode_error for one that does not fill its body exactly, a
+// CertificateVerify whose signature leaves bytes over (#3324);
+// decrypt_error for a Finished whose verify_data is not `hash_len` long
+// (RFC 8446 4.4.4: the Finished is wrong, #3357); and what each message's own
+// checks say: the extensions answer only what the ClientHello `offered`
+// (#3315), and so do the Certificate's entries (#3316).
+fn check_flight(fl: ptr, flen: int, offered: int, full: int, hash_len: int) -> (int, string) {
+    a, err = check_flight_ee(fl, flen, offered)
+    if a != 0 { return a, err }
+    p = 4 + (((bytes.get(fl, 1) & 0xFF) << 16) | ((bytes.get(fl, 2) & 0xFF) << 8) | (bytes.get(fl, 3) & 0xFF))
+    // What came last: 0 EncryptedExtensions, 1 CertificateRequest,
+    // 2 Certificate, 3 CertificateVerify, 4 Finished.
+    last = 0
+    while p < flen {
+        if p + 4 > flen { return ALERT_DECODE_ERROR, "the server's flight is truncated" }
+        mt = bytes.get(fl, p) & 0xFF
+        ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+        if p + 4 + ml > flen { return ALERT_DECODE_ERROR, "the server's flight is truncated" }
+        if mt == HS_CERTIFICATE_REQUEST && full == 1 && last == 0 {
+            a, err = tls13_hs.check_certificate_request(bytes.view(fl)[p + 4..p + 4 + ml])
+            last = 1
+        } else if mt == HS_CERTIFICATE && full == 1 && last <= 1 {
+            a, err = tls13_hs.check_certificate(bytes.view(fl)[p + 4..p + 4 + ml], offered)
+            last = 2
+        } else if mt == HS_CERTIFICATE_VERIFY && last == 2 {
+            // algorithm(2) || signature<2>, nothing after.
+            if ml < 4 || 4 + (((bytes.get(fl, p + 6) & 0xFF) << 8) | (bytes.get(fl, p + 7) & 0xFF)) != ml {
+                return ALERT_DECODE_ERROR, "certificate verify: the signature does not fill the message"
+            }
+            last = 3
+        } else if mt == HS_FINISHED && (last == 3 || (full == 0 && last == 0)) {
+            if ml != hash_len { return ALERT_DECRYPT_ERROR, "finished: verify_data is ${ml} bytes, not ${hash_len}" }
+            last = 4
+        } else {
+            return ALERT_UNEXPECTED_MESSAGE, "handshake: a message of type ${mt} out of its place in the server's flight"
+        }
+        if a != 0 { return a, err }
+        p = p + 4 + ml
+    }
+    if last != 4 { return ALERT_UNEXPECTED_MESSAGE, "handshake: the server's flight does not end with its Finished" }
+    return 0, ""
+}
+
+// 1 when fl[off, off + n) is "http/1.1".
+fn alpn_is_http11(fl: ptr, off: int, n: int) -> int {
+    want = "http/1.1"
+    if n != 8 { return 0 }
+    i = 0
+    while i < 8 {
+        if (bytes.get(fl, off + i) & 0xFF) != (string_char_at_n(want, 8, i) & 0xFF) { return 0 }
+        i = i + 1
+    }
+    return 1
+}
+
+fn send_alert_hs(sock: ptr, hs_ctx: ptr, level: int, desc: int) {
+    body = bytes.new(2)
+    bytes.set(body, 0, level & 0xFF)
+    bytes.set(body, 1, desc & 0xFF)
+    rec = tls13_record.seal_record(hs_ctx, tls13_record.CONTENT_ALERT, bytes.view(body)[0..2])
+    bytes.wipe_free(body)
+    // A context at its sequence limit seals nothing (#3380).
+    if rec == null { return }
+    cli_send_view(sock, bytes.view(rec))
+    bytes.wipe_free(rec)
+}
+
+// Choose the fatal AlertDescription that best fits a server-authentication
+// error (RFC 8446 §6.2 / §4.4.2.4). Certificate policy failures → the specific
+// certificate_* / bad_certificate; anything else → handshake_failure.
+fn alert_for_auth_error(err: string) -> int {
+    if string.contains(err, "expired") == 1 { return ALERT_CERTIFICATE_EXPIRED }
+    if string.contains(err, "not yet valid") == 1 { return ALERT_CERTIFICATE_EXPIRED }
+    if string.contains(err, "hostname") == 1 { return ALERT_BAD_CERTIFICATE }
+    if string.contains(err, "not valid for the requested") == 1 { return ALERT_BAD_CERTIFICATE }
+    if string.contains(err, "trusted anchor") == 1 { return ALERT_CERTIFICATE_UNKNOWN }
+    if string.contains(err, "chain") == 1 { return ALERT_CERTIFICATE_UNKNOWN }
+    if string.contains(err, "CertificateVerify") == 1 { return ALERT_DECRYPT_ERROR }
+    return ALERT_HANDSHAKE_FAILURE
+}
+
+// Map an AlertDescription byte to a short human-readable name (for errors).
+fn alert_name(desc: int) -> string {
+    if desc == ALERT_CLOSE_NOTIFY { return "close_notify" }
+    if desc == ALERT_UNEXPECTED_MESSAGE { return "unexpected_message" }
+    if desc == ALERT_BAD_RECORD_MAC { return "bad_record_mac" }
+    if desc == ALERT_HANDSHAKE_FAILURE { return "handshake_failure" }
+    if desc == ALERT_BAD_CERTIFICATE { return "bad_certificate" }
+    if desc == ALERT_CERTIFICATE_EXPIRED { return "certificate_expired" }
+    if desc == ALERT_CERTIFICATE_UNKNOWN { return "certificate_unknown" }
+    if desc == ALERT_ILLEGAL_PARAMETER { return "illegal_parameter" }
+    if desc == ALERT_DECODE_ERROR { return "decode_error" }
+    if desc == ALERT_DECRYPT_ERROR { return "decrypt_error" }
+    if desc == ALERT_PROTOCOL_VERSION { return "protocol_version" }
+    if desc == ALERT_INTERNAL_ERROR { return "internal_error" }
+    if desc == ALERT_NO_APPLICATION_PROTOCOL { return "no_application_protocol" }
+    if desc == ALERT_UNSUPPORTED_EXTENSION { return "unsupported_extension" }
+    if desc == ALERT_USER_CANCELED { return "user_canceled" }
+    if desc == ALERT_MISSING_EXTENSION { return "missing_extension" }
+    if desc == ALERT_RECORD_OVERFLOW { return "record_overflow" }
+    if desc == ALERT_CERTIFICATE_REQUIRED { return "certificate_required" }
+    return "unknown_alert"
+}
+
+// Empty application-data records the client reads past in a row before it
+// refuses the stream as a denial of service (#3317), as BoringSSL bounds them.
+const MAX_EMPTY_RECORDS = 32
+
+// KeyUpdates (#3320) and user_canceled alerts (#3323) the client reads
+// past without application data between them before it refuses the stream,
+// the bounds BoringSSL keeps.
+const MAX_KEY_UPDATES = 32
+const MAX_WARNING_ALERTS = 4
+
+// The longest NewSessionTicket body: lifetime, age_add, nonce<0..255>,
+// ticket<1..2^16-1>, extensions<0..2^16-1>.
+const MAX_TICKET_BODY = 131338
+
+// What one record after the handshake brought (conn_next).
+const EV_NONE = 0 // nothing for the caller: an empty record, a KeyUpdate, a user_canceled alert
+const EV_DATA = 1 // application data
+const EV_CLOSED = 2 // the server's close_notify
+const EV_TICKET = 3 // a NewSessionTicket, now in c.ticket
+const EV_ERROR = 4 // the connection failed; its alert, if any, was sent
+const EV_TIMEOUT = 5 // a read timed out; the connection is still whole (#3703)
+
+// A fatal alert under the connection's application-traffic keys.
+fn send_alert_app(c: *ClientConn, desc: int) {
+    send_alert_hs(c.sock, c.app_send, ALERT_LEVEL_FATAL, desc)
+}
+
+// Send fatal alert `desc` and fail with `why`, as conn_next returns it.
+fn conn_fail(c: *ClientConn, desc: int, why: string) -> (int, ptr, int, string) {
+    send_alert_app(c, desc)
+    return EV_ERROR, null, 0, why
+}
+
+// What an alert record (level, description) after the handshake means
+// (RFC 8446 6, #3323): (event, alert to send, why). A warning close_notify
+// closes the stream. A warning user_canceled is read past, as BoringSSL,
+// OpenSSL and NSS do (the close_notify that should follow ends the stream),
+// at most MAX_WARNING_ALERTS in a row. Every other alert is an error
+// whatever its level claims, and TLS 1.3 has no other warning: one at
+// warning level is answered with decode_error, as BoringSSL does. A level
+// that is neither is illegal_parameter. A fatal alert ends the connection
+// with its name and no answer.
+alert_event(level: int, desc: int, warnings: int) -> (int, int, string) {
+    if level == ALERT_LEVEL_WARNING {
+        if desc == ALERT_CLOSE_NOTIFY { return EV_CLOSED, 0, "" }
+        if desc == ALERT_USER_CANCELED {
+            if warnings + 1 > MAX_WARNING_ALERTS { return EV_ERROR, ALERT_UNEXPECTED_MESSAGE, "alert: more than ${MAX_WARNING_ALERTS} user_canceled alerts in a row" }
+            return EV_NONE, 0, ""
+        }
+        return EV_ERROR, ALERT_DECODE_ERROR, "alert: ${alert_name(desc)} (${desc}) as a non-fatal alert, which TLS 1.3 does not have"
+    }
+    if level == ALERT_LEVEL_FATAL {
+        return EV_ERROR, 0, string.concat("tls alert: ", alert_name(desc))
+    }
+    return EV_ERROR, ALERT_ILLEGAL_PARAMETER, "alert: level ${level} is neither 1 nor 2"
+}
+
+// Read one record after the handshake and act on it: (event, data, length,
+// why), the data fresh for EV_DATA. RFC 8446 5 (#3317): a change_cipher_spec
+// or a plaintext record, a record that does not open or is too long, an
+// empty handshake record, and more than MAX_EMPTY_RECORDS empty
+// application-data records in a row are refused, and so is a record of
+// another type inside a handshake message that spans records (5.1). Alerts
+// as alert_event says (#3323). Handshake messages as conn_handshake says.
+// Every refusal sends its alert before it returns.
+fn conn_next(c: *ClientConn) -> (int, ptr, int, string) {
+    rio = c.rio as *RecordIO
+    rio.timed_out = 0 // this read's, not an earlier one's
+    rec, rlen, e = recio_next(rio)
+    if string.equals(e, "") != 1 {
+        // A read that timed out leaves the record half read and the
+        // connection whole: the caller is told, and may wait again.
+        if rio.timed_out == 1 { return EV_TIMEOUT, null, 0, "timeout" }
+        if rio.alert != 0 { send_alert_app(c, rio.alert) }
+        return EV_ERROR, null, 0, e
+    }
+    ct = bytes.get(rec, 0) & 0xFF
+    if ct != 0x17 {
+        bytes.wipe_free(rec)
+        return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "record: a plaintext record of type ${ct} after the handshake")
+    }
+    opened = tls13_record.OpenedRecord { content_type: 0, plaintext: null, plaintext_len: 0, alert: 0 }
+    oerr = tls13_record.open_record(c.app_recv as ptr, bytes.view(rec)[0..rlen], &opened)
+    bytes.wipe_free(rec)
+    if string.equals(oerr, "") != 1 {
+        return conn_fail(c, opened.alert, oerr)
+    }
+    t = opened.content_type
+    n = opened.plaintext_len
+    if t != tls13_record.CONTENT_HANDSHAKE && c.hs_pend_len > 0 {
+        if opened.plaintext != null { bytes.wipe_free(opened.plaintext) }
+        return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "record: a record of type ${t} inside a handshake message")
+    }
+    if t == tls13_record.CONTENT_APPLICATION_DATA {
+        if n > 0 {
+            c.empties = 0
+            c.key_updates = 0
+            c.warnings = 0
+            return EV_DATA, opened.plaintext, n, ""
+        }
+        if opened.plaintext != null { bytes.wipe_free(opened.plaintext) }
+        c.empties = c.empties + 1
+        if c.empties > MAX_EMPTY_RECORDS {
+            return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "record: more than ${MAX_EMPTY_RECORDS} empty records in a row")
+        }
+        return EV_NONE, null, 0, ""
+    }
+    if t == tls13_record.CONTENT_ALERT {
+        level = -1
+        desc = 0
+        if n == 2 {
+            level = bytes.get(opened.plaintext, 0) & 0xFF
+            desc = bytes.get(opened.plaintext, 1) & 0xFF
+        }
+        if opened.plaintext != null { bytes.wipe_free(opened.plaintext) }
+        if level < 0 { return conn_fail(c, ALERT_DECODE_ERROR, "alert: a record that is not two bytes") }
+        ev, a, why = alert_event(level, desc, c.warnings)
+        if ev == EV_NONE { c.warnings = c.warnings + 1 }
+        if a != 0 { send_alert_app(c, a) }
+        return ev, null, 0, why
+    }
+    // A handshake record: an empty one is no message at all.
+    if n == 0 {
+        if opened.plaintext != null { bytes.wipe_free(opened.plaintext) }
+        return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "record: an empty handshake record after the handshake")
+    }
+    if c.hs_pend == null {
+        c.hs_pend = bytes.new(n)
+        c.hs_pend_len = 0
+    }
+    bytes.copy_from_bytes(c.hs_pend, c.hs_pend_len, opened.plaintext, 0, n)
+    c.hs_pend_len = c.hs_pend_len + n
+    bytes.wipe_free(opened.plaintext)
+    return conn_handshake(c)
+}
+
+// Drop the first `k` bytes of the pending handshake bytes.
+fn hs_pend_consume(c: *ClientConn, k: int) {
+    rest = c.hs_pend_len - k
+    if rest <= 0 {
+        bytes.wipe_free(c.hs_pend)
+        c.hs_pend = null
+        c.hs_pend_len = 0
+        return
+    }
+    nb = bytes.new(rest)
+    bytes.copy_from_bytes(nb, 0, c.hs_pend, k, rest)
+    bytes.wipe_free(c.hs_pend)
+    c.hs_pend = nb
+    c.hs_pend_len = rest
+}
+
+// Act on every whole handshake message in c.hs_pend (RFC 8446 4.6): a
+// NewSessionTicket checked and kept in c.ticket (#3319), a KeyUpdate that
+// moves the receiving keys on and, when it asks, has the next send update
+// the sending keys first (#3320). A KeyUpdate must end its record (5.1),
+// and at most MAX_KEY_UPDATES may come without application data. Any other
+// message is unexpected_message: this client offers no post-handshake
+// authentication. A message is judged by its header as soon as that is
+// in, so a bogus length never grows the buffer past a ticket's.
+fn conn_handshake(c: *ClientConn) -> (int, ptr, int, string) {
+    ev = EV_NONE
+    while c.hs_pend_len >= 4 {
+        mt = bytes.get(c.hs_pend, 0) & 0xFF
+        ml = ((bytes.get(c.hs_pend, 1) & 0xFF) << 16) | ((bytes.get(c.hs_pend, 2) & 0xFF) << 8) | (bytes.get(c.hs_pend, 3) & 0xFF)
+        if mt == tls13_hs.HS_KEY_UPDATE {
+            if ml != 1 { return conn_fail(c, ALERT_DECODE_ERROR, "key update: the body is not one byte") }
+        } else if mt == tls13_hs.HS_NEW_SESSION_TICKET {
+            if ml > MAX_TICKET_BODY { return conn_fail(c, ALERT_DECODE_ERROR, "new session ticket: longer than a ticket can be") }
+        } else {
+            return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "handshake: a message of type ${mt} after the handshake")
+        }
+        if c.hs_pend_len < 4 + ml { return ev, null, 0, "" }
+        if mt == tls13_hs.HS_KEY_UPDATE {
+            req, ka, kerr = tls13_hs.key_update_request(bytes.view(c.hs_pend)[4..5])
+            if ka != 0 { return conn_fail(c, ka, kerr) }
+            if c.hs_pend_len != 5 { return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "handshake: data after a KeyUpdate in its record") }
+            c.key_updates = c.key_updates + 1
+            if c.key_updates > MAX_KEY_UPDATES { return conn_fail(c, ALERT_UNEXPECTED_MESSAGE, "key update: more than ${MAX_KEY_UPDATES} without application data") }
+            _a, _k, algo, _h, _e = suite_params(c.suite)
+            c.recv_secret = tls13_ks.key_update(algo, c.app_recv, c.recv_secret)
+            if req == tls13_hs.KEY_UPDATE_REQUESTED { c.ku_pending = 1 }
+        } else {
+            st, na, nerr = ticket_from_nst(c, bytes.view(c.hs_pend)[4..4 + ml])
+            if na != 0 { return conn_fail(c, na, nerr) }
+            if c.ticket != null { free_ticket(c.ticket) }
+            c.ticket = st
+            ev = EV_TICKET
+        }
+        hs_pend_consume(c, 4 + ml)
+    }
+    return ev, null, 0, ""
+}
+
+// Send a KeyUpdate asking (`request` 1) or not (0) for the server's, under
+// the current sending keys, then move them on (RFC 8446 4.6.3, 7.2).
+fn send_key_update(c: *ClientConn, request: int) -> string {
+    m = tls13_hs.key_update_msg(request)
+    rec = tls13_record.seal_record(c.app_send as ptr, tls13_record.CONTENT_HANDSHAKE, bytes.view(m)[0..5])
+    bytes.wipe_free(m)
+    if rec == null { return "key update: the record could not be sealed" }
+    n = cli_send_view(c.sock, bytes.view(rec))
+    tot = bytes.length(rec)
+    bytes.wipe_free(rec)
+    if n != tot { return "key update: send failed" }
+    _a, _k, algo, _h, _e = suite_params(c.suite)
+    c.send_secret = tls13_ks.key_update(algo, c.app_send, c.send_secret)
+    c.ku_pending = 0
+    return ""
+}
+
+// conn_key_update(conn, request) -> "" or why: update the connection's
+// sending keys now with a KeyUpdate (RFC 8446 4.6.3, #3320); `request`
+// tls13_hs.KEY_UPDATE_REQUESTED (1) asks the server to update its own,
+// which the next conn_recv takes in its stride, KEY_UPDATE_NOT_REQUESTED
+// (0) does not. A long-lived connection calls it before a key has
+// protected too much data (5.5).
+conn_key_update(conn: ptr, request: int) -> string {
+    c = conn as *ClientConn
+    if request != tls13_hs.KEY_UPDATE_NOT_REQUESTED && request != tls13_hs.KEY_UPDATE_REQUESTED {
+        return "key update: request ${request} is neither KEY_UPDATE_NOT_REQUESTED nor KEY_UPDATE_REQUESTED"
+    }
+    if c.closed != 0 { return "key update: the connection is closed" }
+    return send_key_update(c, request)
+}
+
+// Receive the next application-data record's plaintext (fresh bytes; caller
+// frees via bytes.free): (data, len, ""), (null, 0, "") at the server's
+// close_notify, or (null, 0, error). Session tickets are kept for
+// conn_get_ticket, KeyUpdates acted on, and what conn_next refuses ends
+// the connection with its alert sent.
+conn_recv(conn: ptr) -> (ptr, int, string) {
+    c = conn as *ClientConn
+    if c.held != null {
+        d = c.held
+        dn = c.held_len
+        c.held = null
+        c.held_len = 0
+        return d, dn, ""
+    }
+    if c.closed == 1 { return null, 0, "" }
+    if c.closed == 2 { return null, 0, "recv: the connection failed earlier" }
+    while 1 == 1 {
+        ev, data, n, err = conn_next(c)
+        if ev == EV_DATA { return data, n, "" }
+        if ev == EV_CLOSED {
+            c.closed = 1
+            return null, 0, ""
+        }
+        if ev == EV_TIMEOUT { return null, 0, "timeout" }
+        if ev == EV_ERROR {
+            c.closed = 2
+            return null, 0, err
+        }
+    }
+}
+
+close_conn(conn: ptr) {
+    c = conn as *ClientConn
+    // Graceful close: send an encrypted close_notify so the peer sees an
+    // orderly shutdown rather than a bare TCP RST (RFC 8446 §6.1).
+    if c.closed != 2 { send_alert_conn(c, ALERT_LEVEL_WARNING, ALERT_CLOSE_NOTIFY) }
+    tls13_record.free_ctx(c.app_send as ptr)
+    tls13_record.free_ctx(c.app_recv as ptr)
+    tls13_ks.free_secret(c.send_secret)
+    tls13_ks.free_secret(c.recv_secret)
+    if c.res_master != null { tls13_ks.free_secret(c.res_master) }
+    if c.res_hash_algo != null { bytes.wipe_free(c.res_hash_algo) }
+    if c.hs_pend != null { bytes.wipe_free(c.hs_pend) }
+    if c.held != null { bytes.wipe_free(c.held) }
+    if c.ticket != null { free_ticket(c.ticket) }
+    recio_free(c.rio as *RecordIO)
+    // A connection that failed sent its alert (EV_ERROR), and may hold what
+    // the server sent after (a record too long to read): drained first, so
+    // the alert is not lost to a reset, as a failed handshake's is not.
+    if c.closed == 2 {
+        tcp.close_drained(c.sock)
+    } else {
+        tcp.close(c.sock)
+    }
+    libc_free(conn)
+}
+
+// A parsed NewSessionTicket + the connection's resumption context, everything
+// needed to resume later. All buffers are owned; free with free_ticket.
+struct SessionTicket {
+    ticket: ptr // the opaque ticket (identity) bytes
+    ticket_len: int
+    nonce: ptr // ticket_nonce bytes
+    nonce_len: int
+    age_add: int // ticket_age_add (obfuscation)
+    lifetime: int // ticket_lifetime seconds
+    res_master: ptr // copy of the resumption_master_secret
+    hash_algo: ptr // hash name bytes ("sha256"/"sha384")
+    hash_len: int
+    max_early_data: int // early_data ext's max_early_data_size (0 = no 0-RTT)
+    cipher_suite: int // the suite of the connection that got it, which 0-RTT data must use (#3339)
+    issued_ms: long // os.now_monotonic_ms when the ticket arrived; 0 = unknown, resumed with an age of 0
+}
+
+// The application data conn_get_ticket keeps for conn_recv while it waits
+// for a ticket, at most (#3356): a server sends its tickets right after the
+// handshake.
+const MAX_HELD_FOR_TICKET = 262144
+
+// The latest NewSessionTicket (RFC 8446 4.6.1) as a SessionTicket carrying
+// this connection's resumption secret and cipher suite: (ticket, "") or
+// (null, err). One that came already is taken at once; else records are
+// read until one comes, any application data meanwhile kept for the next
+// conn_recv. The caller frees the ticket with free_ticket. Servers send
+// tickets right after the handshake.
+// Past MAX_HELD_FOR_TICKET bytes of data it gives up, the connection still
+// open and the data still for conn_recv.
+conn_get_ticket(conn: ptr) -> (ptr, string) {
+    c = conn as *ClientConn
+    if c.ticket != null {
+        t = c.ticket
+        c.ticket = null
+        return t, ""
+    }
+    if c.closed == 1 { return null, "the server closed the connection before sending a NewSessionTicket" }
+    if c.closed == 2 { return null, "the connection failed earlier" }
+    while 1 == 1 {
+        ev, data, n, err = conn_next(c)
+        if ev == EV_TICKET {
+            t2 = c.ticket
+            c.ticket = null
+            return t2, ""
+        }
+        if ev == EV_DATA {
+            // Kept for the next conn_recv, after what is kept already.
+            if c.held == null {
+                c.held = data
+                c.held_len = n
+            } else {
+                bytes.copy_from_bytes(c.held, c.held_len, data, 0, n)
+                c.held_len = c.held_len + n
+                bytes.wipe_free(data)
+            }
+            // A server that streams this much first is not sending a
+            // ticket now; keeping more would grow without bound.
+            if c.held_len >= MAX_HELD_FOR_TICKET { return null, "no NewSessionTicket within the first ${MAX_HELD_FOR_TICKET} bytes of application data (kept for conn_recv)" }
+        }
+        if ev == EV_CLOSED {
+            c.closed = 1
+            return null, "the server closed the connection before sending a NewSessionTicket"
+        }
+        if ev == EV_TIMEOUT { return null, "no NewSessionTicket within the socket's timeout" }
+        if ev == EV_ERROR {
+            c.closed = 2
+            return null, err
+        }
+    }
+}
+
+// A NewSessionTicket body checked (tls13_hs.parse_new_session_ticket,
+// #3319) and made a SessionTicket with this connection's resumption secret,
+// hash and cipher suite: (ticket, 0, "") or (null, alert, why).
+fn ticket_from_nst(c: *ClientConn, body: byte[]) -> (ptr, int, string) {
+    np = tls13_hs.NstParsed { lifetime: 0, age_add: 0, nonce_off: 0, nonce_len: 0, ticket_off: 0, ticket_len: 0, max_early_data: 0, alert: 0 }
+    perr = tls13_hs.parse_new_session_ticket(body, &np)
+    if perr != "" { return null, np.alert, perr }
+    nonce = bytes.new(np.nonce_len)
+    if np.nonce_len > 0 { bytes.copy_from_slice(nonce, 0, body[np.nonce_off..np.nonce_off + np.nonce_len]) }
+    ticket = bytes.new(np.ticket_len)
+    bytes.copy_from_slice(ticket, 0, body[np.ticket_off..np.ticket_off + np.ticket_len])
+    st = malloc(sizeof(SessionTicket)) as *SessionTicket
+    st.ticket = ticket
+    st.ticket_len = np.ticket_len
+    st.nonce = nonce
+    st.nonce_len = np.nonce_len
+    st.age_add = np.age_add
+    st.lifetime = np.lifetime
+    hl = c.res_hash_len
+    rm = bytes.new(hl)
+    if hl > 0 { bytes.copy_from_bytes(rm, 0, c.res_master, 0, hl) }
+    st.res_master = rm
+    ha_len = bytes.length(c.res_hash_algo)
+    ha = bytes.new(ha_len)
+    if ha_len > 0 { bytes.copy_from_bytes(ha, 0, c.res_hash_algo, 0, ha_len) }
+    st.hash_algo = ha
+    st.hash_len = hl
+    st.max_early_data = np.max_early_data
+    st.cipher_suite = c.suite
+    st.issued_ms = os.now_monotonic_ms()
+    if st.issued_ms == 0 { st.issued_ms = 1 }
+    return st as ptr, 0, ""
+}
+
+// Does this ticket permit 0-RTT early data (server advertised early_data in the
+// NewSessionTicket)? Returns the max_early_data_size (0 = not allowed).
+ticket_max_early_data(t: ptr) -> int { st = t as *SessionTicket; return st.max_early_data }
+
+// Accessors so callers/tests don't cast to the qualified struct type.
+ticket_len(t: ptr) -> int { st = t as *SessionTicket; return st.ticket_len }
+ticket_nonce_len(t: ptr) -> int { st = t as *SessionTicket; return st.nonce_len }
+ticket_lifetime(t: ptr) -> int { st = t as *SessionTicket; return st.lifetime }
+// The cipher suite of the connection the ticket came on, which 0-RTT data
+// sent with it uses (RFC 8446 4.2.10, #3339).
+ticket_cipher_suite(t: ptr) -> int { st = t as *SessionTicket; return st.cipher_suite }
+
+// 1 when the server accepted the 0-RTT data connect_resume_0rtt sent, so it
+// was delivered; 0 when it was not (no 0-RTT offered, the server refused it
+// or asked for a HelloRetryRequest), and the caller sends it again over the
+// connection if it still wants it delivered (#3336).
+conn_early_accepted(conn: ptr) -> int {
+    if conn == null { return 0 }
+    c = conn as *ClientConn
+    return c.early_accepted
+}
+
+// Resume a TLS 1.3 session with a previously captured NewSessionTicket
+// (RFC 8446 §2.2). Sends a ClientHello carrying the PSK (from the ticket) with
+// a psk_dhe_ke binder, and — if the server accepts the PSK — completes an
+// abbreviated handshake (no Certificate/CertificateVerify) keyed off the PSK.
+// Returns a live ClientConn or (null, error). If the server rejects the PSK,
+// fails with an error (full-handshake fallback is the caller's choice: retry
+// with connect()). host is used for SNI only (no cert to check on resume).
+connect_resume(host: string, port: int, x25519_priv: ptr, ticket: ptr, due_ms: long = 0, cancel: ptr = null) -> (ptr, string) {
+    return connect_resume_ed(host, port, x25519_priv, ticket, null, due_ms, cancel)
+}
+
+// Resume + send 0-RTT early data (RFC 8446 §2.3). `early_data`/`early_len` is
+// application data sent in the FIRST flight, encrypted under the PSK-derived
+// client_early_traffic_secret, before the handshake completes. Only attempted
+// if the ticket permits it (ticket_max_early_data > 0) and the data fits; else
+// it degrades to a normal resume (the early data is NOT sent — caller should
+// send it post-handshake). If the server REJECTS 0-RTT (doesn't echo early_data
+// in EncryptedExtensions), the handshake still completes 1-RTT and the caller
+// must resend the early data over the returned connection (it was not
+// delivered). Returns (conn, "") — check nothing extra; on 0-RTT-reject the
+// data simply wasn't accepted, which is normal and safe for idempotent requests.
+connect_resume_0rtt(host: string, port: int, x25519_priv: ptr, ticket: ptr, early_data: byte[], due_ms: long = 0, cancel: ptr = null) -> (ptr, string) {
+    if early_data.len < 0 { panic("tls13_client.connect_resume_0rtt: the `early_data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int early_len = early_data.len
+    st = ticket as *SessionTicket
+    if st.max_early_data <= 0 || early_len > st.max_early_data {
+        // Ticket forbids 0-RTT (or data too large): fall back to plain resume.
+        return connect_resume_ed(host, port, x25519_priv, ticket, null, due_ms, cancel)
+    }
+    return connect_resume_ed(host, port, x25519_priv, ticket, early_data, due_ms, cancel)
+}
+
+// Core resume, optionally with 0-RTT early data (early_data == null / len 0 for
+// a plain resume): the ticket's PSK, identity and age, then psk_handshake.
+//
+// The PSK's checks (RFC 8446 4.2.11, #3318): the server must take the one
+// identity offered, with a suite of the ticket's hash. 0-RTT data goes under
+// the suite the ticket was issued under (4.2.10, #3339), and the server that
+// takes it must have picked that suite. A HelloRetryRequest (#3325) may ask
+// for a secp256r1 share (the first ClientHello carries only x25519's); the
+// second ClientHello carries no early data, and its binder is computed again
+// over the new transcript.
+fn connect_resume_ed(host: string, port: int, x25519_priv: ptr, ticket: ptr, early_data: byte[], due_ms: long, cancel: ptr) -> (ptr, string) {
+    if early_data.len < 0 { panic("tls13_client.connect_resume_ed: the `early_data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    // A resumption here offers an x25519 share (secp256r1 after a
+    // HelloRetryRequest): a classical key exchange a policy refuses.
+    if key_exchange_policy() != tls13_hs.KX_ANY { return null, "resume: the key exchange policy requires ML-KEM, and a resumption offers x25519 or secp256r1 only; use a full handshake" }
+    int early_len = early_data.len
+    st = ticket as *SessionTicket
+    // Hash context comes from the ticket (the suite that issued it).
+    algo = bytes.to_string(st.hash_algo, bytes.length(st.hash_algo))
+    hl = st.hash_len
+    want_0rtt = 0
+    if early_data != null && early_len > 0 { want_0rtt = 1 }
+    // Early data is protected with the ticket's own suite (4.2.10, #3339);
+    // a ticket that does not say which sends none.
+    _ed_aead, _ed_key_len, ed_algo, _ed_hl, ed_err = suite_params(st.cipher_suite)
+    if string.equals(ed_err, "") != 1 || ed_algo != algo { want_0rtt = 0 }
+
+    // PSK = HKDF-Expand-Label(res_master, "resumption", ticket_nonce, Hash.len)
+    psk = tls13_ks.psk_from_resumption(algo, st.res_master, hl, bytes.view(st.nonce)[0..st.nonce_len])
+
+    // obfuscated_ticket_age is the ticket's age in ms plus its ticket_age_add,
+    // modulo 2^32 (RFC 8446 4.2.11.1). A server that takes 0-RTT data checks
+    // it against its own clock and refuses the data when they differ by more
+    // than its window: OpenSSL 4 does, where 3.x let a bare 0 through. A
+    // ticket with no arrival time sends 0, as before.
+    obf_age = 0
+    if st.issued_ms != 0 {
+        aged = os.now_monotonic_ms() - st.issued_ms
+        if aged < 0 { aged = 0 }
+        obf_age = ((aged + ((st.age_add as long) & 0xFFFFFFFF)) & 0xFFFFFFFF) as int
+    }
+    return psk_handshake(host, port, null, x25519_priv, psk, algo, hl, bytes.view(st.ticket)[0..st.ticket_len], obf_age, 0, want_0rtt, early_data, st.cipher_suite, due_ms, cancel)
+}
+
+// ---- external PSK (RFC 8446 2.2, 4.2.11; a key provisioned out of band) ----
+
+// The bounds of this first cut: a SHA-256 PSK of exactly 32 bytes and an
+// identity of 1 to 64 bytes. RFC 8446 allows identities up to 2^16-1 bytes
+// and keys of any length; these bounds are the ask's and keep a ClientHello
+// with the PSK well inside one record. A wider identity or key is refused
+// here rather than half supported.
+const EXTERNAL_PSK_KEY_LEN = 32
+const EXTERNAL_PSK_MAX_IDENTITY = 64
+
+// A TLS 1.3 handshake authenticated by an EXTERNAL pre-shared key (RFC 8446
+// 2.2): a key and its identity that the two ends were given out of band, not
+// a resumption ticket. connect_psk dials host:port itself; connect_socket_psk
+// runs over a socket the caller connected. Each returns the module's usual
+// (ClientConn, "") or (null, why); conn_send, conn_recv, conn_key_update and
+// close_conn work on the connection as on any other.
+//
+// What it does and refuses:
+//   - psk_dhe_ke only (4.2.9): the server must answer with a key_share, so
+//     every session has a fresh ECDHE secret (x25519, or secp256r1 after a
+//     HelloRetryRequest) besides the PSK; a psk_ke answer is refused
+//     (missing_extension).
+//   - the binder is keyed with the "ext binder" label (7.1), never "res
+//     binder", over the ClientHello truncated before the binders, and is
+//     computed again after a HelloRetryRequest over message_hash(ClientHello1),
+//     the HelloRetryRequest and the second ClientHello (4.2.11.2, 4.4.1).
+//   - the server must select identity 0, the only one offered
+//     (illegal_parameter), and one of the two SHA-256 suites, the only ones
+//     offered (TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256): the
+//     PSK is SHA-256, and a suite of another hash is illegal_parameter.
+//   - no fallback: a server that does not take the PSK (no pre_shared_key in
+//     its ServerHello, a Certificate flight instead) is refused, as is one
+//     that sends a Certificate after taking it, and TLS 1.2. There is no
+//     certificate check on this path at all; the key is the authentication.
+//   - a wrong key cannot complete: a server checks the binder and refuses
+//     (it says decrypt_error or illegal_parameter), and a server that did
+//     not check it derives other handshake keys, so its flight does not
+//     open (bad_record_mac) and its Finished would not verify (the Finished
+//     comparison is constant-time, bytes_equal). Each is an error string
+//     other than EOF's and a timeout's.
+//   - no 0-RTT and no early data; no SNI from connect_socket_psk (it knows
+//     no host name); connect_psk sends `host` as SNI when it is not "".
+//
+// Keys: `identity` and `key` are borrowed for the call and never kept: the
+// key is copied into a buffer of the handshake's own, which is wiped (as is
+// every secret derived from it: early, binder, handshake and Finished keys,
+// the ECDHE secret and private scalars) on success and on every failure
+// path. The caller still owns its own copy and wipes it when done. Both may
+// hold any bytes, NUL included. The ephemeral key shares, client random and
+// session id come from the system CSPRNG; when it fails the call fails
+// closed ("no randomness available for the handshake") without sending
+// anything. The connection keeps the application traffic secrets and the
+// resumption master secret, as any other does, and close_conn wipes them.
+//
+// The caller binds an identity and key to the peer it means: the client
+// learns nothing else about who answered.
+connect_psk(host: string, port: int, identity: byte[], key: byte[], due_ms: long = 0, cancel: ptr = null) -> (ptr, string) {
+    return external_psk(host, port, null, identity, key, due_ms, cancel)
+}
+
+// connect_psk over `sock`, an already-connected std.tcp socket. The socket
+// is the connection's from the call on: the returned connection closes it
+// at close_conn, and every failure, a refused argument included, closes it
+// before returning, so the caller never closes it after this call. A null
+// socket is refused and there is nothing to close.
+connect_socket_psk(sock: @keep ptr, identity: byte[], key: byte[]) -> (ptr, string) {
+    if sock == null { return null, "connect_socket_psk: the socket is null" }
+    return external_psk("", 0, sock, identity, key, 0, null)
+}
+
+// "" when `identity` and `key` are within this cut's bounds, else why not.
+fn external_psk_refusal(identity: byte[], key: byte[]) -> string {
+    if key_exchange_policy() != tls13_hs.KX_ANY {
+        return "external PSK: the key exchange policy requires ML-KEM, and a PSK handshake offers x25519 or secp256r1 only"
+    }
+    if identity.len < 1 || identity.len > EXTERNAL_PSK_MAX_IDENTITY {
+        return "external PSK: the identity must be 1 to ${EXTERNAL_PSK_MAX_IDENTITY} bytes, not ${identity.len}"
+    }
+    if key.len != EXTERNAL_PSK_KEY_LEN {
+        return "external PSK: the key must be ${EXTERNAL_PSK_KEY_LEN} bytes (SHA-256), not ${key.len}"
+    }
+    return ""
+}
+
+fn external_psk(host: string, port: int, sock: @keep ptr, identity: byte[], key: byte[], due_ms: long, cancel: ptr) -> (ptr, string) {
+    why = external_psk_refusal(identity, key)
+    if why != "" {
+        if sock != null { tcp.close(sock) }
+        return null, why
+    }
+    priv = rand_into(32)
+    if priv == null {
+        if sock != null { tcp.close(sock) }
+        return null, "no randomness available for the handshake"
+    }
+    // The handshake's own copy of the key, which psk_handshake wipes.
+    psk = bytes.new(EXTERNAL_PSK_KEY_LEN)
+    bytes.copy_from_slice(psk, 0, key[0..EXTERNAL_PSK_KEY_LEN])
+    conn, err = psk_handshake(host, port, sock, priv, psk, "sha256", 32, identity, 0, 1, 0, null, 0, due_ms, cancel)
+    bytes.wipe_free(priv)
+    return conn, err
+}
+
+// The PSK handshake both kinds of PSK run (RFC 8446 2.2): one identity
+// offered with psk_dhe_ke, the binder over the truncated ClientHello, the
+// abbreviated flight (EncryptedExtensions, Finished), then the client
+// Finished.
+//   adopt_sock  a connected socket to run over, or null to dial host:port;
+//               closed on every failure, the connection's on success
+//   psk         the PSK, `hl` bytes of hash `algo`: CONSUMED (wiped and
+//               freed) on every path
+//   identity    the PskIdentity, borrowed; obf_age its obfuscated_ticket_age
+//               (0 for an external PSK, 4.2.11)
+//   external    1 for an out-of-band PSK: the "ext binder" label, the
+//               SHA-256 suites alone; 0 for a resumption ticket's
+//   want_early  1 to send early_data (resumption only) under the suite
+//               ed_suite, the ticket's
+fn psk_handshake(host: string, port: int, adopt_sock: @keep ptr, x25519_priv: ptr, psk: ptr, algo: string, hl: int, identity: byte[], obf_age: int, external: int, want_early: int, early_data: byte[], ed_suite: int, due_ms: long, cancel: ptr) -> (ptr, string) {
+    if early_data.len < 0 { panic("tls13_client.psk_handshake: the `early_data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if identity.len < 0 { panic("tls13_client.psk_handshake: the `identity` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    sock, dial_err = dial_bounded(host, port, adopt_sock, due_ms, cancel)
+    if sock == null {
+        tls13_ks.free_secret(psk)
+        return null, dial_err
+    }
+    conn, err = psk_handshake_on(sock, host, x25519_priv, psk, algo, hl, identity, obf_age, external, want_early, early_data, ed_suite)
+    return finish_handshake(sock, conn, err)
+}
+
+// psk_handshake over `sock`, which it never closes: on failure the caller
+// (finish_handshake) does. `psk` is consumed on every path.
+fn psk_handshake_on(sock: @keep ptr, host: string, x25519_priv: ptr, psk: ptr, algo: string, hl: int, identity: byte[], obf_age: int, external: int, want_early: int, early_data: byte[], ed_suite: int) -> (ptr, string) {
+    ed_aead, ed_key_len, _ed_algo, _ed_hl, _ed_err = suite_params(ed_suite)
+    want_0rtt = want_early
+    if external == 1 { want_0rtt = 0 }
+    // Errors name the handshake they end: "${what}: ..." or "external PSK: ...".
+    what = "resume"
+    if external == 1 { what = "external PSK" }
+    rejected = "server rejected the PSK (no resumption)"
+    if external == 1 { rejected = "server did not take the external PSK (no pre_shared_key in its ServerHello)" }
+
+    pub = x25519.base_point(x25519_priv)
+    rnd = rand_into(32)
+    sid = rand_into(32)
+    if rnd == null || sid == null {
+        if rnd != null { bytes.wipe_free(rnd) }
+        if sid != null { bytes.wipe_free(sid) }
+        bytes.wipe_free(pub); tls13_ks.free_secret(psk)
+        return null, "no randomness available for the handshake"
+    }
+
+    // The PSK ClientHello (+ early_data when sending 0-RTT), its binder
+    // computed over the truncated ClientHello and patched in. An external
+    // PSK offers the SHA-256 suites alone.
+    pch = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+    tls13_hs.client_hello_psk(rnd, bytes.view(sid)[0..32], pub, host, identity, obf_age, hl, want_0rtt, external, &pch)
+    ch = pch.buf
+    ch_len = pch.buf_len
+    early = tls13_ks.early_secret_psk(algo, bytes.view(psk)[0..hl])
+    tr = transcript_new()
+    patch_binder(ch, pch.binder_off, pch.truncated_len, early, algo, hl, tr, external)
+    transcript_add(tr, bytes.view(ch)[0..ch_len])
+    serr = send_plaintext_handshake(sock, bytes.view(ch)[0..ch_len])
+    if string.equals(serr, "") != 1 {
+        tls13_ks.free_secret(early); tls13_ks.free_secret(psk); cleanup_hello(pub, rnd, sid, ch); transcript_free(tr)
+        return null, serr
+    }
+
+    // Middlebox compatibility (D.4, #3322): with early data, the dummy
+    // change_cipher_spec goes right after the ClientHello.
+    ccs_sent = 0
+    if want_0rtt == 1 {
+        send_dummy_ccs(sock)
+        ccs_sent = 1
+    }
+
+    // 0-RTT: the early data goes now, as application_data records under the
+    // client_early_traffic_secret = Derive-Secret(early, "c e traffic",
+    // ClientHello). The context stays: EndOfEarlyData goes under it too
+    // (4.5, #3336).
+    ed_ctx = null
+    if want_0rtt == 1 {
+        ch_hash = hash_bytes_algo(bytes.view(ch)[0..ch_len], algo)
+        ets = tls13_ks.early_traffic_secret(algo, early, bytes.view(ch_hash)[0..hl])
+        ek = tls13_ks.write_key(algo, bytes.view(ets)[0..hl], ed_key_len)
+        eiv = tls13_ks.write_iv(algo, ets)
+        ed_ctx = tls13_record.new_aead(ed_aead, bytes.view(ek)[0..ed_key_len], eiv)
+        // The early data in as many records as it takes (#3380); a short
+        // send ends the attempt before the ServerHello is read.
+        ed_sent = cli_send_sealed(sock, ed_ctx, tls13_record.CONTENT_APPLICATION_DATA, early_data)
+        bytes.wipe_free(ch_hash); tls13_ks.free_secret(ets); tls13_ks.free_secret(ek); tls13_ks.free_secret(eiv)
+        if ed_sent == 0 {
+            tls13_record.free_ctx(ed_ctx)
+            tls13_ks.free_secret(early); tls13_ks.free_secret(psk); cleanup_hello(pub, rnd, sid, ch); transcript_free(tr)
+            return null, "${what}: the early data could not be sent"
+        }
+    }
+
+    rio = recio_new(sock)
+
+    // The ServerHello, after at most one HelloRetryRequest.
+    p256_priv = null
+    retried = 0
+    hrr_suite = 0
+    sh = null
+    shrec = null
+    sh_msg_len = 0
+    err = ""
+    alert = 0
+    parsed = tls13_hs.ShParsed { version: 0, cipher_suite: 0, group: 0, key_share: null, key_share_len: 0, is_hello_retry: 0, psk_accepted: 0, alert: 0 }
+    reading = 1
+    while reading == 1 {
+        shrec2, shlen, sherr = recio_next_hs(rio)
+        if string.equals(sherr, "") != 1 {
+            err = sherr
+            alert = rio.alert
+            reading = 0
+        } else {
+            shrec = shrec2
+            sh_msg_len = shlen - 5
+            sh = bytes.new(sh_msg_len)
+            bytes.copy_from_bytes(sh, 0, shrec, 5, sh_msg_len)
+            perr = tls13_hs.parse_server_hello(bytes.view(sh)[0..sh_msg_len], &parsed)
+            if string.equals(perr, "") == 1 {
+                shares = GB_X25519
+                if p256_priv != null { shares = GB_SECP256R1 }
+                ha, herr = check_hello_fields(&parsed, sh, sid, retried, hrr_suite, GB_X25519 | GB_SECP256R1, shares)
+                if ha != 0 {
+                    parsed.alert = ha
+                    perr = herr
+                }
+            }
+            if string.equals(perr, "") != 1 {
+                err = perr
+                alert = parsed.alert
+                reading = 0
+            } else if parsed.is_hello_retry == 1 {
+                _ha, _hk, halgo, _hh, _he = suite_params(parsed.cipher_suite)
+                if external == 1 && parsed.cipher_suite == tls13_hs.TLS_AES_256_GCM_SHA384 {
+                    // Not offered: the external PSK's ClientHello names the
+                    // SHA-256 suites alone (4.1.4).
+                    err = "hello retry request: cipher suite ${parsed.cipher_suite} was not offered"
+                    alert = ALERT_ILLEGAL_PARAMETER
+                    reading = 0
+                } else if halgo != algo {
+                    // The second ClientHello may offer no PSK of another
+                    // hash (4.2.11), and without the PSK there is nothing
+                    // to resume.
+                    err = "${what}: the HelloRetryRequest chose a suite of another hash than the ticket's"
+                    alert = ALERT_HANDSHAKE_FAILURE
+                    reading = 0
+                } else {
+                    // A secp256r1 share when asked for; else the same one.
+                    share = bytes.new(0)
+                    share_len = 0
+                    if parsed.group == tls13_hs.GROUP_SECP256R1 {
+                        p256_priv = fresh_p256_priv()
+                        if p256_priv != null {
+                            bytes.wipe_free(share)
+                            share, share_len = keyshare_for_group(tls13_hs.GROUP_SECP256R1, p256_priv)
+                        }
+                    }
+                    if parsed.group == tls13_hs.GROUP_SECP256R1 && p256_priv == null {
+                        bytes.wipe_free(share)
+                        err = "no randomness available for the handshake"
+                        alert = ALERT_INTERNAL_ERROR
+                        reading = 0
+                    } else {
+                        tr = transcript_retry(tr, bytes.view(ch)[0..ch_len], bytes.view(sh)[0..sh_msg_len], algo)
+                        pch2 = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
+                        tls13_hs.client_hello_retry(bytes.view(ch)[0..ch_len], parsed.group, bytes.view(share)[0..share_len], bytes.view(sh)[parsed.cookie_off..parsed.cookie_off + parsed.cookie_len], &pch2)
+                        bytes.wipe_free(share)
+                        bytes.wipe_free(ch)
+                        ch = pch2.buf
+                        ch_len = pch2.buf_len
+                        patch_binder(ch, pch2.binder_off, pch2.truncated_len, early, algo, hl, tr, external)
+                        transcript_add(tr, bytes.view(ch)[0..ch_len])
+                        if ccs_sent == 0 {
+                            send_dummy_ccs(sock)
+                            ccs_sent = 1
+                        }
+                        serr2 = send_plaintext_handshake_v(sock, bytes.view(ch)[0..ch_len], 0x03)
+                        bytes.wipe_free(sh); bytes.wipe_free(shrec)
+                        sh = null
+                        shrec = null
+                        if string.equals(serr2, "") != 1 {
+                            err = serr2
+                            reading = 0
+                        }
+                        // The early data sent is lost: no 0-RTT after a
+                        // HelloRetryRequest (4.2.10).
+                        want_0rtt = 0
+                        retried = 1
+                        hrr_suite = parsed.cipher_suite
+                    }
+                }
+            } else {
+                reading = 0
+            }
+        }
+    }
+    tls13_ks.free_secret(early)
+
+    // The PSK checks, then the key share: psk_dhe_ke over the group this
+    // ClientHello has a share for.
+    if err == "" && parsed.psk_accepted != 1 {
+        err = rejected
+        // An external PSK is the only authentication on offer: a server
+        // that did not take it cannot be authenticated, and there is no
+        // certificate fallback (handshake_failure).
+        if external == 1 { alert = ALERT_HANDSHAKE_FAILURE }
+    }
+    rec_aead, rec_key_len, hash_algo, hash_len, _suite_err = suite_params(parsed.cipher_suite)
+    if err == "" && external == 1 && parsed.cipher_suite == tls13_hs.TLS_AES_256_GCM_SHA384 {
+        err = "server hello: cipher suite ${parsed.cipher_suite} was not offered"
+        alert = ALERT_ILLEGAL_PARAMETER
+    }
+    if err == "" && parsed.selected_identity != 0 {
+        err = "server hello: selected_identity ${parsed.selected_identity}, but the client offered one PSK"
+        alert = ALERT_ILLEGAL_PARAMETER
+    }
+    if err == "" && hash_algo != algo {
+        err = "server hello: a cipher suite whose hash is not the PSK's"
+        alert = ALERT_ILLEGAL_PARAMETER
+    }
+    want_group = tls13_hs.GROUP_X25519
+    if p256_priv != null { want_group = tls13_hs.GROUP_SECP256R1 }
+    if err == "" && parsed.key_share == null {
+        err = "server hello: no key_share, but the client offered only psk_dhe_ke"
+        alert = ALERT_MISSING_EXTENSION
+    }
+    if err == "" && parsed.group != want_group {
+        err = "server hello: key_share group ${parsed.group}, not the one the ClientHello has a share for"
+        alert = ALERT_ILLEGAL_PARAMETER
+    }
+    shared = null
+    if err == "" {
+        priv = x25519_priv
+        if p256_priv != null { priv = p256_priv }
+        sh2, agerr = ecdhe_shared(parsed.group, priv, parsed.key_share, parsed.key_share_len)
+        shared = sh2
+        if string.equals(agerr, "") != 1 || shared == null {
+            if string.equals(agerr, "") == 1 { agerr = "key exchange failed" }
+            err = agerr
+            alert = ALERT_ILLEGAL_PARAMETER
+        }
+    }
+    if p256_priv != null { bytes.wipe_free(p256_priv) }
+    if err != "" {
+        if alert != 0 { send_plain_alert(sock, alert) }
+        if ed_ctx != null { tls13_record.free_ctx(ed_ctx) }
+        if shared != null { bytes.wipe_free(shared) }
+        if parsed.key_share != null { bytes.wipe_free(parsed.key_share) }
+        if sh != null { bytes.wipe_free(sh) }
+        if shrec != null { bytes.wipe_free(shrec) }
+        tls13_ks.free_secret(psk)
+        cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
+        return null, err
+    }
+    transcript_add(tr, bytes.view(sh)[0..sh_msg_len])
+
+    // Handshake keys keyed off the PSK early secret (RFC 8446 §7.1 resumption).
+    shared_len = bytes.length(shared)
+    th_chsh = transcript_hash_algo(tr, hash_algo)
+    keys = derive_handshake_keys_psk(bytes.view(psk)[0..hl], bytes.view(shared)[0..shared_len], bytes.view(th_chsh)[0..hash_len], rec_key_len, hash_algo)
+    srv_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_server_key(keys))[0..rec_key_len], hs_server_iv(keys))
+
+    // Read the abbreviated flight (EncryptedExtensions + Finished; NO cert).
+    fl = bytes.new(16384)
+    bytes.set(fl, 0, 0)
+    fllen = 0
+    ferr = ""
+    fllen, ferr, falert = read_flight(rio, srv_ctx, fl)
+    // The second flight starts with the dummy change_cipher_spec (D.4,
+    // #3322) unless it went already, after the first ClientHello with early
+    // data or before the second.
+    if ccs_sent == 0 { send_dummy_ccs(sock) }
+    if string.equals(ferr, "") != 1 && falert != 0 {
+        fa_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+        send_alert_hs(sock, fa_ctx, ALERT_LEVEL_FATAL, falert)
+        tls13_record.free_ctx(fa_ctx)
+    }
+
+    // EncryptedExtensions then Finished, nothing else (RFC 8446 2.2, #3324);
+    // the extensions answer only what the resuming ClientHello offered
+    // (4.2, #3315).
+    if string.equals(ferr, "") == 1 {
+        r_offered = tls13_hs.OFFER_ALPN | tls13_hs.OFFER_PSK
+        if string.length(host) > 0 { r_offered = r_offered | tls13_hs.OFFER_SNI }
+        if want_0rtt == 1 { r_offered = r_offered | tls13_hs.OFFER_EARLY }
+        ree_alert, ree_err = check_flight(fl, fllen, r_offered, 0, hash_len)
+        if ree_alert != 0 {
+            ferr = ree_err
+            ree_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+            send_alert_hs(sock, ree_ctx, ALERT_LEVEL_FATAL, ree_alert)
+            tls13_record.free_ctx(ree_ctx)
+        }
+    }
+
+    // Did the server ACCEPT 0-RTT? It echoes early_data (ext 42) in its
+    // EncryptedExtensions, and must have picked the ticket's suite (4.2.10,
+    // #3339). On accept, EndOfEarlyData goes before the client Finished; on
+    // reject the early data was dropped (conn_early_accepted says so).
+    zero_rtt_accepted = 0
+    if want_0rtt == 1 && string.equals(ferr, "") == 1 {
+        zero_rtt_accepted = flight_has_early_data_ext(fl, fllen)
+        if zero_rtt_accepted == 1 && parsed.cipher_suite != ed_suite {
+            // The server that took the early data reads the client under
+            // the early traffic keys until EndOfEarlyData (4.5), so the
+            // alert goes under them.
+            ferr = "encrypted extensions: early data accepted under cipher suite ${parsed.cipher_suite}, not the ticket's ${ed_suite}"
+            send_alert_hs(sock, ed_ctx, ALERT_LEVEL_FATAL, ALERT_ILLEGAL_PARAMETER)
+        }
+    }
+
+    result = null
+    result_err = ferr
+    if string.equals(ferr, "") == 1 {
+        th_before_finished, th_through_cert = add_flight_capture_prefinished(tr, fl, fllen, hash_algo)
+        server_verify_data, _svd_len = extract_server_finished(fl, fllen)
+        // Verify server Finished (no cert auth on resume — the PSK binds identity).
+        expected = finished_verify_data_algo(hs_server_secret(keys), bytes.view(th_before_finished)[0..hash_len], hash_algo, hash_len)
+        if bytes_equal(expected, bytes.view(server_verify_data)[0..hash_len]) != 1 {
+            result_err = "${what}: server Finished MAC verification failed"
+            rf_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+            send_alert_hs(sock, rf_ctx, ALERT_LEVEL_FATAL, ALERT_DECRYPT_ERROR)
+            tls13_record.free_ctx(rf_ctx)
+        } else {
+            // The application traffic secrets are over ClientHello..server
+            // Finished (7.1), whether or not early data was accepted: the
+            // EndOfEarlyData after it is the client Finished's only (#3336).
+            th_sf = transcript_hash_algo(tr, hash_algo)
+            ms = tls13_ks.master_secret(hash_algo, hs_handshake_secret(keys))
+            c_ap = tls13_ks.traffic_secret(hash_algo, ms, "c ap traffic", bytes.view(th_sf)[0..hash_len])
+            s_ap = tls13_ks.traffic_secret(hash_algo, ms, "s ap traffic", bytes.view(th_sf)[0..hash_len])
+            cli_hs_ctx = tls13_record.new_aead(rec_aead, bytes.view(hs_client_key(keys))[0..rec_key_len], hs_client_iv(keys))
+            // If 0-RTT was accepted, signal the end of early data (RFC 8446
+            // 4.5) under the early traffic keys, and fold it into the
+            // transcript the client Finished covers.
+            sent = 1 // every record of the client's flight sealed and sent (#3380)
+            if zero_rtt_accepted == 1 {
+                eoed = build_end_of_early_data()
+                sent = sent & cli_send_sealed(sock, ed_ctx, tls13_record.CONTENT_HANDSHAKE, bytes.view(eoed))
+                transcript_add(tr, bytes.view(eoed))
+                bytes.wipe_free(eoed)
+            }
+            th_cv = transcript_hash_algo(tr, hash_algo)
+            cvd = finished_verify_data_algo(hs_client_secret(keys), bytes.view(th_cv)[0..hash_len], hash_algo, hash_len)
+            bytes.wipe_free(th_cv)
+            cfin = build_finished_msg(cvd)
+            sent = sent & cli_send_sealed(sock, cli_hs_ctx, tls13_record.CONTENT_HANDSHAKE, bytes.view(cfin))
+            transcript_add(tr, bytes.view(cfin))
+            th_cf = transcript_hash_algo(tr, hash_algo)
+            res_master2 = tls13_kdf.derive_secret(hash_algo, bytes.view(ms)[0..hash_len], "res master", bytes.view(th_cf)[0..hash_len])
+            bytes.wipe_free(th_cf)
+            // The connection keeps c_ap and s_ap for KeyUpdate (#3320).
+            if sent == 1 {
+                result = new_client_conn(sock, rio as ptr, parsed.cipher_suite, c_ap, s_ap, res_master2, parsed.group)
+                rc = result as *ClientConn
+                rc.early_accepted = zero_rtt_accepted
+            } else {
+                tls13_ks.free_secret(c_ap); tls13_ks.free_secret(s_ap); tls13_ks.free_secret(res_master2)
+                result_err = "${what}: the client's flight could not be sent"
+            }
+            bytes.wipe_free(cvd); bytes.wipe_free(cfin)
+            tls13_record.free_ctx(cli_hs_ctx)
+            tls13_ks.free_secret(ms); bytes.wipe_free(th_sf)
+        }
+        bytes.wipe_free(expected)
+        if th_through_cert != null { bytes.wipe_free(th_through_cert) }
+        if th_before_finished != null { bytes.wipe_free(th_before_finished) }
+        if server_verify_data != null { bytes.wipe_free(server_verify_data) }
+    }
+
+    if ed_ctx != null { tls13_record.free_ctx(ed_ctx) }
+    bytes.wipe_free(fl)
+    tls13_record.free_ctx(srv_ctx)
+    free_hs_keys(keys)
+    bytes.wipe_free(th_chsh); bytes.wipe_free(shared); tls13_ks.free_secret(psk)
+    if parsed.key_share != null { bytes.wipe_free(parsed.key_share) }
+    bytes.wipe_free(sh); bytes.wipe_free(shrec)
+    cleanup_hello(pub, rnd, sid, ch); transcript_free(tr)
+    if result == null {
+        recio_free(rio)
+    }
+    return result, result_err
+}
+
+// Patch the PSK binder of the ClientHello `ch` at `binder_off`:
+// HMAC(finished key of the binder_key from `early`, Transcript-Hash(what
+// `prefix` holds, then ch's first `truncated_len` bytes)) (RFC 8446
+// 4.2.11.2). `prefix` is empty for a first ClientHello, and holds
+// message_hash and the HelloRetryRequest for a second (#3325). `external`
+// 1 keys it with the external PSK's binder key, else the resumption one's.
+fn patch_binder(ch: ptr, binder_off: int, truncated_len: int, early: ptr, algo: string, hl: int, prefix: ptr, external: int) {
+    // "ext binder" for an external PSK, "res binder" for a ticket's (7.1).
+    bkey = null
+    if external == 1 {
+        bkey = tls13_ks.external_binder_key(algo, early)
+    } else {
+        bkey = tls13_ks.binder_key(algo, early)
+    }
+    bfk = finished_key_algo(bkey, algo, hl)
+    pt = prefix as *Transcript
+    t = transcript_new()
+    if pt.len > 0 { transcript_add(t, bytes.view(pt.buf)[0..pt.len]) }
+    transcript_add(t, bytes.view(ch)[0..truncated_len])
+    th = transcript_hash_algo(t, algo)
+    transcript_free(t)
+    binder = hmac.bytes(algo, bytes.view(bfk)[0..hl], bytes.view(th)[0..hl])
+    bp = 0
+    while bp < hl {
+        bytes.set(ch, binder_off + bp, bytes.get(binder, bp) & 0xFF)
+        bp = bp + 1
+    }
+    tls13_ks.free_secret(bkey); tls13_ks.free_secret(bfk); bytes.wipe_free(th); tls13_ks.free_secret(binder)
+}
+
+// SHA-256/384 of a bytes buffer prefix (fresh Hash.len buffer).
+fn hash_bytes_algo(data: byte[], algo: string) -> ptr {
+    ctx, err = sha2.new(algo)
+    if err != "" { return null }
+    sha2.update(ctx, data)
+    return sha2.final_bytes(ctx)
+}
+
+free_ticket(t: ptr) {
+    if t == null { return }
+    st = t as *SessionTicket
+    if st.ticket != null { bytes.wipe_free(st.ticket) }
+    if st.nonce != null { bytes.wipe_free(st.nonce) }
+    if st.res_master != null { bytes.wipe_free(st.res_master) }
+    if st.hash_algo != null { bytes.wipe_free(st.hash_algo) }
+    libc_free(t)
+}
+
+// Copy a string into a fresh bytes buffer (used to stash the hash-algo name in
+// the connection for later resumption).
+fn str_to_bytes_local(s: string) -> ptr {
+    n = string_length(s)
+    b = bytes.new(n)
+    if n > 0 { bytes.set(b, n - 1, 0) }
+    i = 0
+    while i < n {
+        bytes.set(b, i, string_char_at_n(s, n, i) & 0xFF)
+        i = i + 1
+    }
+    return b
+}
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+
+// ============================================================================
+// Server authentication (RFC 8446 §4.4.2 / §4.4.3 + RFC 5280/6125): extract the
+// leaf cert from the Certificate message, verify the CertificateVerify
+// signature over the transcript hash through Certificate (proving the peer
+// holds the leaf private key), then enforce validity, hostname/SAN, and chain-
+// to-a-trusted-anchor. Every step fails closed. Only ECDSA-P256 CertificateVerify
+// is handled (fails closed otherwise); the chain sig-verify handles RSA + ECDSA.
+// ============================================================================
+
+// Extract the leaf certificate DER from a Certificate message body (RFC 8446
+// §4.4.2): cert_request_context<1> + certificate_list<3>, first entry's
+// cert_data<3> is the leaf DER. Returns (der, der_len, "") or (null,0,err).
+fn extract_leaf_der(body: byte[]) -> (ptr, int, string) {
+    if body.len < 0 { panic("tls13_client.extract_leaf_der: the `body` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int body_len = body.len
+    if body_len < 1 { return null, 0, "certificate: truncated context" }
+    ctx_len = body[0] & 0xFF
+    p = 1 + ctx_len
+    if p + 3 > body_len { return null, 0, "certificate: truncated list length" }
+    list_len = ((body[p] & 0xFF) << 16) | ((body[p + 1] & 0xFF) << 8) | (body[p + 2] & 0xFF)
+    p = p + 3
+    if p + list_len > body_len { return null, 0, "certificate: list overruns" }
+    if list_len < 3 { return null, 0, "certificate: empty list" }
+    cert_len = ((body[p] & 0xFF) << 16) | ((body[p + 1] & 0xFF) << 8) | (body[p + 2] & 0xFF)
+    p = p + 3
+    if p + cert_len > body_len { return null, 0, "certificate: cert_data overruns" }
+    der = bytes.new(cert_len)
+    if cert_len > 0 { bytes.set(der, cert_len - 1, 0) }
+    bytes.copy_from_slice(der, 0, body[p..p + cert_len])
+    return der, cert_len, ""
+}
+
+// Extract a stapled OCSP response from the LEAF CertificateEntry's extensions
+// (RFC 8446 §4.4.2.1: the certificate_list entry after cert_data<3> is
+// extensions<2>; a status_request (type 5) extension holds a
+// CertificateStatus { status_type = ocsp(1), OCSPResponse<3> }). Returns the
+// OCSP response DER (fresh bytes; caller frees) + its length, or (null, 0) if
+// none is stapled. Best-effort — a parse hiccup just means "no staple".
+fn extract_stapled_ocsp(body: byte[]) -> (ptr, int) {
+    if body.len < 0 { panic("tls13_client.extract_stapled_ocsp: the `body` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int body_len = body.len
+    if body_len < 1 { return null, 0 }
+    ctx_len = body[0] & 0xFF
+    p = 1 + ctx_len
+    if p + 3 > body_len { return null, 0 }
+    _list_len = ((body[p] & 0xFF) << 16) | ((body[p + 1] & 0xFF) << 8) | (body[p + 2] & 0xFF)
+    p = p + 3
+    // First CertificateEntry: cert_data<3>, then extensions<2>.
+    if p + 3 > body_len { return null, 0 }
+    cert_len = ((body[p] & 0xFF) << 16) | ((body[p + 1] & 0xFF) << 8) | (body[p + 2] & 0xFF)
+    p = p + 3 + cert_len
+    if p + 2 > body_len { return null, 0 }
+    ext_total = ((body[p] & 0xFF) << 8) | (body[p + 1] & 0xFF)
+    p = p + 2
+    ext_end = p + ext_total
+    if ext_end > body_len { return null, 0 }
+    while p + 4 <= ext_end {
+        et = ((body[p] & 0xFF) << 8) | (body[p + 1] & 0xFF)
+        el = ((body[p + 2] & 0xFF) << 8) | (body[p + 3] & 0xFF)
+        q = p + 4
+        if et == 5 {
+            // status_request ext body = CertificateStatus:
+            //   status_type(1) || OCSPResponse<3>
+            if el >= 4 {
+                stype = body[q] & 0xFF
+                if stype == 1 {
+                    olen = ((body[q + 1] & 0xFF) << 16) | ((body[q + 2] & 0xFF) << 8) | (body[q + 3] & 0xFF)
+                    ostart = q + 4
+                    if ostart + olen <= ext_end {
+                        ob = bytes.new(olen)
+                        if olen > 0 { bytes.set(ob, olen - 1, 0); bytes.copy_from_slice(ob, 0, body[ostart..ostart + olen]) }
+                        return ob, olen
+                    }
+                }
+            }
+        }
+        p = q + el
+    }
+    return null, 0
+}
+
+// Parse a CertificateVerify body (RFC 8446 §4.4.3): algorithm(uint16) +
+// signature<2>. Returns (scheme, sig, sig_len, "").
+fn parse_cert_verify(body: byte[]) -> (int, ptr, int, string) {
+    if body.len < 0 { panic("tls13_client.parse_cert_verify: the `body` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int body_len = body.len
+    if body_len < 4 { return 0, null, 0, "certverify: truncated" }
+    scheme = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF)
+    sig_len = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF)
+    if 4 + sig_len > body_len { return 0, null, 0, "certverify: signature overruns" }
+    sig = bytes.new(sig_len)
+    if sig_len > 0 { bytes.set(sig, sig_len - 1, 0) }
+    bytes.copy_from_slice(sig, 0, body[4..4 + sig_len])
+    return scheme, sig, sig_len, ""
+}
+
+// Load the trust anchors a connection verifies against. Returns (anchors, "")
+// or (null, why) -- and connect() fails closed on null, so a store that cannot
+// be found is a refused connection, never an unauthenticated one.
+//
+// Resolution, first match wins:
+//   1. `cafile`, when the caller pinned one (set_cafile): ONLY that. A pin
+//      that does not load fails; it never quietly widens to the system store.
+//   2. SSL_CERT_FILE and/or SSL_CERT_DIR, the de-facto overrides curl and
+//      OpenSSL honour. When either is set, the union of what they name is the
+//      store and the OS defaults are not consulted. SSL_CERT_DIR may list
+//      several directories, separated by ':' (';' on Windows), as OpenSSL
+//      reads it.
+//   3. On Windows, every certificate of the ROOT system store together with
+//      the first bundle file of the list std.http.client's OpenSSL path looks
+//      for too. std/net/aether_tls_trust.c owns both, for both stacks, so the two
+//      cannot look in different places again (#2675). Elsewhere these come
+//      back empty and the next step decides.
+//   4. The OS defaults: the first bundle file that exists, else the first
+//      certificate directory that loads anything. Android has no bundle at
+//      all, only one-certificate-per-file directories, which is why the
+//      directory probe exists.
+fn load_trust_anchors(cafile: string) -> (ptr, string) {
+    if cafile != "" {
+        return tls13_cert.trust_store_load(cafile)
+    }
+
+    // An unset variable is the null string, which reads as "" (#3129). It
+    // used to interpolate as the text "(null)", which was once returned as
+    // the path and made every fallback unreachable.
+    env_file = os.getenv("SSL_CERT_FILE")
+    env_dir = os.getenv("SSL_CERT_DIR")
+    if env_file != "" || env_dir != "" {
+        anchors = list_new()
+        first_err = ""
+        if env_file != "" {
+            _n, ferr = tls13_cert.trust_store_add(anchors, env_file)
+            if string.equals(ferr, "") != 1 { first_err = "SSL_CERT_FILE: ${ferr}" }
+        }
+        if env_dir != "" {
+            derr = add_cert_dir_list(anchors, env_dir)
+            if string.equals(derr, "") != 1 {
+                if string.equals(first_err, "") == 1 { first_err = "SSL_CERT_DIR: ${derr}" }
+            }
+        }
+        if list_size(anchors) == 0 {
+            tls13_cert.free_anchors(anchors)
+            if string.equals(first_err, "") == 1 {
+                first_err = "no certificates found in SSL_CERT_FILE / SSL_CERT_DIR"
+            }
+            return null, first_err
+        }
+        return anchors, ""
+    }
+
+    win = load_windows_anchors()
+    if win != null { return win, "" }
+
+    // Bundle files.
+    b = first_existing_file3(
+        "/etc/ssl/certs/ca-certificates.crt", // Debian/Ubuntu/Alpine
+        "/etc/pki/tls/certs/ca-bundle.crt", // Fedora/RHEL/CentOS
+        "/etc/ssl/cert.pem") // *BSD / macOS (LibreSSL)
+    if string.length(b) > 0 {
+        return tls13_cert.trust_store_load(b)
+    }
+
+    // Certificate directories: Android's two (the updatable Conscrypt APEX
+    // store first, Android 14+, then the system image's), then the hashed
+    // directory most Linux distributions keep beside the bundle.
+    a1, _e1 = load_cert_dir_if_present("/apex/com.android.conscrypt/cacerts")
+    if a1 != null { return a1, "" }
+    a2, _e2 = load_cert_dir_if_present("/system/etc/security/cacerts")
+    if a2 != null { return a2, "" }
+    a3, _e3 = load_cert_dir_if_present("/etc/ssl/certs")
+    if a3 != null { return a3, "" }
+    return null, "no CA trust store found (looked for the system store, bundle and certificate directories; set SSL_CERT_FILE or SSL_CERT_DIR)"
+}
+
+// The first of three paths that exists as a file, or "".
+fn first_existing_file3(p1: string, p2: string, p3: string) -> string {
+    if fs.file_exists(p1) == 1 { return p1 }
+    if fs.file_exists(p2) == 1 { return p2 }
+    if fs.file_exists(p3) == 1 { return p3 }
+    return ""
+}
+
+// The Windows trust anchors (#2675), from std/net/aether_tls_trust.c, which
+// std.http.client's OpenSSL path reads too: the ROOT system store as PEM text,
+// and the first bundle file of the shared list (the bundle beside the
+// program, MSYS2's, Git for Windows'). Both, rather than the store alone,
+// because Windows adds a root to its store only the first time CryptoAPI
+// needs it. Elsewhere both are "", and so is the result: null.
+extern aether_tls_windows_store_pem() -> string @heap
+extern aether_tls_windows_bundle() -> string @heap
+
+fn load_windows_anchors() -> ptr {
+    anchors = list_new()
+    pem = aether_tls_windows_store_pem()
+    if pem != null {
+        if string.length(pem) > 0 { _ns = tls13_cert.trust_store_add_pem(anchors, pem) }
+    }
+    bundle = aether_tls_windows_bundle()
+    if bundle != null {
+        if string.length(bundle) > 0 { _nb, _eb = tls13_cert.trust_store_add(anchors, bundle) }
+    }
+    if list_size(anchors) == 0 {
+        tls13_cert.free_anchors(anchors)
+        return null
+    }
+    return anchors
+}
+
+// trust_store_load on `dir` when it is a directory; (null, "") when it is not.
+fn load_cert_dir_if_present(dir: string) -> (ptr, string) {
+    if fs.dir_exists(dir) != 1 { return null, "" }
+    return tls13_cert.trust_store_load(dir)
+}
+
+// Add every directory in an SSL_CERT_DIR-style list to `anchors`. The list is
+// separated by ':' (';' on Windows, where ':' follows the drive letter), as
+// OpenSSL reads the variable. Returns the first error, or "".
+fn add_cert_dir_list(anchors: ptr, list: string) -> string {
+    sep = fs.path_list_separator()
+    first_err = ""
+    n = string.length(list)
+    pos = 0
+    while pos <= n {
+        e = string.index_of_from(list, sep, pos)
+        if e < 0 { e = n }
+        if e > pos {
+            d = string.substring_n(list, n, pos, e)
+            _m, derr = tls13_cert.trust_store_add(anchors, d)
+            if string.equals(derr, "") != 1 {
+                if string.equals(first_err, "") == 1 { first_err = derr }
+            }
+        }
+        pos = e + 1
+    }
+    return first_err
+}
+
+// Authenticate the server from its flight `fl`: (0, "") or the alert to send
+// and why.
+fn authenticate_server(fl: ptr, flen: int, th_thru_cert: ptr, th_len: int, host: string, anchors: ptr, purpose: int) -> (int, string) {
+    // The full parsed leaf is kept alive for the whole function so that, after
+    // the CertificateVerify signature check, we can run RFC 5280/6125 policy
+    // (validity window, hostname/SAN, chain to a trusted anchor) over it.
+    leaf = tls13_cert.LeafCert { tbs: null, tbs_len: 0, sig_alg_oid: null, signature: null, signature_len: 0, spki_algo_oid: null, spki_key: null, spki_key_len: 0, issuer: null, issuer_len: 0, subject: null, subject_len: 0, not_before: null, not_before_len: 0, not_after: null, not_after_len: 0, dns_names: null }
+    have_leaf = 0
+    // Server-sent intermediate CAs (everything in the Certificate list after
+    // the leaf). Heap-allocated *LeafCert entries; freed at function end.
+    intermediates = list_new()
+    cv_scheme = 0
+    cv_sig = null
+    cv_sig_len = 0
+    // Stapled OCSP response, kept until after chain-building so we can resolve
+    // the leaf's issuer and verify the responder signature (RFC 6960 §4.2.2.2).
+    ocsp_staple = null
+    ocsp_staple_len = 0
+    ocsp_status = tls13_cert.OCSP_ERROR
+    err = ""
+    alert = 0
+    p = 0
+    cont = 1
+    while cont == 1 {
+        if p + 4 > flen { cont = 0 } else {
+            mt = bytes.get(fl, p) & 0xFF
+            ml = ((bytes.get(fl, p + 1) & 0xFF) << 16) | ((bytes.get(fl, p + 2) & 0xFF) << 8) | (bytes.get(fl, p + 3) & 0xFF)
+            total = 4 + ml
+            if p + total > flen { cont = 0 } else {
+                if mt == HS_CERTIFICATE {
+                    cbody = bytes.new(ml)
+                    if ml > 0 { bytes.set(cbody, ml - 1, 0) }
+                    bytes.copy_from_bytes(cbody, 0, fl, p + 4, ml)
+                    // First entry is the leaf; the rest are intermediates.
+                    der, dlen, derr = extract_leaf_der(bytes.view(cbody)[0..ml])
+                    if string.equals(derr, "") != 1 {
+                        if string.equals(err, "") == 1 { err = derr }
+                    } else {
+                        perr = tls13_cert.parse_certificate(bytes.view(der)[0..dlen], &leaf)
+                        if string.equals(perr, "") != 1 {
+                            if string.equals(err, "") == 1 { err = perr }
+                        } else {
+                            have_leaf = 1
+                        }
+                        bytes.wipe_free(der)
+                        // Parse the remaining certs into `intermediates`.
+                        parse_intermediates(bytes.view(cbody)[0..ml], intermediates)
+                        // Revocation: stash any stapled OCSP response for the
+                        // leaf. Status + responder-signature check happen AFTER
+                        // chain-building (below), where the leaf's issuer — the
+                        // key that authorizes the responder — is known.
+                        ocsp, ocsp_len = extract_stapled_ocsp(bytes.view(cbody)[0..ml])
+                        if ocsp != null {
+                            if ocsp_staple == null {
+                                ocsp_staple = ocsp
+                                ocsp_staple_len = ocsp_len
+                                ocsp_status = tls13_cert.parse_ocsp_status(bytes.view(ocsp)[0..ocsp_len])
+                            } else {
+                                bytes.wipe_free(ocsp)
+                            }
+                        }
+                    }
+                    bytes.wipe_free(cbody)
+                }
+                if mt == HS_CERTIFICATE_VERIFY {
+                    vbody = bytes.new(ml)
+                    if ml > 0 { bytes.set(vbody, ml - 1, 0) }
+                    bytes.copy_from_bytes(vbody, 0, fl, p + 4, ml)
+                    sc, sig, slen, cverr = parse_cert_verify(bytes.view(vbody)[0..ml])
+                    if string.equals(cverr, "") != 1 {
+                        if string.equals(err, "") == 1 { err = cverr }
+                    } else {
+                        cv_scheme = sc
+                        cv_sig = sig
+                        cv_sig_len = slen
+                    }
+                    bytes.wipe_free(vbody)
+                }
+                p = p + total
+            }
+        }
+    }
+    if string.equals(err, "") == 1 {
+        if have_leaf == 0 { err = "server did not send a usable Certificate" }
+        else {
+            if cv_sig == null { err = "server did not send CertificateVerify" }
+            else if tls13_hs.offers_sig_scheme(cv_scheme) == 0 {
+                // A server signs with a scheme the ClientHello offered
+                // (RFC 8446 4.4.3, #3324).
+                alert = ALERT_ILLEGAL_PARAMETER
+                err = "CertificateVerify: signature scheme ${cv_scheme} was not offered"
+            } else {
+                // The scheme must fit the leaf's key, then the signature must
+                // verify (#3324); Ed25519 included (#3335).
+                alert, err = tls13_cert.check_leaf_cert_verify(&leaf, cv_scheme, bytes.view(th_thru_cert)[0..th_len], bytes.view(cv_sig)[0..cv_sig_len])
+            }
+        }
+    }
+    // The peer holds the leaf private key (CertificateVerify passed). Now the
+    // RFC 5280/6125 policy that turns "handshake completed" into "server is who
+    // it claims to be", each failing closed:
+    //   1. validity window (reject expired / not-yet-valid)
+    //   2. hostname / SAN match (reject wrong host)
+    //   3. a valid path to a trusted anchor (reject self-signed / untrusted,
+    //      a non-CA issuer, a constraint the path breaks)
+    // Skipped only when anchors == null: that is the signature-only entry used
+    // by verify_flight_auth's recorded-transcript tests, which have no trust
+    // store. connect() always passes a loaded store, so it always enforces.
+    if string.equals(err, "") == 1 {
+        if anchors != null {
+            verr = tls13_cert.check_validity(&leaf)
+            if string.equals(verr, "") != 1 { err = verr }
+            else {
+                herr = tls13_cert.check_hostname(&leaf, host)
+                if string.equals(herr, "") != 1 { err = herr }
+                else {
+                    // The whole path (#1298): signatures, every certificate's
+                    // validity, basicConstraints / keyUsage / pathLen on the
+                    // issuers, extendedKeyUsage, critical extensions and name
+                    // constraints, searching every candidate path.
+                    cerr = tls13_cert.validate_chain(&leaf, intermediates, anchors, "", purpose, -1)
+                    if string.equals(cerr, "") != 1 { err = cerr }
+                    else {
+                        // Revocation (RFC 6960): now that the chain is trusted,
+                        // resolve the leaf's issuer and — if a staple is present
+                        // — verify the responder signature against it. A REVOKED
+                        // status only fails closed when the staple is authentic
+                        // (a forged REVOKED can't DoS the handshake); an
+                        // unverifiable staple is fail-open (status advisory only).
+                        if ocsp_staple != null {
+                            issuer_p = tls13_cert.find_issuer_cert(&leaf, intermediates, anchors)
+                            authentic = 0
+                            if issuer_p != null {
+                                authentic = tls13_cert.verify_ocsp_signature_at(bytes.view(ocsp_staple)[0..ocsp_staple_len], issuer_p)
+                            }
+                            if authentic == 1 {
+                                if ocsp_status == tls13_cert.OCSP_REVOKED {
+                                    err = "certificate revoked (OCSP)"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ocsp_staple != null { bytes.wipe_free(ocsp_staple) }
+    if have_leaf == 1 { tls13_cert.free_leaf(&leaf) }
+    free_intermediates(intermediates)
+    if cv_sig != null { bytes.wipe_free(cv_sig) }
+    if string.equals(err, "") != 1 && alert == 0 { alert = alert_for_auth_error(err) }
+    return alert, err
+}
+
+// Parse every certificate AFTER the leaf in a Certificate message body into
+// `out` (a std.list of heap-allocated *LeafCert). The body is
+// context<1> || certificate_list<3>, each entry cert_data<3> || extensions<2>.
+// Malformed / unparseable entries are skipped (the chain check will just fail
+// to find a path). Never errors — best-effort intermediate collection.
+fn parse_intermediates(body: byte[], out: ptr) {
+    if body.len < 0 { panic("tls13_client.parse_intermediates: the `body` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int body_len = body.len
+    if body_len < 1 { return }
+    ctx_len = body[0] & 0xFF
+    p = 1 + ctx_len
+    if p + 3 > body_len { return }
+    list_len = ((body[p] & 0xFF) << 16) | ((body[p + 1] & 0xFF) << 8) | (body[p + 2] & 0xFF)
+    p = p + 3
+    list_end = p + list_len
+    if list_end > body_len { list_end = body_len }
+    idx = 0
+    while p + 3 <= list_end {
+        cert_len = ((body[p] & 0xFF) << 16) | ((body[p + 1] & 0xFF) << 8) | (body[p + 2] & 0xFF)
+        p = p + 3
+        if p + cert_len > list_end { p = list_end } else {
+            if idx > 0 {
+                // idx 0 is the leaf (already parsed); parse the rest.
+                der = bytes.new(cert_len)
+                if cert_len > 0 { bytes.set(der, cert_len - 1, 0) }
+                bytes.copy_from_slice(der, 0, body[p..p + cert_len])
+                mc = malloc(tls13_cert.LEAFCERT_SIZE) as *LeafCert
+                init_intermediate(mc)
+                cerr = tls13_cert.parse_certificate(bytes.view(der)[0..cert_len], mc)
+                if string.equals(cerr, "") == 1 {
+                    list.add(out, mc)
+                } else {
+                    tls13_cert.free_leaf(mc)
+                    libc_free(mc)
+                }
+                bytes.wipe_free(der)
+            }
+            p = p + cert_len
+            // Skip the entry's extensions<2>.
+            if p + 2 <= list_end {
+                ext_len = ((body[p] & 0xFF) << 8) | (body[p + 1] & 0xFF)
+                p = p + 2 + ext_len
+            } else {
+                p = list_end
+            }
+        }
+        idx = idx + 1
+    }
+}
+
+// Zero a heap LeafCert (matches tls13_cert's internal init).
+// The intermediates this parses are initialised by tls13_cert's own
+// init_leaf rather than a local copy, so a field added to LeafCert cannot be
+// cleared in one file and forgotten in the other.
+fn init_intermediate(l: *LeafCert) {
+    tls13_cert.init_leaf(l)
+}
+
+// Free a list of heap-allocated *LeafCert intermediates and the list itself.
+fn free_intermediates(lst: ptr) {
+    if lst == null { return }
+    n = list_size(lst)
+    i = 0
+    while i < n {
+        m = list.at(lst, i) as *LeafCert
+        if m != null {
+            tls13_cert.free_leaf(m)
+            libc_free(m)
+        }
+        i = i + 1
+    }
+    list_free(lst)
+}
+
+// verify_flight_auth(flight, flight_len, th_thru_cert) -> "" | error.
+// Testable entry to the server-authentication path: runs the Certificate +
+// CertificateVerify extraction and signature check over a raw handshake flight
+// buffer (the concatenated EE/Certificate/CertificateVerify/Finished messages)
+// and the transcript hash through Certificate. Used by the client's connect()
+// internally; exposed so tests can drive it with good and tampered flights.
+verify_flight_auth(fl: ptr, flen: int, th_thru_cert: ptr) -> string {
+    // Signature-only mode (anchors == null): checks Certificate +
+    // CertificateVerify but not the RFC 5280/6125 policy. connect() enforces
+    // the full policy via a loaded trust store.
+    _alert, err = authenticate_server(fl, flen, th_thru_cert, 32, "", null, tls13_cert.PURPOSE_SERVER)
+    return err
+}
+
+// ---- @c_callback bridge for std.http.client (#1849) -------------------------
+//
+// std/net/aether_http.c puts its entire https path under AETHER_HAS_OPENSSL, so
+// a cross-compiled binary -- which never links OpenSSL, because zig bundles
+// none -- could not make an https request at all. These entry points let that C
+// drive this client instead, joined by weak symbols exactly as the SERVER side
+// is (#1813): the C declares them weak and gets inert stubs, and linking this
+// module overrides them.
+//
+// The C owns the socket up to the handshake (including a forward-proxy CONNECT
+// tunnel, which is why connect adopts an fd rather than dialling); this module
+// owns it afterwards, and pure_tls_client_close releases both.
+
+// A connection plus the tail of the last record read.
+//
+// conn_recv returns whole TLS records, and HTTP reads in small chunks -- a
+// 16KB record handed to a 4KB read would lose three quarters of itself. So
+// what the caller could not take is carried here until the next call. (The
+// server-side bridge has this bug; it survives only because its callers happen
+// to read header-sized pieces.)
+struct PureClientConn {
+    conn: ptr // *ClientConn
+    pending: ptr // bytes not yet handed to the caller, or null
+    pending_len: int
+    pending_off: int
+}
+
+@c_callback("aether_pure_tls_client_available")
+pure_tls_client_available() -> int {
+    return 1
+}
+
+// Why a handshake failed goes back to std/net/aether_http.c through this, so
+// the https request's error names the cause (untrusted chain, wrong host, a
+// server that does not speak TLS 1.3, no trust store) instead of a guess. The
+// callback ABI returns only a pointer; this is the side channel: the callback
+// registry's reason, thread-local, and the handshake runs on the dialling
+// thread. It is the registry's (#3426) so that this module links nothing of
+// the HTTP client.
+extern aether_callback_set_reason(reason: string)
+
+@c_callback("aether_pure_tls_client_connect")
+pure_tls_client_connect(fd: int, host: string, verify_mode: int, cafile: string) -> ptr {
+    // Adopted with the timeouts the caller (std.http's client) put on it
+    // (#3703): the handshake waits on the server no longer than the
+    // request's timeout, not std.tcp's 30 s.
+    sock = tcp_socket_adopt_fd(fd)
+    if sock == null {
+        aether_callback_set_reason("could not adopt the connected socket")
+        return null
+    }
+
+    priv = rand_into(32)
+    if priv == null {
+        tcp.close(sock)
+        aether_callback_set_reason("no randomness for the key share")
+        return null
+    }
+
+    ca = ""
+    if cafile != null { ca = cafile }
+    conn, err = connect_full(host, 443, priv, null, 0, null, sock, verify_mode, ca, 0, null)
+    bytes.wipe_free(priv)
+    if string.equals(err, "") != 1 {
+        aether_callback_set_reason(err)
+        return null
+    }
+    if conn == null {
+        aether_callback_set_reason("handshake returned no connection")
+        return null
+    }
+
+    pc = malloc(sizeof(PureClientConn)) as *PureClientConn
+    if pc == null {
+        close_conn(conn)
+        aether_callback_set_reason("out of memory")
+        return null
+    }
+    pc.conn = conn
+    pc.pending = null
+    pc.pending_len = 0
+    pc.pending_off = 0
+    return pc as ptr
+}
+
+@c_callback("aether_pure_tls_client_send")
+pure_tls_client_send(pcp: ptr, buf: ptr, len: int) -> int {
+    if pcp == null || buf == null || len <= 0 { return -1 }
+    pc = pcp as *PureClientConn
+    b = bytes.new(len)
+    bytes.set(b, len - 1, 0)
+    copy(bytes.data(b), buf, len as long)
+    err = conn_send(pc.conn, bytes.view(b)[0..len])
+    bytes.wipe_free(b)
+    if string.equals(err, "") != 1 {
+        // A write that waited out the socket's send timeout is -2
+        // (HTTP_PT_TIMED_OUT), any other failure -1: std.http never writes
+        // a timed-out request again (#3824), and tells one by this, from
+        // what the socket recorded of its last send, not by an errno.
+        c = pc.conn as *ClientConn
+        if tcp_send_timed_out_raw(c.sock) == 1 { return -2 }
+        return -1
+    }
+    return len
+}
+
+@c_callback("aether_pure_tls_client_recv")
+pure_tls_client_recv(pcp: ptr, buf: ptr, len: int) -> int {
+    if pcp == null || buf == null || len <= 0 { return -1 }
+    pc = pcp as *PureClientConn
+
+    // Drain the previous record's tail before reading another. Without this a
+    // record larger than the caller's buffer loses everything past `len`.
+    if pc.pending != null {
+        avail = pc.pending_len - pc.pending_off
+        take = avail
+        if take > len { take = len }
+        // No mem.offset in std.mem; go through the long round-trip, which is
+        // the tree's idiom for pointer arithmetic.
+        src = long_to_ptr(ptr_to_long(bytes.data(pc.pending)) + (pc.pending_off as long))
+        copy(buf, src, take as long)
+        pc.pending_off = pc.pending_off + take
+        if pc.pending_off >= pc.pending_len {
+            bytes.wipe_free(pc.pending)
+            pc.pending = null
+            pc.pending_len = 0
+            pc.pending_off = 0
+        }
+        return take
+    }
+
+    p, n, err = conn_recv(pc.conn)
+    if string.equals(err, "") != 1 {
+        if p != null { bytes.wipe_free(p) }
+        // A read that waited out the socket's timeout is -2
+        // (HTTP_PT_TIMED_OUT), one the peer's reset ended -3
+        // (HTTP_PT_RECV_RESET), any other failure -1: std.http tells a
+        // timeout and a reset from an I/O error by this, not by an errno the
+        // TLS layer may not have set (#3846). The reset is the socket's own
+        // record of its last receive, so a record this layer refused after
+        // a receive that worked is no reset.
+        if string.equals(err, "timeout") == 1 { return -2 }
+        c = pc.conn as *ClientConn
+        if tcp_reset_raw(c.sock) == 1 { return -3 }
+        return -1
+    }
+    // A clean close_notify is EOF, which recv() reports as 0 -- not an error.
+    if n <= 0 {
+        if p != null { bytes.wipe_free(p) }
+        return 0
+    }
+
+    take = n
+    if take > len { take = len }
+    copy(buf, bytes.data(p), take as long)
+    if take < n {
+        pc.pending = p
+        pc.pending_len = n
+        pc.pending_off = take
+    } else {
+        bytes.wipe_free(p)
+    }
+    return take
+}
+
+@c_callback("aether_pure_tls_client_close")
+pure_tls_client_close(pcp: ptr) {
+    if pcp == null { return }
+    pc = pcp as *PureClientConn
+    if pc.pending != null { bytes.wipe_free(pc.pending) }
+    if pc.conn != null { close_conn(pc.conn) }
+    libc_free(pcp)
+}

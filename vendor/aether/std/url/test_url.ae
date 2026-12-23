@@ -1,0 +1,164 @@
+// Regression test for #629: std.url percent-encoding + query parsing.
+//
+// Parity targets (commented inline): Go's net/url where the test
+// vectors come from — SigV4 signing correctness depends on
+// byte-exact matches with Go's url.PathEscape and similar.
+
+import std.url
+import std.collections
+import std.mem
+import std.string
+
+main() {
+    print("=== std.url ===\n\n")
+
+    // url.encode — query-component (space → '+', + → %2B).
+    enc1 = url.encode("hello world+/")
+    if string.equals(enc1, "hello+world%2B%2F") != 1 {
+        print("FAIL: encode(\"hello world+/\")=${enc1}\n")
+        exit(1)
+    }
+    print("PASS: encode (query)\n")
+
+    // url.encode_path — Go's url.PathEscape semantics.
+    // Space → %20 (NOT +), + preserved literally, / encoded.
+    enc2 = url.encode_path("path/with spaces+plus")
+    if string.equals(enc2, "path%2Fwith%20spaces+plus") != 1 {
+        print("FAIL: encode_path=${enc2}\n")
+        exit(1)
+    }
+    print("PASS: encode_path\n")
+
+    // url.encode_strict — RFC 3986 unreserved only. Even '+' encoded.
+    enc3 = url.encode_strict("a+b c~d-e.f_g")
+    if string.equals(enc3, "a%2Bb%20c~d-e.f_g") != 1 {
+        print("FAIL: encode_strict=${enc3}\n")
+        exit(1)
+    }
+    print("PASS: encode_strict\n")
+
+    // url.decode — round trip.
+    d1, e1 = url.decode("hello%20world%2B%2F")
+    if e1 != "" || string.equals(d1, "hello world+/") != 1 {
+        print("FAIL: decode=${d1} err=${e1}\n")
+        exit(1)
+    }
+    print("PASS: decode round-trip\n")
+
+    // url.decode — '+' to space (query reading).
+    d2, _ = url.decode("hello+world")
+    if string.equals(d2, "hello world") != 1 {
+        print("FAIL: decode plus=${d2}\n")
+        exit(1)
+    }
+    print("PASS: decode '+' → space\n")
+
+    // url.decode — malformed encoding is reported.
+    _, derr = url.decode("bad%XYbytes")
+    if derr == "" {
+        print("FAIL: decode bad %%XY did not error\n")
+        exit(1)
+    }
+    print("PASS: decode malformed reported\n")
+
+    // url.parse_query + query_get on multi-param query (this is the
+    // straight #625-related repro: each key returns its own value).
+    list, perr = url.parse_query("alpha=AAA&beta=BBB&alpha=CCC")
+    if perr != "" {
+        print("FAIL: parse_query err=${perr}\n")
+        exit(1)
+    }
+    a = url.query_get(list, "alpha")
+    b = url.query_get(list, "beta")
+    if string.equals(a, "AAA") != 1 {
+        print("FAIL: alpha=${a}\n")
+        exit(1)
+    }
+    if string.equals(b, "BBB") != 1 {
+        print("FAIL: beta=${b}\n")
+        exit(1)
+    }
+    print("PASS: parse_query + query_get\n")
+
+    // query_get_all returns every value for a repeated key.
+    all = url.query_get_all(list, "alpha")
+    if string_list_size(all) != 2 {
+        cnt = string_list_size(all)
+        print("FAIL: alpha count=${cnt}\n")
+        exit(1)
+    }
+    a0 = string_list_get(all, 0)
+    a1 = string_list_get(all, 1)
+    if string.equals(a0, "AAA") != 1 || string.equals(a1, "CCC") != 1 {
+        print("FAIL: alpha values=${a0},${a1}\n")
+        exit(1)
+    }
+    print("PASS: query_get_all (repeated keys)\n")
+
+    // A key that decodes to contain '=' (or '%') matches only itself. The
+    // stored "a=b=1" entry used to answer for key "a" with value "b=1".
+    q2, q2err = url.parse_query("a%3Db=1&a=2&p%25c=3")
+    if q2err != "" {
+        print("FAIL: parse_query (escaped keys) err=${q2err}\n")
+        exit(1)
+    }
+    qa = url.query_get(q2, "a")
+    qab = url.query_get(q2, "a=b")
+    qpc = url.query_get(q2, "p%c")
+    if string.equals(qa, "2") != 1 || string.equals(qab, "1") != 1 || string.equals(qpc, "3") != 1 {
+        println("FAIL: escaped keys: a=${qa} a=b=${qab} p-percent-c=${qpc}")
+        exit(1)
+    }
+    qall = url.query_get_all(q2, "a")
+    if string_list_size(qall) != 1 {
+        cnt2 = string_list_size(qall)
+        print("FAIL: query_get_all(a) over an a=b key: count=${cnt2}\n")
+        exit(1)
+    }
+    println("PASS: a key decoding to '=' or a percent sign matches only itself")
+
+    // Leading '?' is tolerated.
+    list2, _ = url.parse_query("?one=1")
+    v = url.query_get(list2, "one")
+    if string.equals(v, "1") != 1 {
+        print("FAIL: leading ? one=${v}\n")
+        exit(1)
+    }
+    print("PASS: leading '?' stripped\n")
+
+    // A malformed escape returns a null list with the error: the entries
+    // parsed before it are freed by parse_query, and the readers and
+    // query_free take null as an empty query.
+    bad, bad_err = url.parse_query("ok=1&bad=%zz")
+    if bad != null || bad_err == "" || url.query_get(bad, "ok") != "" {
+        print("FAIL: malformed query err='${bad_err}'\n")
+        exit(1)
+    }
+    url.query_free(bad)
+    if mem.heap_in_use_exact() {
+        grown = mem.steady_growth(|| {
+                k = 0
+                while k < 100 {
+                    b2, _ = url.parse_query("ok=1&bad=%zz")
+                    url.query_free(b2)
+                    k = k + 1
+                }
+            }, 5)
+        if grown != 0 {
+            print("FAIL: 100 malformed queries grew the heap by ${grown} bytes in every run\n")
+            exit(1)
+        }
+    }
+    print("PASS: a malformed query keeps nothing\n")
+
+    // The lists url.parse_query and url.query_get_all hand back are the
+    // caller's (explicit container ownership; only heap-string and
+    // *StringSeq *locals* auto-free), released with url.query_free.
+    url.query_free(all)
+    url.query_free(list)
+    url.query_free(qall)
+    url.query_free(q2)
+    url.query_free(list2)
+
+    print("\nAll PASS\n")
+}

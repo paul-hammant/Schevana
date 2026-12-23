@@ -1,0 +1,86 @@
+// #260 Tier 2: HTTP/2 over TLS (ALPN-negotiated) test driver.
+//
+// Spins up an HTTPS server on port 18263 with HTTP/2 enabled. The
+// shell runner verifies that ALPN advertises h2 + http/1.1 and
+// that curl --http2 negotiates HTTP/2, and that an h2 request over TLS
+// carries its connection's metadata (#3175).
+
+import std.http
+import std.os
+
+extern exit(code: int)
+extern os_getenv(name: string) -> string @heap
+
+handle_root(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "h2-tls-ok")
+}
+
+// The connection's metadata, which every request carries, an h2 stream's
+// too (#3175): the peer the kernel reports, whether it has a port, the
+// local address, the TLS state and the scheme.
+handle_peer(req: ptr, res: ptr, ud: ptr) {
+    port_set = 0
+    if http.request_remote_port(req) > 0 {
+        port_set = 1
+    }
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "peer=${http.request_remote_addr(req)} port_set=${port_set} local=${http.request_local_addr(req)} tls=${http.request_is_tls(req)} scheme=${http.request_scheme(req)}")
+}
+
+message StartSrv { raw: ptr }
+
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    cert_path = os_getenv("CERT_PATH")
+    key_path = os_getenv("KEY_PATH")
+    if cert_path == 0 || key_path == 0 {
+        println("FAIL: CERT_PATH / KEY_PATH must be set")
+        exit(1)
+    }
+
+    raw = http.server_create(0)
+
+    http.server_set_host(raw, "127.0.0.1")
+    if raw == 0 {
+        println("FAIL: server_create returned null")
+        exit(1)
+    }
+
+    tls_err = http.server_set_tls(raw, cert_path, key_path)
+    if tls_err != "" {
+        println("FAIL: server_set_tls: ${tls_err}")
+        exit(1)
+    }
+
+    h2_err = http.server_set_h2(raw, 0)
+    if h2_err != "" {
+        // Build doesn't link libnghttp2 — runner detects this and skips.
+        println("READY-NOH2: ${h2_err}")
+    } else {
+        // #1920: bind on port 0 so the kernel picks a free one, and report it.
+        // server_start reuses a socket the caller already bound, so this also
+        // means READY is printed AFTER the listen socket exists rather than
+        // before it, which is what the fixed sleep in the runner was covering.
+        if http.server_bind(raw, "127.0.0.1", 0) != "" {
+            println("FAIL: bind")
+            exit(1)
+        }
+        println("READY ${http.server_port(raw)}")
+    }
+
+    http.server_get(raw, "/", handle_root, 0)
+    http.server_get(raw, "/peer", handle_peer, 0)
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: raw }
+
+    sleep(60000)
+    exit(0)
+}

@@ -1,0 +1,1050 @@
+// contrib.vulkan: instancing from a second vertex stream, indirect draws,
+// dynamic uniform offsets and GPU timing (#2198).
+//
+// Every check reads pixels back: an instanced draw whose instances all land
+// in one place, an indirect draw that ignores its commands, or an offset that
+// is never applied would each pass a test that only looked at status codes.
+//
+// Runs anywhere: with no driver every case skips.
+
+import std.string
+import std.fs
+import std.os
+import contrib.vulkan
+import std.spec
+
+load_spv(path: string) -> (string, int) {
+    data, length, err = fs.read_binary(path)
+    ok = err == ""
+    string.free(err)
+    if ok == 0 { return ("", 0) }
+    return (data, length)
+}
+
+const RED = 4278190335
+const GREEN = 16711935
+const BLUE = 65535
+const WHITE = 4294967295
+const BLACK = 255
+
+// instanced.vert's input: binding 0 the shape's corners (x, y), binding 1
+// an offset and a colour (x, y, r, g, b), advancing per instance or, with
+// `stream_rate` PER_VERTEX, per vertex.
+instanced_layout(stream_rate: int) -> ptr {
+    lay = vulkan.layout_create()
+    _ = vulkan.layout_binding(lay, 0, 8, vulkan.PER_VERTEX)
+    _ = vulkan.layout_binding(lay, 1, 20, stream_rate)
+    _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32_SFLOAT, 0)
+    _ = vulkan.layout_attr(lay, 1, 1, vulkan.FORMAT_R32G32_SFLOAT, 0)
+    _ = vulkan.layout_attr(lay, 2, 1, vulkan.FORMAT_R32G32B32_SFLOAT, 8)
+    return lay
+}
+
+// A quad over the top-left quarter of the target (Vulkan's y points down),
+// as four corners and six indices.
+write_corner_quad(t: ptr) {
+    _ = vulkan.verts_reserve_n(t, 4, 2)
+    xs = [-1.0, 0.0, 0.0, -1.0]
+    ys = [-1.0, -1.0, 0.0, 0.0]
+    i = 0
+    while i < 4 {
+        _ = vulkan.verts_set_float(t, i * 2, xs[i])
+        _ = vulkan.verts_set_float(t, i * 2 + 1, ys[i])
+        i = i + 1
+    }
+    _ = vulkan.indices_reserve(t, 6)
+    order = [0, 1, 2, 2, 3, 0]
+    k = 0
+    while k < 6 {
+        _ = vulkan.indices_set(t, k, order[k])
+        k = k + 1
+    }
+}
+
+// Four instances: red at the top left, green top right, blue bottom left,
+// white bottom right, each an offset of the corner quad.
+fill_instances(buf: ptr) {
+    v = [0.0, 0.0, 1.0, 0.0, 0.0,
+         1.0, 0.0, 0.0, 1.0, 0.0,
+         0.0, 1.0, 0.0, 0.0, 1.0,
+         1.0, 1.0, 1.0, 1.0, 1.0]
+    i = 0
+    while i < 20 {
+        _ = vulkan.buffer_set_float(buf, i, v[i])
+        i = i + 1
+    }
+}
+
+// The four quarters of an 8x8 target, top left, top right, bottom left and
+// bottom right, as one number each: 1 where `want` matches.
+quarters(t: ptr, tl: long, tr: long, bl: long, br: long) -> int {
+    ok = 1
+    if vulkan.pixel(t, 2, 2) != tl { ok = 0 }
+    if vulkan.pixel(t, 6, 2) != tr { ok = 0 }
+    if vulkan.pixel(t, 2, 6) != bl { ok = 0 }
+    if vulkan.pixel(t, 6, 6) != br { ok = 0 }
+    return ok
+}
+
+describe_quarters(t: ptr) -> string {
+    return "${vulkan.pixel(t, 2, 2)} ${vulkan.pixel(t, 6, 2)} ${vulkan.pixel(t, 2, 6)} ${vulkan.pixel(t, 6, 6)}"
+}
+
+// Whether a timed frame must show time passing. MoltenVK, Vulkan on macOS,
+// takes timestamps at Metal's stage boundaries where the GPU can sample its
+// counters there; where it cannot (the CI runners' virtual GPU) it stamps
+// every query in a command buffer as the buffer completes, so a frame reads
+// 0 ms. contrib.metal times the same frames from the command buffer itself.
+exact_timer() -> int {
+    plat = os.platform()
+    if string.equals(plat, "darwin") == 1 { return 0 }
+    return 1
+}
+
+// A y in Vulkan's NDC, where y points down as on screen. Direct3D and
+// Metal point it up, so their copies of this spec negate it: the same
+// picture, and the same winding on screen.
+flip_y(y: float) -> float { return y }
+
+// Two triangles side by side: on the left one whose corners run
+// counter-clockwise on screen (front-facing), on the right one that runs
+// clockwise (back-facing). Built-in layout: x, y and a colour.
+write_two_windings(t: ptr) {
+    _ = vulkan.verts_reserve(t, 6)
+    _ = vulkan.verts_set(t, 0, -1.0, flip_y(-1.0), 1.0, 0.0, 0.0)
+    _ = vulkan.verts_set(t, 1, -1.0, flip_y(1.0), 1.0, 0.0, 0.0)
+    _ = vulkan.verts_set(t, 2, 0.0, flip_y(1.0), 1.0, 0.0, 0.0)
+    _ = vulkan.verts_set(t, 3, 0.0, flip_y(-1.0), 0.0, 1.0, 0.0)
+    _ = vulkan.verts_set(t, 4, 1.0, flip_y(1.0), 0.0, 1.0, 0.0)
+    _ = vulkan.verts_set(t, 5, 0.0, flip_y(1.0), 0.0, 1.0, 0.0)
+}
+
+// A full-target quad of position-only vertices, for uniform_color.
+write_plain_quad(t: ptr) {
+    _ = vulkan.verts_reserve_n(t, 4, 2)
+    xs = [-1.0, 1.0, 1.0, -1.0]
+    ys = [-1.0, -1.0, 1.0, 1.0]
+    i = 0
+    while i < 4 {
+        _ = vulkan.verts_set_float(t, i * 2, xs[i])
+        _ = vulkan.verts_set_float(t, i * 2 + 1, ys[i])
+        i = i + 1
+    }
+    _ = vulkan.indices_reserve(t, 6)
+    order = [0, 1, 2, 2, 3, 0]
+    k = 0
+    while k < 6 {
+        _ = vulkan.indices_set(t, k, order[k])
+        k = k + 1
+    }
+}
+
+// Two full-target quads at depths z1 then z2, coloured red then green, as
+// depth.vert reads them: x, y, z and a colour.
+write_two_depths(t: ptr, z1: float, z2: float) {
+    _ = vulkan.verts_reserve_n(t, 8, 6)
+    xs = [-1.0, 1.0, 1.0, -1.0]
+    ys = [-1.0, -1.0, 1.0, 1.0]
+    q = 0
+    while q < 2 {
+        z = z1
+        r = 1.0
+        g = 0.0
+        if q == 1 {
+            z = z2
+            r = 0.0
+            g = 1.0
+        }
+        i = 0
+        while i < 4 {
+            f = (q * 4 + i) * 6
+            _ = vulkan.verts_set_float(t, f, xs[i])
+            _ = vulkan.verts_set_float(t, f + 1, ys[i])
+            _ = vulkan.verts_set_float(t, f + 2, z)
+            _ = vulkan.verts_set_float(t, f + 3, r)
+            _ = vulkan.verts_set_float(t, f + 4, g)
+            _ = vulkan.verts_set_float(t, f + 5, 0.0)
+            i = i + 1
+        }
+        q = q + 1
+    }
+    _ = vulkan.indices_reserve(t, 12)
+    order = [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]
+    k = 0
+    while k < 12 {
+        _ = vulkan.indices_set(t, k, order[k])
+        k = k + 1
+    }
+}
+
+// A red quad over the left half, then a green one over the whole target,
+// both at depth 0.5, as depth.vert reads them: what a stencil mask is
+// written with and then tested against.
+write_mask_quads(t: ptr) {
+    _ = vulkan.verts_reserve_n(t, 8, 6)
+    xs = [-1.0, 0.0, 0.0, -1.0, -1.0, 1.0, 1.0, -1.0]
+    ys = [-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0]
+    i = 0
+    while i < 8 {
+        f = i * 6
+        r = 1.0
+        g = 0.0
+        if i >= 4 {
+            r = 0.0
+            g = 1.0
+        }
+        _ = vulkan.verts_set_float(t, f, xs[i])
+        _ = vulkan.verts_set_float(t, f + 1, ys[i])
+        _ = vulkan.verts_set_float(t, f + 2, 0.5)
+        _ = vulkan.verts_set_float(t, f + 3, r)
+        _ = vulkan.verts_set_float(t, f + 4, g)
+        _ = vulkan.verts_set_float(t, f + 5, 0.0)
+        i = i + 1
+    }
+    _ = vulkan.indices_reserve(t, 12)
+    order = [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]
+    k = 0
+    while k < 12 {
+        _ = vulkan.indices_set(t, k, order[k])
+        k = k + 1
+    }
+}
+
+close_to(a: float, b: float) -> int {
+    d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    if d < 0.01 { return 1 }
+    return 0
+}
+
+// The red, green, blue and alpha of pixel (4, 4), as text for a message.
+rgba_text(t: ptr) -> string {
+    return "${vulkan.pixel_value(t, 4, 4, 0)} ${vulkan.pixel_value(t, 4, 4, 1)} ${vulkan.pixel_value(t, 4, 4, 2)} ${vulkan.pixel_value(t, 4, 4, 3)}"
+}
+
+rgba_is(t: ptr, r: float, g: float, b: float, a: float) -> int {
+    ok = close_to(vulkan.pixel_value(t, 4, 4, 0), r)
+    if close_to(vulkan.pixel_value(t, 4, 4, 1), g) == 0 { ok = 0 }
+    if close_to(vulkan.pixel_value(t, 4, 4, 2), b) == 0 { ok = 0 }
+    if close_to(vulkan.pixel_value(t, 4, 4, 3), a) == 0 { ok = 0 }
+    return ok
+}
+
+// A pipeline drawing uniform_color's colour onto `t` with blend `mode`, the
+// colour set to (r, g, b, a).
+blend_pipeline(dev: ptr, t: ptr, pvs: string, pvl: int, ufs: string, ufl: int, mode: int,
+               r: float, g: float, b: float, a: float) -> ptr {
+    lay = vulkan.layout_create()
+    _ = vulkan.layout_binding(lay, 0, 8, vulkan.PER_VERTEX)
+    _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32_SFLOAT, 0)
+    binds = vulkan.bindings_create()
+    _ = vulkan.bindings_uniform(binds, 0)
+    st = vulkan.state_create()
+    _ = vulkan.state_blend(st, mode)
+    pipe = vulkan.pipeline_create_state(dev, t, pvs, pvl, ufs, ufl, lay, 0, binds, st)
+    vulkan.state_destroy(st)
+    vulkan.bindings_destroy(binds)
+    vulkan.layout_destroy(lay)
+    if pipe != null {
+        _ = vulkan.uniform_floats(pipe, 0, 4)
+        _ = vulkan.uniform_float(pipe, 0, 0, r)
+        _ = vulkan.uniform_float(pipe, 0, 1, g)
+        _ = vulkan.uniform_float(pipe, 0, 2, b)
+        _ = vulkan.uniform_float(pipe, 0, 3, a)
+    }
+    return pipe
+}
+
+// A pipeline drawing the built-in layout as `topology`.
+topology_pipeline(dev: ptr, t: ptr, vs: string, vl: int, fs: string, fl: int, topology: int) -> ptr {
+    st = vulkan.state_create()
+    _ = vulkan.state_topology(st, topology)
+    p = vulkan.pipeline_create_state(dev, t, vs, vl, fs, fl, null, 0, null, st)
+    vulkan.state_destroy(st)
+    return p
+}
+
+// Two full-target quads in the built-in layout, red then green.
+write_two_quads(t: ptr) {
+    _ = vulkan.verts_reserve(t, 8)
+    xs = [-1.0, 1.0, 1.0, -1.0]
+    ys = [-1.0, -1.0, 1.0, 1.0]
+    i = 0
+    while i < 4 {
+        _ = vulkan.verts_set(t, i, xs[i], ys[i], 1.0, 0.0, 0.0)
+        _ = vulkan.verts_set(t, i + 4, xs[i], ys[i], 0.0, 1.0, 0.0)
+        i = i + 1
+    }
+    _ = vulkan.indices_reserve(t, 12)
+    order = [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]
+    k = 0
+    while k < 12 {
+        _ = vulkan.indices_set(t, k, order[k])
+        k = k + 1
+    }
+}
+
+// Writes up to five words at word `at` of `buf` on the GPU.
+gpu_words(c: ptr, at: int, n: int, w0: int, w1: int, w2: int, w3: int, w4: int) -> int {
+    _ = vulkan.compute_push_int(c, 0, at)
+    _ = vulkan.compute_push_int(c, 1, n)
+    _ = vulkan.compute_push_int(c, 2, w0)
+    _ = vulkan.compute_push_int(c, 3, w1)
+    _ = vulkan.compute_push_int(c, 4, w2)
+    _ = vulkan.compute_push_int(c, 5, w3)
+    _ = vulkan.compute_push_int(c, 6, w4)
+    return vulkan.dispatch(c, 1, 1, 1)
+}
+
+main() {
+    fw = spec.init()
+
+    ready = 0
+    reason = "no Vulkan driver"
+    dev = null
+    ivs = ""
+    ivl = 0
+    tfs = ""
+    tfl = 0
+    pvs = ""
+    pvl = 0
+    ufs = ""
+    ufl = 0
+    acs = ""
+    acl = 0
+    tvs = ""
+    tvl = 0
+    dvs = ""
+    dvl = 0
+    dfs = ""
+    dfl = 0
+    nvs = ""
+    nvl = 0
+    if vulkan.available() == 1 {
+        dev = vulkan.device_create()
+        if dev == null {
+            reason = "device_create failed (${vulkan.last_error()})"
+        } else {
+            ivs, ivl = load_spv("contrib/vulkan/shaders/instanced.vert.spv")
+            tfs, tfl = load_spv("contrib/vulkan/shaders/triangle.frag.spv")
+            pvs, pvl = load_spv("contrib/vulkan/shaders/plain.vert.spv")
+            ufs, ufl = load_spv("contrib/vulkan/shaders/uniform_color.frag.spv")
+            acs, acl = load_spv("contrib/vulkan/shaders/indirect_args.comp.spv")
+            tvs, tvl = load_spv("contrib/vulkan/shaders/triangle.vert.spv")
+            dvs, dvl = load_spv("contrib/vulkan/shaders/depth.vert.spv")
+            dfs, dfl = load_spv("contrib/vulkan/shaders/depth.frag.spv")
+            nvs, nvl = load_spv("contrib/vulkan/shaders/points.vert.spv")
+            if ivl == 0 || tfl == 0 || pvl == 0 || ufl == 0 || acl == 0 || tvl == 0 || dvl == 0 || dfl == 0 || nvl == 0 {
+                reason = "SPIR-V shaders not built"
+            } else {
+                ready = 1
+            }
+        }
+    } else {
+        reason = "no Vulkan driver (${vulkan.last_error()})"
+    }
+
+    spec.describe(fw, "vulkan: a second vertex stream") {
+        spec.it_when(ready, "draws each instance from its own slot of the stream", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            lay = instanced_layout(vulkan.PER_INSTANCE)
+            pipe = vulkan.pipeline_create_ex(dev, t, ivs, ivl, tfs, tfl, lay, 0, null)
+            spec.assert_true(pipe != null, "the instanced pipeline (${vulkan.last_error()})")
+            write_corner_quad(t)
+
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "a stream the pipeline reads with no buffer is refused")
+            spec.assert_true(string.contains(vulkan.last_error(), "vertex stream 1") == 1,
+                "and named: ${vulkan.last_error()}")
+
+            inst = vulkan.buffer_create(dev, 80)
+            fill_instances(inst)
+            spec.assert_eq(vulkan.vertex_stream(t, 1, inst), vulkan.OK, "stream 1 bound")
+            spec.assert_eq(vulkan.target_instances(t), 1, "one instance by default")
+            spec.assert_eq(vulkan.target_set_instances(t, 4), vulkan.OK, "four instances")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
+                "drawn (${vulkan.last_error()})")
+            spec.assert_eq(quarters(t, RED, GREEN, BLUE, WHITE), 1,
+                "each instance in its own quarter: ${describe_quarters(t)}")
+
+            spec.assert_eq(vulkan.target_set_instances(t, 5), vulkan.OK, "five instances")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "a stream shorter than the instances drawn is refused")
+            _ = vulkan.target_set_instances(t, 4)
+
+            // A batch entry draws instances 2 and 3 only.
+            spec.assert_eq(vulkan.batch_add_instanced(t, null, 0, 6, 2, 2), vulkan.OK, "batched")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn")
+            spec.assert_eq(quarters(t, BLACK, BLACK, BLUE, WHITE), 1,
+                "only the instances from 2: ${describe_quarters(t)}")
+            _ = vulkan.batch_reset(t)
+
+            spec.assert_eq(vulkan.vertex_stream(t, 0, inst), vulkan.ERR_ARG,
+                "binding 0 is the target's own vertices")
+            spec.assert_eq(vulkan.vertex_stream(t, 8, inst), vulkan.ERR_ARG, "past the last stream")
+            spec.assert_eq(vulkan.target_set_instances(t, 0), vulkan.ERR_ARG, "zero instances")
+            spec.assert_eq(vulkan.batch_add_instanced(t, null, 0, 6, -1, 1), vulkan.ERR_ARG,
+                "a negative first instance")
+            spec.assert_eq(vulkan.batch_add_instanced(t, null, 0, 6, 0, 0), vulkan.ERR_ARG,
+                "zero instances in a batch entry")
+
+            // Unbinding the stream refuses the draw again.
+            spec.assert_eq(vulkan.vertex_stream(t, 1, null), vulkan.OK, "unbound")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG, "refused unbound")
+
+            vulkan.pipeline_destroy(pipe)
+            vulkan.layout_destroy(lay)
+            vulkan.target_destroy(t)
+            vulkan.buffer_destroy(inst)
+        }
+
+        spec.it_when(ready, "reads a per-vertex stream beside the target's vertices", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            lay = instanced_layout(vulkan.PER_VERTEX)
+            pipe = vulkan.pipeline_create_ex(dev, t, ivs, ivl, tfs, tfl, lay, 0, null)
+            spec.assert_true(pipe != null, "the pipeline (${vulkan.last_error()})")
+            write_corner_quad(t)
+            // Each corner's offset and colour: no offset, all green.
+            per = vulkan.buffer_create(dev, 80)
+            i = 0
+            while i < 4 {
+                _ = vulkan.buffer_set_float(per, i * 5 + 3, 1.0)
+                i = i + 1
+            }
+            short = vulkan.buffer_create(dev, 60)
+            spec.assert_eq(vulkan.vertex_stream(t, 1, short), vulkan.OK, "a three-vertex stream")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "shorter than the four vertices: refused")
+            spec.assert_eq(vulkan.vertex_stream(t, 1, per), vulkan.OK, "a four-vertex stream")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
+                "drawn (${vulkan.last_error()})")
+            spec.assert_eq(quarters(t, GREEN, BLACK, BLACK, BLACK), 1,
+                "the corner quad in the stream's green: ${describe_quarters(t)}")
+
+            vulkan.pipeline_destroy(pipe)
+            vulkan.layout_destroy(lay)
+            vulkan.target_destroy(t)
+            vulkan.buffer_destroy(short)
+            vulkan.buffer_destroy(per)
+        }
+    }
+
+    spec.describe(fw, "vulkan: indirect draws") {
+        spec.it_when(ready, "draws the commands a compute pass wrote", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            lay = instanced_layout(vulkan.PER_INSTANCE)
+            pipe = vulkan.pipeline_create_ex(dev, t, ivs, ivl, tfs, tfl, lay, 0, null)
+            write_corner_quad(t)
+            inst = vulkan.buffer_create(dev, 80)
+            fill_instances(inst)
+            _ = vulkan.vertex_stream(t, 1, inst)
+
+            args = vulkan.buffer_create(dev, 40)
+            cb = vulkan.bindings_create()
+            _ = vulkan.bindings_storage(cb, 0)
+            writer = vulkan.compute_create(dev, acs, acl, cb, 28)
+            spec.assert_true(writer != null, "the command writer (${vulkan.last_error()})")
+            _ = vulkan.compute_set_buffer(writer, 0, args)
+
+            // Six indices, two instances: the top two quarters.
+            spec.assert_eq(gpu_words(writer, 0, 5, 6, 2, 0, 0, 0), vulkan.OK, "command written")
+            spec.assert_eq(vulkan.batch_add_indirect(t, null, args, 0, 1), vulkan.OK, "indirect draw")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
+                "drawn (${vulkan.last_error()})")
+            spec.assert_eq(quarters(t, RED, GREEN, BLACK, BLACK), 1,
+                "the two instances the GPU asked for: ${describe_quarters(t)}")
+
+            // The GPU culls it: no instances, nothing drawn, nothing re-recorded.
+            spec.assert_eq(gpu_words(writer, 1, 1, 0, 0, 0, 0, 0), vulkan.OK, "instances zeroed")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn again")
+            spec.assert_eq(quarters(t, BLACK, BLACK, BLACK, BLACK), 1,
+                "a command with no instances draws nothing: ${describe_quarters(t)}")
+
+            // Two commands, the second from instance 3.
+            spec.assert_eq(gpu_words(writer, 0, 5, 6, 1, 0, 0, 0), vulkan.OK, "first command")
+            spec.assert_eq(gpu_words(writer, 5, 5, 6, 1, 0, 0, 3), vulkan.OK, "second command")
+            _ = vulkan.batch_reset(t)
+            spec.assert_eq(vulkan.batch_add_indirect(t, null, args, 0, 2), vulkan.OK, "two commands")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn")
+            spec.assert_eq(quarters(t, RED, BLACK, BLACK, WHITE), 1,
+                "instance 0 and instance 3: ${describe_quarters(t)}")
+
+            spec.assert_eq(vulkan.batch_add_indirect(t, null, args, 2, 1), vulkan.ERR_ARG,
+                "an offset that is not a multiple of 4")
+            spec.assert_eq(vulkan.batch_add_indirect(t, null, args, 0, 0), vulkan.ERR_ARG, "no draws")
+            spec.assert_eq(vulkan.batch_add_indirect(t, null, null, 0, 1), vulkan.ERR_ARG, "no buffer")
+            _ = vulkan.batch_reset(t)
+            spec.assert_eq(vulkan.batch_add_indirect(t, null, args, 24, 1), vulkan.OK, "added")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "a command running past the buffer is refused")
+
+            // Without indices a command is four words: six vertices, four
+            // instances.
+            _ = vulkan.indices_reserve(t, 0)
+            _ = vulkan.verts_reserve_n(t, 6, 2)
+            xs = [-1.0, 0.0, 0.0, 0.0, -1.0, -1.0]
+            ys = [-1.0, -1.0, 0.0, 0.0, 0.0, -1.0]
+            i = 0
+            while i < 6 {
+                _ = vulkan.verts_set_float(t, i * 2, xs[i])
+                _ = vulkan.verts_set_float(t, i * 2 + 1, ys[i])
+                i = i + 1
+            }
+            spec.assert_eq(gpu_words(writer, 0, 4, 6, 4, 0, 0, 0), vulkan.OK, "a non-indexed command")
+            _ = vulkan.batch_reset(t)
+            _ = vulkan.batch_add_indirect(t, null, args, 0, 1)
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
+                "drawn (${vulkan.last_error()})")
+            spec.assert_eq(quarters(t, RED, GREEN, BLUE, WHITE), 1,
+                "all four instances: ${describe_quarters(t)}")
+
+            vulkan.compute_destroy(writer)
+            vulkan.bindings_destroy(cb)
+            vulkan.pipeline_destroy(pipe)
+            vulkan.layout_destroy(lay)
+            vulkan.target_destroy(t)
+            vulkan.buffer_destroy(args)
+            vulkan.buffer_destroy(inst)
+        }
+    }
+
+    spec.describe(fw, "vulkan: dynamic uniform offsets") {
+        spec.it_when(ready, "reads each draw's block from one buffer", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            lay = vulkan.layout_create()
+            _ = vulkan.layout_binding(lay, 0, 8, vulkan.PER_VERTEX)
+            _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32_SFLOAT, 0)
+            binds = vulkan.bindings_create()
+            spec.assert_eq(vulkan.bindings_uniform_dynamic(binds, 0, 0), vulkan.ERR_ARG, "an empty window")
+            spec.assert_eq(vulkan.bindings_uniform_dynamic(binds, 0, 16), vulkan.OK, "declared")
+            pipe = vulkan.pipeline_create_ex(dev, t, pvs, pvl, ufs, ufl, lay, 0, binds)
+            spec.assert_true(pipe != null, "the pipeline (${vulkan.last_error()})")
+            spec.assert_true(vulkan.compute_create(dev, acs, acl, binds, 28) == null,
+                "a compute pass refuses a dynamic uniform")
+
+            // The left half and the right half, two quads.
+            _ = vulkan.verts_reserve_n(t, 8, 2)
+            xs = [-1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0]
+            ys = [-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0]
+            i = 0
+            while i < 8 {
+                _ = vulkan.verts_set_float(t, i * 2, xs[i])
+                _ = vulkan.verts_set_float(t, i * 2 + 1, ys[i])
+                i = i + 1
+            }
+            _ = vulkan.indices_reserve(t, 12)
+            order = [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]
+            k = 0
+            while k < 12 {
+                _ = vulkan.indices_set(t, k, order[k])
+                k = k + 1
+            }
+
+            align = vulkan.uniform_offset_alignment(dev)
+            spec.assert_true(align > 0, "an alignment (${align})")
+            stride = align
+            while stride < 16 { stride = stride + align }
+            ring = vulkan.buffer_create(dev, stride * 2)
+            // Red in the first block, green in the second.
+            _ = vulkan.buffer_set_float(ring, 0, 1.0)
+            _ = vulkan.buffer_set_float(ring, 3, 1.0)
+            _ = vulkan.buffer_set_float(ring, stride / 4 + 1, 1.0)
+            _ = vulkan.buffer_set_float(ring, stride / 4 + 3, 1.0)
+
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "a dynamic uniform with no buffer is refused")
+            spec.assert_eq(vulkan.uniform_floats(pipe, 0, 4), vulkan.ERR_ARG,
+                "a dynamic uniform takes no uniform of its own")
+            tiny = vulkan.buffer_create(dev, 8)
+            spec.assert_eq(vulkan.set_buffer(pipe, 0, tiny), vulkan.ERR_ARG,
+                "a buffer smaller than the window")
+            spec.assert_eq(vulkan.set_buffer(pipe, 0, ring), vulkan.OK, "the ring bound")
+
+            _ = vulkan.batch_add(t, null, 0, 6)
+            _ = vulkan.batch_add(t, null, 6, 6)
+            spec.assert_eq(vulkan.batch_set_offset(t, 1, 0, stride), vulkan.OK, "the right half's offset")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
+                "drawn (${vulkan.last_error()})")
+            spec.assert_eq(quarters(t, RED, GREEN, RED, GREEN), 1,
+                "red from offset 0, green from the second block: ${describe_quarters(t)}")
+
+            spec.assert_eq(vulkan.batch_set_offset(t, 0, 0, stride), vulkan.OK, "the left half moves")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn")
+            spec.assert_eq(quarters(t, GREEN, GREEN, GREEN, GREEN), 1,
+                "both read the second block: ${describe_quarters(t)}")
+
+            if align > 1 {
+                spec.assert_eq(vulkan.batch_set_offset(t, 0, 0, align + 1), vulkan.ERR_ARG,
+                    "an offset off the alignment")
+            }
+            spec.assert_eq(vulkan.batch_set_offset(t, 2, 0, 0), vulkan.ERR_ARG, "no third draw")
+            spec.assert_eq(vulkan.batch_set_offset(t, 0, 0, stride * 2), vulkan.OK, "past the end")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "a window past the buffer is refused")
+            _ = vulkan.batch_set_offset(t, 0, 0, 0)
+            spec.assert_eq(vulkan.batch_set_offset(t, 0, 1, stride), vulkan.OK, "binding 1's offset")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG,
+                "an offset for a binding that is not dynamic is refused")
+
+            vulkan.pipeline_destroy(pipe)
+            vulkan.bindings_destroy(binds)
+            vulkan.layout_destroy(lay)
+            vulkan.target_destroy(t)
+            vulkan.buffer_destroy(tiny)
+            vulkan.buffer_destroy(ring)
+        }
+    }
+
+    spec.describe(fw, "vulkan: pipeline state") {
+        spec.it_when(ready, "blends by alpha, premultiplied and additively", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            write_plain_quad(t)
+            // RGBA8 rounds to 1/255, so each value is checked to 0.01.
+            p = blend_pipeline(dev, t, pvs, pvl, ufs, ufl, vulkan.BLEND_NONE, 1.0, 0.0, 0.0, 0.5)
+            spec.assert_true(p != null, "an unblended pipeline (${vulkan.last_error()})")
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(rgba_is(t, 1.0, 0.0, 0.0, 0.5), 1, "replaced: ${rgba_text(t)}")
+            vulkan.pipeline_destroy(p)
+
+            p = blend_pipeline(dev, t, pvs, pvl, ufs, ufl, vulkan.BLEND_ALPHA, 1.0, 0.0, 0.0, 0.5)
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(rgba_is(t, 0.5, 0.0, 0.5, 1.0), 1, "half red over blue: ${rgba_text(t)}")
+            vulkan.pipeline_destroy(p)
+
+            p = blend_pipeline(dev, t, pvs, pvl, ufs, ufl, vulkan.BLEND_PREMULTIPLIED, 0.5, 0.0, 0.0, 0.5)
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(rgba_is(t, 0.5, 0.0, 0.5, 1.0), 1, "premultiplied, the same: ${rgba_text(t)}")
+            vulkan.pipeline_destroy(p)
+
+            p = blend_pipeline(dev, t, pvs, pvl, ufs, ufl, vulkan.BLEND_ADDITIVE, 0.5, 0.25, 0.0, 0.0)
+            _ = vulkan.draw(t, p, 0.25, 0.0, 0.0, 1.0)
+            spec.assert_eq(rgba_is(t, 0.75, 0.25, 0.0, 1.0), 1, "added: ${rgba_text(t)}")
+            vulkan.pipeline_destroy(p)
+
+            st = vulkan.state_create()
+            spec.assert_eq(vulkan.state_blend(st, 4), vulkan.ERR_ARG, "blend mode 4")
+            spec.assert_eq(vulkan.state_cull(st, 3), vulkan.ERR_ARG, "cull mode 3")
+            spec.assert_eq(vulkan.state_depth(st, 0, 1), vulkan.ERR_ARG, "compare op 0")
+            spec.assert_eq(vulkan.state_depth(st, vulkan.COMPARE_LESS, 1), vulkan.OK, "a depth test")
+            spec.assert_true(vulkan.pipeline_create_state(dev, t, pvs, pvl, ufs, ufl, null, 0, null, st) == null,
+                "a depth test on a target without depth is refused")
+            vulkan.state_destroy(st)
+            vulkan.target_destroy(t)
+        }
+
+        // A pipeline destroyed and another made often share an address; a
+        // frame cached against the first must not be submitted for the
+        // second, whose state and colour differ.
+        spec.it_when(ready, "draws with a new pipeline made where a destroyed one was", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            write_plain_quad(t)
+            shades = [0.2, 0.4, 0.6, 0.8, 1.0, 0.0]
+            i = 0
+            while i < 6 {
+                p = blend_pipeline(dev, t, pvs, pvl, ufs, ufl, vulkan.BLEND_NONE, shades[i], 0.0, 0.0, 1.0)
+                spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
+                    "pipeline ${i} draws (${vulkan.last_error()})")
+                spec.assert_eq(close_to(vulkan.pixel_value(t, 4, 4, 0), shades[i]), 1,
+                    "pipeline ${i}'s own red, ${shades[i]} (${vulkan.pixel_value(t, 4, 4, 0)})")
+                vulkan.pipeline_destroy(p)
+                i = i + 1
+            }
+            vulkan.target_destroy(t)
+        }
+
+        spec.it_when(ready, "culls by the winding on screen", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            write_two_windings(t)
+            modes = [vulkan.CULL_NONE, vulkan.CULL_BACK, vulkan.CULL_FRONT]
+            // Pixel (1, 6) is inside the left triangle, (5, 6) the right.
+            left = [RED, RED, BLACK]
+            right = [GREEN, BLACK, GREEN]
+            m = 0
+            while m < 3 {
+                st = vulkan.state_create()
+                _ = vulkan.state_cull(st, modes[m])
+                p = vulkan.pipeline_create_state(dev, t, tvs, tvl, tfs, tfl, null, 0, null, st)
+                vulkan.state_destroy(st)
+                spec.assert_true(p != null, "cull mode ${modes[m]} (${vulkan.last_error()})")
+                _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+                spec.assert_eq(vulkan.pixel(t, 1, 6), left[m],
+                    "cull mode ${modes[m]}: the counter-clockwise triangle (${vulkan.pixel(t, 1, 6)})")
+                spec.assert_eq(vulkan.pixel(t, 5, 6), right[m],
+                    "cull mode ${modes[m]}: the clockwise one (${vulkan.pixel(t, 5, 6)})")
+                vulkan.pipeline_destroy(p)
+                m = m + 1
+            }
+            vulkan.target_destroy(t)
+        }
+
+        spec.it_when(ready, "tests depth with the op given, and writes only when asked", reason) callback {
+            t = vulkan.target_create_ex(dev, 8, 8, 1, 1)
+            lay = vulkan.layout_create()
+            _ = vulkan.layout_binding(lay, 0, 24, vulkan.PER_VERTEX)
+            _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 0)
+            _ = vulkan.layout_attr(lay, 1, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 12)
+            // Red at 0.5, then green behind it at 0.75.
+            write_two_depths(t, 0.5, 0.75)
+
+            p = vulkan.pipeline_create_ex(dev, t, dvs, dvl, dfs, dfl, lay, 0, null)
+            _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 4, 4), RED, "by default the nearer red wins")
+            vulkan.pipeline_destroy(p)
+
+            // Not writing, the red leaves the cleared far plane for the green
+            // to pass against.
+            st = vulkan.state_create()
+            _ = vulkan.state_depth(st, vulkan.COMPARE_LESS, 0)
+            p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
+            spec.assert_true(p != null, "a depth state (${vulkan.last_error()})")
+            _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 4, 4), GREEN, "without writes the green passes too")
+            vulkan.pipeline_destroy(p)
+
+            // GREATER against the cleared 1.0 passes nothing.
+            _ = vulkan.state_depth(st, vulkan.COMPARE_GREATER, 1)
+            p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 4, 4), BLUE, "nothing is beyond the far plane")
+            vulkan.pipeline_destroy(p)
+
+            // LESS_EQUAL lets an equal depth through: the green at 0.5 too.
+            write_two_depths(t, 0.5, 0.5)
+            _ = vulkan.state_depth(st, vulkan.COMPARE_LESS_EQUAL, 1)
+            p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
+            _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 4, 4), GREEN, "an equal depth passes LESS_EQUAL")
+            vulkan.pipeline_destroy(p)
+
+            vulkan.state_destroy(st)
+            vulkan.layout_destroy(lay)
+            vulkan.target_destroy(t)
+        }
+    }
+
+    spec.describe(fw, "vulkan: stencil") {
+        spec.it_when(ready, "limits a draw to the pixels a stencil mask allows", reason) callback {
+            st = vulkan.state_create()
+            keep = vulkan.STENCIL_KEEP
+            spec.assert_eq(vulkan.state_stencil(st, 0, 0, keep, keep, keep, 255, 255), vulkan.ERR_ARG, "compare op 0")
+            spec.assert_eq(vulkan.state_stencil(st, vulkan.COMPARE_EQUAL, 256, keep, keep, keep, 255, 255), vulkan.ERR_ARG,
+                "a reference past 255")
+            spec.assert_eq(vulkan.state_stencil(st, vulkan.COMPARE_EQUAL, 0, 8, keep, keep, 255, 255), vulkan.ERR_ARG,
+                "a stencil op past 7")
+            _ = vulkan.state_depth(st, vulkan.COMPARE_LESS_EQUAL, 1)
+            // A fragment passes where the stored value equals the reference,
+            // and adds one to it.
+            spec.assert_eq(vulkan.state_stencil(st, vulkan.COMPARE_EQUAL, 0, vulkan.STENCIL_INCREMENT_CLAMP, keep, keep,
+                255, 255), vulkan.OK, "a stencil test")
+            lay = vulkan.layout_create()
+            _ = vulkan.layout_binding(lay, 0, 24, vulkan.PER_VERTEX)
+            _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 0)
+            _ = vulkan.layout_attr(lay, 1, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 12)
+
+            dt = vulkan.target_create_ex(dev, 8, 8, vulkan.DEPTH, 1)
+            spec.assert_true(vulkan.pipeline_create_state(dev, dt, dvs, dvl, dfs, dfl, lay, 0, null, st) == null,
+                "a target without a stencil refuses the test")
+            vulkan.target_destroy(dt)
+            spec.assert_true(vulkan.target_create_ex(dev, 8, 8, 3, 1) == null, "depth 3")
+
+            t = vulkan.target_create_ex(dev, 8, 8, vulkan.DEPTH_STENCIL, 1)
+            spec.assert_true(t != null, "a depth-stencil target (${vulkan.last_error()})")
+            write_mask_quads(t)
+            p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
+            spec.assert_true(p != null, "a stencil pipeline (${vulkan.last_error()})")
+            _ = vulkan.batch_add(t, null, 0, 6)
+            _ = vulkan.batch_add(t, null, 6, 6)
+
+            // Both at the state's reference, 0: the red marks the left half,
+            // and the green passes only where nothing is marked.
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 1, 4), RED, "left: the red that marked it (${vulkan.pixel(t, 1, 4)})")
+            spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN, "right: green where unmarked (${vulkan.pixel(t, 6, 4)})")
+
+            // The green at reference 1 passes only inside the mask.
+            spec.assert_eq(vulkan.batch_set_stencil_ref(t, 2, 1), vulkan.ERR_ARG, "no draw 2")
+            spec.assert_eq(vulkan.batch_set_stencil_ref(t, 1, 256), vulkan.ERR_ARG, "a reference past 255")
+            spec.assert_eq(vulkan.batch_set_stencil_ref(t, 1, 1), vulkan.OK, "draw 1's own reference")
+            k = 0
+            while k < 2 {
+                // Twice: the stencil clears with every frame, so the second
+                // frame masks exactly as the first.
+                _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+                spec.assert_eq(vulkan.pixel(t, 1, 4), GREEN,
+                    "frame ${k}, left: green inside the mask (${vulkan.pixel(t, 1, 4)})")
+                spec.assert_eq(vulkan.pixel(t, 6, 4), BLUE,
+                    "frame ${k}, right: the clear outside it (${vulkan.pixel(t, 6, 4)})")
+                k = k + 1
+            }
+            _ = vulkan.batch_set_stencil_ref(t, 1, -1)
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN, "-1 goes back to the state's reference")
+
+            vulkan.pipeline_destroy(p)
+            vulkan.target_destroy(t)
+            vulkan.layout_destroy(lay)
+            vulkan.state_destroy(st)
+        }
+    }
+
+    spec.describe(fw, "vulkan: a draw's own pipeline") {
+        spec.it_when(ready, "marks a stencil with one pipeline and draws through it with another", reason) callback {
+            keep = vulkan.STENCIL_KEEP
+            lay = vulkan.layout_create()
+            _ = vulkan.layout_binding(lay, 0, 24, vulkan.PER_VERTEX)
+            _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 0)
+            _ = vulkan.layout_attr(lay, 1, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 12)
+            t = vulkan.target_create_ex(dev, 8, 8, vulkan.DEPTH_STENCIL, 1)
+            write_mask_quads(t)
+
+            // The mask: everywhere it draws, the stencil becomes 1, and no
+            // colour is written.
+            mark = vulkan.state_create()
+            spec.assert_eq(vulkan.state_color_mask(mark, 16), vulkan.ERR_ARG, "a mask past COLOR_ALL")
+            _ = vulkan.state_color_mask(mark, 0)
+            _ = vulkan.state_depth(mark, vulkan.COMPARE_LESS_EQUAL, 1)
+            _ = vulkan.state_stencil(mark, vulkan.COMPARE_ALWAYS, 1, vulkan.STENCIL_REPLACE, keep, keep, 255, 255)
+            pm = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, mark)
+            spec.assert_true(pm != null, "the marking pipeline (${vulkan.last_error()})")
+            // The fill: only where the stencil is not 1.
+            fill = vulkan.state_create()
+            _ = vulkan.state_depth(fill, vulkan.COMPARE_LESS_EQUAL, 1)
+            _ = vulkan.state_stencil(fill, vulkan.COMPARE_NOT_EQUAL, 1, keep, keep, keep, 255, 255)
+            pf = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, fill)
+            spec.assert_true(pf != null, "the fill pipeline (${vulkan.last_error()})")
+
+            other = vulkan.target_create_ex(dev, 8, 8, vulkan.DEPTH_STENCIL, 1)
+            po = vulkan.pipeline_create_state(dev, other, dvs, dvl, dfs, dfl, lay, 0, null, fill)
+            _ = vulkan.batch_add(t, null, 0, 6)
+            _ = vulkan.batch_add(t, null, 6, 6)
+            spec.assert_eq(vulkan.batch_set_pipeline(t, 1, po), vulkan.ERR_ARG, "a pipeline made for another target")
+            spec.assert_eq(vulkan.batch_set_pipeline(t, 2, pf), vulkan.ERR_ARG, "no draw 2")
+            spec.assert_eq(vulkan.batch_set_pipeline(t, 1, pf), vulkan.OK, "draw 1's own pipeline")
+
+            // The red half marks without colouring; the green fills the rest.
+            k = 0
+            while k < 2 {
+                _ = vulkan.draw(t, pm, 0.0, 0.0, 1.0, 1.0)
+                spec.assert_eq(vulkan.pixel(t, 1, 4), BLUE,
+                    "frame ${k}, left: marked, and left the clear (${vulkan.pixel(t, 1, 4)})")
+                spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN,
+                    "frame ${k}, right: filled (${vulkan.pixel(t, 6, 4)})")
+                k = k + 1
+            }
+
+            // A pipeline destroyed and made again where it was is drawn with,
+            // not a stale recording of the old one.
+            vulkan.pipeline_destroy(pf)
+            _ = vulkan.state_stencil(fill, vulkan.COMPARE_EQUAL, 1, keep, keep, keep, 255, 255)
+            pf = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, fill)
+            _ = vulkan.batch_set_pipeline(t, 1, pf)
+            _ = vulkan.draw(t, pm, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 1, 4), GREEN, "EQUAL now: the green inside the mark")
+            spec.assert_eq(vulkan.pixel(t, 6, 4), BLUE, "and not outside it")
+
+            // null goes back to the frame's pipeline, which writes no colour.
+            _ = vulkan.batch_set_pipeline(t, 1, null)
+            _ = vulkan.draw(t, pm, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 6, 4), BLUE, "both draws with the marking pipeline")
+
+            vulkan.pipeline_destroy(po)
+            vulkan.target_destroy(other)
+            vulkan.pipeline_destroy(pf)
+            vulkan.pipeline_destroy(pm)
+            vulkan.state_destroy(fill)
+            vulkan.state_destroy(mark)
+            vulkan.target_destroy(t)
+            vulkan.layout_destroy(lay)
+        }
+
+        spec.it_when(ready, "writes only the channels a colour mask lets through", reason) callback {
+            lay = vulkan.layout_create()
+            _ = vulkan.layout_binding(lay, 0, 24, vulkan.PER_VERTEX)
+            _ = vulkan.layout_attr(lay, 0, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 0)
+            _ = vulkan.layout_attr(lay, 1, 0, vulkan.FORMAT_R32G32B32_SFLOAT, 12)
+            t = vulkan.target_create_ex(dev, 8, 8, vulkan.DEPTH, 1)
+            // A red quad, then a green one, both at 0.5.
+            write_two_depths(t, 0.5, 0.5)
+            st = vulkan.state_create()
+            _ = vulkan.state_depth(st, vulkan.COMPARE_LESS_EQUAL, 1)
+            _ = vulkan.state_color_mask(st, vulkan.COLOR_GREEN + vulkan.COLOR_ALPHA)
+            p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
+            spec.assert_true(p != null, "a masked pipeline (${vulkan.last_error()})")
+            // Only green and alpha are written over the blue clear: the red
+            // never lands, the green does, and the blue stays.
+            _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 4, 4), 16777215, "cyan: green written, red masked, blue kept (${vulkan.pixel(t, 4, 4)})")
+            vulkan.pipeline_destroy(p)
+            vulkan.state_destroy(st)
+            vulkan.target_destroy(t)
+            vulkan.layout_destroy(lay)
+        }
+    }
+
+    spec.describe(fw, "vulkan: topology, scissor and viewport") {
+        spec.it_when(ready, "draws lines, points and strips", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            st = vulkan.state_create()
+            spec.assert_eq(vulkan.state_topology(st, 5), vulkan.ERR_ARG, "topology 5")
+            vulkan.state_destroy(st)
+
+            // A line across the middle of row 4.
+            lp = topology_pipeline(dev, t, tvs, tvl, tfs, tfl, vulkan.TOPOLOGY_LINES)
+            spec.assert_true(lp != null, "a line pipeline (${vulkan.last_error()})")
+            _ = vulkan.verts_reserve(t, 2)
+            _ = vulkan.verts_set(t, 0, -1.0, flip_y(0.125), 1.0, 0.0, 0.0)
+            _ = vulkan.verts_set(t, 1, 1.0, flip_y(0.125), 1.0, 0.0, 0.0)
+            spec.assert_eq(vulkan.draw(t, lp, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "a line (${vulkan.last_error()})")
+            spec.assert_eq(vulkan.pixel(t, 3, 4), RED, "the line's pixel")
+            spec.assert_eq(vulkan.pixel(t, 3, 2), BLACK, "and none above it")
+
+            // A line strip along row 1, through a middle vertex.
+            sp = topology_pipeline(dev, t, tvs, tvl, tfs, tfl, vulkan.TOPOLOGY_LINE_STRIP)
+            _ = vulkan.verts_reserve(t, 3)
+            _ = vulkan.verts_set(t, 0, -1.0, flip_y(-0.625), 0.0, 1.0, 0.0)
+            _ = vulkan.verts_set(t, 1, 0.0, flip_y(-0.625), 0.0, 1.0, 0.0)
+            _ = vulkan.verts_set(t, 2, 1.0, flip_y(-0.625), 0.0, 1.0, 0.0)
+            _ = vulkan.draw(t, sp, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 1, 1), GREEN, "the strip's first segment")
+            spec.assert_eq(vulkan.pixel(t, 6, 1), GREEN, "and its second")
+            spec.assert_eq(vulkan.pixel(t, 6, 5), BLACK, "and nothing else")
+
+            // One point at the centre of pixel 2, 6.
+            pp = topology_pipeline(dev, t, nvs, nvl, tfs, tfl, vulkan.TOPOLOGY_POINTS)
+            spec.assert_true(pp != null, "a point pipeline (${vulkan.last_error()})")
+            _ = vulkan.verts_reserve(t, 1)
+            _ = vulkan.verts_set(t, 0, -0.375, flip_y(0.625), 0.0, 0.0, 1.0)
+            _ = vulkan.draw(t, pp, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 2, 6), BLUE, "the point's pixel")
+            spec.assert_eq(vulkan.pixel(t, 3, 6), BLACK, "not its right neighbour")
+            spec.assert_eq(vulkan.pixel(t, 2, 5), BLACK, "nor the one above")
+
+            // A triangle strip of four vertices: the left half.
+            tp = topology_pipeline(dev, t, tvs, tvl, tfs, tfl, vulkan.TOPOLOGY_TRIANGLE_STRIP)
+            _ = vulkan.verts_reserve(t, 4)
+            _ = vulkan.verts_set(t, 0, -1.0, flip_y(-1.0), 1.0, 1.0, 1.0)
+            _ = vulkan.verts_set(t, 1, -1.0, flip_y(1.0), 1.0, 1.0, 1.0)
+            _ = vulkan.verts_set(t, 2, 0.0, flip_y(-1.0), 1.0, 1.0, 1.0)
+            _ = vulkan.verts_set(t, 3, 0.0, flip_y(1.0), 1.0, 1.0, 1.0)
+            _ = vulkan.draw(t, tp, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 1, 1), WHITE, "the strip's top left")
+            spec.assert_eq(vulkan.pixel(t, 2, 6), WHITE, "and its bottom")
+            spec.assert_eq(vulkan.pixel(t, 6, 4), BLACK, "and not the right half")
+
+            vulkan.pipeline_destroy(tp)
+            vulkan.pipeline_destroy(pp)
+            vulkan.pipeline_destroy(sp)
+            vulkan.pipeline_destroy(lp)
+            vulkan.target_destroy(t)
+        }
+
+        spec.it_when(ready, "scissors and positions each draw", reason) callback {
+            t = vulkan.target_create(dev, 8, 8)
+            p = vulkan.pipeline_create(dev, t, tvs, tvl, tfs, tfl)
+            write_two_quads(t)
+            _ = vulkan.batch_add(t, null, 0, 6)
+            _ = vulkan.batch_add(t, null, 6, 6)
+            spec.assert_eq(vulkan.batch_set_scissor(t, 0, 0, 0, 4, 8), vulkan.OK, "the red's scissor")
+            spec.assert_eq(vulkan.batch_set_scissor(t, 1, 4, 0, 4, 8), vulkan.OK, "the green's scissor")
+            spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn (${vulkan.last_error()})")
+            spec.assert_eq(vulkan.pixel(t, 1, 4), RED, "red on the left")
+            spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN, "green on the right")
+
+            spec.assert_eq(vulkan.batch_set_scissor(t, 1, 0, 0, 0, 0), vulkan.OK, "the green's scissor cleared")
+            _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
+            spec.assert_eq(vulkan.pixel(t, 1, 4), GREEN, "green over everything again")
+
+            spec.assert_eq(vulkan.batch_set_scissor(t, 0, 6, 0, 4, 8), vulkan.OK, "a scissor past the edge")
+            spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG, "is refused when drawn")
+            spec.assert_eq(vulkan.batch_set_scissor(t, 5, 0, 0, 1, 1), vulkan.ERR_ARG, "no draw 5")
+            spec.assert_eq(vulkan.batch_set_viewport(t, 0, 0.0, 0.0, 4.0, 4.0, 0.75, 0.25), vulkan.ERR_ARG,
+                "a depth range that runs backwards")
+
+            // One red quad, its viewport the bottom right quarter.
+            _ = vulkan.batch_reset(t)
+            _ = vulkan.batch_add(t, null, 0, 6)
+            spec.assert_eq(vulkan.batch_set_viewport(t, 0, 4.0, 4.0, 4.0, 4.0, 0.0, 1.0), vulkan.OK, "a viewport")
+            spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn (${vulkan.last_error()})")
+            spec.assert_eq(vulkan.pixel(t, 6, 6), RED, "the quad fills the bottom right quarter")
+            spec.assert_eq(vulkan.pixel(t, 2, 2), BLACK, "and only that quarter")
+            spec.assert_eq(vulkan.pixel(t, 6, 2), BLACK, "not the top right")
+
+            vulkan.pipeline_destroy(p)
+            vulkan.target_destroy(t)
+        }
+    }
+
+    spec.describe(fw, "vulkan: GPU timing") {
+        spec.it_when(ready, "times frames and dispatches on the GPU", reason) callback {
+            t = vulkan.target_create(dev, 64, 64)
+            pipe = vulkan.pipeline_create(dev, t, tvs, tvl, tfs, tfl)
+            _ = vulkan.verts_reserve(t, 3)
+            _ = vulkan.verts_set(t, 0, -1.0, -1.0, 1.0, 0.0, 0.0)
+            _ = vulkan.verts_set(t, 1, 3.0, -1.0, 1.0, 0.0, 0.0)
+            _ = vulkan.verts_set(t, 2, -1.0, 3.0, 1.0, 0.0, 0.0)
+            _ = vulkan.target_set_instances(t, 256)
+
+            spec.assert_true(vulkan.target_gpu_ms(t) < 0.0, "-1 while timing is off")
+            spec.assert_eq(vulkan.target_set_timing(t, 1), vulkan.OK,
+                "timing on (${vulkan.last_error()})")
+            spec.assert_true(vulkan.target_gpu_ms(t) < 0.0, "-1 before a timed frame")
+            spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "a timed frame")
+            ms = vulkan.target_gpu_ms(t)
+            spec.assert_true(ms >= 0.0, "the frame has a GPU time (${ms} ms)")
+            if exact_timer() == 1 {
+                spec.assert_true(ms > 0.0, "and it took time (${ms} ms)")
+            }
+            spec.assert_true(ms < 5000.0, "less than the draw's timeout (${ms} ms)")
+            spec.assert_eq(vulkan.pixel(t, 32, 32), RED, "and drew")
+
+            // Three frames in flight, waited for together: the time is the
+            // newest frame's, whichever slot it sits in.
+            spec.assert_eq(vulkan.target_set_frames(t, 3), vulkan.OK, "three frames in flight")
+            j = 0
+            while j < 4 {
+                _ = vulkan.submit(t, pipe, 0.0, 0.0, 0.0, 1.0)
+                j = j + 1
+            }
+            spec.assert_eq(vulkan.wait_all(t), vulkan.OK, "all waited")
+            fms = vulkan.target_gpu_ms(t)
+            spec.assert_true(fms >= 0.0, "a time with frames in flight (${fms} ms)")
+            if exact_timer() == 1 {
+                spec.assert_true(fms > 0.0, "and it took time (${fms} ms)")
+            }
+            spec.assert_eq(vulkan.target_set_timing(t, 0), vulkan.OK, "timing off")
+            spec.assert_true(vulkan.target_gpu_ms(t) < 0.0, "-1 again")
+
+            args = vulkan.buffer_create(dev, 20)
+            cb = vulkan.bindings_create()
+            _ = vulkan.bindings_storage(cb, 0)
+            c = vulkan.compute_create(dev, acs, acl, cb, 28)
+            _ = vulkan.compute_set_buffer(c, 0, args)
+            spec.assert_true(vulkan.compute_gpu_ms(c) < 0.0, "-1 while timing is off")
+            spec.assert_eq(vulkan.compute_set_timing(c, 1), vulkan.OK, "compute timing on")
+            spec.assert_eq(gpu_words(c, 0, 5, 1, 2, 3, 4, 5), vulkan.OK, "a timed dispatch")
+            cms = vulkan.compute_gpu_ms(c)
+            spec.assert_true(cms >= 0.0, "the dispatch has a GPU time (${cms} ms)")
+            spec.assert_true(cms < 5000.0, "within its timeout (${cms} ms)")
+            spec.assert_eq(vulkan.buffer_int(args, 4), 5, "and ran")
+
+            vulkan.compute_destroy(c)
+            vulkan.bindings_destroy(cb)
+            vulkan.buffer_destroy(args)
+            vulkan.pipeline_destroy(pipe)
+            vulkan.target_destroy(t)
+        }
+    }
+
+    string.free(ivs)
+    string.free(tfs)
+    string.free(pvs)
+    string.free(ufs)
+    string.free(acs)
+    string.free(tvs)
+    string.free(dvs)
+    string.free(dfs)
+    string.free(nvs)
+    _rc = spec.run_summary(fw)
+    if dev != null { vulkan.device_destroy(dev) }
+    return _rc
+}

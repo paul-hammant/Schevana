@@ -1,0 +1,140 @@
+// #626 (upload half) — RAM-bounded streaming request body.
+//
+// A PUT/POST handler that pulls the request body in bounded windows via
+// http.request_body_read(req, off, max) and streams it to a temp file,
+// without the server ever buffering the whole object. This is the exact
+// loop the fbs-core ask wrote (stdlib-streaming-upload-body-followup.md):
+//
+//   total = http.request_body_length(req)
+//   off = 0
+//   while ... { chunk, n, _ = http.request_body_read(req, off, 65536); ... }
+//
+// The handler writes the streamed bytes to <root>/uploaded.bin and
+// replies with the received byte count + a SHA-256 of the streamed
+// content, so the test driver can assert byte-identical round-trip
+// against the file it PUT. A second route echoes a fixed string to
+// prove the keep-alive connection boundary stays clean after a large
+// streamed upload (the post-handler drain works).
+
+import std.http
+import std.os
+import std.string
+import std.fs
+import std.cryptography
+
+extern http_server_post(server: ptr, path: string, handler: ptr, user_data: ptr)
+extern exit(code: int)
+
+handle_upload(req: ptr, res: ptr, ud: ptr) {
+    // #644: a streaming request is not complete at handler entry (the
+    // dispatcher fired us at headers-complete) and is complete after the
+    // read loop drains the declared length. Reported to the driver.
+    pre = http.request_body_complete(req)
+    total = http.request_body_length(req)
+    root = os.args_get(1)
+    out_path = "${root}/uploaded.bin"
+
+    // Stream chunks → temp file via positional writes. Peak RAM is one
+    // 64 KiB window, never the whole body — exactly the write_chunk(out,
+    // chunk, n, off) shape the ask sketched.
+    f, oerr = fs.open(out_path, "w")
+    if oerr != "" {
+        http.response_set_status(res, 500)
+        http.response_set_body(res, "open error: ${oerr}")
+        return
+    }
+    off = 0
+    received = 0
+    while off < total {
+        chunk, n, err = http.request_body_read(req, off, 65536)
+        if err != "" {
+            _ = fs.close(f)
+            http.response_set_status(res, 500)
+            http.response_set_body(res, "read error: ${err}")
+            return
+        }
+        if n == 0 {
+            break
+        }
+        fs.pwrite(f, string.bytes(chunk)[0..n], off)
+        received = received + n
+        off = off + n
+    }
+    _ = fs.close(f)
+
+    // Digest the file we just wrote, so the driver can verify identity
+    // without the body ever having been whole in server RAM.
+    data, dlen, rerr = fs.read_binary(out_path)
+    if rerr != "" {
+        http.response_set_status(res, 500)
+        http.response_set_body(res, "reread error: ${rerr}")
+        return
+    }
+    digest, derr = cryptography.sha256_hex(string.bytes(data)[0..dlen])
+    if derr != "" {
+        // No OpenSSL — still report the count so the test can SKIP.
+        http.response_set_body(res, "received=${received} sha256=unavailable")
+        return
+    }
+    post = http.request_body_complete(req)
+    http.response_set_body(res, "received=${received} sha256=${digest} pre=${pre} post=${post}")
+}
+
+// #644 v1 contract: a handler that ignores the chunked API and calls the
+// whole-body accessor must still get the full payload on a large
+// (streaming) request — request_body materializes on demand. Digest is
+// computed over the in-memory body, no temp file involved.
+handle_v1body(req: ptr, res: ptr, ud: ptr) {
+    pre = http.request_body_complete(req)
+    body = http.request_body_bytes(req)
+    len = body.len
+    post = http.request_body_complete(req)
+    digest, derr = cryptography.sha256_hex(body)
+    if derr != "" {
+        http.response_set_body(res, "v1len=${len} v1sha=unavailable v1pre=${pre} v1post=${post}")
+        return
+    }
+    http.response_set_body(res, "v1len=${len} v1sha=${digest} v1pre=${pre} v1post=${post}")
+}
+
+handle_ping(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_body(res, "pong")
+}
+
+message StartSrv { raw: ptr }
+actor SrvActor {
+    state s = 0
+    receive { StartSrv(raw) -> { s = raw; _ = http.server_start(raw) } }
+}
+
+main() {
+    // The port is no longer an argument: the server binds 0 and reports the
+    // kernel's choice on the READY line, so only the root remains.
+    n = os.args_count()
+    if n < 2 {
+        println("usage: server <root>")
+        exit(1)
+    }
+
+    s = http.server_create(0)
+    if s == 0 { println("FAIL: server_create"); exit(1) }
+    http.server_set_host(s, "127.0.0.1")
+    http.server_set_keepalive(s, 1, 0, 5000ms)
+    http_server_post(s, "/upload", handle_upload, 0)
+    http_server_post(s, "/v1body", handle_v1body, 0)
+    http.server_get(s, "/ping", handle_ping, 0)
+    // #1920: bind on port 0 so the kernel picks a free one, and report it.
+    // server_start reuses a socket the caller already bound, so this also
+    // means READY is printed AFTER the listen socket exists rather than
+    // before it, which is what the fixed sleep in the runner was covering.
+    if http.server_bind(s, "127.0.0.1", 0) != "" {
+        println("FAIL: bind")
+        exit(1)
+    }
+    println("READY ${http.server_port(s)}")
+
+    a = spawn(SrvActor())
+    a ! StartSrv { raw: s }
+    sleep(60000)
+    exit(0)
+}

@@ -1,0 +1,580 @@
+// std.audio — audio playback (v1: playback tier).
+//
+// Design (docs/cross-references/audio.md): map Go beep's pull-based model —
+// a `Source` is the unit of playback; play/pause/seek/volume operate on it.
+// v1 ships a self-contained WAV decoder over a NULL (silent, deterministic)
+// backend: every transport/seek/position behaviour works headlessly and is
+// testable without a sound card. The device/decode layer is C by necessity
+// (the runtime-stays-C hard line — a real backend pulls samples on a
+// realtime thread no Aether code may run on); a real backend or vendored
+// miniaudio slots in behind this same surface without changing the API.
+//
+// Load is fallible (`ptr!`) — same shape as fs.read. Positions are in
+// MILLISECONDS (`long`): the granularity a transport / seek slider needs,
+// and free of the friction that Duration's sealed type imposes at the FFI
+// edge today (there is no Duration-from-ns constructor yet — see the note on
+// `position`). A later tier can add Duration accessors once that lands.
+//
+// Mixer tier (#2205, for a game engine whose sources sit on objects and
+// whose listener sits on the camera): per-source `pan` (equal-power),
+// `pitch`, `looping`, `fade_ms`; groups/buses with a volume each; a queue
+// source the program pushes PCM into as it plays (`stream_open` /
+// `stream_push`); and a headless engine (`open_headless` + `render`) that
+// advances only when told to, so a test holds a mix to numbers: the gain,
+// pan and pitch last applied, the frames each source played, the peak of
+// the rendered block. mp3, flac and OGG Vorbis decode through `load_wav`
+// (miniaudio sniffs the container; Vorbis through the vendored stb_vorbis).
+//
+// Not here (named later tiers): synthesis/DSP, capture, the actor pipeline.
+
+import std.string
+
+exports(
+    open, open_headless, close, is_null_backend, is_headless,
+    load_wav, load_pcm, last_error,
+    FORMAT_U8, FORMAT_S16, FORMAT_S24, FORMAT_S32, FORMAT_F32,
+    play, pause, stop, is_playing,
+    volume, get_volume,
+    pan, get_pan, pitch, get_pitch, looping, is_looping, fade_ms,
+    seek_ms, position_ms, duration_ms,
+    channels, sample_rate, played_frames,
+    group_new, group_free, group_volume, group_get_volume, set_group,
+    stream_open, stream_push, stream_queued, stream_capacity, stream_underruns,
+    generator_open, is_generator,
+    render, rendered_peak, rendered_sample,
+    set_limiter, limiter_off, limiter_latency_frames,
+    RESAMPLER_LINEAR, RESAMPLER_SINC, set_resampler, resampler,
+    FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF,
+    filter, tap, tap_filter, is_sounding,
+    unload
+)
+
+// ---- substrate externs (std/audio/aether_audio.c) ----
+extern aether_audio_open() -> int
+extern aether_audio_close()
+extern aether_audio_is_null_backend() -> int
+extern aether_audio_load_wav(data: string, length: int) -> ptr
+extern aether_audio_load_pcm(data: string, length: int, sample_rate: int, channels: int, format: int) -> ptr
+extern aether_audio_last_error() -> string
+extern aether_audio_unload(sound: ptr)
+extern aether_audio_play(sound: ptr) -> int
+extern aether_audio_pause(sound: ptr) -> int
+extern aether_audio_stop(sound: ptr) -> int
+extern aether_audio_is_playing(sound: ptr) -> int
+extern aether_audio_set_volume(sound: ptr, v: float) -> int
+extern aether_audio_get_volume(sound: ptr) -> float
+extern aether_audio_position_ns(sound: ptr) -> long
+extern aether_audio_duration_ns(sound: ptr) -> long
+extern aether_audio_seek_ns(sound: ptr, ns: long) -> int
+extern aether_audio_channels(sound: ptr) -> int
+extern aether_audio_sample_rate(sound: ptr) -> int
+extern aether_audio_set_pan(sound: ptr, pan: float) -> int
+extern aether_audio_get_pan(sound: ptr) -> float
+extern aether_audio_set_pitch(sound: ptr, ratio: float) -> int
+extern aether_audio_get_pitch(sound: ptr) -> float
+extern aether_audio_set_looping(sound: ptr, on: int) -> int
+extern aether_audio_is_looping(sound: ptr) -> int
+extern aether_audio_fade_ms(sound: ptr, from: float, to: float, ms: long) -> int
+extern aether_audio_played_frames(sound: ptr) -> long
+extern aether_audio_group_new() -> ptr
+extern aether_audio_group_free(group: @frees ptr)
+extern aether_audio_group_set_volume(group: ptr, v: float) -> int
+extern aether_audio_group_get_volume(group: ptr) -> float
+extern aether_audio_set_group(sound: ptr, group: ptr) -> int
+extern aether_audio_stream_open(sample_rate: int, channels: int, format: int, capacity_frames: int) -> ptr
+extern aether_audio_stream_push(sound: ptr, data: string, length: int) -> int
+extern aether_audio_stream_queued(sound: ptr) -> int
+extern aether_audio_stream_capacity(sound: ptr) -> int
+extern aether_audio_stream_underruns(sound: ptr) -> long
+// `fill` lowers to the compiler's closure value ({fn, env}); the generator
+// holds its reference until it is unloaded, as std.worker's jobs hold theirs.
+extern aether_audio_generator_open(sample_rate: int, channels: int, fill: @retain fn, `state`: ptr) -> ptr
+extern aether_audio_is_generator(sound: ptr) -> int
+extern aether_audio_open_headless(sample_rate: int, channels: int) -> int
+extern aether_audio_is_headless() -> int
+extern aether_audio_render(frames: int) -> int
+extern aether_audio_rendered_peak(channel: int) -> float
+extern aether_audio_rendered_sample(frame: int, channel: int) -> float
+extern aether_audio_set_limiter(ceiling_db: float, release_ms: float) -> int
+extern aether_audio_limiter_off() -> int
+extern aether_audio_limiter_latency_frames() -> int
+extern aether_audio_set_resampler(kind: int) -> int
+extern aether_audio_resampler() -> int
+extern aether_audio_filter(sound: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
+extern aether_audio_tap(sound: ptr, index: int, delay_ms: float, gain: float, pan: float) -> int
+extern aether_audio_tap_filter(sound: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> int
+extern aether_audio_is_sounding(sound: ptr) -> int
+
+// ---- engine lifecycle ----
+
+// Initialise the audio engine. Call once before loading/playing. Returns
+// true on success. v1 always succeeds (null backend).
+open() -> bool {
+    return aether_audio_open() == 1
+}
+
+// Open a HEADLESS engine instead: no device, no mixer thread. Nothing
+// advances — no position, no played frame, no fade — until `render` pulls
+// frames through the mixer, so every number a test reads back follows from
+// the calls it made rather than from wall-clock time. Use it to hold a mix
+// to numbers the way a renderer is held to pixels. Returns false (with
+// `last_error`) if an engine is already open. `is_null_backend` is also
+// true for a headless engine.
+open_headless(sample_rate: int, channels: int) -> bool {
+    return aether_audio_open_headless(sample_rate, channels) == 1
+}
+
+// Shut the engine down. Unload sounds and free groups first.
+close() {
+    aether_audio_close()
+}
+
+// True when the active backend is the NULL (silent) backend — the v1
+// default. Lets a caller / test assert deterministic, device-free
+// behaviour.
+is_null_backend() -> bool {
+    return aether_audio_is_null_backend() == 1
+}
+
+// True when the engine was opened with `open_headless`.
+is_headless() -> bool {
+    return aether_audio_is_headless() == 1
+}
+
+// Mix `frames` frames of output through the headless engine and keep the
+// block for `rendered_peak` / `rendered_sample`. Returns the number of
+// frames rendered: 0 on a real-device or null-backend engine (use
+// `open_headless`), or for a block over 4,194,304 frames.
+render(frames: int) -> int {
+    return aether_audio_render(frames)
+}
+
+// The largest absolute sample on `channel` in the last rendered block, in
+// [0.0, 1.0] for an unclipped mix. The one-line "held to a number" check:
+// a mono clip of constant sample 0.125 at pan 0 renders a peak of
+// 0.125 * cos(pi/4) in each channel.
+rendered_peak(channel: int) -> float {
+    return aether_audio_rendered_peak(channel)
+}
+
+// One sample of the last rendered block, or 0.0 out of range.
+rendered_sample(frame: int, channel: int) -> float {
+    return aether_audio_rendered_sample(frame, channel)
+}
+
+// ---- master limiter ----
+
+// Turn on a look-ahead peak limiter on the engine's final mix, or change
+// its settings while it is on. Off until called, for every engine
+// (`open` and `open_headless` alike). No sample of the mix leaves above
+// `ceiling_db` (in [-60, 0] dBFS; -0.3 is a common master ceiling), however
+// many sources sum past full scale. The gain holds for 50 ms after a peak,
+// so a steady tone down to 20 Hz is not pumped, then recovers with the time
+// constant `release_ms` (in [1, 5000]). A mix that never reaches the
+// ceiling passes bit-identical. The look-ahead delays the output by
+// `limiter_latency_frames()` frames, 5 ms; turning the limiter on while
+// sources play shifts them by that much at once, so set it before playback.
+// Returns false, with `last_error`, for a value out of range or no open
+// engine.
+set_limiter(ceiling_db: float, release_ms: float) -> bool {
+    return aether_audio_set_limiter(ceiling_db, release_ms) == 1
+}
+
+// Turn the limiter off: the mix passes untouched and on time again.
+// Returns false, with `last_error`, when no engine is open.
+limiter_off() -> bool {
+    return aether_audio_limiter_off() == 1
+}
+
+// How many frames late the limiter makes the output: 5 ms at the engine's
+// sample rate (240 at 48 kHz) while it is on, 0 while it is off.
+limiter_latency_frames() -> int {
+    return aether_audio_limiter_latency_frames()
+}
+
+// ---- resampling ----
+
+// A source at another rate than the engine, `pitch`, and a Doppler shift
+// all read the source between its samples. RESAMPLER_LINEAR, the default,
+// draws a straight line between two samples: cheap, but it takes the top
+// off (a 15 kHz tone from a 44.1 kHz source plays 3.4 dB down) and folds
+// what it cuts back as images. RESAMPLER_SINC reads through a band-limited
+// windowed sinc, 32 taps at a ratio of 1 or below: flat to 15 kHz within
+// 0.1 dB from a 44.1 kHz source or under a pitch. When the pitch rises its
+// cutoff follows the output's Nyquist, so what would fold back into the
+// audible band is filtered (20 kHz read at 1.5 leaves no 18 kHz image);
+// only a tone just past Nyquist folds, partly, into the top kHz. A source
+// at the engine's rate and a pitch of 1 passes unchanged either way;
+// RESAMPLER_SINC plays it one frame earlier than RESAMPLER_LINEAR, which
+// is one frame late.
+const RESAMPLER_LINEAR = 0
+const RESAMPLER_SINC = 1
+
+// Choose the resampler for the engine the next `open` or `open_headless`
+// makes; every source made on it uses that one. Returns false, with
+// `last_error`, for another kind or while an engine is open.
+set_resampler(kind: int) -> bool {
+    return aether_audio_set_resampler(kind) == 1
+}
+
+// The resampler `set_resampler` chose: RESAMPLER_LINEAR until it is called.
+resampler() -> int {
+    return aether_audio_resampler()
+}
+
+// ---- loading ----
+
+// Decode `length` bytes of `data` (a WAV byte string — e.g. from
+// fs.read_binary) into a playable source. Returns the source on success,
+// or a non-empty error on malformed / unsupported input. The source is
+// owned by the caller: release it with `unload`.
+load_wav(data: string, length: int) -> ptr! {
+    s = aether_audio_load_wav(data, length)
+    if s == null {
+        // The error is a static C string (valid until the next load) —
+        // return it BORROWED, no allocation, so the caller's error slot
+        // isn't a heap string it must free.
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: load failed" }
+        return null, e
+    }
+    return s
+}
+
+// PCM sample formats for `load_pcm`. These mirror miniaudio's ma_format_*
+// numbering so a caller never has to hardcode it. FORMAT_S16 (interleaved
+// 16-bit signed) is what most decoders emit and what ffmpeg's `s16le` means.
+const FORMAT_U8 = 1
+const FORMAT_S16 = 2
+const FORMAT_S24 = 3
+const FORMAT_S32 = 4
+const FORMAT_F32 = 5
+
+// Note on streaming: `load_wav` keeps the ENCODED bytes and decodes them
+// as the mixer pulls, so a long track costs its encoded size, not its
+// decoded one — music and long ambiences need no separate path. For audio
+// that does not exist yet (a procedural wind, a decoder of your own running
+// ahead of playback) use `stream_open` + `stream_push`.
+
+// Play PCM samples the caller ALREADY decoded, rather than an encoded
+// container (asks/pcm-please.md).
+//
+// `load_wav` is really a format-sniffing decoder — it accepts mp3, flac and
+// OGG Vorbis too — but every entry point wants bytes miniaudio can demux itself. That
+// leaves no way in for samples a *different* decoder produced, which is
+// exactly the case when contrib.avcodec has demuxed an MP4 and holds the
+// audio packets. The workaround was pre-extracting a sidecar WAV: roughly
+// doubling on-disk cost, a manual step before playback, and nothing at all
+// for a live source with no file to extract from.
+//
+// `data` is interleaved samples, `length` its byte count, `format` one of
+// the FORMAT_* constants above. The bytes are copied, so the caller's buffer
+// need not outlive the source.
+//
+// Everything downstream works exactly as for `load_wav` — play, pause,
+// position_ms, duration_ms, seek_ms, volume — because they all read the
+// underlying sound, not the decoder. position_ms in particular remains
+// usable as an A/V-sync master clock.
+//
+// `length` must be a whole number of frames (bytes-per-sample x channels);
+// a partial trailing frame is refused rather than played as noise.
+load_pcm(data: string, length: int, sample_rate: int, channels: int,
+    format: int) -> ptr! {
+    s = aether_audio_load_pcm(data, length, sample_rate, channels, format)
+    if s == null {
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: load_pcm failed" }
+        return null, e
+    }
+    return s
+}
+
+// The reason the most recent load failed (or "" after a success). BORROWED
+// from the substrate — a static C string valid until the next load_wav.
+last_error() -> string {
+    e = aether_audio_last_error()
+    if e == null { return "" }
+    return e
+}
+
+// Open a QUEUE source: a bounded ring of `capacity_frames` frames of PCM
+// in `format` (a FORMAT_* constant) that the program pushes into with
+// `stream_push` while the source plays. Reads past what has been pushed
+// play silence and count as underruns rather than ending the source, so a
+// producer that falls behind recovers instead of stopping. A stream cannot
+// seek or loop and reports a duration of 0; `position_ms` is the audio it
+// has consumed. Returns (src, "") on success, (null, reason) on failure.
+stream_open(sample_rate: int, channels: int, format: int, capacity_frames: int) -> ptr! {
+    s = aether_audio_stream_open(sample_rate, channels, format, capacity_frames)
+    if s == null {
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: stream_open failed" }
+        return null, e
+    }
+    return s
+}
+
+// Push `length` bytes of interleaved samples into a queue source. `length`
+// must be a whole number of frames. Returns (frames_accepted, ""): fewer
+// than offered when the ring is full — push the rest later — or
+// (-1, reason) for a bad argument or a source that is not a stream.
+stream_push(src: ptr, data: string, length: int) -> int! {
+    n = aether_audio_stream_push(src, data, length)
+    if n < 0 {
+        e = aether_audio_last_error()
+        if e == null { return -1, "audio: stream_push failed" }
+        return -1, e
+    }
+    return n
+}
+
+// Frames pushed and not yet consumed by the mixer (0 for a non-stream).
+stream_queued(src: ptr) -> int { return aether_audio_stream_queued(src) }
+
+// The ring's capacity in frames (0 for a non-stream). Free space is
+// `stream_capacity(src) - stream_queued(src)`.
+stream_capacity(src: ptr) -> int { return aether_audio_stream_capacity(src) }
+
+// Frames of silence the mixer substituted because the ring was empty. A
+// producer keeping up holds this at 0; a headless test can assert it.
+stream_underruns(src: ptr) -> long { return aether_audio_stream_underruns(src) }
+
+// Open a GENERATOR (#4074): a source whose frames `fill` makes as the mix
+// needs them. `fill` is a closure `|st: ptr, out: ptr, frames: int| { ... }`
+// that writes `frames` interleaved f32 frames of `channels` channels into
+// `out` (`o = out as f32[]`, then `o[i] = x as f32`); `state` is passed back
+// to it unchanged as `st`, and it borrows both pointers for the call.
+//
+// `fill` never runs on the mixer's thread, which must not wait or allocate
+// (docs/cross-references/audio.md §6). On a device engine it runs on a
+// worker the runtime owns, woken by the mix when the generator's ring (a
+// tenth of a second, at least 4096 frames) is half empty; the frames cross
+// on that ring. On a headless engine `render` calls it on its own thread
+// before each part of the mix, so a test holds it to numbers. So `fill` must
+// not touch the program's state without its own guard: hand it parameters
+// (revs, load) through atomics or a ring of your own.
+//
+// It is a stream in all else: placed, grouped, faded, and given a volume,
+// pan and pitch as any source, `stream_queued` / `stream_capacity` /
+// `stream_underruns` read its ring, and an empty ring plays silence and
+// counts underruns. `fill` may call std.audio; it must not unload its own
+// generator or call `render`, which wait for it. After `close` it is never
+// called again. Returns (src, "") on success, (null, reason) on failure.
+generator_open(sample_rate: int, channels: int, fill: @keep fn, `state`: ptr) -> ptr! {
+    s = aether_audio_generator_open(sample_rate, channels, fill, `state`)
+    if s == null {
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: generator_open failed" }
+        return null, e
+    }
+    return s
+}
+
+// True when `src` is a generator.
+is_generator(src: ptr) -> bool { return aether_audio_is_generator(src) == 1 }
+
+// Release a source. After this the pointer is invalid.
+unload(src: ptr) {
+    aether_audio_unload(src)
+}
+
+// ---- transport ----
+
+// Start or resume playback from the current position. Returns true on
+// success (false only for a null source). A source that had reached its
+// end rewinds to the start.
+play(src: ptr) -> bool { return aether_audio_play(src) == 1 }
+
+// Halt playback, keeping the current position for a later `play`.
+pause(src: ptr) -> bool { return aether_audio_pause(src) == 1 }
+
+// Halt playback and rewind to the start.
+stop(src: ptr) -> bool { return aether_audio_stop(src) == 1 }
+
+// True while the source is actively playing (false when paused, stopped,
+// or finished).
+is_playing(src: ptr) -> bool { return aether_audio_is_playing(src) == 1 }
+
+// ---- volume ----
+
+// Set the source's volume: a linear gain, 0.0 or more (a negative one is
+// 0.0). 1.0 plays the source as it is; over 1.0 amplifies, which brings a
+// quiet source up (#4077). A mix pushed past full scale is the limiter's to
+// hold (`set_limiter`). Returns true on success.
+volume(src: ptr, v: float) -> bool {
+    return aether_audio_set_volume(src, v) == 1
+}
+
+// The source's current volume, 0.0 or more.
+get_volume(src: ptr) -> float {
+    return aether_audio_get_volume(src)
+}
+
+// ---- pan / pitch / looping / fade ----
+
+// Set the stereo pan in [-1.0, 1.0] (clamped): -1 wholly left, 0 centre,
+// 1 wholly right. Equal-power, the Web Audio StereoPannerNode law, so a
+// source keeps its loudness as it moves: a mono source at 0 sits at
+// cos(pi/4) in each ear and at -1 at full gain in the left alone; a stereo
+// source passes through unchanged at 0 and folds its far channel into the
+// near one as it moves. The engine computes `p` from the listener's frame
+// each tick and calls this. Returns true on success.
+pan(src: ptr, p: float) -> bool {
+    return aether_audio_set_pan(src, p) == 1
+}
+
+// The pan last applied, in [-1.0, 1.0].
+get_pan(src: ptr) -> float { return aether_audio_get_pan(src) }
+
+// Set the playback-rate ratio: 2.0 plays an octave up in half the time,
+// 0.5 an octave down in twice. Doppler, an engine note, variation between
+// repeats of a clip. A ratio <= 0 is refused (false, see `last_error`).
+pitch(src: ptr, ratio: float) -> bool {
+    return aether_audio_set_pitch(src, ratio) == 1
+}
+
+// The pitch ratio last applied (1.0 by default).
+get_pitch(src: ptr) -> float { return aether_audio_get_pitch(src) }
+
+// Loop back to the start on reaching the end: engines, rain, wind,
+// ambience. A stream cannot loop (false). Returns true on success.
+looping(src: ptr, on: bool) -> bool {
+    flag = 0
+    if on { flag = 1 }
+    return aether_audio_set_looping(src, flag) == 1
+}
+
+// True when the source loops.
+is_looping(src: ptr) -> bool { return aether_audio_is_looping(src) == 1 }
+
+// Fade the volume from `from` to `to` over `ms` milliseconds, starting now
+// (at the next mixed frame). Both are gains of 0.0 or more, as a volume
+// is, so a fade can go over 1.0. A `from` of -1.0 means "from wherever the
+// volume is now" — the shape of a fade-out on stop. Returns true on
+// success; a negative `ms` is refused.
+fade_ms(src: ptr, from: float, to: float, ms: long) -> bool {
+    return aether_audio_fade_ms(src, from, to, ms) == 1
+}
+
+// Frames of the SOURCE the mixer has consumed since load — across loops,
+// and in source frames regardless of pitch. Under `open_headless` this is
+// exactly what `render` pulled, which lets a test hold playback to a number.
+played_frames(src: ptr) -> long { return aether_audio_played_frames(src) }
+
+// ---- filter and delayed taps (#4082) ----
+//
+// What a game needs to do its acoustics on a source: two filter stages on
+// the source itself (air absorption by distance, fitted onto a low-pass
+// and a high-shelf), and up to four taps, copies of the filtered source
+// heard later, each with a gain, a pan and a filter of its own (the first
+// reflections off a scene's large faces, as image sources, one tap each,
+// delayed by the extra path over the speed of sound). A tap reads the
+// source after its volume, fade and filter stages, and is summed with it
+// into its group.
+//
+// Every setting glides to its new value over 50 ms on the mixer's side, so
+// a source moved every frame changes smoothly: a tap's delay moved each
+// frame moves at a steady speed, which is the Doppler shift of a moving
+// image source. A silent tap (gain 0 now) takes a new delay at once.
+//
+// After `stop`, a pause or the source's end, its taps keep sounding until
+// the longest delay has drained: `is_sounding` stays true until then,
+// while `is_playing` says false as before. `unload` ends it at once.
+//
+// All off by default: a source never given a filter or a tap mixes
+// exactly as it did. See std/audio/README.md for the forms and the numbers.
+
+// The kinds of a filter stage: off, and the RBJ cookbook's low-pass and
+// high-shelf (Robert Bristow-Johnson's "Audio EQ Cookbook").
+const FILTER_OFF = 0
+const FILTER_LOW_PASS = 1
+const FILTER_HIGH_SHELF = 2
+
+// Set stage 0 or 1 of the source's own filter. `hz` is the cutoff or the
+// shelf's corner, in (0, sample_rate / 2); `q` is above 0 (0.7071 is a
+// Butterworth low-pass and a shelf with no bump); `gain_db` is the shelf's
+// gain above `hz`, in [-96, 24] (a low-pass ignores it). FILTER_OFF turns
+// the stage off. Returns false (with `last_error`) on a refused setting.
+filter(src: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
+    return aether_audio_filter(src, stage, kind, hz, q, gain_db) == 1
+}
+
+// Set tap 0 to 3: the source's filtered output `delay_ms` later (0 to
+// 2000), times `gain` (any finite number; a negative one inverts it), at
+// `pan` (-1 to 1, equal power, as `pan`). A gain of 0 fades it out and
+// turns it off. The first tap gives the source a delay line of 2 seconds
+// at the engine's rate (384 KB at 48 kHz).
+tap(src: ptr, index: int, delay_ms: float, gain: float, pan: float) -> bool {
+    return aether_audio_tap(src, index, delay_ms, gain, pan) == 1
+}
+
+// Set the one filter stage of tap 0 to 3, as `filter` sets a source's (the
+// absorption of the face a reflection comes off).
+tap_filter(src: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
+    return aether_audio_tap_filter(src, index, kind, hz, q, gain_db) == 1
+}
+
+// True while the source plays, or after it stops while its taps drain.
+is_sounding(src: ptr) -> bool { return aether_audio_is_sounding(src) == 1 }
+
+// ---- groups / buses ----
+
+// Create a group (a bus: music, effects, ambience, voice) with its own
+// volume. Sources join it with `set_group`. A group must outlive the
+// sources routed through it: reassign or unload them before `group_free`.
+// Returns (group, "") on success, (null, reason) on failure.
+group_new() -> ptr! {
+    g = aether_audio_group_new()
+    if g == null {
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: group_new failed" }
+        return null, e
+    }
+    return g
+}
+
+// Release a group. Sources still routed through it fall silent until
+// reassigned, so unload or `set_group` them first.
+group_free(group: @frees ptr) { aether_audio_group_free(group) }
+
+// Set the group's volume, a linear gain of 0.0 or more as a source's is
+// (over 1.0 amplifies); it multiplies each
+// member's own volume. Returns true on success.
+group_volume(group: ptr, v: float) -> bool {
+    return aether_audio_group_set_volume(group, v) == 1
+}
+
+// The group's current volume, 0.0 or more.
+group_get_volume(group: ptr) -> float { return aether_audio_group_get_volume(group) }
+
+// Route `src` through `group`; `null` routes it straight to the output
+// again. A source is in one group at a time. Returns true on success.
+set_group(src: ptr, group: ptr) -> bool {
+    return aether_audio_set_group(src, group) == 1
+}
+
+// ---- position / duration (milliseconds) ----
+
+// Seek to `ms` milliseconds from the start (clamped to [0, duration]).
+// Returns true on success. Keeps the play/pause state.
+seek_ms(src: ptr, ms: long) -> bool {
+    return aether_audio_seek_ns(src, ms * 1000000) == 1
+}
+
+// The current play position in milliseconds — poll this from a UI tick to
+// drive a seek slider. (Milliseconds rather than Duration because the
+// language has no Duration-from-ns constructor yet; a Duration accessor is
+// a clean later addition.)
+position_ms(src: ptr) -> long {
+    return aether_audio_position_ns(src) / 1000000
+}
+
+// The total length of the source in milliseconds.
+duration_ms(src: ptr) -> long {
+    return aether_audio_duration_ns(src) / 1000000
+}
+
+// ---- format ----
+
+channels(src: ptr) -> int { return aether_audio_channels(src) }
+sample_rate(src: ptr) -> int { return aether_audio_sample_rate(src) }

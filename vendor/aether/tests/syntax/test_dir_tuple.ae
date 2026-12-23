@@ -1,0 +1,59 @@
+// Test: std.dir Go-style tuple wrappers (create, delete, list).
+
+import std.dir
+
+main() {
+    tmpdir = "aether_test_dir_tuple_xyz_tmp"
+
+    // Create: returns "" on success
+    cerr = dir.create(tmpdir)
+    if cerr != "" {
+        // If it already exists from a previous run, delete and retry
+        dir.delete(tmpdir)
+        cerr2 = dir.create(tmpdir)
+        if cerr2 != "" {
+            println("FAIL: dir.create: ${cerr2}")
+            exit(1)
+        }
+    }
+
+    // List should succeed on a freshly created empty dir
+    list, lerr = dir.list(tmpdir)
+    if lerr != "" {
+        println("FAIL: dir.list: ${lerr}")
+        dir.delete(tmpdir)
+        exit(1)
+    }
+    if list == null {
+        println("FAIL: dir.list returned null")
+        dir.delete(tmpdir)
+        exit(1)
+    }
+    dir.list_free(list)
+
+    // Listing a nonexistent directory is an error, not an empty listing
+    // (test_dir_list_errors.ae covers the causes).
+    missing_list, merr = dir.list("aether_test_nonexistent_dir_xyz_12345")
+    if merr == "" || missing_list != null {
+        println("FAIL: listing a nonexistent dir should error")
+        if missing_list != null { dir.list_free(missing_list) }
+        dir.delete(tmpdir)
+        exit(1)
+    }
+
+    // Delete: returns "" on success
+    derr = dir.delete(tmpdir)
+    if derr != "" {
+        println("FAIL: dir.delete: ${derr}")
+        exit(1)
+    }
+
+    // Delete nonexistent: returns error
+    derr2 = dir.delete("aether_test_nonexistent_dir_xyz_12345")
+    if derr2 == "" {
+        println("FAIL: deleting nonexistent dir should error")
+        exit(1)
+    }
+
+    println("dir tuple wrappers ok")
+}

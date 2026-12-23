@@ -1,0 +1,482 @@
+// MIT License (https://opensource.org/licenses/MIT)
+// Portions copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org)
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.cryptography.skein — the Skein hash (Skein 1.3, NIST SHA-3 submission)
+// in pure Aether, ported from Bouncy Castle's SkeinEngine + ThreefishEngine.
+// NO externs to OpenSSL or any C crypto.
+//
+// This implementation provides Skein-512 (512-bit internal state) with
+// arbitrary byte-multiple output size, built on the Threefish-512 tweakable
+// block cipher (72 rounds) under UBI (Unique Block Iteration) chaining with
+// config / message / output tweaks. The initial chaining value is computed by
+// running UBI over the configuration block (no precomputed-state table is
+// needed). Skein-256 and Skein-1024 state sizes are NOT implemented here; see
+// the deferred note at the bottom.
+//
+// Import with:  import std.cryptography.skein
+//
+//   one-shot:   skein512_hex(string.bytes(data)[0..len])  / skein512_bytes(string.bytes(data)[0..len])   -> 64 bytes
+//   sized:      skein512_n_hex(string.bytes(data)[0..len], out_bytes) / ..._bytes(...)
+//   streaming:  ctx,_ = new(out_bits); update(ctx, string.bytes(data)[0..len]); final_hex(ctx)
+//   ownership:  final_hex / final_bytes FREE the ctx; call free_ctx
+//               ONLY to abandon a ctx before finalizing (never after).
+//
+// Aether-specific care:
+//   * Words are full 64-bit `long`; Threefish add/sub wrap in two's complement.
+//   * Rotations use bits.rotl64.
+//   * LITTLE-endian byte<->word assembly widens the byte to a `long` before
+//     shifting to avoid the 32-bit-shift trap.
+
+import std.bits
+import std.bytes
+import std.mem
+
+extern malloc(size: int) -> ptr
+extern free(p: ptr)
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+
+exports(
+    new, update, final_hex, final_bytes, free_ctx,
+    skein512_hex, skein512_bytes,
+    skein512_n_hex, skein512_n_bytes
+)
+
+// Threefish-512 mix rotation constants, R[round%8][j], 8x4.
+const SKEIN_ROT: long[32] = [
+    46, 36, 19, 37,
+    33, 27, 14, 42,
+    17, 49, 36, 39,
+    44, 9, 54, 56,
+    39, 30, 34, 24,
+    13, 50, 10, 17,
+    25, 29, 39, 43,
+    8, 35, 56, 22
+]
+
+// Threefish-512 word permutation pi.
+const SKEIN_PERM: long[8] = [2, 1, 4, 7, 6, 5, 0, 3]
+
+// Key schedule parity constant.
+const SKEIN_C240: long = 0x1BD11BDAA9FC1A22
+
+// Tweak type values.
+const PARAM_TYPE_CONFIG: int = 4
+const PARAM_TYPE_MESSAGE: int = 48
+const PARAM_TYPE_OUTPUT: int = 63
+
+const NW: int = 8 // state words for Skein-512
+const NBYTES: int = 64 // block size in bytes
+
+struct SkeinCtx {
+    chain: long[NW] // current chaining value
+    initial: long[NW] // saved initial state (post-config)
+    msg: long[NW] // scratch message words
+    tf_out: long[NW] // threefish output
+    ks: long[NW + 1] // extended key words: NW and their parity
+    tw: long[3] // extended tweak words (t0,t1,t2)
+    block: ptr // bytes(64), current UBI block buffer
+    block_off: int
+    out_bytes: int
+    // tweak (128-bit) maintained as two longs + position
+    t0: long // bits 0..63 = position low
+    t1: long // bits 64..127 = type/first/final/position-high
+}
+
+// ---- Threefish-512 encrypt: msg words -> out words, using chain as key ----
+
+// Build the extended key schedule from key words (the chain) into ks[0..8].
+threefish_setkey(c: *SkeinCtx) {
+    long parity = SKEIN_C240
+    i = 0
+    while i < NW {
+        kv = c.chain[i]
+        c.ks[i] = kv
+        parity = parity ^ kv
+        i = i + 1
+    }
+    c.ks[NW] = parity
+}
+
+// Build extended tweak t[0..2] from (t0,t1): t2 = t0 ^ t1.
+threefish_settweak(c: *SkeinCtx) {
+    c.tw[0] = c.t0
+    c.tw[1] = c.t1
+    c.tw[2] = c.t0 ^ c.t1
+}
+
+// Encrypt c.msg under the current key schedule + tweak into c.tf_out.
+threefish_encrypt(c: *SkeinCtx) {
+    // load plaintext
+    i = 0
+    while i < NW {
+        c.tf_out[i] = c.msg[i]
+        i = i + 1
+    }
+
+    // 72 rounds = 18 key-injection groups of 4 rounds.
+    s = 0
+    while s <= 18 {
+        // subkey injection at the start of every 4 rounds (s = round/4)
+        i = 0
+        while i < NW {
+            ksw = c.ks[(s + i) % (NW + 1)]
+            add = ksw
+            if i == NW - 3 {
+                add = add + c.tw[s % 3]
+            }
+            if i == NW - 2 {
+                add = add + c.tw[(s + 1) % 3]
+            }
+            if i == NW - 1 {
+                add = add + s
+            }
+            c.tf_out[i] = c.tf_out[i] + add
+            i = i + 1
+        }
+        if s == 18 {
+            return
+        }
+        // 4 rounds of mix + permute
+        r = 0
+        while r < 4 {
+            round = s * 4 + r
+            // mix: for j in 0..3, pair (2j, 2j+1)
+            j = 0
+            while j < 4 {
+                x0 = c.tf_out[2 * j]
+                x1 = c.tf_out[2 * j + 1]
+                y0 = x0 + x1
+                rot = SKEIN_ROT[(round % 8) * 4 + j]
+                y1 = bits.rotl64(x1, rot) ^ y0
+                c.tf_out[2 * j] = y0
+                c.tf_out[2 * j + 1] = y1
+                j = j + 1
+            }
+            // permute into msg as scratch, then copy back
+            j = 0
+            while j < NW {
+                c.msg[j] = c.tf_out[SKEIN_PERM[j]]
+                j = j + 1
+            }
+            j = 0
+            while j < NW {
+                c.tf_out[j] = c.msg[j]
+                j = j + 1
+            }
+            r = r + 1
+        }
+        s = s + 1
+    }
+}
+
+// ---- UBI ----
+
+ubi_reset(c: *SkeinCtx, type: int) {
+    c.t0 = 0
+    // type in bits 120..125, first bit = 126
+    long tv = type & 0x3F
+    long first_bit = 0x4000000000000000
+    c.t1 = (tv << 56) | first_bit // set First (bit 62)
+    c.block_off = 0
+}
+
+ubi_set_final(c: *SkeinCtx) {
+    long final_bit = 0x8000000000000000
+    c.t1 = c.t1 | final_bit
+}
+
+ubi_clear_first(c: *SkeinCtx) {
+    long first_bit2 = 0x4000000000000000
+    c.t1 = c.t1 & (~first_bit2)
+}
+
+ubi_advance(c: *SkeinCtx, n: int) {
+    // 96-bit position is enough for all practical inputs; track in t0 plus the
+    // low 32 bits of t1. Simple 64-bit add into t0 (no input exceeds 2^64).
+    c.t0 = c.t0 + n
+}
+
+// Process the current full block: chain = threefish(chain, block) ^ block.
+ubi_process_block(c: *SkeinCtx) {
+    // load block bytes (LE) into msg words
+    i = 0
+    while i < NW {
+        c.msg[i] = bytes.get_le64(c.block, i * 8)
+        i = i + 1
+    }
+    // Keep the message words for the feed-forward: threefish uses msg as
+    // scratch.
+    long[NW] save = c.msg
+
+    threefish_setkey(c)
+    threefish_settweak(c)
+    threefish_encrypt(c)
+
+    // chain = tf_out ^ original message
+    j = 0
+    while j < NW {
+        nv = c.tf_out[j] ^ save[j]
+        c.chain[j] = nv
+        j = j + 1
+    }
+}
+
+// Feed the bytes of `src` into the UBI, flushing only complete blocks that
+// are followed by more data. A sub-slice selects an offset (#2301).
+ubi_update_bytes(c: *SkeinCtx, src: byte[]) {
+    int len = src.len
+    copied = 0
+    while len > copied {
+        if c.block_off == NBYTES {
+            ubi_process_block(c)
+            ubi_clear_first(c)
+            c.block_off = 0
+        }
+        to_copy = len - copied
+        room = NBYTES - c.block_off
+        if to_copy > room {
+            to_copy = room
+        }
+        i = 0
+        while i < to_copy {
+            bytes.set(c.block, c.block_off + i, src[copied + i])
+            i = i + 1
+        }
+        copied = copied + to_copy
+        c.block_off = c.block_off + to_copy
+        ubi_advance(c, to_copy)
+    }
+}
+
+ubi_final(c: *SkeinCtx) {
+    // zero-pad remainder of block
+    i = c.block_off
+    while i < NBYTES {
+        bytes.set(c.block, i, 0)
+        i = i + 1
+    }
+    ubi_set_final(c)
+    ubi_process_block(c)
+}
+
+// Run a complete UBI pass over a small byte buffer (config / output seq).
+ubi_complete(c: *SkeinCtx, type: int, data: byte[]) {
+    ubi_reset(c, type)
+    ubi_update_bytes(c, data)
+    ubi_final(c)
+}
+
+// ---- Initial state via UBI(config) ----
+
+create_initial_state(c: *SkeinCtx, out_bits: long) {
+    i = 0
+    while i < NW {
+        c.chain[i] = 0
+        i = i + 1
+    }
+    // configuration block, 32 bytes
+    cfg = bytes.new(32)
+    j = 0
+    while j < 32 {
+        bytes.set(cfg, j, 0)
+        j = j + 1
+    }
+    // "SHA3"
+    bytes.set(cfg, 0, 0x53)
+    bytes.set(cfg, 1, 0x48)
+    bytes.set(cfg, 2, 0x41)
+    bytes.set(cfg, 3, 0x33)
+    // version 1 (LSB), 0
+    bytes.set(cfg, 4, 1)
+    bytes.set(cfg, 5, 0)
+    // output length bits, LE 64-bit at offset 8
+    bytes.set_le64(cfg, 8, out_bits)
+    ubi_complete(c, PARAM_TYPE_CONFIG, bytes.view(cfg)[0..32])
+    bytes.wipe_free(cfg)
+
+    // save initial state
+    i = 0
+    while i < NW {
+        c.initial[i] = c.chain[i]
+        i = i + 1
+    }
+}
+
+new(out_bits: int) -> {
+    if out_bits <= 0 {
+        return null, "output size must be positive"
+    }
+    if (out_bits % 8) != 0 {
+        return null, "output size must be a multiple of 8 bits"
+    }
+    ctx = malloc(sizeof(SkeinCtx)) as *SkeinCtx
+    if ctx == null {
+        return null, "allocation failed"
+    }
+    ctx.block = bytes.new(NBYTES)
+    ctx.block_off = 0
+    ctx.out_bytes = out_bits / 8
+    ctx.t0 = 0
+    ctx.t1 = 0
+    create_initial_state(ctx, out_bits)
+    // start the message UBI
+    ubi_reset(ctx, PARAM_TYPE_MESSAGE)
+    return ctx, ""
+}
+
+update(ctx: ptr, data: byte[]) {
+    if data.len < 0 { panic("skein.update: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int length = data.len
+    c = ctx as *SkeinCtx
+    if length <= 0 {
+        return
+    }
+    // The slice feeds the UBI directly: no scratch copy (#2301).
+    ubi_update_bytes(c, data)
+}
+
+// Produce the output transform into a fresh bytes(out_bytes).
+finalize_to_bytes(c: *SkeinCtx) -> ptr {
+    // finalise message block
+    ubi_final(c)
+
+    n = c.out_bytes
+    out = bytes.new(n)
+    blocks = (n + NBYTES - 1) / NBYTES
+    // Each output UBI starts from the chain as it was before output.
+    long[NW] pre = c.chain
+
+    seq = 0
+    while seq < blocks {
+        c.chain = pre
+        // output UBI over 8-byte LE counter
+        cb = bytes.new(8)
+        bytes.set_le64(cb, 0, seq)
+        ubi_complete(c, PARAM_TYPE_OUTPUT, bytes.view(cb)[0..8])
+        bytes.wipe_free(cb)
+
+        // emit up to NBYTES of the resulting chain (LE words)
+        base = seq * NBYTES
+        to_write = n - base
+        if to_write > NBYTES {
+            to_write = NBYTES
+        }
+        w = 0
+        while w * 8 < to_write {
+            word = c.chain[w]
+            kk = 0
+            while kk < 8 {
+                pos = w * 8 + kk
+                if pos < to_write {
+                    bytes.set(out, base + pos, bits.lsr64(word, 8 * kk) & 0xFF)
+                }
+                kk = kk + 1
+            }
+            w = w + 1
+        }
+        seq = seq + 1
+    }
+    return out
+}
+
+free_internals(c: *SkeinCtx) {
+    if c.block != null {
+        bytes.wipe_free(c.block)
+        c.block = null
+    }
+}
+
+// Finalize and return the raw digest as a std.bytes buffer. FREES the
+// ctx; do NOT call free_ctx after a successful finalize (double-free).
+final_bytes(ctx: ptr) -> ptr {
+    c = ctx as *SkeinCtx
+    n = c.out_bytes
+    out = finalize_to_bytes(c)
+    s = bytes.finish(out, n)
+    free_internals(c)
+    mem.wipe(ctx, sizeof(SkeinCtx))
+    free(ctx)
+    res = bytes.new(n)
+    bytes.copy_from_string(res, 0, s, n)
+    return res
+}
+
+// Finalize and return the digest as lowercase hex. FREES the ctx; do
+// NOT call free_ctx after a successful finalize (double-free).
+final_hex(ctx: ptr) -> string {
+    c = ctx as *SkeinCtx
+    n = c.out_bytes
+    out = finalize_to_bytes(c)
+    hexbuf = bytes.new(n * 2)
+    i = 0
+    while i < n {
+        b = bytes.get(out, i)
+        hi = (b >> 4) & 15
+        lo = b & 15
+        c_hi = 48 + hi
+        if hi >= 10 {
+            c_hi = 87 + hi
+        }
+        c_lo = 48 + lo
+        if lo >= 10 {
+            c_lo = 87 + lo
+        }
+        bytes.set(hexbuf, i * 2, c_hi)
+        bytes.set(hexbuf, i * 2 + 1, c_lo)
+        i = i + 1
+    }
+    bytes.wipe_free(out)
+    s = bytes.finish(hexbuf, n * 2)
+    free_internals(c)
+    mem.wipe(ctx, sizeof(SkeinCtx))
+    free(ctx)
+    return s
+}
+
+// Abandon a context WITHOUT finalizing — the bail-out cleanup path.
+// NULL-safe. final_hex / final_bytes already free the ctx, so free_ctx
+// must be called ONLY when bailing out before a finalize.
+free_ctx(ctx: ptr) {
+    if ctx == null {
+        return
+    }
+    c = ctx as *SkeinCtx
+    free_internals(c)
+    mem.wipe(ctx, sizeof(SkeinCtx))
+    free(ctx)
+}
+
+// ---- one-shots ----
+
+skein512_n_hex(data: byte[], out_bytes: int) -> string {
+    if data.len < 0 { panic("skein.skein512_n_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    ctx, err = new(out_bytes * 8)
+    if err != "" {
+        return ""
+    }
+    update(ctx, data)
+    return final_hex(ctx)
+}
+skein512_n_bytes(data: byte[], out_bytes: int) -> ptr {
+    if data.len < 0 { panic("skein.skein512_n_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    ctx, err = new(out_bytes * 8)
+    if err != "" {
+        return null
+    }
+    update(ctx, data)
+    return final_bytes(ctx)
+}
+skein512_hex(data: byte[]) -> string {
+    if data.len < 0 { panic("skein.skein512_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    return skein512_n_hex(data, 64)
+}
+skein512_bytes(data: byte[]) -> ptr {
+    if data.len < 0 { panic("skein.skein512_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    return skein512_n_bytes(data, 64)
+}
+
+// Deferred: Skein-256 (4-word) and Skein-1024 (16-word) state sizes, which
+// require the Threefish-256 / Threefish-1024 ciphers (different word counts,
+// rotation tables and permutations) and additional keyed / tree-hashing
+// parameters. Skein-512 with arbitrary output size is implemented above.

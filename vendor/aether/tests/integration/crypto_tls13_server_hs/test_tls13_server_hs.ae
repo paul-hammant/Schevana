@@ -1,0 +1,299 @@
+// Server-side TLS 1.3 handshake messages: parse_client_hello and
+// server_hello, the two directions tls13_hs was missing.
+//
+// Three checks, in increasing order of what they prove:
+//
+//  1. server_hello round-trips through parse_server_hello. That reader was
+//     written independently against RFC 8448 vectors, so agreement between
+//     the two is not self-consistency in the way a builder checking its own
+//     output would be.
+//  2. parse_client_hello reads a ClientHello built by client_hello_sni.
+//  3. parse_client_hello reads a REAL ClientHello captured from OpenSSL's
+//     s_client. This is the one that matters: 1 and 2 would both pass if our
+//     two halves agreed on a wire format nobody else speaks.
+
+import std.cryptography.tls13_hs
+import std.bytes
+import std.string
+
+extern exit(code: int)
+
+fn hexval(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return 0
+}
+
+fn from_hex(h: string) -> ptr {
+    hl = string_length(h)
+    n = hl / 2
+    b = bytes.new(n)
+    i = 0
+    while i < n {
+        hi = hexval(string_char_at_n(h, hl, i * 2))
+        lo = hexval(string_char_at_n(h, hl, i * 2 + 1))
+        bytes.set(b, i, (hi << 4) | lo)
+        i = i + 1
+    }
+    return b
+}
+
+fn filled(n: int, base: int) -> ptr {
+    b = bytes.new(n)
+    i = 0
+    while i < n { bytes.set(b, i, (base + i) & 0xFF) i = i + 1 }
+    return b
+}
+
+main() {
+    fails = 0
+
+    // ---- 1. server_hello -> parse_server_hello ----
+    rnd = filled(32, 0)
+    sid = filled(32, 200)
+    pub = filled(32, 100)
+    sh = tls13_hs.server_hello(rnd, bytes.view(sid)[0..32], 0x1301, 0x001d, bytes.view(pub)[0..32])
+    shn = bytes.length(sh)
+    sp = ShParsed { version: 0, cipher_suite: 0, group: 0, key_share: null,
+        key_share_len: 0, is_hello_retry: 0, psk_accepted: 0 }
+    serr = tls13_hs.parse_server_hello(bytes.view(sh)[0..shn], &sp)
+    if serr != "" {
+        println("FAIL 1: parse_server_hello rejected our ServerHello: ${serr}")
+        fails = fails + 1
+    }
+    if sp.cipher_suite != 0x1301 {
+        println("FAIL 1: suite round-tripped as ${sp.cipher_suite}, want 4865")
+        fails = fails + 1
+    }
+    if sp.group != 0x001d {
+        println("FAIL 1: group round-tripped as ${sp.group}, want 29")
+        fails = fails + 1
+    }
+    if sp.key_share_len != 32 {
+        println("FAIL 1: key_share_len ${sp.key_share_len}, want 32")
+        fails = fails + 1
+    }
+    if sp.is_hello_retry != 0 {
+        println("FAIL 1: a plain ServerHello was read as a HelloRetryRequest")
+        fails = fails + 1
+    }
+    if fails == 0 { println("ok   server_hello round-trips through parse_server_hello") }
+    bytes.free(sh)
+    bytes.free(rnd)
+    bytes.free(sid)
+    bytes.free(pub)
+
+    // ---- 2. our own ClientHello -> parse_client_hello ----
+    r2 = filled(32, 1)
+    s2 = filled(32, 9)
+    p2 = filled(32, 50)
+    ch = tls13_hs.client_hello_sni(r2, bytes.view(s2)[0..32], p2, "example.com")
+    chn = bytes.length(ch)
+    c = ChParsed { random: null, session_id: null, session_id_len: 0,
+        cipher_suite: 0, group: 0, key_share: null, key_share_len: 0,
+        has_sni: 0, saw_supported_versions: 0 }
+    cerr = tls13_hs.parse_client_hello(bytes.view(ch)[0..chn], &c)
+    if cerr != "" {
+        println("FAIL 2: parse_client_hello rejected our own ClientHello: ${cerr}")
+        fails = fails + 1
+    }
+    if c.group != 0x001d {
+        println("FAIL 2: group ${c.group}, want 29")
+        fails = fails + 1
+    }
+    if c.key_share_len != 32 {
+        println("FAIL 2: key_share_len ${c.key_share_len}, want 32")
+        fails = fails + 1
+    }
+    if c.has_sni != 1 {
+        println("FAIL 2: server_name extension not seen")
+        fails = fails + 1
+    }
+    if c.saw_supported_versions != 1 {
+        println("FAIL 2: supported_versions offering TLS 1.3 not seen")
+        fails = fails + 1
+    }
+    if cerr == "" { println("ok   parse_client_hello reads client_hello_sni output") }
+    tls13_hs.free_ch(&c)
+    bytes.free(ch)
+    bytes.free(r2)
+    bytes.free(s2)
+    bytes.free(p2)
+
+    // ---- 3. a REAL OpenSSL ClientHello ----
+    // Captured from `openssl s_client -tls1_3`, record header stripped.
+    // Pinned as hex so the test needs no network and no openssl at runtime.
+    real = from_hex("010000d80303a26f0f61fa6b6244e1548db0188f0fa57f107488d1c4713fcc9afe43ec1706b720482e35a004944c80913a161b0640236fe2187f0a1c5f44b5dfbfba42598a5c3b000813021303130100ff01000087000b000403000102000a00160014001d0017001e0019001801000101010201030104002300000016000000170000000d001e001c040305030603080708080809080a080b080408050806040105010601002b0003020304002d00020101003300260024001d0020d226a9273e4dfbbe7d79136fe6ca97d08bf5f3130def8ff16b6aa5f6b620bd4d")
+    rn = bytes.length(real)
+    rc = ChParsed { random: null, session_id: null, session_id_len: 0,
+        cipher_suite: 0, group: 0, key_share: null, key_share_len: 0,
+        has_sni: 0, saw_supported_versions: 0 }
+    rerr = tls13_hs.parse_client_hello(bytes.view(real)[0..rn], &rc)
+    if rerr != "" {
+        println("FAIL 3: rejected a real OpenSSL ClientHello: ${rerr}")
+        fails = fails + 1
+    } else {
+        if rc.key_share_len != 32 {
+            println("FAIL 3: key_share_len ${rc.key_share_len}, want 32")
+            fails = fails + 1
+        }
+        if rc.group != 0x001d {
+            println("FAIL 3: group ${rc.group}, want 29 (X25519)")
+            fails = fails + 1
+        }
+        if rc.cipher_suite == 0 {
+            println("FAIL 3: no cipher suite negotiated")
+            fails = fails + 1
+        }
+        if rc.saw_supported_versions != 1 {
+            println("FAIL 3: real CH did not register as TLS 1.3")
+            fails = fails + 1
+        }
+    }
+    if rerr == "" { println("ok   parse_client_hello reads a real OpenSSL ClientHello") }
+    tls13_hs.free_ch(&rc)
+    bytes.free(real)
+
+    // ---- 4. malformed input is refused ----
+    // A parser that only ever sees well-formed input proves little; these are
+    // the shapes a hostile or broken peer actually sends.
+    tiny = bytes.new(2)
+    bytes.set(tiny, 1, 0)
+    tc = ChParsed { random: null, session_id: null, session_id_len: 0, cipher_suite: 0,
+        group: 0, key_share: null, key_share_len: 0, has_sni: 0,
+        saw_supported_versions: 0 }
+    if tls13_hs.parse_client_hello(bytes.view(tiny)[0..2], &tc) == "" {
+        println("FAIL 4: a 2-byte message was accepted as a ClientHello")
+        fails = fails + 1
+    }
+    bytes.free(tiny)
+
+    wrong = bytes.new(64)
+    bytes.set(wrong, 63, 0)
+    bytes.set(wrong, 0, 2) // HS_SERVER_HELLO
+    if tls13_hs.parse_client_hello(bytes.view(wrong)[0..64], &tc) == "" {
+        println("FAIL 4: a ServerHello was accepted as a ClientHello")
+        fails = fails + 1
+    }
+    bytes.free(wrong)
+    println("ok   malformed ClientHellos are refused")
+
+    // ---- 5. the four server flight builders ----
+    // These are exercised indirectly by the full handshake, but a bug in one
+    // shows up there as a vague connection failure. Asserting the wire shape
+    // directly names which message is wrong.
+    ee = tls13_hs.encrypted_extensions()
+    eelen = bytes.length(ee)
+    if eelen < 4 {
+        println("FAIL 5: encrypted_extensions too short (${eelen})")
+        fails = fails + 1
+    } else {
+        if (bytes.get(ee, 0) & 0xFF) != tls13_hs.HS_ENCRYPTED_EXTENSIONS {
+            println("FAIL 5: encrypted_extensions has the wrong msg type")
+            fails = fails + 1
+        }
+        // header(4) + a 2-byte empty extensions block
+        body = ((bytes.get(ee, 1) & 0xFF) << 16) | ((bytes.get(ee, 2) & 0xFF) << 8) | (bytes.get(ee, 3) & 0xFF)
+        if body != eelen - 4 {
+            println("FAIL 5: encrypted_extensions length ${body} != body ${eelen - 4}")
+            fails = fails + 1
+        }
+    }
+    bytes.free(ee)
+
+    vd = filled(32, 3)
+    fin = tls13_hs.finished_msg(vd, 32)
+    finlen = bytes.length(fin)
+    if (bytes.get(fin, 0) & 0xFF) != tls13_hs.HS_FINISHED {
+        println("FAIL 5: finished_msg has the wrong msg type")
+        fails = fails + 1
+    }
+    fbody = ((bytes.get(fin, 1) & 0xFF) << 16) | ((bytes.get(fin, 2) & 0xFF) << 8) | (bytes.get(fin, 3) & 0xFF)
+    if fbody != 32 {
+        println("FAIL 5: finished_msg body ${fbody}, want 32")
+        fails = fails + 1
+    }
+    if finlen != 36 {
+        println("FAIL 5: finished_msg total ${finlen}, want 36")
+        fails = fails + 1
+    }
+    bytes.free(fin)
+    bytes.free(vd)
+
+    sig = filled(70, 5)
+    cv = tls13_hs.certificate_verify_msg(0x0403, bytes.view(sig)[0..70])
+    if (bytes.get(cv, 0) & 0xFF) != tls13_hs.HS_CERTIFICATE_VERIFY {
+        println("FAIL 5: certificate_verify_msg has the wrong msg type")
+        fails = fails + 1
+    }
+    // body = scheme(2) + siglen(2) + sig
+    cvbody = ((bytes.get(cv, 1) & 0xFF) << 16) | ((bytes.get(cv, 2) & 0xFF) << 8) | (bytes.get(cv, 3) & 0xFF)
+    if cvbody != 74 {
+        println("FAIL 5: certificate_verify_msg body ${cvbody}, want 74")
+        fails = fails + 1
+    }
+    if ((bytes.get(cv, 4) & 0xFF) << 8 | (bytes.get(cv, 5) & 0xFF)) != 0x0403 {
+        println("FAIL 5: certificate_verify_msg did not carry the scheme")
+        fails = fails + 1
+    }
+    bytes.free(cv)
+    bytes.free(sig)
+    println("ok   the server flight builders emit well-formed messages")
+
+    // ---- 6. parse_client_hello with X25519MLKEM768 ----
+    r6 = filled(32, 1)
+    s6 = filled(32, 9)
+    p6 = filled(32, 50)
+    hy = filled(1216, 7)
+    pqch = tls13_hs.client_hello_pq(r6, bytes.view(s6)[0..32], hy, 1216, p6, "example.com")
+    pqn = bytes.length(pqch)
+    pqc = ChParsed { random: null, session_id: null, session_id_len: 0,
+        cipher_suite: 0, group: 0, key_share: null, key_share_len: 0,
+        has_sni: 0, saw_supported_versions: 0 }
+    pqerr = tls13_hs.parse_client_hello(bytes.view(pqch)[0..pqn], &pqc)
+    if pqerr != "" {
+        println("FAIL 6: parse_client_hello rejected PQ ClientHello: ${pqerr}")
+        fails = fails + 1
+    } else {
+        if pqc.group != tls13_hs.GROUP_X25519MLKEM768 {
+            println("FAIL 6: group ${pqc.group}, want 0x11EC")
+            fails = fails + 1
+        }
+        if pqc.key_share_len != 1216 {
+            println("FAIL 6: key_share_len ${pqc.key_share_len}, want 1216")
+            fails = fails + 1
+        }
+    }
+    if pqerr == "" { println("ok   parse_client_hello prefers X25519MLKEM768 group") }
+    tls13_hs.free_ch(&pqc)
+    bytes.free(pqch)
+    bytes.free(hy)
+
+    bad_hy = filled(500, 3)
+    bad_pqch = tls13_hs.client_hello_pq(r6, bytes.view(s6)[0..32], bad_hy, 500, p6, "example.com")
+    bad_pqn = bytes.length(bad_pqch)
+    bad_pqc = ChParsed { random: null, session_id: null, session_id_len: 0,
+        cipher_suite: 0, group: 0, key_share: null, key_share_len: 0,
+        has_sni: 0, saw_supported_versions: 0 }
+    bad_pqerr = tls13_hs.parse_client_hello(bytes.view(bad_pqch)[0..bad_pqn], &bad_pqc)
+    if string.contains(bad_pqerr, "invalid X25519MLKEM768") == 1 {
+        println("ok   parse_client_hello rejects invalid X25519MLKEM768 share length")
+    } else {
+        println("FAIL 6: expected invalid length error, got '${bad_pqerr}'")
+        fails = fails + 1
+    }
+    tls13_hs.free_ch(&bad_pqc)
+    bytes.free(bad_pqch)
+    bytes.free(bad_hy)
+    bytes.free(r6)
+    bytes.free(s6)
+    bytes.free(p6)
+
+    if fails != 0 {
+        println("tls13_server_hs: ${fails} failure(s)")
+        exit(1)
+    }
+    println("tls13_server_hs: all checks pass")
+    exit(0)
+}

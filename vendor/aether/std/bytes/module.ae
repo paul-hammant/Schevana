@@ -1,0 +1,347 @@
+// std.bytes — mutable byte buffer with random-access write and
+// overlap-safe forward copy_within.
+//
+// Aether's `string` is immutable. For workloads that need to write
+// bytes at arbitrary indices (binary codec output buffers, varint
+// emit, frame layout, output accumulation), reach for std.bytes.
+// Lifecycle: bytes.new() → set / copy_from_string / copy_within →
+// bytes.finish(b, len) to hand off to a refcounted AetherString,
+// or bytes.free(b) to discard. Issue #288.
+//
+// Why not just use repeated string.concat?
+// Concat is allocate-and-copy on every step (O(n²) for n appends),
+// and there's no way to "set byte at index 2 to whatever's at index 0
+// after writing index 2 myself" — concat reads from a snapshot.
+// std.bytes is the answer for any algorithm whose write at offset i
+// depends on a write the caller just made at offset i - run_length
+// (RLE expansion is the canonical case).
+
+exports(
+    new, set, get, length,
+    set_le16, get_le16, set_le32, get_le32, set_le64, get_le64,
+    set_be16, get_be16, set_be32, get_be32, set_be64, get_be64,
+    copy_from_string, copy_from_bytes, copy_within, finish, to_string, free,
+    wipe, wipe_free,
+    data, capacity, set_length, from_ptr, string_from_ptr,
+    view, capacity_view, from_slice, copy_from_slice, string_from_slice
+)
+
+// ---- Raw externs ----
+extern aether_bytes_new(initial_capacity: int) -> ptr
+extern aether_bytes_from_ptr(src: ptr, length: int) -> ptr
+extern aether_bytes_string_from_ptr(src: ptr, length: int) -> string @heap
+extern aether_bytes_length(b: ptr) -> int
+extern aether_bytes_capacity(b: ptr) -> int
+extern aether_bytes_set_length(b: ptr, length: int) -> int
+extern aether_bytes_data(b: ptr) -> ptr
+extern aether_bytes_set(b: @moves ptr, index: int, value: int) -> int
+extern aether_bytes_get(b: ptr, index: int) -> int
+extern aether_bytes_set_le16(b: @moves ptr, index: int, value: int) -> int
+extern aether_bytes_get_le16(b: ptr, index: int) -> int
+extern aether_bytes_set_le32(b: @moves ptr, index: int, value: int) -> int
+extern aether_bytes_get_le32(b: ptr, index: int) -> int
+extern aether_bytes_set_le64(b: @moves ptr, index: int, value: long) -> int
+extern aether_bytes_get_le64(b: ptr, index: int) -> long
+extern aether_bytes_set_be16(b: @moves ptr, index: int, value: int) -> int
+extern aether_bytes_get_be16(b: ptr, index: int) -> int
+extern aether_bytes_set_be32(b: @moves ptr, index: int, value: int) -> int
+extern aether_bytes_get_be32(b: ptr, index: int) -> int
+extern aether_bytes_set_be64(b: @moves ptr, index: int, value: long) -> int
+extern aether_bytes_get_be64(b: ptr, index: int) -> long
+extern aether_bytes_copy_from_string(b: @moves ptr, dst: int, src: @aether string, src_len: int) -> int
+// Two-buffer copy. `dst` and `src` are distinct AetherBytes pointers;
+// `length` is the count of bytes to copy from `src` at offset
+// `src_off` into `dst` at offset `dst_off`. Grows `dst` if needed.
+// For an in-place copy (same buffer) use `copy_within` — it has the
+// deliberate RLE forward-overlap semantics that memmove() lacks.
+extern aether_bytes_copy_from_bytes(dst: @moves ptr, dst_off: int, src: ptr, src_off: int, length: int) -> int
+// `length` here is the count of bytes to copy, not a buffer length.
+extern aether_bytes_copy_within(b: @moves ptr, dst: int, src: int, length: int) -> int
+// Copy `length` bytes from raw memory into the buffer at `dst`, growing it.
+extern aether_bytes_copy_from_ptr(b: @moves ptr, dst: int, src: ptr, length: int) -> int
+// `aether_bytes_finish` returns a fresh counted AetherString (made by
+// `string_new_with_length`, see std/bytes/aether_bytes.c). The
+// `string @heap` return says the caller owns it (R4): `x = bytes.finish(...)`
+// adopts it with no copy, and `x` releases it. Mirrors
+// `aether_strbuilder_finish`.
+extern aether_bytes_finish(b: @frees ptr, length: int) -> string @heap
+// Non-consuming twin of finish: mint a fresh heap AetherString from the
+// first `length` bytes without destroying the buffer, so the buffer's
+// owner can keep it and mint again. See to_string wrapper below.
+extern aether_bytes_to_string(b: ptr, length: int) -> string @heap
+extern aether_bytes_free(b: @frees ptr)
+extern aether_bytes_wipe(b: ptr)
+extern aether_bytes_wipe_free(b: @frees ptr)
+
+// ---- Aether-side wrappers ----
+// Allocate a new mutable byte buffer with at least `initial_capacity`
+// bytes reserved. Returns null on allocation failure or negative
+// capacity. Initial logical length is 0.
+
+// Borrowed pointer to the buffer's own memory, for handing the region to a
+// foreign runtime without copying it byte by byte. Valid until the next call
+// that can grow the buffer, which may move the allocation and invalidate it.
+data(b: @into ptr) -> ptr { return aether_bytes_data(b) }
+
+// Bytes reserved, which is at least length and may be more.
+capacity(b: ptr) -> int { return aether_bytes_capacity(b) }
+
+// Publish how many bytes a direct write into data()'s region made live.
+// Clamped to the capacity; returns the length actually set.
+set_length(b: ptr, length: int) -> int { return aether_bytes_set_length(b, length) }
+
+new(initial_capacity: int) -> ptr {
+    return aether_bytes_new(initial_capacity)
+}
+
+// ---- slices (#2301) ----
+// A buffer handle is not its data: these give its bytes as a bounded
+// `byte[]`, whose index is checked, and take a `byte[]` wherever a caller
+// used to pass a pointer and a count.
+
+// The live contents, `length(b)` bytes, as a borrowed `byte[]`. Valid until
+// the next call that can grow the buffer (it may move the storage) or free.
+// A null handle is the empty slice.
+view(b: @into ptr) -> byte[] {
+    if b == null {
+        return null
+    }
+    return (aether_bytes_data(b) as byte[])[0..aether_bytes_length(b)]
+}
+
+// The writable storage, `capacity(b)` bytes, as a borrowed `byte[]`: write
+// into it directly, then publish how much is live with set_length (a fresh
+// buffer's length is 0 whatever its capacity). Same validity as view().
+capacity_view(b: @into ptr) -> byte[] {
+    if b == null {
+        return null
+    }
+    return (aether_bytes_data(b) as byte[])[0..aether_bytes_capacity(b)]
+}
+
+// A slice with no bound (`p as byte[]`, `.len` -1) has no length to copy.
+fn unbounded(fname: string) {
+    panic("bytes.${fname}: the slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`")
+}
+
+// A fresh buffer holding a copy of `s`. Null on allocation failure.
+from_slice(s: byte[]) -> ptr {
+    if s.len < 0 {
+        unbounded("from_slice")
+    }
+    return aether_bytes_from_ptr(s, s.len)
+}
+
+// Copy `s` into the buffer at offset `dst`, growing it and zero-filling any
+// gap. `s` may be a view of the same buffer. Returns 1 on success, 0 on
+// failure (a null buffer, a negative offset, allocation failure).
+copy_from_slice(b: @moves ptr, dst: int, s: byte[]) -> int {
+    if s.len < 0 {
+        unbounded("copy_from_slice")
+    }
+    return aether_bytes_copy_from_ptr(b, dst, s, s.len)
+}
+
+// A fresh string holding a copy of `s`'s bytes (binary-safe).
+string_from_slice(s: byte[]) -> string {
+    if s.len < 0 {
+        unbounded("string_from_slice")
+    }
+    return aether_bytes_string_from_ptr(s, s.len)
+}
+
+// One-call ptr -> bytes crossing: a fresh length-aware bytes holding a COPY of
+// `length` bytes from a raw pointer `src`. The common "I have a raw buffer,
+// give me a bytes I can finish() / walk" case in one call (issue #1782).
+from_ptr(src: ptr, length: int) -> ptr {
+    return aether_bytes_from_ptr(src, length)
+}
+
+// One-call ptr -> string crossing: a fresh refcounted binary string copying
+// `length` bytes from a raw pointer `src`, without an intermediate bytes.
+// The direct answer to "I have a ptr + len, I want a string" (issue #1782).
+// `src` must be a RAW data pointer: `bytes.data(b)` or a C buffer. A bytes
+// handle is also a `ptr` but is refused (panic): for a handle use
+// `bytes.to_string(b, n)`.
+string_from_ptr(src: ptr, length: int) -> string {
+    return aether_bytes_string_from_ptr(src, length)
+}
+
+// Number of bytes the buffer logically contains. Returns -1 if `b`
+// is null.
+length(b: ptr) -> int {
+    return aether_bytes_length(b)
+}
+
+// Write a single byte at `index`. The buffer grows if needed; gaps
+// between the previous tail and `index` are zero-filled. Returns
+// 1 on success, 0 on failure. The parameter is named `value` (not
+// `byte`) because `byte` became a reserved keyword for the new
+// primitive type. The third arg's runtime semantics are unchanged
+// — it stores the low 8 bits at `index`.
+set(b: @moves ptr, index: int, value: int) -> int {
+    return aether_bytes_set(b, index, value)
+}
+
+// Read the byte previously written at `index`, returned as 0..255.
+// Returns -1 if `b` is null, `index` is negative, or `index` is past
+// the buffer's logical length. Pairs with `set` so a caller can build
+// then walk a buffer in-place — the canonical binary-codec encoder
+// pattern (svndiff and similar).
+get(b: ptr, index: int) -> int {
+    return aether_bytes_get(b, index)
+}
+
+// Little-endian 16-bit write at `index..index+1`. Grows the buffer
+// if needed. Returns 1 on success, 0 on failure (NULL buffer or
+// negative index).
+set_le16(b: @moves ptr, index: int, value: int) -> int {
+    return aether_bytes_set_le16(b, index, value)
+}
+
+// Little-endian 16-bit read at `index..index+1`. Returns the
+// unsigned 16-bit value as an int, or -1 on failure (NULL buffer,
+// negative index, or range past current length).
+get_le16(b: ptr, index: int) -> int {
+    return aether_bytes_get_le16(b, index)
+}
+
+// Little-endian 32-bit write at `index..index+3`. Grows the buffer
+// if needed. Returns 1 on success, 0 on failure.
+set_le32(b: @moves ptr, index: int, value: int) -> int {
+    return aether_bytes_set_le32(b, index, value)
+}
+
+// Little-endian 32-bit read at `index..index+3`. Returns the value
+// as an int (host-endian after reassembly), or -1 on failure.
+// Round-trips losslessly with set_le32 for any int input.
+get_le32(b: ptr, index: int) -> int {
+    return aether_bytes_get_le32(b, index)
+}
+
+// Little-endian 64-bit write at `index..index+7` (least-significant
+// byte first). Grows the buffer if needed. Returns 1 on success, 0 on
+// failure.
+set_le64(b: @moves ptr, index: int, value: long) -> int {
+    return aether_bytes_set_le64(b, index, value)
+}
+
+// Little-endian 64-bit read at `index..index+7`. Returns the value as
+// a long, or -1 on failure. Round-trips losslessly with set_le64 for
+// any long input.
+get_le64(b: ptr, index: int) -> long {
+    return aether_bytes_get_le64(b, index)
+}
+
+// Big-endian 16-bit write at `index..index+1` (most-significant byte
+// first). Grows the buffer if needed. Returns 1 on success, 0 on
+// failure (NULL buffer or negative index).
+set_be16(b: @moves ptr, index: int, value: int) -> int {
+    return aether_bytes_set_be16(b, index, value)
+}
+
+// Big-endian 16-bit read at `index..index+1`. Returns the unsigned
+// 16-bit value as an int, or -1 on failure (NULL buffer, negative
+// index, or range past current length).
+get_be16(b: ptr, index: int) -> int {
+    return aether_bytes_get_be16(b, index)
+}
+
+// Big-endian 32-bit write at `index..index+3` (most-significant byte
+// first). Grows the buffer if needed. Returns 1 on success, 0 on
+// failure.
+set_be32(b: @moves ptr, index: int, value: int) -> int {
+    return aether_bytes_set_be32(b, index, value)
+}
+
+// Big-endian 32-bit read at `index..index+3`. Returns the value as an
+// int (top bit reads back as the sign bit), or -1 on failure.
+// Round-trips losslessly with set_be32 for any int input.
+get_be32(b: ptr, index: int) -> int {
+    return aether_bytes_get_be32(b, index)
+}
+
+// Big-endian 64-bit write at `index..index+7` (most-significant byte
+// first). Grows the buffer if needed. Returns 1 on success, 0 on
+// failure.
+set_be64(b: @moves ptr, index: int, value: long) -> int {
+    return aether_bytes_set_be64(b, index, value)
+}
+
+// Big-endian 64-bit read at `index..index+7`. Returns the value as a
+// long, or -1 on failure. Round-trips losslessly with set_be64.
+get_be64(b: ptr, index: int) -> long {
+    return aether_bytes_get_be64(b, index)
+}
+
+// Copy `src_len` bytes from `src` into the buffer starting at offset
+// `dst`. `src` may be either a plain `string` literal or an
+// AetherString-bearing value (binary-safe via aether_string_data on
+// the C side). A heap or counted string never gives more bytes than
+// it holds: a larger `src_len` is cut to its length. Returns 1 on
+// success, 0 on failure.
+copy_from_string(b: @moves ptr, dst: int, src: string, src_len: int) -> int {
+    return aether_bytes_copy_from_string(b, dst, src, src_len)
+}
+
+// Copy `length` bytes from `src` buffer at offset `src_off` into
+// `dst` buffer at offset `dst_off`. The buffers must be distinct;
+// for an in-place copy use `copy_within`. Grows the destination
+// buffer if needed. Returns 1 on success, 0 on failure (NULL buffer,
+// negative offsets/length, source range past src's logical length,
+// or destination grow OOM). Canonical use: two-pass separable
+// Gaussian blur (pixels → temp → pixels).
+copy_from_bytes(dst: @moves ptr, dst_off: int, src: ptr, src_off: int, length: int) -> int {
+    return aether_bytes_copy_from_bytes(dst, dst_off, src, src_off, length)
+}
+
+// Copy `length` bytes from offset `src` to offset `dst` *within the
+// same buffer*, forward byte-by-byte. Bytes written earlier in the
+// same call are visible to later reads — the RLE-overlap behaviour.
+// Returns 1 on success, 0 on failure (NULL buffer, negative offsets,
+// or src + length > current buffer length).
+copy_within(b: @moves ptr, dst: int, src: int, length: int) -> int {
+    return aether_bytes_copy_within(b, dst, src, length)
+}
+
+// Hand the buffer off to a refcounted AetherString and destroy the
+// AetherBytes wrapper. After this call, `b` is invalid. The string
+// carries the explicit length so embedded NULs survive end-to-end.
+// Pass the prefix you actually want to keep (use bytes.length(b) to
+// take the whole buffer).
+finish(b: @frees ptr, length: int) -> string {
+    return aether_bytes_finish(b, length)
+}
+
+// Non-consuming counterpart to finish: return a fresh refcounted string
+// copy of the buffer's first `length` bytes WITHOUT destroying the
+// buffer. Use when you want to keep owning the AetherBytes (e.g. a struct
+// field that holds the payload) and read it out as a string on demand.
+// The returned string is independent of `b`; embedded NULs survive.
+to_string(b: ptr, length: int) -> string {
+    return aether_bytes_to_string(b, length)
+}
+
+// Discard the buffer without converting to a string. Idempotent on
+// null. Use this for error paths that mid-way decide the buffer
+// isn't needed.
+free(b: @frees ptr) {
+    aether_bytes_free(b)
+}
+
+// Zero every byte the buffer holds, its whole capacity, so that the writes
+// happen even right before a free: a loop of `set` calls is a dead store the
+// C compiler may drop once it inlines them (link-time optimization does)
+// (#3376). The buffer stays valid and keeps its length.
+// Use it on secrets: key material, nonces, the text of a private key.
+// Nothing on null, or on a string, which is immutable and may be shared. A
+// buffer that grew moved its contents, and the memory it moved out of was
+// freed as it was, so give a secret a buffer of its final size.
+wipe(b: ptr) {
+    aether_bytes_wipe(b)
+}
+
+// wipe, then free. Idempotent on null.
+wipe_free(b: @frees ptr) {
+    aether_bytes_wipe_free(b)
+}

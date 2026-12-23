@@ -1,0 +1,1421 @@
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org)
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.cryptography.aes — AES (FIPS-197), the block-cipher core that
+// every symmetric mode drives. This is the "log-jam remover" for issue
+// #739's symmetric surface: CBC / CTR / CFB / OFB / ECB / GCM / CCM / EAX /
+// OCB / AES-key-wrap / AES-CMAC / AES-CTR-DRBG all sit on exactly this
+// primitive and nothing else.
+//
+// The cipher is aether_aes.c: the 64-bit bitsliced AES of BearSSL's ct64
+// (Boyar-Peralta S-box circuit, four blocks per pass), constant time in the
+// key and the data. It replaced a byte-oriented form that indexed a 256-byte
+// S-box with secret bytes, which leaks the key through the cache (#2600).
+// GHASH (gf_mul) is a masked shift-and-add, constant time in H and the
+// state; every tag check compares all bytes and declassifies one verdict.
+// About 185 MB/s in CTR mode with the default build. Structure follows
+// Bouncy Castle's AesEngine; algorithm from FIPS-197.
+//
+// Block primitive (what modes call):
+//   ctx   = aes.new_encryptor(key_bytes, key_len)   // key_len = 16/24/32
+//   ctx   = aes.new_decryptor(key_bytes, key_len)
+//   out16 = aes.process_block(ctx, in16)            // single 16-byte block
+//   aes.free(ctx)
+//
+// Convenience modes in this slice:
+//   aes.ecb_encrypt / ecb_decrypt  — block-aligned, NO padding
+//   aes.ctr_xor                    — CTR keystream over arbitrary length
+//   aes.cbc_encrypt / cbc_decrypt  — block-aligned CBC, NO padding
+//   aes.cbc_encrypt_pkcs7 / cbc_decrypt_pkcs7
+//                                  — CBC with PKCS#7 padding (arbitrary length)
+//   aes.pkcs7_pad / pkcs7_unpad    — standalone PKCS#7 helpers
+//
+// All buffers are std.bytes (caller frees results).
+
+import std.bytes
+import std.mem
+import std.bits
+import std.intarr
+import std.string
+import std.cryptography.ct as ctime
+
+exports(
+    new_encryptor, new_decryptor, process_block, free,
+    block_size, ecb_encrypt, ecb_decrypt, ctr_xor,
+    cbc_encrypt, cbc_decrypt, cbc_encrypt_pkcs7, cbc_decrypt_pkcs7,
+    pkcs7_pad, pkcs7_unpad,
+    cmac, key_wrap, key_unwrap,
+    gcm_seal, gcm_open,
+    ccm_seal, ccm_open,
+    eax_seal, eax_open,
+    ocb_seal, ocb_open
+)
+
+extern malloc(size: int) -> ptr
+
+// #1394: the same cipher over a raw pointer. The Aether implementation below
+// stays as the portable fallback and the reference the KATs compare against;
+// it reaches every byte through bytes.get/bytes.set, about 15 million calls
+// per megabyte for AES-256.
+extern aether_aes_available() -> int
+extern aether_aes_new(key: ptr, keylen: int, encrypt: int) -> ptr
+extern aether_aes_free(ctx: @frees ptr)
+extern aether_aes_block(ctx: ptr, inp: ptr, out: ptr) -> int
+extern aether_aes_cbc_encrypt(ctx: ptr, iv: ptr, inp: ptr, out: ptr, n: int) -> int
+extern aether_aes_cbc_decrypt(ctx: ptr, iv: ptr, inp: ptr, out: ptr, n: int) -> int
+extern aether_aes_ctr_xor(ctx: ptr, iv: ptr, inp: ptr, out: ptr, n: int) -> int
+@extern("free") libc_free(p: ptr)
+
+block_size() -> int { return 16 }
+
+// Round-key schedule (bytes, 16*(rounds+1) slots), round count, direction.
+struct AesCtx {
+    native: ptr // handle from aether_aes_new
+    encrypt: int // 1 = encryptor, 0 = decryptor
+}
+
+// The cipher itself lives in aether_aes.c (#1394). It is plain C, so every
+// target Aether compiles for has it; there is no second implementation to
+// keep in step. Correctness is pinned by the FIPS-197 KATs in
+// tests/regression/test_aes.ae.
+
+new_encryptor(key: byte[]) -> ptr {
+    if key.len < 0 { panic("aes.new_encryptor: the `key` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int keylen = key.len
+    c = malloc(sizeof(AesCtx)) as *AesCtx
+    c.native = aether_aes_new((key as ptr), keylen, 1)
+    c.encrypt = 1
+    return c
+}
+
+new_decryptor(key: byte[]) -> ptr {
+    if key.len < 0 { panic("aes.new_decryptor: the `key` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int keylen = key.len
+    c = malloc(sizeof(AesCtx)) as *AesCtx
+    c.native = aether_aes_new((key as ptr), keylen, 0)
+    c.encrypt = 0
+    return c
+}
+
+free(ctx: @frees ptr) {
+    if ctx == null { return }
+    c = ctx as *AesCtx
+    if c.native != null { aether_aes_free(c.native) }
+    mem.wipe(ctx, sizeof(AesCtx))
+    libc_free(ctx)
+}
+
+// ---- single block ----
+process_block(ctx: ptr, in16: ptr) -> ptr {
+    c = ctx as *AesCtx
+    out = bytes.new(16)
+    // bytes.new reserves capacity; the core writes through the data pointer,
+    // so the logical length has to be set for readers to see the block.
+    _ = bytes.set_length(out, 16)
+    _ = aether_aes_block(c.native, bytes.data(in16), bytes.data(out))
+    return out
+}
+
+// ---- ECB (block-aligned, NO padding) ----
+ecb_encrypt(ctx: ptr, data: ptr) -> ptr { return ecb_run(ctx, data) }
+ecb_decrypt(ctx: ptr, data: ptr) -> ptr { return ecb_run(ctx, data) }
+ecb_run(ctx: ptr, data: ptr) -> ptr {
+    n = bytes.length(data)
+    out = bytes.new(n)
+    off = 0
+    while off + 16 <= n {
+        blk = bytes.new(16)
+        j = 0
+        while j < 16 { bytes.set(blk, j, bytes.get(data, off + j)); j = j + 1 }
+        eb = process_block(ctx, blk)
+        k = 0
+        while k < 16 { bytes.set(out, off + k, bytes.get(eb, k)); k = k + 1 }
+        bytes.wipe_free(blk); bytes.wipe_free(eb)
+        off = off + 16
+    }
+    return out
+}
+
+// ---- CTR (stream; encrypt == decrypt) ----
+// `ctx` must be an ENCRYPTOR (CTR always runs the cipher forward). `iv` is
+// the initial 16-byte counter block, incremented big-endian per block.
+ctr_xor(ctx: ptr, iv: ptr, data: ptr) -> ptr {
+    return ctr_xor_slice(ctx, iv, bytes.view(data))
+}
+
+// The slice form of ctr_xor (#2301); ctr_xor views its std.bytes handle into it.
+fn ctr_xor_slice(ctx: ptr, iv: ptr, data: byte[]) -> ptr {
+    n = data.len
+    c = ctx as *AesCtx
+    out = bytes.new(n)
+    _ = bytes.set_length(out, n)
+    _ = aether_aes_ctr_xor(c.native, bytes.data(iv),
+        (data as ptr), bytes.data(out), n)
+    return out
+}
+ctr_increment(ctr: ptr) {
+    i = 15
+    carry = 1
+    while i >= 0 {
+        if carry == 1 {
+            v = (bytes.get(ctr, i) + 1) & 0xFF
+            bytes.set(ctr, i, v)
+            if v != 0 { carry = 0 }
+        }
+        i = i - 1
+    }
+}
+
+// ---- CBC (block-aligned, NO padding) ----
+// `ctx` is an encryptor for cbc_encrypt and a decryptor for cbc_decrypt.
+// `iv` is the 16-byte initialization vector. Input length MUST be a
+// multiple of 16; a non-multiple returns an empty buffer (use the
+// _pkcs7 variants for arbitrary-length data).
+//
+// CBC encrypt: C_i = E(P_i XOR C_{i-1}), with C_{-1} = IV.
+cbc_encrypt(ctx: ptr, iv: ptr, data: ptr) -> ptr {
+    n = bytes.length(data)
+    if n % 16 != 0 { return bytes.new(0) }
+    c = ctx as *AesCtx
+    out = bytes.new(n)
+    _ = bytes.set_length(out, n)
+    _ = aether_aes_cbc_encrypt(c.native, bytes.data(iv),
+        bytes.data(data), bytes.data(out), n)
+    return out
+}
+
+// CBC decrypt: P_i = D(C_i) XOR C_{i-1}, with C_{-1} = IV.
+cbc_decrypt(ctx: ptr, iv: ptr, data: ptr) -> ptr {
+    n = bytes.length(data)
+    if n % 16 != 0 { return bytes.new(0) }
+    c = ctx as *AesCtx
+    out = bytes.new(n)
+    _ = bytes.set_length(out, n)
+    _ = aether_aes_cbc_decrypt(c.native, bytes.data(iv),
+        bytes.data(data), bytes.data(out), n)
+    return out
+}
+
+// ---- PKCS#7 padding ----
+// Append (16 - n mod 16) bytes, each equal to that count. A full extra
+// block is added when the input is already a multiple of 16, so the
+// padding is always present and unambiguous (RFC 5652 §6.3).
+pkcs7_pad(data: ptr) -> ptr {
+    n = bytes.length(data)
+    pad = 16 - (n % 16) // 1..16
+    out = bytes.new(n + pad)
+    i = 0
+    while i < n { bytes.set(out, i, bytes.get(data, i)); i = i + 1 }
+    j = 0
+    while j < pad { bytes.set(out, n + j, pad); j = j + 1 }
+    return out
+}
+
+// Strip PKCS#7 padding. Returns (plaintext, "") on success or
+// (empty-buffer, error) if the padding is malformed (bad length, pad byte
+// out of range, or trailing bytes that don't all match the count). The
+// check walks all `pad` trailing bytes regardless of an early mismatch so
+// the work is independent of where the first bad byte is.
+pkcs7_unpad(data: ptr) -> {
+    n = bytes.length(data)
+    if n == 0 {
+        return bytes.new(0), "empty input"
+    }
+    if n % 16 != 0 {
+        return bytes.new(0), "length not a multiple of 16"
+    }
+    pad = bytes.get(data, n - 1) & 0xFF
+    if pad < 1 {
+        return bytes.new(0), "bad padding"
+    }
+    if pad > 16 {
+        return bytes.new(0), "bad padding"
+    }
+    bad = 0
+    i = 0
+    while i < pad {
+        if (bytes.get(data, n - 1 - i) & 0xFF) != pad {
+            bad = 1
+        }
+        i = i + 1
+    }
+    if bad == 1 {
+        return bytes.new(0), "bad padding"
+    }
+    outlen = n - pad
+    out = bytes.new(outlen)
+    j = 0
+    while j < outlen { bytes.set(out, j, bytes.get(data, j)); j = j + 1 }
+    return out, ""
+}
+
+// ---- CBC + PKCS#7 (arbitrary length) ----
+// Pads then CBC-encrypts; ciphertext length is always a multiple of 16 and
+// strictly greater than the plaintext. `ctx` is an encryptor.
+cbc_encrypt_pkcs7(ctx: ptr, iv: ptr, data: ptr) -> ptr {
+    padded = pkcs7_pad(data)
+    out = cbc_encrypt(ctx, iv, padded)
+    bytes.wipe_free(padded)
+    return out
+}
+
+// CBC-decrypts then strips PKCS#7. `ctx` is a decryptor. Returns
+// (plaintext, "") or (empty, error) for a bad length / bad padding.
+cbc_decrypt_pkcs7(ctx: ptr, iv: ptr, data: ptr) -> {
+    n = bytes.length(data)
+    if n == 0 {
+        return bytes.new(0), "empty input"
+    }
+    if n % 16 != 0 {
+        return bytes.new(0), "length not a multiple of 16"
+    }
+    raw = cbc_decrypt(ctx, iv, data)
+    out, err = pkcs7_unpad(raw)
+    bytes.wipe_free(raw)
+    return out, err
+}
+
+// ---- AES-CMAC (RFC 4493) ----
+// One-shot CMAC over `data` (len bytes) with AES key `key`/`keylen`.
+// Returns a fresh 16-byte tag. `key` is the raw AES key (16/24/32).
+//
+// Subkeys: L = AES-Enc(0^128); K1 = dbl(L); K2 = dbl(K1), where dbl(x) is
+// a left shift by 1 with a conditional XOR of Rb=0x87 when the high bit
+// was set (GF(2^128) doubling). The MAC is CBC-MAC with the final block
+// XOR'd by K1 (when the message is a non-empty multiple of 16) or, after
+// 10*..0 padding, by K2.
+cmac(key: byte[], data: byte[]) -> ptr {
+    if data.len < 0 { panic("aes.cmac: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int len = data.len
+    enc = new_encryptor(key)
+
+    // L = E(0^128)
+    zero = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(zero, z, 0); z = z + 1 }
+    L = process_block(enc, zero)
+    bytes.wipe_free(zero)
+
+    k1 = cmac_dbl(L)
+    k2 = cmac_dbl(k1)
+    bytes.wipe_free(L)
+
+    // Number of 16-byte blocks; whether the last is complete.
+    n = (len + 15) / 16
+    complete = 0
+    if len > 0 { if (len % 16) == 0 { complete = 1 } }
+    if n == 0 { n = 1 } // empty message → one padded block
+
+    // Build the last block M_last.
+    last = bytes.new(16)
+    if complete == 1 {
+        // last full block XOR K1
+        base = (n - 1) * 16
+        j = 0
+        while j < 16 {
+            bytes.set(last, j, (data[base + j] ^ bytes.get(k1, j)) & 0xFF)
+            j = j + 1
+        }
+    } else {
+        // copy remaining bytes, append 0x80, zero-pad, XOR K2
+        base = (n - 1) * 16
+        rem = len - base
+        j = 0
+        while j < 16 {
+            b = 0
+            if j < rem {
+                b = data[base + j]
+            } else if j == rem {
+                b = 0x80
+            }
+            bytes.set(last, j, (b ^ bytes.get(k2, j)) & 0xFF)
+            j = j + 1
+        }
+    }
+    bytes.wipe_free(k1)
+    bytes.wipe_free(k2)
+
+    // CBC-MAC: X = 0; for each block except the last, X = E(X XOR M_i);
+    // then tag = E(X XOR M_last).
+    x = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(x, z, 0); z = z + 1 }
+
+    i = 0
+    while i < n - 1 {
+        blk = bytes.new(16)
+        base = i * 16
+        j = 0
+        while j < 16 {
+            bytes.set(blk, j, (bytes.get(x, j) ^ data[base + j]) & 0xFF)
+            j = j + 1
+        }
+        eb = process_block(enc, blk)
+        bytes.wipe_free(blk)
+        bytes.wipe_free(x)
+        x = eb
+        i = i + 1
+    }
+
+    // Final block.
+    fin = bytes.new(16)
+    j = 0
+    while j < 16 {
+        bytes.set(fin, j, (bytes.get(x, j) ^ bytes.get(last, j)) & 0xFF)
+        j = j + 1
+    }
+    bytes.wipe_free(x)
+    bytes.wipe_free(last)
+    tag = process_block(enc, fin)
+    bytes.wipe_free(fin)
+    free(enc)
+    return tag
+}
+
+// GF(2^128) doubling of a 16-byte big-endian value (RFC 4493 dbl).
+cmac_dbl(inp: ptr) -> ptr {
+    out = bytes.new(16)
+    carry = 0
+    i = 15
+    while i >= 0 {
+        v = bytes.get(inp, i) & 0xFF
+        nv = ((v << 1) | carry) & 0xFF
+        carry = (v >> 7) & 1
+        bytes.set(out, i, nv)
+        i = i - 1
+    }
+    // If the original high bit was set, XOR the low byte with Rb=0x87.
+    if (bytes.get(inp, 0) & 0x80) != 0 {
+        bytes.set(out, 15, (bytes.get(out, 15) ^ 0x87) & 0xFF)
+    }
+    return out
+}
+
+// ---- AES Key Wrap (RFC 3394) ----
+// Wrap `data` (len bytes, must be a multiple of 8 and >= 16) with the KEK
+// `key`/`keylen`. Returns ciphertext of len+8 bytes, or null on bad input.
+// The default IV A6A6A6A6A6A6A6A6 is used.
+key_wrap(key: byte[], data: byte[]) -> ptr {
+    if data.len < 0 { panic("aes.key_wrap: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int len = data.len
+    if len < 16 { return null }
+    if (len % 8) != 0 { return null }
+    nblk = len / 8 // number of 64-bit blocks
+
+    enc = new_encryptor(key)
+
+    // A = IV; R[1..n] = plaintext blocks.
+    a = bytes.new(8)
+    i = 0
+    while i < 8 { bytes.set(a, i, 0xA6); i = i + 1 }
+    r = bytes.new(len)
+    bytes.copy_from_slice(r, 0, data[0..len])
+
+    blk = bytes.new(16)
+    j = 0
+    while j < 6 {
+        i = 0
+        while i < nblk {
+            // B = AES-Enc(A | R[i])
+            k = 0
+            while k < 8 { bytes.set(blk, k, bytes.get(a, k)); k = k + 1 }
+            k = 0
+            while k < 8 { bytes.set(blk, 8 + k, bytes.get(r, i * 8 + k)); k = k + 1 }
+            b = process_block(enc, blk)
+            // A = MSB64(B) XOR t, where t = (n*j)+(i+1)
+            t = nblk * j + (i + 1)
+            k = 0
+            while k < 8 { bytes.set(a, k, bytes.get(b, k)); k = k + 1 }
+            // XOR t into A big-endian (t fits well within 64 bits)
+            bytes.set(a, 7, (bytes.get(a, 7) ^ (t & 0xFF)) & 0xFF)
+            bytes.set(a, 6, (bytes.get(a, 6) ^ ((t >> 8) & 0xFF)) & 0xFF)
+            bytes.set(a, 5, (bytes.get(a, 5) ^ ((t >> 16) & 0xFF)) & 0xFF)
+            bytes.set(a, 4, (bytes.get(a, 4) ^ ((t >> 24) & 0xFF)) & 0xFF)
+            // R[i] = LSB64(B)
+            k = 0
+            while k < 8 { bytes.set(r, i * 8 + k, bytes.get(b, 8 + k)); k = k + 1 }
+            bytes.wipe_free(b)
+            i = i + 1
+        }
+        j = j + 1
+    }
+    bytes.wipe_free(blk)
+
+    out = bytes.new(len + 8)
+    bytes.copy_from_bytes(out, 0, a, 0, 8)
+    bytes.copy_from_bytes(out, 8, r, 0, len)
+    bytes.wipe_free(a)
+    bytes.wipe_free(r)
+    free(enc)
+    return out
+}
+
+// Unwrap RFC 3394 ciphertext (`data`/`len`, len multiple of 8 and >= 24)
+// with KEK `key`/`keylen`. Returns (plaintext, "") on a valid integrity
+// check, or (null, error) if the unwrapped IV != A6A6A6A6A6A6A6A6.
+key_unwrap(key: byte[], data: byte[]) -> {
+    if data.len < 0 { panic("aes.key_unwrap: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int len = data.len
+    if len < 24 { return null, "ciphertext too short" }
+    if (len % 8) != 0 { return null, "length not a multiple of 8" }
+    nblk = (len / 8) - 1 // number of plaintext blocks
+
+    dec = new_decryptor(key)
+
+    a = bytes.new(8)
+    bytes.copy_from_slice(a, 0, data[0..8])
+    r = bytes.new(nblk * 8)
+    bytes.copy_from_slice(r, 0, data[8..8 + nblk * 8])
+
+    blk = bytes.new(16)
+    j = 5
+    while j >= 0 {
+        i = nblk - 1
+        while i >= 0 {
+            // B = AES-Dec((A XOR t) | R[i]),  t = (n*j)+(i+1)
+            t = nblk * j + (i + 1)
+            k = 0
+            while k < 8 { bytes.set(blk, k, bytes.get(a, k)); k = k + 1 }
+            bytes.set(blk, 7, (bytes.get(blk, 7) ^ (t & 0xFF)) & 0xFF)
+            bytes.set(blk, 6, (bytes.get(blk, 6) ^ ((t >> 8) & 0xFF)) & 0xFF)
+            bytes.set(blk, 5, (bytes.get(blk, 5) ^ ((t >> 16) & 0xFF)) & 0xFF)
+            bytes.set(blk, 4, (bytes.get(blk, 4) ^ ((t >> 24) & 0xFF)) & 0xFF)
+            k = 0
+            while k < 8 { bytes.set(blk, 8 + k, bytes.get(r, i * 8 + k)); k = k + 1 }
+            b = process_block(dec, blk)
+            // A = MSB64(B); R[i] = LSB64(B)
+            k = 0
+            while k < 8 { bytes.set(a, k, bytes.get(b, k)); k = k + 1 }
+            k = 0
+            while k < 8 { bytes.set(r, i * 8 + k, bytes.get(b, 8 + k)); k = k + 1 }
+            bytes.wipe_free(b)
+            i = i - 1
+        }
+        j = j - 1
+    }
+    bytes.wipe_free(blk)
+    free(dec)
+
+    // Integrity: A must equal the default IV A6A6A6A6A6A6A6A6.
+    ok = 1
+    k = 0
+    while k < 8 {
+        ok = ok & ctime.eq(bytes.get(a, k) & 0xFF, 0xA6)
+        k = k + 1
+    }
+    bytes.wipe_free(a)
+    if ctime.declassify(ok) == 0 {
+        bytes.wipe_free(r)
+        return null, "integrity check failed"
+    }
+    return r, ""
+}
+
+// ---- AES-GCM (NIST SP800-38D) ----
+// Authenticated encryption. `iv` is the nonce (any length, but 12 bytes is
+// the standard/fast path and the only length handled here). `aad` is the
+// additional authenticated data (may be empty). gcm_seal returns the
+// ciphertext with the 16-byte tag appended (pt_len + 16). gcm_open verifies
+// the trailing tag (constant-time) before returning (plaintext, "") or
+// (null, error). `ctx` is an AES ENCRYPTOR (GCM only runs the cipher forward).
+//
+// GHASH multiplies in GF(2^128) with the GCM reducing polynomial; H = E(0).
+
+// GF(2^128) multiply (x * y) in GCM's bit-reflected basis. x,y,out are
+// 16-byte buffers (big-endian block order, MSB-first bit numbering).
+//
+// Constant time (#2600): x is the running GHASH state and y the hash key H,
+// both secret. Every one of the 128 steps adds v to z under a mask built
+// from x's bit and folds R into v under a mask built from v's low bit, so
+// no branch and no memory index depends on either (the bit-by-bit loop it
+// replaces branched on both).
+gf_mul(x: ptr, y: ptr) -> ptr {
+    uint64 xh = load_be64(x, 0)
+    uint64 xl = load_be64(x, 8)
+    uint64 vh = load_be64(y, 0)
+    uint64 vl = load_be64(y, 8)
+    uint64 zh = 0
+    uint64 zl = 0
+    uint64 r = 0xe100000000000000
+    // For each bit of x from MSB (bit 0 of byte 0) to LSB:
+    int bit = 0
+    while bit < 128 {
+        uint64 xb = 0
+        if bit < 64 {
+            xb = (xh >> (63 - bit)) & 1
+        } else {
+            xb = (xl >> (127 - bit)) & 1
+        }
+        uint64 m = 0 - xb
+        zh = zh ^ (vh & m)
+        zl = zl ^ (vl & m)
+        // v = (v >> 1) ^ (R if v's low bit was set), R = 0xe1 || 0...0
+        uint64 lsb = vl & 1
+        vl = (vl >> 1) | (vh << 63)
+        vh = (vh >> 1) ^ (r & (0 - lsb))
+        bit = bit + 1
+    }
+    z = bytes.new(16)
+    store_be64(z, 0, zh)
+    store_be64(z, 8, zl)
+    return z
+}
+
+// Big-endian 64-bit load/store at byte offset off of a std.bytes buffer.
+fn load_be64(b: ptr, off: int) -> uint64 {
+    uint64 v = 0
+    int i = 0
+    while i < 8 {
+        v = (v << 8) | ((bytes.get(b, off + i) & 255) as uint64)
+        i = i + 1
+    }
+    return v
+}
+
+fn store_be64(b: ptr, off: int, val: uint64) {
+    uint64 v = val
+    int i = 7
+    while i >= 0 {
+        bytes.set(b, off + i, (v & 255) as int)
+        v = v >> 8
+        i = i - 1
+    }
+}
+// GHASH: fold `data` (len bytes, processed in 16-byte blocks, zero-padded)
+// into the running hash `acc` (16 bytes) under subkey H. Returns a fresh acc.
+ghash_update(acc: ptr, h: ptr, data: byte[]) -> ptr {
+    if data.len < 0 { panic("aes.ghash_update: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int len = data.len
+    cur = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(cur, i, bytes.get(acc, i)); i = i + 1 }
+    off = 0
+    while off < len {
+        // XOR next (zero-padded) block into cur
+        j = 0
+        while j < 16 {
+            b = 0
+            if off + j < len { b = data[off + j] }
+            bytes.set(cur, j, (bytes.get(cur, j) ^ b) & 0xFF)
+            j = j + 1
+        }
+        nxt = gf_mul(cur, h)
+        bytes.wipe_free(cur)
+        cur = nxt
+        off = off + 16
+    }
+    return cur
+}
+
+// Increment the low 32 bits (last 4 bytes) of a 16-byte counter, big-endian.
+gctr_inc32(ctr: ptr) {
+    i = 15
+    carry = 1
+    while i >= 12 {
+        if carry == 1 {
+            v = (bytes.get(ctr, i) + 1) & 0xFF
+            bytes.set(ctr, i, v)
+            if v != 0 { carry = 0 }
+        }
+        i = i - 1
+    }
+}
+
+// CTR-mode encrypt/decrypt `data` starting from counter block `ctr0`
+// (incremented before the first block per GCM). Returns a fresh buffer.
+gctr(ctx: ptr, ctr0: ptr, data: byte[]) -> ptr {
+    if data.len < 0 { panic("aes.gctr: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int len = data.len
+    out = bytes.new(len)
+    ctr = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(ctr, i, bytes.get(ctr0, i)); i = i + 1 }
+    off = 0
+    while off < len {
+        gctr_inc32(ctr)
+        ks = process_block(ctx, ctr)
+        j = 0
+        while j < 16 {
+            if off + j < len {
+                bytes.set(out, off + j, (data[off + j] ^ bytes.get(ks, j)) & 0xFF)
+            }
+            j = j + 1
+        }
+        bytes.wipe_free(ks)
+        off = off + 16
+    }
+    bytes.wipe_free(ctr)
+    return out
+}
+
+// Compute the GCM tag for ciphertext `ct`/`ct_len` and `aad`/`aad_len`
+// under subkey H and pre-counter J0. Returns the 16-byte tag.
+gcm_tag(ctx: ptr, h: ptr, j0: ptr, aad: byte[], ct: byte[]) -> ptr {
+    if aad.len < 0 { panic("aes.gcm_tag: the `aad` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int aad_len = aad.len
+    if ct.len < 0 { panic("aes.gcm_tag: the `ct` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ct_len = ct.len
+    acc = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(acc, z, 0); z = z + 1 }
+    a1 = ghash_update(acc, h, aad)
+    bytes.wipe_free(acc)
+    a2 = ghash_update(a1, h, ct)
+    bytes.wipe_free(a1)
+    // length block: [len(AAD) in bits | len(C) in bits], each 64-bit BE
+    lb = bytes.new(16)
+    set_be64_bits(lb, 0, aad_len)
+    set_be64_bits(lb, 8, ct_len)
+    a3 = ghash_update(a2, h, bytes.view(lb)[0..16])
+    bytes.wipe_free(a2); bytes.wipe_free(lb)
+    // S = E(J0); tag = a3 XOR S
+    s = process_block(ctx, j0)
+    tag = bytes.new(16)
+    k = 0
+    while k < 16 { bytes.set(tag, k, (bytes.get(a3, k) ^ bytes.get(s, k)) & 0xFF); k = k + 1 }
+    bytes.wipe_free(a3); bytes.wipe_free(s)
+    return tag
+}
+// Write (byte_len * 8) as a 64-bit big-endian value at offset off.
+set_be64_bits(b: ptr, off: int, byte_len: int) {
+    long bits_len = byte_len * 8
+    i = 7
+    while i >= 0 {
+        bytes.set(b, off + i, bits_len & 0xFF)
+        bits_len = bits.lsr64(bits_len, 8)
+        i = i - 1
+    }
+}
+
+// Build J0 for a 12-byte IV: IV || 0x00000001.
+gcm_j0(iv: ptr) -> ptr {
+    j0 = bytes.new(16)
+    i = 0
+    while i < 12 { bytes.set(j0, i, bytes.get(iv, i)); i = i + 1 }
+    bytes.set(j0, 12, 0); bytes.set(j0, 13, 0); bytes.set(j0, 14, 0); bytes.set(j0, 15, 1)
+    return j0
+}
+
+// Seal: returns ciphertext (pt_len bytes) with the 16-byte tag appended.
+// `ctx` is an encryptor; `iv` must be 12 bytes.
+gcm_seal(ctx: ptr, iv: ptr, aad: byte[], pt: byte[]) -> ptr {
+    if pt.len < 0 { panic("aes.gcm_seal: the `pt` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int pt_len = pt.len
+    // H = E(0^128)
+    zero = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(zero, z, 0); z = z + 1 }
+    h = process_block(ctx, zero)
+    bytes.wipe_free(zero)
+
+    j0 = gcm_j0(iv)
+    ct = gctr(ctx, j0, pt)
+    tag = gcm_tag(ctx, h, j0, aad, bytes.view(ct)[0..pt_len])
+
+    out = bytes.new(pt_len + 16)
+    bytes.copy_from_bytes(out, 0, ct, 0, pt_len)
+    bytes.copy_from_bytes(out, pt_len, tag, 0, 16)
+    bytes.wipe_free(h); bytes.wipe_free(j0); bytes.wipe_free(ct); bytes.wipe_free(tag)
+    return out
+}
+
+// Open: verifies the trailing 16-byte tag (constant-time) then decrypts.
+// `ctx` is an encryptor; `iv` must be 12 bytes. Returns (plaintext, "") or
+// (null, error).
+gcm_open(ctx: ptr, iv: ptr, aad: byte[], ct_with_tag: byte[]) -> {
+    if ct_with_tag.len < 0 { panic("aes.gcm_open: the `ct_with_tag` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ct_len = ct_with_tag.len
+    if ct_len < 16 {
+        return null, "ciphertext too short"
+    }
+    body_len = ct_len - 16
+    zero = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(zero, z, 0); z = z + 1 }
+    h = process_block(ctx, zero)
+    bytes.wipe_free(zero)
+    j0 = gcm_j0(iv)
+
+    want = gcm_tag(ctx, h, j0, aad, ct_with_tag[0..body_len])
+    // constant-time compare against the supplied tag
+    diff = 0
+    i = 0
+    while i < 16 {
+        diff = diff | ((bytes.get(want, i) ^ ct_with_tag[body_len + i]) & 0xFF)
+        i = i + 1
+    }
+    bytes.wipe_free(want)
+    if ctime.declassify(ctime.eq(diff, 0)) == 0 {
+        bytes.wipe_free(h); bytes.wipe_free(j0)
+        return null, "authentication failed"
+    }
+    pt = gctr(ctx, j0, ct_with_tag[0..body_len])
+    bytes.wipe_free(h); bytes.wipe_free(j0)
+    return pt, ""
+}
+
+// ===========================================================================
+// AES-CCM (NIST SP800-38C)
+// ===========================================================================
+// Counter with CBC-MAC. CTR encryption of the plaintext plus a CBC-MAC over a
+// formatted stream B0 ‖ [AAD-len ‖ AAD (zero-padded)] ‖ plaintext (zero-padded).
+// The MAC is then CTR-encrypted with counter block S0 and the (truncated) tag
+// is appended to the ciphertext.
+//
+//   ccm_seal(key, nonce, aad, pt, taglen)
+//       -> (ct_ptr, ct_len)        ct = ciphertext ‖ tag (ptlen + taglen)
+//   ccm_open(key, nonce, aad, ct, taglen)
+//       -> (pt_ptr, pt_len)        pt_len = -1, pt_ptr = null on tag mismatch
+//
+// nonce length must be 7..13; taglen must be one of {4,6,8,10,12,14,16}.
+
+// Build the CCM CTR counter block: flags = (15 - nlen) - 1 in the low 3 bits,
+// nonce at offset 1, the trailing q bytes (the block counter) zeroed.
+ccm_ctr0(nonce: byte[]) -> ptr {
+    if nonce.len < 0 { panic("aes.ccm_ctr0: the `nonce` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int nlen = nonce.len
+    ctr = bytes.new(16)
+    q = 15 - nlen
+    bytes.set(ctr, 0, (q - 1) & 0x7)
+    i = 0
+    while i < nlen { bytes.set(ctr, 1 + i, nonce[i]); i = i + 1 }
+    i = 1 + nlen
+    while i < 16 { bytes.set(ctr, i, 0); i = i + 1 }
+    return ctr
+}
+
+// CBC-MAC over the formatted CCM stream; returns the raw 16-byte MAC block
+// (caller truncates to taglen). `enc` is an AES encryptor.
+ccm_cbc_mac(enc: ptr, nonce: byte[], aad: byte[], data: byte[], taglen: int) -> ptr {
+    if nonce.len < 0 { panic("aes.ccm_cbc_mac: the `nonce` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int nlen = nonce.len
+    if aad.len < 0 { panic("aes.ccm_cbc_mac: the `aad` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int aadlen = aad.len
+    if data.len < 0 { panic("aes.ccm_cbc_mac: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int dlen = data.len
+    // B0
+    b0 = bytes.new(16)
+    flags = 0
+    if aadlen > 0 { flags = flags | 0x40 }
+    flags = flags | ((((taglen - 2) / 2) & 0x7) << 3)
+    flags = flags | (((15 - nlen) - 1) & 0x7)
+    bytes.set(b0, 0, flags & 0xFF)
+    i = 0
+    while i < nlen { bytes.set(b0, 1 + i, nonce[i]); i = i + 1 }
+    // message length q encoded big-endian in the trailing bytes
+    long qv = dlen
+    count = 1
+    while qv > 0 {
+        bytes.set(b0, 16 - count, qv & 0xFF)
+        qv = bits.lsr64(qv, 8)
+        count = count + 1
+    }
+
+    // X1 = E(0 XOR B0). The zero block is this step's alone: the step
+    // returns a fresh X, so the zero block is freed here, not replaced.
+    zero = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(zero, z, 0); z = z + 1 }
+    x = ccm_mac_block(enc, zero, b0)
+    bytes.wipe_free(zero)
+    bytes.wipe_free(b0)
+
+    // AAD: length-prefix then AAD bytes, zero-padded to a block boundary.
+    if aadlen > 0 {
+        hdr_extra = 0
+        var prefix: ptr = null
+        if aadlen < ((1 << 16) - (1 << 8)) {
+            prefix = bytes.new(2)
+            bytes.set(prefix, 0, bits.lsr64(aadlen, 8) & 0xFF)
+            bytes.set(prefix, 1, aadlen & 0xFF)
+            hdr_extra = 2
+        } else {
+            prefix = bytes.new(6)
+            bytes.set(prefix, 0, 0xFF)
+            bytes.set(prefix, 1, 0xFE)
+            bytes.set(prefix, 2, bits.lsr64(aadlen, 24) & 0xFF)
+            bytes.set(prefix, 3, bits.lsr64(aadlen, 16) & 0xFF)
+            bytes.set(prefix, 4, bits.lsr64(aadlen, 8) & 0xFF)
+            bytes.set(prefix, 5, aadlen & 0xFF)
+            hdr_extra = 6
+        }
+        total = hdr_extra + aadlen
+        padded = ((total + 15) / 16) * 16
+        ablk = bytes.new(padded)
+        k = 0
+        while k < hdr_extra { bytes.set(ablk, k, bytes.get(prefix, k)); k = k + 1 }
+        k = 0
+        while k < aadlen { bytes.set(ablk, hdr_extra + k, aad[k]); k = k + 1 }
+        k = total
+        while k < padded { bytes.set(ablk, k, 0); k = k + 1 }
+        bytes.wipe_free(prefix)
+        off = 0
+        while off < padded {
+            blk = bytes.new(16)
+            j = 0
+            while j < 16 { bytes.set(blk, j, bytes.get(ablk, off + j)); j = j + 1 }
+            nx = ccm_mac_block(enc, x, blk)
+            bytes.wipe_free(x); bytes.wipe_free(blk)
+            x = nx
+            off = off + 16
+        }
+        bytes.wipe_free(ablk)
+    }
+
+    // plaintext, zero-padded to a block boundary.
+    off = 0
+    while off < dlen {
+        blk = bytes.new(16)
+        j = 0
+        while j < 16 {
+            b = 0
+            if off + j < dlen { b = data[off + j] }
+            bytes.set(blk, j, b)
+            j = j + 1
+        }
+        nx = ccm_mac_block(enc, x, blk)
+        bytes.wipe_free(x); bytes.wipe_free(blk)
+        x = nx
+        off = off + 16
+    }
+    return x
+}
+// One CBC-MAC step: X = E(X XOR blk). Returns a fresh block; caller frees X.
+ccm_mac_block(enc: ptr, x: ptr, blk: ptr) -> ptr {
+    t = bytes.new(16)
+    j = 0
+    while j < 16 { bytes.set(t, j, (bytes.get(x, j) ^ bytes.get(blk, j)) & 0xFF); j = j + 1 }
+    eb = process_block(enc, t)
+    bytes.wipe_free(t)
+    return eb
+}
+
+ccm_seal(key: byte[], nonce: byte[], aad: byte[], pt: byte[], taglen: int) -> {
+    if pt.len < 0 { panic("aes.ccm_seal: the `pt` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ptlen = pt.len
+    enc = new_encryptor(key)
+    mac = ccm_cbc_mac(enc, nonce, aad, pt, taglen)
+
+    ctr0 = ccm_ctr0(nonce)
+    // S0 = E(ctr0) encrypts the MAC -> tag
+    s0 = process_block(enc, ctr0)
+    tag = bytes.new(taglen)
+    i = 0
+    while i < taglen { bytes.set(tag, i, (bytes.get(mac, i) ^ bytes.get(s0, i)) & 0xFF); i = i + 1 }
+    bytes.wipe_free(s0); bytes.wipe_free(mac)
+
+    // S1.. encrypt the plaintext (ctr0 incremented before first data block).
+    ct = bytes.new(ptlen)
+    ctr = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(ctr, i, bytes.get(ctr0, i)); i = i + 1 }
+    bytes.wipe_free(ctr0)
+    off = 0
+    while off < ptlen {
+        ctr_increment(ctr)
+        ks = process_block(enc, ctr)
+        j = 0
+        while j < 16 {
+            if off + j < ptlen {
+                bytes.set(ct, off + j, (pt[off + j] ^ bytes.get(ks, j)) & 0xFF)
+            }
+            j = j + 1
+        }
+        bytes.wipe_free(ks)
+        off = off + 16
+    }
+    bytes.wipe_free(ctr)
+    free(enc)
+
+    out = bytes.new(ptlen + taglen)
+    bytes.copy_from_bytes(out, 0, ct, 0, ptlen)
+    bytes.copy_from_bytes(out, ptlen, tag, 0, taglen)
+    bytes.wipe_free(ct); bytes.wipe_free(tag)
+    return out, ptlen + taglen
+}
+
+ccm_open(key: byte[], nonce: byte[], aad: byte[], ct: byte[], taglen: int) -> {
+    if ct.len < 0 { panic("aes.ccm_open: the `ct` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ctlen = ct.len
+    if ctlen < taglen { return null, -1 }
+    ptlen = ctlen - taglen
+    enc = new_encryptor(key)
+
+    ctr0 = ccm_ctr0(nonce)
+    // recover plaintext via CTR (S1..), then recompute & verify the MAC.
+    pt = bytes.new(ptlen)
+    ctr = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(ctr, i, bytes.get(ctr0, i)); i = i + 1 }
+    off = 0
+    while off < ptlen {
+        ctr_increment(ctr)
+        ks = process_block(enc, ctr)
+        j = 0
+        while j < 16 {
+            if off + j < ptlen {
+                bytes.set(pt, off + j, (ct[off + j] ^ bytes.get(ks, j)) & 0xFF)
+            }
+            j = j + 1
+        }
+        bytes.wipe_free(ks)
+        off = off + 16
+    }
+    bytes.wipe_free(ctr)
+
+    mac = ccm_cbc_mac(enc, nonce, aad, bytes.view(pt)[0..ptlen], taglen)
+    s0 = process_block(enc, ctr0)
+    bytes.wipe_free(ctr0)
+    // expected tag = (mac XOR S0) truncated; compare const-time to supplied.
+    diff = 0
+    i = 0
+    while i < taglen {
+        want = (bytes.get(mac, i) ^ bytes.get(s0, i)) & 0xFF
+        diff = diff | (want ^ (ct[ptlen + i] & 0xFF))
+        i = i + 1
+    }
+    bytes.wipe_free(mac); bytes.wipe_free(s0)
+    free(enc)
+    if ctime.declassify(ctime.eq(diff, 0)) == 0 {
+        bytes.wipe_free(pt)
+        return null, -1
+    }
+    return pt, ptlen
+}
+
+// ===========================================================================
+// AES-EAX (Bellare/Rogaway/Wagner)
+// ===========================================================================
+// OMAC1 (= CMAC) over three tweaked streams keyed by a leading tag block:
+//   N_mac = OMAC_0(nonce), H_mac = OMAC_1(aad), C_mac = OMAC_2(ciphertext)
+// CTR keystream is seeded by N_mac; tag = N_mac ^ H_mac ^ C_mac (truncated).
+//
+//   eax_seal(key, nonce, aad, pt, taglen)
+//       -> (ct_ptr, ct_len)        ct = ciphertext ‖ tag (ptlen + taglen)
+//   eax_open(key, nonce, aad, ct, taglen)
+//       -> (pt_ptr, pt_len)        pt_len = -1, pt_ptr = null on tag mismatch
+
+// OMAC_t(data) = CMAC(key, [0^15 ‖ t] ‖ data). Returns a fresh 16-byte tag.
+eax_omac(key: byte[], t: int, data: byte[]) -> ptr {
+    if data.len < 0 { panic("aes.eax_omac: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int dlen = data.len
+    buf = bytes.new(16 + dlen)
+    i = 0
+    while i < 15 { bytes.set(buf, i, 0); i = i + 1 }
+    bytes.set(buf, 15, t & 0xFF)
+    i = 0
+    while i < dlen { bytes.set(buf, 16 + i, data[i]); i = i + 1 }
+    tag = cmac(key, bytes.view(buf)[0..16 + dlen])
+    bytes.wipe_free(buf)
+    return tag
+}
+
+eax_seal(key: byte[], nonce: byte[], aad: byte[], pt: byte[], taglen: int) -> {
+    if pt.len < 0 { panic("aes.eax_seal: the `pt` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ptlen = pt.len
+    n_mac = eax_omac(key, 0, nonce)
+    h_mac = eax_omac(key, 1, aad)
+
+    // CTR encrypt seeded by N_mac (counter used directly, then incremented).
+    enc = new_encryptor(key)
+    ct = ctr_xor_slice(enc, n_mac, pt) // ctr_xor allocates ptlen-byte output
+    free(enc)
+
+    c_mac = eax_omac(key, 2, bytes.view(ct)[0..ptlen])
+
+    out = bytes.new(ptlen + taglen)
+    bytes.copy_from_bytes(out, 0, ct, 0, ptlen)
+    i = 0
+    while i < taglen {
+        v = (bytes.get(n_mac, i) ^ bytes.get(h_mac, i) ^ bytes.get(c_mac, i)) & 0xFF
+        bytes.set(out, ptlen + i, v)
+        i = i + 1
+    }
+    bytes.wipe_free(n_mac); bytes.wipe_free(h_mac); bytes.wipe_free(c_mac); bytes.wipe_free(ct)
+    return out, ptlen + taglen
+}
+
+eax_open(key: byte[], nonce: byte[], aad: byte[], ct: byte[], taglen: int) -> {
+    if ct.len < 0 { panic("aes.eax_open: the `ct` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ctlen = ct.len
+    if ctlen < taglen { return null, -1 }
+    ptlen = ctlen - taglen
+
+    n_mac = eax_omac(key, 0, nonce)
+    h_mac = eax_omac(key, 1, aad)
+
+    // C_mac is computed over the ciphertext body only (excludes the tag).
+    body = bytes.new(ptlen)
+    bytes.copy_from_slice(body, 0, ct[0..ptlen])
+    c_mac = eax_omac(key, 2, bytes.view(body)[0..ptlen])
+
+    diff = 0
+    i = 0
+    while i < taglen {
+        want = (bytes.get(n_mac, i) ^ bytes.get(h_mac, i) ^ bytes.get(c_mac, i)) & 0xFF
+        diff = diff | (want ^ (ct[ptlen + i] & 0xFF))
+        i = i + 1
+    }
+    bytes.wipe_free(h_mac); bytes.wipe_free(c_mac)
+    if ctime.declassify(ctime.eq(diff, 0)) == 0 {
+        bytes.wipe_free(n_mac); bytes.wipe_free(body)
+        return null, -1
+    }
+
+    enc = new_encryptor(key)
+    pt = ctr_xor(enc, n_mac, body)
+    free(enc)
+    bytes.wipe_free(n_mac); bytes.wipe_free(body)
+    return pt, ptlen
+}
+
+// ===========================================================================
+// AES-OCB (RFC 7253)
+// ===========================================================================
+// Offset-based AEAD. L_* = E(0), L_$ = double(L_*), L_0 = double(L_$); the
+// per-block offset advances by L[ntz(i)] (1-based block index). PMAC-style AAD
+// authentication folds into `Sum`; a running `Checksum` over plaintext, plus
+// the final offset, yields the tag.
+//
+//   ocb_seal(key, nonce, aad, pt, taglen)
+//       -> (ct_ptr, ct_len)        ct = ciphertext ‖ tag (ptlen + taglen)
+//   ocb_open(key, nonce, aad, ct, taglen)
+//       -> (pt_ptr, pt_len)        pt_len = -1, pt_ptr = null on tag mismatch
+//
+// nonce length must be <= 15.
+
+// GF(2^128) doubling: left shift by 1, conditional XOR of 0x87 on carry-out.
+ocb_double(inp: ptr) -> ptr {
+    out = bytes.new(16)
+    long carry = 0
+    i = 15
+    while i >= 0 {
+        long b = bytes.get(inp, i) & 0xFF
+        long nv = ((b << 1) | carry) & 0xFF
+        carry = bits.lsr64(b, 7) & 1
+        bytes.set(out, i, nv & 0xFF)
+        i = i - 1
+    }
+    if carry == 1 {
+        bytes.set(out, 15, (bytes.get(out, 15) ^ 0x87) & 0xFF)
+    }
+    return out
+}
+
+// XOR `val` (16 bytes) into `dst` (16 bytes) in place.
+ocb_xor(dst: ptr, val: ptr) {
+    i = 0
+    while i < 16 { bytes.set(dst, i, (bytes.get(dst, i) ^ bytes.get(val, i)) & 0xFF); i = i + 1 }
+}
+
+// Number of trailing zero bits of a (1-based) positive block index.
+ocb_ntz(x: int) -> int {
+    n = 0
+    long v = x
+    while (v & 1) == 0 {
+        n = n + 1
+        v = bits.lsr64(v, 1)
+    }
+    return n
+}
+
+// L table: a flat (entries*16)-byte buffer with L[0]=l0 and each subsequent
+// entry = double(previous). 33 entries covers up to 2^32 blocks of data.
+// Avoids storing pointers in an int-typed array (which would truncate them).
+OCB_L_ENTRIES() -> int { return 33 }
+ocb_build_l(l0: ptr) -> ptr {
+    entries = OCB_L_ENTRIES()
+    tab = bytes.new(entries * 16)
+    bytes.copy_from_bytes(tab, 0, l0, 0, 16)
+    n = 1
+    while n < entries {
+        d = ocb_double_at(tab, (n - 1) * 16)
+        bytes.copy_from_bytes(tab, n * 16, d, 0, 16)
+        bytes.wipe_free(d)
+        n = n + 1
+    }
+    return tab
+}
+// XOR L[n] (16 bytes at offset n*16 in `tab`) into `dst`.
+ocb_xor_l(dst: ptr, tab: ptr, n: int) {
+    base = n * 16
+    i = 0
+    while i < 16 { bytes.set(dst, i, (bytes.get(dst, i) ^ bytes.get(tab, base + i)) & 0xFF); i = i + 1 }
+}
+// double() of the 16-byte value at offset `off` in `src`; returns a fresh buffer.
+ocb_double_at(src: ptr, off: int) -> ptr {
+    out = bytes.new(16)
+    long carry = 0
+    i = 15
+    while i >= 0 {
+        long b = bytes.get(src, off + i) & 0xFF
+        long nv = ((b << 1) | carry) & 0xFF
+        carry = bits.lsr64(b, 7) & 1
+        bytes.set(out, i, nv & 0xFF)
+        i = i - 1
+    }
+    if carry == 1 {
+        bytes.set(out, 15, (bytes.get(out, 15) ^ 0x87) & 0xFF)
+    }
+    return out
+}
+
+// Compute the initial offset (OffsetMAIN_0) and Sum-over-AAD for a nonce.
+// Returns the 16-byte initial offset; Sum is written into `sum_out`.
+ocb_init_offset(enc: ptr, nonce: byte[], taglen: int) -> ptr {
+    if nonce.len < 0 { panic("aes.ocb_init_offset: the `nonce` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int nlen = nonce.len
+    // nonce block: [taglen*8 mod 256 << ... ] per RFC: top byte = macSize<<4
+    nb = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(nb, i, 0); i = i + 1 }
+    i = 0
+    while i < nlen { bytes.set(nb, 16 - nlen + i, nonce[i]); i = i + 1 }
+    bytes.set(nb, 0, (taglen << 4) & 0xFF)
+    bytes.set(nb, 15 - nlen, (bytes.get(nb, 15 - nlen) | 1) & 0xFF)
+
+    bottom = bytes.get(nb, 15) & 0x3F
+    bytes.set(nb, 15, bytes.get(nb, 15) & 0xC0)
+
+    ktop = process_block(enc, nb)
+    bytes.wipe_free(nb)
+
+    // Stretch = Ktop ‖ (Ktop[0..7] XOR Ktop[1..8])  (24 bytes)
+    stretch = bytes.new(24)
+    i = 0
+    while i < 16 { bytes.set(stretch, i, bytes.get(ktop, i)); i = i + 1 }
+    i = 0
+    while i < 8 {
+        bytes.set(stretch, 16 + i, (bytes.get(ktop, i) ^ bytes.get(ktop, i + 1)) & 0xFF)
+        i = i + 1
+    }
+    bytes.wipe_free(ktop)
+
+    // OffsetMAIN_0 = (Stretch << bottom)[0..15]  (bit shift)
+    bits_sh = bottom % 8
+    bytes_sh = bottom / 8
+    off = bytes.new(16)
+    if bits_sh == 0 {
+        i = 0
+        while i < 16 { bytes.set(off, i, bytes.get(stretch, bytes_sh + i)); i = i + 1 }
+    } else {
+        i = 0
+        while i < 16 {
+            long b1 = bytes.get(stretch, bytes_sh + i) & 0xFF
+            long b2 = bytes.get(stretch, bytes_sh + i + 1) & 0xFF
+            long v = ((b1 << bits_sh) | bits.lsr64(b2, 8 - bits_sh)) & 0xFF
+            bytes.set(off, i, v & 0xFF)
+            i = i + 1
+        }
+    }
+    bytes.wipe_free(stretch)
+    return off
+}
+
+// Hash the AAD into a 16-byte Sum (PMAC-style). Returns a fresh Sum buffer.
+ocb_hash_aad(enc: ptr, ltab: ptr, l_star: ptr, aad: byte[]) -> ptr {
+    if aad.len < 0 { panic("aes.ocb_hash_aad: the `aad` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int aadlen = aad.len
+    sum = bytes.new(16)
+    offh = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(sum, i, 0); bytes.set(offh, i, 0); i = i + 1 }
+
+    nblk = aadlen / 16
+    blkidx = 1
+    off = 0
+    while blkidx <= nblk {
+        ocb_xor_l(offh, ltab, ocb_ntz(blkidx))
+        blk = bytes.new(16)
+        j = 0
+        while j < 16 { bytes.set(blk, j, (aad[off + j] ^ bytes.get(offh, j)) & 0xFF); j = j + 1 }
+        eb = process_block(enc, blk)
+        ocb_xor(sum, eb)
+        bytes.wipe_free(blk); bytes.wipe_free(eb)
+        blkidx = blkidx + 1
+        off = off + 16
+    }
+    // final partial block
+    rem = aadlen - nblk * 16
+    if rem > 0 {
+        ocb_xor(offh, l_star)
+        blk = bytes.new(16)
+        j = 0
+        while j < 16 {
+            b = 0
+            if j < rem { b = aad[off + j] }
+            else if j == rem { b = 0x80 }
+            bytes.set(blk, j, (b ^ bytes.get(offh, j)) & 0xFF)
+            j = j + 1
+        }
+        eb = process_block(enc, blk)
+        ocb_xor(sum, eb)
+        bytes.wipe_free(blk); bytes.wipe_free(eb)
+    }
+    bytes.wipe_free(offh)
+    return sum
+}
+
+ocb_seal(key: byte[], nonce: byte[], aad: byte[], pt: byte[], taglen: int) -> {
+    if pt.len < 0 { panic("aes.ocb_seal: the `pt` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ptlen = pt.len
+    enc = new_encryptor(key)
+    zero = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(zero, z, 0); z = z + 1 }
+    l_star = process_block(enc, zero)
+    bytes.wipe_free(zero)
+    l_dollar = ocb_double(l_star)
+    l0 = ocb_double(l_dollar)
+    ltab = ocb_build_l(l0)
+    bytes.wipe_free(l0)
+
+    sum = ocb_hash_aad(enc, ltab, l_star, aad)
+    offm = ocb_init_offset(enc, nonce, taglen)
+    checksum = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(checksum, i, 0); i = i + 1 }
+
+    ct = bytes.new(ptlen)
+    nblk = ptlen / 16
+    blkidx = 1
+    off = 0
+    while blkidx <= nblk {
+        blk = bytes.new(16)
+        j = 0
+        while j < 16 { bytes.set(blk, j, pt[off + j]); j = j + 1 }
+        ocb_xor(checksum, blk)
+        ocb_xor_l(offm, ltab, ocb_ntz(blkidx))
+        ocb_xor(blk, offm)
+        eb = process_block(enc, blk)
+        ocb_xor(eb, offm)
+        j = 0
+        while j < 16 { bytes.set(ct, off + j, bytes.get(eb, j)); j = j + 1 }
+        bytes.wipe_free(blk); bytes.wipe_free(eb)
+        blkidx = blkidx + 1
+        off = off + 16
+    }
+    // final partial block
+    rem = ptlen - nblk * 16
+    if rem > 0 {
+        pad_in = bytes.new(16)
+        j = 0
+        while j < 16 {
+            b = 0
+            if j < rem { b = pt[off + j] }
+            else if j == rem { b = 0x80 }
+            bytes.set(pad_in, j, b)
+            j = j + 1
+        }
+        ocb_xor(checksum, pad_in)
+        bytes.wipe_free(pad_in)
+        ocb_xor(offm, l_star)
+        pad = process_block(enc, offm)
+        j = 0
+        while j < rem { bytes.set(ct, off + j, (pt[off + j] ^ bytes.get(pad, j)) & 0xFF); j = j + 1 }
+        bytes.wipe_free(pad)
+    }
+
+    // tag = E(Checksum XOR OffsetMAIN XOR L_$) XOR Sum
+    ocb_xor(checksum, offm)
+    ocb_xor(checksum, l_dollar)
+    tagfull = process_block(enc, checksum)
+    ocb_xor(tagfull, sum)
+
+    out = bytes.new(ptlen + taglen)
+    bytes.copy_from_bytes(out, 0, ct, 0, ptlen)
+    i = 0
+    while i < taglen { bytes.set(out, ptlen + i, bytes.get(tagfull, i)); i = i + 1 }
+
+    bytes.wipe_free(ct); bytes.wipe_free(tagfull); bytes.wipe_free(checksum); bytes.wipe_free(sum)
+    bytes.wipe_free(offm); bytes.wipe_free(l_star); bytes.wipe_free(l_dollar); bytes.wipe_free(ltab)
+    free(enc)
+    return out, ptlen + taglen
+}
+
+ocb_open(key: byte[], nonce: byte[], aad: byte[], ct: byte[], taglen: int) -> {
+    if ct.len < 0 { panic("aes.ocb_open: the `ct` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    int ctlen = ct.len
+    if ctlen < taglen { return null, -1 }
+    ptlen = ctlen - taglen
+    enc = new_encryptor(key)
+    dec = new_decryptor(key)
+
+    zero = bytes.new(16)
+    z = 0
+    while z < 16 { bytes.set(zero, z, 0); z = z + 1 }
+    l_star = process_block(enc, zero)
+    bytes.wipe_free(zero)
+    l_dollar = ocb_double(l_star)
+    l0 = ocb_double(l_dollar)
+    ltab = ocb_build_l(l0)
+    bytes.wipe_free(l0)
+
+    sum = ocb_hash_aad(enc, ltab, l_star, aad)
+    offm = ocb_init_offset(enc, nonce, taglen)
+    checksum = bytes.new(16)
+    i = 0
+    while i < 16 { bytes.set(checksum, i, 0); i = i + 1 }
+
+    pt = bytes.new(ptlen)
+    nblk = ptlen / 16
+    blkidx = 1
+    off = 0
+    while blkidx <= nblk {
+        blk = bytes.new(16)
+        j = 0
+        while j < 16 { bytes.set(blk, j, ct[off + j]); j = j + 1 }
+        ocb_xor_l(offm, ltab, ocb_ntz(blkidx))
+        ocb_xor(blk, offm)
+        db = process_block(dec, blk)
+        ocb_xor(db, offm)
+        ocb_xor(checksum, db)
+        j = 0
+        while j < 16 { bytes.set(pt, off + j, bytes.get(db, j)); j = j + 1 }
+        bytes.wipe_free(blk); bytes.wipe_free(db)
+        blkidx = blkidx + 1
+        off = off + 16
+    }
+    // final partial block: decrypt via the forward cipher pad (like encrypt)
+    rem = ptlen - nblk * 16
+    if rem > 0 {
+        ocb_xor(offm, l_star)
+        pad = process_block(enc, offm)
+        recovered = bytes.new(16)
+        j = 0
+        while j < 16 {
+            b = 0
+            if j < rem { b = (ct[off + j] ^ bytes.get(pad, j)) & 0xFF }
+            else if j == rem { b = 0x80 }
+            bytes.set(recovered, j, b)
+            j = j + 1
+        }
+        ocb_xor(checksum, recovered)
+        j = 0
+        while j < rem { bytes.set(pt, off + j, bytes.get(recovered, j)); j = j + 1 }
+        bytes.wipe_free(pad); bytes.wipe_free(recovered)
+    }
+
+    ocb_xor(checksum, offm)
+    ocb_xor(checksum, l_dollar)
+    tagfull = process_block(enc, checksum)
+    ocb_xor(tagfull, sum)
+
+    diff = 0
+    i = 0
+    while i < taglen {
+        diff = diff | ((bytes.get(tagfull, i) ^ ct[ptlen + i]) & 0xFF)
+        i = i + 1
+    }
+    bytes.wipe_free(tagfull); bytes.wipe_free(checksum); bytes.wipe_free(sum)
+    bytes.wipe_free(offm); bytes.wipe_free(l_star); bytes.wipe_free(l_dollar); bytes.wipe_free(ltab)
+    free(enc); free(dec)
+    if ctime.declassify(ctime.eq(diff, 0)) == 0 {
+        bytes.wipe_free(pt)
+        return null, -1
+    }
+    return pt, ptlen
+}

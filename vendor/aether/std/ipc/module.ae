@@ -1,0 +1,479 @@
+// std.ipc — a process's channel to its parent: a report pipe, or a two-way
+// socket that can also pass open file descriptors.
+//
+// Companion to std.os.run_pipe and std.os.run_socket (parent side).
+// When a parent spawns a child via os.run_pipe /
+// os.run_pipe_drain_and_wait / os.run_socket, the child can use
+// std.ipc.parent_channel() to find the fd of the inherited channel,
+// and parent_channel_kind() to learn which kind it is.
+//
+// os.run_stdio's pair is the other channel: the child's own stdin and
+// stdout, two pipes the parent writes (to_child_fd) and reads
+// (from_child_fd). Frames work over it as over a socket, on every
+// platform, Windows included. No descriptor passes over it. The child
+// claims the pair with stdio_channel() first thing in main, so a stray
+// print goes to stderr instead of into the frames (parent_channel_kind()
+// is "stdio" in a child of os.run_stdio until then).
+//
+// Models the brief in
+// `~/scm/aetherBuild/asks/lightweight-ipc-dx.md` (DX shape) +
+// `lightweight-ipc-dx-aether-reply.md` (proposed surface) +
+// `lightweight-ipc-dx-aeb-final.md` (agreement).
+//
+// Primitives:
+//
+//   parent_channel() -> int                    find fd or -1
+//   parent_channel_kind() -> string            "pipe", "socket", "stdio" or ""
+//   stdio_channel() -> (in_fd, out_fd, err)    claim stdin/stdout as a channel
+//   write(fd, bytes) -> string                 write all; "" or err
+//   write_close(fd, bytes) -> string           write + close; "" or err
+//   read(fd, max) -> (data, err)               one read; ("", "") at EOF
+//   send_fd(ch, fd, payload) -> string         pass a descriptor; "" or err
+//   recv_fd(ch, max) -> (fd, payload, err)     receive one descriptor
+//   recv(ch, max) -> (data, fd, err)           bytes and the descriptor, if any
+//   write_frame(ch, data) -> string            one length-prefixed frame
+//   read_frame(ch, max) -> (data, err)         one frame, capped at max
+//   read_frame_timeout(ch, max, ms) -> (data, err)   the same, bounded
+//   TIMED_OUT_BETWEEN_FRAMES, TIMED_OUT_INSIDE_FRAME  its two timeouts
+//   wait_readable(ch, ms) -> (ready, err)      bound a wait with poll()
+//   wait_writable(ch, ms) -> (ready, err)      wait for room to write
+//   write_some(fd, bytes, offset) -> (n, err)  what fits now, never waiting
+//   frame_writer(fd) -> ptr                    frames queued, written as
+//   frame_writer_put(w, data) -> string          the reader takes them,
+//   frame_writer_flush(w, ms) -> string          without ever waiting
+//   frame_writer_pending(w) -> long              longer than the caller
+//   frame_writer_free(w)                         says
+//   shared_buffer(size) -> (buf, err)          memory two processes map:
+//   shared_buffer_fd(buf) -> int                 its descriptor, for send_fd
+//   shared_buffer_map(fd, size) -> (buf, err)    map a received one
+//   shared_buffer_map_readonly(fd, size)         the same, read-only here
+//   shared_buffer_length(buf) -> int             its size in bytes
+//   shared_buffer_view(buf) -> byte[]            its bytes, bounds-checked
+//   shared_buffer_read_view(buf) -> byte[]       the same, read-only
+//   shared_buffer_free(buf)                      unmap it
+//
+// (write/write_close were originally named `send`/`send_close` per the
+// design discussion; renamed because `send` is a reserved keyword in
+// Aether for actor message-passing. `write` reads correctly here — the
+// channel IS a writeable file descriptor under the hood.)
+//
+// read, send_fd and recv_fd work on any connected AF_UNIX stream socket,
+// the parent's end from os.run_socket and both ends of os.socketpair
+// included, not only on parent_channel(). send_fd / recv_fd are POSIX-only;
+// on Windows they, and parent_channel(), report that there is none.
+// recv is the same; write, read, write_frame and read_frame work on Windows
+// over plain CRT descriptors, which std.ipc puts in binary mode. On Windows
+// wait_readable and read_frame_timeout wait on an anonymous pipe
+// (os.run_stdio's pair): a CRT descriptor has no poll(), so they ask the
+// pipe how many bytes wait (PeekNamedPipe) with a short sleep between asks,
+// noticing bytes and deadlines within about one timer tick (~16 ms). On any
+// other descriptor there they return a "not a pipe" error.
+//
+// A descriptor never travels up a channel: the parent end os.run_socket
+// returns refuses any descriptor its child sends, in recv and recv_fd. The
+// child end, and both ends of os.socketpair, accept.
+//
+// Common shape — child writes one report at exit:
+//
+//   import std.ipc
+//
+//   ch = ipc.parent_channel()
+//   if ch >= 0 {
+//       err = ipc.write_close(ch, "passed=44\nfailed=3\n")
+//   }
+
+import std.io
+
+exports(
+    ipc_parent_channel_raw, ipc_parent_channel_kind_raw,
+    ipc_write_raw, ipc_read_raw, ipc_send_fd_raw, ipc_recv_fd_raw,
+    ipc_recv_raw, ipc_write_frame_raw, ipc_read_frame_raw, ipc_wait_readable_raw,
+    ipc_stdio_channel_raw, ipc_wait_writable_raw, ipc_write_some_raw,
+    ipc_frame_writer_new_raw, ipc_frame_writer_put_raw, ipc_frame_writer_flush_raw,
+    ipc_frame_writer_pending_raw, ipc_frame_writer_free_raw,
+    ipc_shared_buffer_new_raw, ipc_shared_buffer_map_raw, ipc_shared_buffer_fd_raw,
+    ipc_shared_buffer_length_raw, ipc_shared_buffer_data_raw, ipc_shared_buffer_readonly_raw,
+    ipc_shared_buffer_free_raw,
+    parent_channel, parent_channel_kind, stdio_channel, write, write_close, read, send_fd, recv_fd,
+    recv, write_frame, read_frame, read_frame_timeout, wait_readable,
+    wait_writable, write_some, frame_writer, frame_writer_put, frame_writer_flush,
+    frame_writer_pending, frame_writer_free,
+    shared_buffer, shared_buffer_fd, shared_buffer_map, shared_buffer_map_readonly,
+    shared_buffer_length, shared_buffer_view, shared_buffer_read_view, shared_buffer_free,
+    TIMED_OUT_BETWEEN_FRAMES, TIMED_OUT_INSIDE_FRAME
+)
+
+// Returns the parent-channel fd if the parent spawned this process
+// via os.run_pipe or os.run_socket (i.e. AETHER_IPC_FD is set in env
+// and the named fd is open); -1 otherwise. Children of os.run /
+// os.run_capture see -1 — those don't open a back-channel. On Windows
+// always -1 (v1 stub). The fd value is whatever the parent picked;
+// current parent-side default is 3 but consumers MUST NOT hardcode that.
+extern ipc_parent_channel_raw() -> int
+extern ipc_parent_channel_kind_raw() -> string
+extern ipc_write_raw(fd: int, bytes: @aether string) -> string
+extern ipc_read_raw(fd: int, max: int) -> (string @heap, string)
+extern ipc_send_fd_raw(ch: int, fd: int, payload: @aether string) -> string
+extern ipc_recv_fd_raw(ch: int, max: int) -> (int, string @heap, string)
+extern ipc_recv_raw(ch: int, max: int) -> (string @heap, int, string)
+extern ipc_write_frame_raw(ch: int, data: @aether string) -> string
+extern ipc_read_frame_raw(ch: int, max: int, timeout_ms: int) -> (string @heap, string)
+extern ipc_wait_readable_raw(ch: int, timeout_ms: int) -> (int, string)
+extern ipc_stdio_channel_raw() -> (int, int, string)
+extern ipc_wait_writable_raw(ch: int, timeout_ms: int) -> (int, string)
+extern ipc_write_some_raw(fd: int, bytes: @aether string, offset: int) -> (int, string)
+extern ipc_frame_writer_new_raw(fd: int) -> ptr
+extern ipc_frame_writer_put_raw(w: ptr, data: @aether string) -> string
+extern ipc_frame_writer_flush_raw(w: ptr, timeout_ms: int) -> string
+extern ipc_frame_writer_pending_raw(w: ptr) -> long
+extern ipc_frame_writer_free_raw(w: @frees ptr)
+extern ipc_shared_buffer_new_raw(size: int) -> (ptr, string)
+extern ipc_shared_buffer_map_raw(fd: int, size: int, readonly: int) -> (ptr, string)
+extern ipc_shared_buffer_fd_raw(b: ptr) -> int
+extern ipc_shared_buffer_length_raw(b: ptr) -> int
+extern ipc_shared_buffer_data_raw(b: ptr) -> ptr
+extern ipc_shared_buffer_readonly_raw(b: ptr) -> int
+extern ipc_shared_buffer_free_raw(b: @frees ptr)
+
+// Aether-side wrappers. parent_channel returns the raw int from
+// the extern; -1 sentinel for "no parent channel."
+parent_channel() -> int { return ipc_parent_channel_raw() }
+
+// "socket" for a channel from os.run_socket (two-way, can pass
+// descriptors), "pipe" for one from os.run_pipe (write-only from the
+// child), "stdio" in a child of os.run_stdio (AETHER_IPC_KIND=stdio in its
+// environment; parent_channel() is -1 there, the channel being stdin and
+// stdout: claim it with stdio_channel()), "" otherwise.
+parent_channel_kind() -> string { return ipc_parent_channel_kind_raw() }
+
+// Claim this process's stdin and stdout as a channel, for a child that
+// os.run_stdio (or anything else that hands it two pipes as stdin and
+// stdout, such as a container runtime run with -i) talks frames to. Call it
+// first thing in main. Returns (in_fd, out_fd, "") on success: read frames
+// from in_fd, write them to out_fd. (-1, -1, err) on failure, with nothing
+// changed; a second call is "ipc.stdio_channel: already claimed".
+//
+// It flushes stdout, moves fd 0 and fd 1 to two new close-on-exec
+// descriptors (non-inheritable handles on Windows), the channel, then
+// points fd 0 at the null device (/dev/null, NUL), so nothing else reads
+// the channel's bytes (a read of stdin gets end of file at once), and fd 1
+// at stderr (the null device when there is none), so a later print,
+// println, library diagnostic or panic message lands on stderr instead of
+// in the middle of a frame. On Windows the Win32 standard handles are
+// pointed the same way (SetStdHandle), so writers that use GetStdHandle
+// follow too. AETHER_IPC_KIND is cleared, so the children of this process
+// do not think they are on a channel.
+//
+// What it cannot mask: anything written to stdout before the call (flushed
+// out ahead of the first frame: a child must print nothing first), bytes
+// C stdio read ahead from stdin before the call (lost), and code that holds
+// its own copy of fd 1 or of the old stdout handle, such as a descriptor
+// dup'd before the call or a child process started before it, which still
+// writes into the channel.
+//
+// It works whether or not os.run_stdio set AETHER_IPC_KIND (a container
+// runtime does not pass it through).
+stdio_channel() -> {
+    return ipc_stdio_channel_raw()
+}
+
+// Write all of `bytes` to `fd`. Returns "" on success, non-empty
+// error string on failure. A short write continues where it stopped
+// and an interrupted one retries, so "" means every byte went; a
+// string with a zero byte in it goes whole. On a socket or a pipe whose
+// peer has gone this is an error, not SIGPIPE.
+//
+// For the common case where the child writes one payload and
+// exits, prefer write_close so the parent's read_all loop sees
+// EOF promptly.
+write(fd: int, bytes: string) -> string {
+    return ipc_write_raw(fd, bytes)
+}
+
+// Write `bytes` then close the channel. The common case: child
+// produces one structured report at exit and closes the fd so
+// the parent's drain loop sees EOF and stops.
+//
+// Calling close releases the writer's reference on the pipe; the
+// parent sees EOF only after every writer has closed. If the
+// child is itself going to exit immediately after, the kernel
+// will close the fd anyway during process teardown — explicit
+// close is still preferred because it lets the parent's reader
+// unblock before the child exits, useful when the parent's
+// reader runs in the same thread as the child-wait loop.
+write_close(fd: int, bytes: string) -> string {
+    werr = write(fd, bytes)
+    io.fd_close(fd)
+    return werr
+}
+
+// One read of up to `max` bytes: (data, "") with what arrived, which
+// may be less than was written (the channel is a byte stream; framing
+// is the caller's), ("", "") at end of stream, or ("", err).
+// Binary-safe. Blocks until something arrives.
+read(ch: int, max: int) -> {
+    return ipc_read_raw(ch, max)
+}
+
+// Pass the open descriptor `fd` to the process at the other end of
+// socket `ch`, attached to `payload`, which must be at least one byte
+// (on a stream socket a descriptor travels with bytes). The receiver
+// gets its own descriptor for the same open file; this side's `fd`
+// stays open, so close it when this side is done with it.
+send_fd(ch: int, fd: int, payload: string) -> string {
+    return ipc_send_fd_raw(ch, fd, payload)
+}
+
+// Receive one descriptor from socket `ch`, with the bytes that came
+// with it (up to `max`): (fd, payload, ""), or (-1, "", err). The
+// descriptor is close-on-exec. A message carrying no descriptor, more
+// than one, or control data of another kind is an error, and every
+// descriptor that did arrive is closed first.
+recv_fd(ch: int, max: int) -> {
+    return ipc_recv_fd_raw(ch, max)
+}
+
+// One receive from socket `ch`: (data, fd, ""), up to `max` bytes and the
+// descriptor that came with them, or -1 when the message carried none. One
+// recvmsg returns both, so a peer need not announce a descriptor before
+// sending it. ("", -1, "") is end of stream; ("", -1, err) a failure.
+//
+// At most one descriptor (close-on-exec). More than one, control data of
+// another kind, or control data cut short is an error, and every descriptor
+// that arrived is closed first, with the bytes that came with it.
+//
+// The parent end of a channel os.run_socket made takes no descriptor at all:
+// one arriving from the child is closed and an error returned, with no opt-in
+// by the host (a sandboxed child has no business handing its parent
+// descriptors). The child end and os.socketpair's ends accept. The parent end
+// is the descriptor os.run_socket returned, until it is closed with
+// io.fd_close; recv_fd refuses on it too. read, which receives no control
+// data, lets the kernel drop a descriptor riding on the bytes.
+recv(ch: int, max: int) -> {
+    return ipc_recv_raw(ch, max)
+}
+
+// Write `data` as one frame: a 4-byte big-endian unsigned length, then the
+// bytes. Any bytes, 0x00 and 0x0a included: the length is the string's, not
+// a terminator's. "" or an error; a payload of 4 GiB or more is one. An empty
+// payload is a frame of length 0.
+write_frame(ch: int, data: string) -> string {
+    return ipc_write_frame_raw(ch, data)
+}
+
+// Read one frame: (data, "") whole, blocking until all of it has arrived.
+// `max` is a hard cap on the payload: a header announcing more is an error,
+// and nothing is allocated or read past the header. A frame split at any
+// offset across writes reads the same. Exactly the frame is consumed, never
+// a byte of the next.
+//
+// A frame of length 0 is ("", ""). End of stream before the first header
+// byte is the error "end of stream", so ("", "") is never an end; end inside
+// a frame is an error too. Receives no descriptors (see recv).
+read_frame(ch: int, max: int) -> {
+    return ipc_read_frame_raw(ch, max, -1)
+}
+
+// read_frame_timeout's error when the deadline passed before the first byte
+// of a frame arrived. Nothing was consumed: the stream is between frames and
+// fit to use, to send the peer a CANCEL, say, and read its answer.
+const TIMED_OUT_BETWEEN_FRAMES = "ipc.read_frame: timed out before a frame began"
+
+// read_frame_timeout's error when the deadline passed part-way through a
+// frame's header or payload. The bytes already read are gone with the call,
+// so the stream is out of step: close the channel.
+const TIMED_OUT_INSIDE_FRAME = "ipc.read_frame: timed out inside a frame; the stream is out of step"
+
+// read_frame with a deadline: `timeout_ms` bounds the whole frame, header
+// and payload together, so a peer that sends a header and stalls, or drips
+// bytes, cannot hold the reader past it. A negative timeout waits forever,
+// as read_frame does. A timeout is one of two errors: TIMED_OUT_BETWEEN_FRAMES
+// when no byte of a frame had arrived (the stream is intact; carry on using
+// it), TIMED_OUT_INSIDE_FRAME when one had (close the channel). Any other
+// error leaves the stream unusable too. On Windows the channel must be an
+// anonymous pipe, such as os.run_stdio's (any other descriptor is a "not a
+// pipe" error, unless the timeout is negative), and the deadline is kept
+// to within about a timer tick (~16 ms).
+read_frame_timeout(ch: int, max: int, timeout_ms: int) -> {
+    return ipc_read_frame_raw(ch, max, timeout_ms)
+}
+
+// Wait up to `timeout_ms` for `ch` to be readable (poll): (1, "") when a
+// read will not block, which includes the peer having closed (the read then
+// gives end of stream), (0, "") on a timeout, (0, err) on a failure. A
+// negative timeout waits forever; 0 asks without waiting. Bounds the wait for
+// the first byte of read or recv. Frames need no wait first:
+// read_frame_timeout tells a timeout between frames from one inside a frame.
+// On Windows only an anonymous pipe, such as os.run_stdio's from_child_fd,
+// can be waited on (any other descriptor is a "not a pipe" error); a peer
+// that has closed reads as ready there too. It polls the pipe, so bytes
+// and the deadline are noticed within about a timer tick (~16 ms); 0 asks
+// once without sleeping.
+wait_readable(ch: int, timeout_ms: int) -> {
+    return ipc_wait_readable_raw(ch, timeout_ms)
+}
+
+// Wait up to `timeout_ms` for room to write on `ch` (poll for POLLOUT):
+// (1, "") when a write_some will take bytes, which includes the reader
+// having gone (the write then says so), (0, "") on a timeout, (0, err) on a
+// failure. A negative timeout waits forever; 0 asks without waiting. On a
+// pipe, room means at least PIPE_BUF bytes (512 on macOS and the BSDs, 4096
+// on Linux): a plain write of more can still wait, so write with write_some
+// or a frame writer.
+//
+// On Windows an anonymous pipe has no readiness to poll: this asks the pipe
+// how many bytes it holds free (WriteQuotaAvailable), a timer tick apart
+// (~16 ms). Windows counts a reader's waiting read against that room, so a
+// reader blocked in a read as large as the pipe's buffer (4096 bytes for
+// os.run_stdio's pipes) makes an empty pipe look full: wait_writable times
+// out there although a write would go. A frame writer does not depend on
+// it. A file or a console is always ready; another descriptor is a "not a
+// pipe" error.
+wait_writable(ch: int, timeout_ms: int) -> {
+    return ipc_wait_writable_raw(ch, timeout_ms)
+}
+
+// Write the bytes of `bytes` from `offset` on that `fd` takes now, and
+// return without waiting for the rest: (n, "") with n the count written,
+// which may be 0 (the pipe or socket is full) or anything up to the rest;
+// (n, err) when a write failed after n bytes, the reader having gone
+// included (an error, not SIGPIPE). Call it again with offset + n when
+// there is room (wait_writable). Binary-safe; nothing is copied.
+//
+// It does not change the descriptor's flags. On POSIX a socket is sent to
+// with MSG_DONTWAIT; a pipe is written PIPE_BUF bytes at a time while poll
+// says there is room, which a blocking write of that size never waits for;
+// a descriptor already non-blocking is written straight. On Windows a pipe
+// is written no more than its free room (WriteQuotaAvailable), which never
+// waits; when it reports none and holds no bytes (a reader waiting in a
+// large read), the pipe is put in PIPE_NOWAIT mode for this call's writes
+// and back in PIPE_WAIT before it returns. A file or a console is written
+// whole. Do not write the same descriptor from another thread at the same
+// time.
+write_some(fd: int, bytes: string, offset: int) -> {
+    return ipc_write_some_raw(fd, bytes, offset)
+}
+
+// A frame writer on `fd`: frames are queued (frame_writer_put) and written
+// as the reader takes them (frame_writer_flush), so a thread that must not
+// wait on a reader, a UI thread, writes frames without a thread of its own.
+// A frame cut short by a full pipe goes on where it stopped at the next
+// flush, so the reader gets whole frames, in order. Each writer has its own
+// queue; the descriptor stays the caller's to close (frame_writer_free does
+// not close it). null when `fd` is negative or memory ran out. Use it from
+// one thread at a time, and do not write to `fd` around it.
+frame_writer(fd: int) -> ptr {
+    return ipc_frame_writer_new_raw(fd)
+}
+
+// Queue `data` as one frame (the bytes write_frame would write); nothing is
+// written. "" or an error (a payload of 4 GiB or more, out of memory).
+frame_writer_put(w: ptr, data: string) -> string {
+    return ipc_frame_writer_put_raw(w, data)
+}
+
+// Write what is queued, waiting for room at most `timeout_ms` in all: 0
+// writes what the descriptor takes now and never waits, a negative timeout
+// waits until all of it is written. "" when it was all written or the time
+// ran out (frame_writer_pending says which), or the error that stopped it,
+// such as the reader having gone; what was not written stays queued. A
+// peer that takes nothing for long enough is the caller's to give up on
+// (close the descriptor, free the writer).
+frame_writer_flush(w: ptr, timeout_ms: int) -> string {
+    return ipc_frame_writer_flush_raw(w, timeout_ms)
+}
+
+// How many queued bytes are not written yet (frame headers included).
+frame_writer_pending(w: ptr) -> long {
+    return ipc_frame_writer_pending_raw(w)
+}
+
+// Free a frame writer and what it still has queued. The descriptor is not
+// closed.
+frame_writer_free(w: ptr) {
+    ipc_frame_writer_free_raw(w)
+}
+
+// ---- Shared buffers ----
+// Memory two processes map at once, for bulk data that should not be copied
+// through the channel: one side makes a buffer, passes its descriptor with
+// send_fd, the other maps it, and from then on both read and write the same
+// bytes, while the channel carries only small messages saying what changed.
+// Each buffer is a handle of its own, freed with shared_buffer_free; no
+// state is kept in the module. Nothing orders the two sides' reads and
+// writes: say over the channel when a write is done, and read after that.
+
+// A new buffer of `size` bytes (at least 1), zeroed, mapped for reading and
+// writing: (buf, "") or (null, err). It holds a close-on-exec descriptor
+// (shared_buffer_fd) to pass to another process. Its size cannot change: on
+// Linux and FreeBSD the descriptor is sealed against growing and shrinking,
+// so a process it is passed to cannot shrink it under this side's mapping.
+// The memory is anonymous: no file, name or grant is involved.
+shared_buffer(size: int) -> {
+    return ipc_shared_buffer_new_raw(size)
+}
+
+// The descriptor of a buffer shared_buffer made, to pass with send_fd (the
+// receiver gets its own; this one stays the buffer's, and
+// shared_buffer_free closes it). -1 for a buffer shared_buffer_map made, or
+// for null.
+shared_buffer_fd(b: ptr) -> int {
+    return ipc_shared_buffer_fd_raw(b)
+}
+
+// Map the buffer whose descriptor `fd` arrived (recv, recv_fd), for reading
+// and writing: (buf, "") or (null, err). `size` must be the size it was made
+// with, checked against the descriptor (fstat): a mismatch, a closed or
+// invalid descriptor, or one that is not shared memory is an error. The
+// descriptor stays the caller's: close it once mapped, the mapping stays.
+shared_buffer_map(fd: int, size: int) -> {
+    return ipc_shared_buffer_map_raw(fd, size, 0)
+}
+
+// shared_buffer_map, mapped read-only: a store through its view panics
+// instead of reaching the memory. Only this side's mapping is read-only;
+// the descriptor still lets the process that holds it write.
+shared_buffer_map_readonly(fd: int, size: int) -> {
+    return ipc_shared_buffer_map_raw(fd, size, 1)
+}
+
+// The buffer's size in bytes; 0 for null.
+shared_buffer_length(b: ptr) -> int {
+    return ipc_shared_buffer_length_raw(b)
+}
+
+// The buffer's bytes as a bounded `byte[]`, its index checked, to read and
+// write. Valid until shared_buffer_free; it owns nothing, so `free` of it is
+// refused. A buffer mapped with shared_buffer_map_readonly has no writable
+// view: this panics for one (use shared_buffer_read_view). Null is the empty
+// slice.
+shared_buffer_view(b: @into ptr) -> byte[] {
+    if b == null {
+        return null
+    }
+    if ipc_shared_buffer_readonly_raw(b) != 0 {
+        panic("ipc.shared_buffer_view: the buffer is mapped read-only; read it with shared_buffer_read_view")
+    }
+    n = ipc_shared_buffer_length_raw(b)
+    // A sub-slice of the bounded view is marked as one, so free and append
+    // refuse it: the memory is a mapping, not an allocation.
+    return (ipc_shared_buffer_data_raw(b) as byte[])[0..n][0..n]
+}
+
+// The buffer's bytes as a bounded, read-only `byte[]`: a store through it is
+// refused (at compile time where the checker sees it, else a panic). Works
+// on any buffer, and is the only view of one mapped read-only. Same
+// validity as shared_buffer_view.
+shared_buffer_read_view(b: @into ptr) -> byte[] {
+    if b == null {
+        return null
+    }
+    n = ipc_shared_buffer_length_raw(b)
+    return __slice_readonly((ipc_shared_buffer_data_raw(b) as byte[])[0..n][0..n])
+}
+
+// Unmap the buffer, and close its descriptor if shared_buffer made it.
+// Another process's mapping of the same memory stays. Null is ignored.
+shared_buffer_free(b: ptr) {
+    ipc_shared_buffer_free_raw(b)
+}
