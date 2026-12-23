@@ -1,0 +1,38 @@
+// schevana: the desktop, with its apps.
+//
+//   schevana              opens the Clock and the REPL
+//   schevana Life Rings   opens those apps instead
+
+import std.os
+import sch_desktop (*)
+import sch_clock
+import sch_core (seed_random)
+import app_clock
+import app_boids
+import app_springies
+import app_life
+import app_rings
+import app_sketch
+import app_fireflies
+import app_prism_relay
+
+main() {
+    seed_random(sch_clock.ms_now())
+    desktop("Schevana", 1200, 800) {
+        app("Clock", 230, 260) callback |p: *Pane| { app_clock.open(p) }
+        app("Boids", 760, 520) callback |p: *Pane| { app_boids.open(p) }
+        app("Life", 720, 466) callback |p: *Pane| { app_life.open(p) }
+        app("Springies", 760, 546) callback |p: *Pane| { app_springies.open(p) }
+        app("Rings", 720, 480) callback |p: *Pane| { app_rings.open(p) }
+        app("Sketch", 560, 380) callback |p: *Pane| { app_sketch.open(p) }
+        app("Fireflies", 640, 480) callback |p: *Pane| { app_fireflies.open(p) }
+        app("Prism Relay", 630, 520) callback |p: *Pane| { app_prism_relay.open(p) }
+        if os.args_count() > 1 {
+            for (i = 1; i < os.args_count(); i++) {
+                starts(os.args_get(i), -1, -1)
+            }
+        } else {
+            starts("Clock", 930, 32)
+        }
+    }
+}

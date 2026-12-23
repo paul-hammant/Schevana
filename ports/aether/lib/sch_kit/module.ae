@@ -1,0 +1,133 @@
+// sch_kit: aether-ui's widgets in the theme's colors, for the parts of an
+// app that are not drawing: a label, a button, a row with a slider. Each is
+// a word for a block of the DSL, as aether-ui's own are.
+//
+//   panel(body(p)) {
+//       heading("Rules")
+//       press("Scatter (S)") callback { scatter(f) }
+//       slide("cohesion", 0.0, 0.2, 0.01) callback |v: float| { ... }
+//   }
+
+exports (
+    panel, card, heading, says, faintly, mono, press, chosen, primary,
+    slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
+    slide_set, line_of, pill
+)
+
+import std.heap
+import ui
+import ui (Widget, vstack, hstack, text, btn, spacer, width, weight, slider)
+import sch_draw (Ink, ink, faint, blend, readable_on, font)
+
+tint(w: Widget, c: Ink) -> Widget {
+    ui.style_text_color(w, c.r, c.g, c.b)
+    return w
+}
+
+ground(w: Widget, c: Ink, round: float) -> Widget {
+    ui.style_bg_color(w, c.r, c.g, c.b, c.a)
+    if round > 0.0 { ui.style_corner_radius(w, round) }
+    return w
+}
+
+ink_of(name: string) -> Ink { return ink(name) }
+
+// A stack with the window's margins.
+panel(_ctx: ptr) -> Widget {
+    w = vstack(_ctx, 4)
+    ui.style_weight(w, 1)
+    ui.edge_insets(w, 14.0, 14.0, 14.0, 14.0)
+    return w
+}
+
+// A box a shade lighter than what it lies on.
+card(_ctx: ptr) -> Widget {
+    w = vstack(_ctx, 6)
+    _g = ground(w, ink("bg-2"), 6.0)
+    ui.edge_insets(w, 8.0, 10.0, 8.0, 10.0)
+    e = ink("window-border")
+    _b = ui.style_border(w, 1.0, e.r, e.g, e.b)
+    return w
+}
+
+line_of(_ctx: ptr, size: float, s: string, c: Ink) -> Widget {
+    w = text(_ctx, s)
+    ui.style_font_size(w, size)
+    ui.text_anchor(w, "start")
+    return tint(w, c)
+}
+
+heading(_ctx: ptr, s: string) -> Widget {
+    w = line_of(_ctx, 15.0, s, ink("text"))
+    ui.style_font_bold(w)
+    return w
+}
+says(_ctx: ptr, s: string) -> Widget {
+    return line_of(_ctx, font("ui").size, s, ink("text"))
+}
+faintly(_ctx: ptr, s: string) -> Widget {
+    return line_of(_ctx, font("ui-small").size, s, ink("text-dim"))
+}
+mono(_ctx: ptr, s: string) -> Widget {
+    w = line_of(_ctx, font("mono-small").size, s, ink("accent"))
+    ui.style_font_family(w, "monospace")
+    return w
+}
+
+dressed(w: Widget, back: Ink, front: Ink) -> Widget {
+    _g = ground(w, back, 6.0)
+    e = blend(back, front, 0.18)
+    _b = ui.style_border(w, 1.0, e.r, e.g, e.b)
+    return tint(w, front)
+}
+
+press(_ctx: ptr, label: string, cb: fn) -> Widget {
+    return dressed(btn(_ctx, label, cb), ink("bg-3"), ink("text"))
+}
+
+// The button that a dialog or a bar is there for.
+primary(_ctx: ptr, label: string, cb: fn) -> Widget {
+    c = ink("accent")
+    return dressed(btn(_ctx, label, cb), c, readable_on(c))
+}
+
+// Shows a button as the one of its row that is chosen, or not.
+chosen(w: Widget, on: bool) -> Widget {
+    if on { return dressed(w, ink("selection"), ink("text")) }
+    return dressed(w, ink("bg-3"), ink("text"))
+}
+
+// A small rounded label, tinted.
+pill(_ctx: ptr, s: string, c: Ink) -> Widget {
+    w = line_of(_ctx, 10.0, s, ink("text"))
+    _g = ground(w, blend(ink("bg-2"), c, 0.35), 8.0)
+    ui.edge_insets(w, 2.0, 8.0, 2.0, 8.0)
+    return w
+}
+
+entry(w: Widget) -> Widget { return dressed(w, ink("bg-0"), ink("text")) }
+
+// A row of a label, a slider and what the slider says.
+struct Slide { bar: Widget, readout: Widget }
+
+slide(_ctx: ptr, label: string, lo: float, hi: float, v: float,
+        cb: fn) -> Slide {
+    row = hstack(_ctx, 8)
+    name = says(row as int, label)
+    ui.style_width(name, 130)
+    bar = slider(row as int, lo, hi, v, cb)
+    ui.style_weight(bar, 1)
+    out = says(row as int, "")
+    ui.style_width(out, 64)
+    ui.text_anchor(out, "end")
+    return Slide { bar: bar, readout: out }
+}
+
+slide_shows(s: Slide, readout: string) { ui.set_text(s.readout, readout) }
+slide_set(s: Slide, v: float) { ui.set_slider(s.bar, v) }
+
+switch_row(_ctx: ptr, label: string, on: bool, cb: fn) -> Widget {
+    w = ui.toggle(_ctx, label, cb)
+    ui.set_toggle(w, if on { 1 } else { 0 })
+    return tint(w, ink("text"))
+}

@@ -1,0 +1,112 @@
+// app_rings: Rings, from (demo rings): six paints, each a function of a
+// pixel. Schevana gives them to the GPU; here the translated paints fill a
+// picture of half the size, which is drawn smoothed.
+
+exports (open)
+
+import std.heap
+import std.math
+import sch_core (*)
+import sch_draw (*)
+import sch_desktop (*)
+import sch_clock
+import rings
+
+struct Show {
+    began: long
+    alone: int
+    mouse_x: float
+    mouse_y: float
+    pix: ptr[]
+}
+
+const FINE: int = 2
+
+name_of(i: int) -> string {
+    return match i {
+        0 -> "Ripples"
+        1 -> "Plasma"
+        2 -> "Julia"
+        3 -> "Metaballs"
+        4 -> "Cells"
+        _ -> "Fire"
+    }
+}
+
+// A picture's bytes, kept from one frame to the next: the canvas reads them
+// when it is shown.
+struct Picture { bytes: byte[], w: int, h: int }
+
+picture(s: *Show, i: int, w: int, h: int) -> *Picture {
+    p = s.pix[i] as *Picture
+    if p.w != w || p.h != h {
+        p.bytes = make([]byte, 4 * w * h)
+        p.w = w
+        p.h = h
+    }
+    return p
+}
+
+// The paint i over a box, t seconds in. The pointer moves the ripples'
+// second source and a ball while it is over the box, and else a point that
+// goes round does.
+tile(s: *Show, i: int, x: float, y: float, w: float, h: float, t: float) {
+    pw = imax(1, w as int / FINE)
+    ph = imax(1, h as int / FINE)
+    over = s.mouse_x >= x && s.mouse_x <= x + w && s.mouse_y >= y && s.mouse_y <= y + h
+    mx = if over { (s.mouse_x - x) / FINE } else {
+        pw * (0.5 + 0.3 * math.cos(0.7 * t)) }
+    my = if over { (s.mouse_y - y) / FINE } else {
+        ph * (0.5 + 0.3 * math.sin(0.9 * t)) }
+    p = picture(s, i, pw, ph)
+    match i {
+        0 -> { rings.paint_ripples(p.bytes, pw, 0, ph, pw, ph, t, mx, my) }
+        1 -> { rings.paint_plasma(p.bytes, pw, 0, ph, pw, ph, t) }
+        2 -> { rings.paint_julia(p.bytes, pw, 0, ph, pw, ph, t) }
+        3 -> { rings.paint_metaballs(p.bytes, pw, 0, ph, pw, ph, t, mx, my) }
+        4 -> { rings.paint_cells(p.bytes, pw, 0, ph, pw, ph, t) }
+        _ -> { rings.paint_fire(p.bytes, pw, 0, ph, pw, ph, t) }
+    }
+    draw_picture(p.bytes, pw, ph, x, y, w, h)
+    bold = font_of("sans-serif", 14, "bold")
+    draw_text(x + 11.0, y + 9.0, name_of(i), rgb(0), bold)
+    draw_text(x + 10.0, y + 8.0, name_of(i), rgb(0xffffff), bold)
+}
+
+open(p: *Pane) {
+    s = heap.new(Show)
+    s.began = sch_clock.ms_now()
+    s.alone = -1
+    s.mouse_x = -1.0
+    s.pix = make([]ptr, 0)
+    for (i = 0; i < 6; i++) { s.pix.push(heap.new(Picture) as ptr) }
+    content(p) {
+        surface() callback |w: float, h: float| {
+            t = (sch_clock.ms_now() - s.began) as float / 1000.0
+            fill_box(0.0, 0.0, w, h, rgb(0x101018))
+            if s.alone >= 0 {
+                tile(s, s.alone, 0.0, 0.0, w, h - 24.0, t)
+            } else {
+                tw = (w - 8.0) / 3.0
+                th = (h - 28.0) / 2.0
+                for (i = 0; i < 6; i++) {
+                    tile(s, i, (i % 3) * (tw + 4.0), (i / 3) * (th + 4.0), tw,
+                         th, t)
+                }
+            }
+            says = if s.alone >= 0 { "0 or Escape: all six" } else {
+                "Six paints in the shader language.   1-6: one alone." }
+            draw_text(10.0, h - 20.0, says, rgb(0xb8b8c8),
+                      font_of("sans-serif", 14, "bold"))
+        }
+        each(33) callback { repaint(p) }
+        on_move() callback |x: float, y: float| {
+            s.mouse_x = x
+            s.mouse_y = y
+        }
+        on_keys() callback |k: string| {
+            for (i = 0; i < 6; i++) { if k == "${i + 1}" { s.alone = i } }
+            if k == "0" || k == "escape" { s.alone = -1 }
+        }
+    }
+}

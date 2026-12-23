@@ -1,0 +1,336 @@
+// sch_wm: the windows of a desktop, as data: where each is, which is over
+// which, and who has the keyboard. It draws nothing and knows no toolkit;
+// sch_desktop shows what it says.
+//
+// The rules are those of (schevana core windows) and (schevana desktop
+// arrange): where a new window goes, how windows tile, cascade and cycle.
+
+exports (
+    Win, Desk, NORMAL, MINIMIZED, MAXIMIZED,
+    new_desk, resize_desk, open_win, close_win, find_win, window_at_rank,
+    window_count, focus_win, focused, cycle, minimize, restore,
+    toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
+    toggle_from_taskbar, by_age, content_size, app_color_index
+)
+
+import std.heap
+import std.math
+import std.string
+import sch_core (imin, imax, imod)
+
+const NORMAL: int = 0
+const MINIMIZED: int = 1
+const MAXIMIZED: int = 2
+
+// A window: its frame's box, and the box it goes back to when it is no
+// longer maximized. owner is the window it belongs to, or 0: it is raised,
+// minimized and closed with it.
+struct Win {
+    id: int
+    app: string
+    title: string
+    x: int
+    y: int
+    w: int
+    h: int
+    min_w: int
+    min_h: int
+    state: int
+    was: int
+    old_x: int
+    old_y: int
+    old_w: int
+    old_h: int
+    owner: int
+}
+
+// The desktop's room, under the top bar and over the taskbar, and its
+// windows from the bottom one to the top one.
+struct Desk {
+    x: int
+    y: int
+    w: int
+    h: int
+    frame: int
+    wins: ptr[]
+    focus: int
+    next_id: int
+    cascaded: int
+}
+
+// frame is the width of a window's spine, which its box includes.
+new_desk(x: int, y: int, w: int, h: int, frame: int) -> *Desk {
+    d = heap.new(Desk)
+    d.x = x
+    d.y = y
+    d.w = w
+    d.h = h
+    d.frame = frame
+    d.wins = make([]ptr, 0)
+    d.next_id = 1
+    return d
+}
+
+window_count(d: *Desk) -> int { return d.wins.len }
+
+// The window at rank k, 0 the one at the bottom.
+window_at_rank(d: *Desk, k: int) -> *Win { return d.wins[k] as *Win }
+
+find_win(d: *Desk, id: int) -> *Win {
+    for p in d.wins {
+        w = p as *Win
+        if w.id == id { return w }
+    }
+    return null
+}
+
+is_visible(w: *Win) -> bool { return w.state != MINIMIZED }
+
+focused(d: *Desk) -> *Win { return find_win(d, d.focus) }
+
+// The size of what a window holds, beside its spine.
+content_size(d: *Desk, w: *Win) -> (int, int) {
+    return (w.w - d.frame, w.h)
+}
+
+clamp(v: int, low: int, high: int) -> int {
+    return if v < low { low } else if v > high { high } else { v }
+}
+
+// Puts w where the next new window goes: each a step down and to the right
+// of the one before, eight of them, then from the start again.
+place(d: *Desk, w: *Win) {
+    k = d.cascaded % 8
+    d.cascaded = d.cascaded + 1
+    w.w = imin(w.w, d.w)
+    w.h = imin(w.h, d.h)
+    w.x = d.x + imin(60 + 34 * k, imax(0, d.w - w.w))
+    w.y = imin(d.y + 24 + 30 * k, imax(d.y, d.y + d.h - w.h))
+}
+
+// Opens a window whose content is cw by ch, over the others, with the
+// keyboard.
+open_win(d: *Desk, app: string, title: string, cw: int, ch: int) -> *Win {
+    w = heap.new(Win)
+    w.id = d.next_id
+    d.next_id = d.next_id + 1
+    w.app = app
+    w.title = title
+    w.w = cw + d.frame
+    w.h = ch
+    w.min_w = 120
+    w.min_h = 80
+    place(d, w)
+    d.wins.push(w as ptr)
+    d.focus = w.id
+    return w
+}
+
+top_visible(d: *Desk) -> int {
+    for (i = d.wins.len - 1; i >= 0; i--) {
+        w = d.wins[i] as *Win
+        if is_visible(w) { return w.id }
+    }
+    return 0
+}
+
+// The windows but those `out`, kept in their order.
+without(d: *Desk, id: int) -> ptr[] {
+    kept = make([]ptr, 0)
+    for p in d.wins {
+        if (p as *Win).id != id { kept.push(p) }
+    }
+    return kept
+}
+
+// Closes the window, and those that belong to it. The keyboard goes to the
+// top one left. Gives the ids of the windows closed.
+close_win(d: *Desk, id: int) -> int[] {
+    gone = make([]int, 0)
+    if find_win(d, id) == null { return gone }
+    for p in d.wins {
+        w = p as *Win
+        if w.id == id || w.owner == id { gone.push(w.id) }
+    }
+    for g in gone {
+        w = find_win(d, g)
+        d.wins = without(d, g)
+        heap.free(w)
+    }
+    if find_win(d, d.focus) == null { d.focus = top_visible(d) }
+    return gone
+}
+
+raise(d: *Desk, id: int) {
+    w = find_win(d, id)
+    if w == null { return }
+    rest = without(d, id)
+    rest.push(w as ptr)
+    d.wins = rest
+}
+
+// Brings a window to the front with the keyboard, back on the screen if it
+// was minimized; those that belong to it stay above it. 0 gives the
+// keyboard to none.
+focus_win(d: *Desk, id: int) {
+    d.focus = 0
+    w = find_win(d, id)
+    if w == null { return }
+    if w.state == MINIMIZED { w.state = w.was }
+    raise(d, id)
+    for (i = 1; i < d.next_id; i++) {
+        o = find_win(d, i)
+        if o != null && o.owner == id && is_visible(o) { raise(d, i) }
+    }
+    d.focus = id
+}
+
+// The next window in turn: the one at the bottom comes to the front.
+cycle(d: *Desk) {
+    if d.wins.len == 0 { return }
+    focus_win(d, (d.wins[0] as *Win).id)
+}
+
+minimize(d: *Desk, id: int) {
+    for p in d.wins {
+        w = p as *Win
+        if (w.id == id || w.owner == id) && w.state != MINIMIZED {
+            w.was = w.state
+            w.state = MINIMIZED
+        }
+    }
+    here = find_win(d, d.focus)
+    if here == null || !is_visible(here) { d.focus = top_visible(d) }
+}
+
+keep_box(w: *Win) {
+    w.old_x = w.x
+    w.old_y = w.y
+    w.old_w = w.w
+    w.old_h = w.h
+}
+
+// Back to the size and place it had before it was maximized.
+restore(d: *Desk, w: *Win) {
+    if w.state == MINIMIZED { w.state = w.was }
+    if w.state != MAXIMIZED { return }
+    w.state = NORMAL
+    w.x = w.old_x
+    w.y = w.old_y
+    w.w = w.old_w
+    w.h = w.old_h
+}
+
+fill_desk(d: *Desk, w: *Win) {
+    w.x = d.x
+    w.y = d.y
+    w.w = d.w
+    w.h = d.h
+}
+
+toggle_maximize(d: *Desk, id: int) {
+    w = find_win(d, id)
+    if w == null { return }
+    if w.state == MAXIMIZED {
+        restore(d, w)
+        return
+    }
+    keep_box(w)
+    w.state = MAXIMIZED
+    fill_desk(d, w)
+}
+
+// Moves w's corner to (x, y), kept where its spine can still be caught.
+move_win(d: *Desk, w: *Win, x: int, y: int) {
+    if w.state == MAXIMIZED { return }
+    w.x = clamp(x, d.x - d.frame / 2, d.x + d.w - d.frame)
+    w.y = clamp(y, d.y - w.h + 80, d.y + d.h - 40)
+}
+
+resize_win(d: *Desk, w: *Win, width: int, height: int) {
+    if w.state == MAXIMIZED { return }
+    w.w = imax(w.min_w + d.frame, width)
+    w.h = imax(w.min_h, height)
+}
+
+ceiling(v: float) -> int { return math.ceil(v) as int }
+
+// Lays the windows out side by side, each the same size.
+tile(d: *Desk) {
+    n = 0
+    for p in d.wins { if is_visible(p as *Win) { n = n + 1 } }
+    if n == 0 { return }
+    cols = ceiling(math.sqrt(n as float))
+    rows = ceiling((n as float) / cols)
+    gap = 8
+    cw = ((d.w - gap) as float) / cols
+    ch = ((d.h - gap) as float) / rows
+    i = 0
+    for p in d.wins {
+        w = p as *Win
+        if is_visible(w) {
+            w.state = NORMAL
+            w.x = d.x + gap + (cw * (i % cols)) as int
+            w.y = d.y + gap + (ch * (i / cols)) as int
+            w.w = cw as int - gap
+            w.h = ch as int - gap
+            i = i + 1
+        }
+    }
+}
+
+// Lays them out a step apart again, from the bottom one up.
+cascade(d: *Desk) {
+    d.cascaded = 0
+    for p in d.wins {
+        w = p as *Win
+        if w.state == MAXIMIZED { restore(d, w) }
+        place(d, w)
+    }
+}
+
+// What a window's button on the taskbar does: it brings the window back or
+// forward, or minimizes the one that has the keyboard.
+toggle_from_taskbar(d: *Desk, id: int) {
+    if d.focus == id {
+        minimize(d, id)
+    } else {
+        focus_win(d, id)
+    }
+}
+
+// The windows in the order they were opened, as the taskbar shows them.
+by_age(d: *Desk) -> ptr[] {
+    out = make([]ptr, 0)
+    for (i = 1; i < d.next_id; i++) {
+        w = find_win(d, i)
+        if w != null { out.push(w as ptr) }
+    }
+    return out
+}
+
+// The desktop has other room now: a maximized window fills it, and none is
+// left where it can't be reached.
+resize_desk(d: *Desk, x: int, y: int, w: int, h: int) {
+    d.x = x
+    d.y = y
+    d.w = w
+    d.h = h
+    for p in d.wins {
+        win = p as *Win
+        if win.state == MAXIMIZED {
+            fill_desk(d, win)
+        } else {
+            move_win(d, win, win.x, win.y)
+        }
+    }
+}
+
+// Which of n colors is the app's: (schevana kits app)'s app-color.
+app_color_index(name: string, n: int) -> int {
+    h = imod(7, n)
+    for (i = 0; i < string.length(name); i++) {
+        h = imod(h * 31 + name[i], n)
+    }
+    return h
+}

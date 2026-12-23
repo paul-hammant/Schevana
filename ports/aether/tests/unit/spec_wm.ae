@@ -1,0 +1,135 @@
+// spec_wm: the desktop's rules for its windows, held to what Schevana's own
+// desktop did on a screen of 1200 by 800: `./desktop --headless` opened a
+// Clock and a REPL there, tiled, cascaded, cycled and maximized them, and
+// the boxes below are the ones it gave.
+import std.spec
+import sch_wm (*)
+
+box(w: *Win) -> string { return "${w.x} ${w.y} ${w.w} ${w.h}" }
+
+// Its Clock, 230 by 290, moved to the right, and its REPL, 660 by 468.
+schevana_desk() -> (*Desk, *Win, *Win) {
+    d = new_desk(0, 28, 1200, 734, 28)
+    clock = open_win(d, "clock", "Clock", 230 - 28, 290)
+    move_win(d, clock, 930, 60)
+    repl = open_win(d, "repl", "REPL — /", 660 - 28, 468)
+    return (d, clock, repl)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "a desktop of two windows, as Schevana's") {
+        spec.it("puts a new window a step down and right of the last") callback {
+            _d, clock, repl = schevana_desk()
+            spec.assert_str_eq(box(clock), "930 60 230 290", "clock")
+            spec.assert_str_eq(box(repl), "94 82 660 468", "repl")
+        }
+        spec.it("tiles them side by side") callback {
+            d, clock, repl = schevana_desk()
+            tile(d)
+            spec.assert_str_eq(box(clock), "8 36 588 718", "clock")
+            spec.assert_str_eq(box(repl), "604 36 588 718", "repl")
+        }
+        spec.it("cascades them, as low as they fit") callback {
+            d, clock, repl = schevana_desk()
+            tile(d)
+            cascade(d)
+            spec.assert_str_eq(box(clock), "60 44 588 718", "clock")
+            spec.assert_str_eq(box(repl), "94 44 588 718", "repl")
+        }
+        spec.it("brings the bottom one forward when it cycles") callback {
+            d, clock, _repl = schevana_desk()
+            cycle(d)
+            spec.assert_eq(focused(d).id, clock.id, "the clock has the keyboard")
+            spec.assert_eq(window_at_rank(d, 1).id, clock.id, "and is on top")
+        }
+        spec.it("maximizes one, and puts it back where it was") callback {
+            d, clock, _repl = schevana_desk()
+            toggle_maximize(d, clock.id)
+            spec.assert_str_eq(box(clock), "0 28 1200 734", "all the room")
+            toggle_maximize(d, clock.id)
+            spec.assert_str_eq(box(clock), "930 60 230 290", "and back")
+        }
+    }
+
+    spec.describe(fw, "the keyboard") {
+        spec.it("goes to the window under one that is minimized") callback {
+            d, clock, repl = schevana_desk()
+            minimize(d, repl.id)
+            spec.assert_eq(d.focus, clock.id, "clock")
+            focus_win(d, repl.id)
+            spec.assert_true(is_visible(repl), "focusing shows it again")
+        }
+        spec.it("goes to nobody when the last window closes") callback {
+            d, clock, repl = schevana_desk()
+            _a = close_win(d, clock.id)
+            _b = close_win(d, repl.id)
+            spec.assert_eq(d.focus, 0, "none")
+            cycle(d)
+            spec.assert_eq(window_count(d), 0, "and cycling none is harmless")
+        }
+        spec.it("comes and goes with a window's taskbar button") callback {
+            d, clock, repl = schevana_desk()
+            toggle_from_taskbar(d, clock.id)
+            spec.assert_eq(d.focus, clock.id, "forward")
+            toggle_from_taskbar(d, clock.id)
+            spec.assert_eq(clock.state, MINIMIZED, "then away")
+            spec.assert_eq(d.focus, repl.id, "and the other has it")
+        }
+        spec.it("keeps a maximized window maximized through the taskbar") callback {
+            d, clock, _repl = schevana_desk()
+            toggle_maximize(d, clock.id)
+            minimize(d, clock.id)
+            focus_win(d, clock.id)
+            spec.assert_eq(clock.state, MAXIMIZED, "as it was")
+        }
+    }
+
+    spec.describe(fw, "a window that belongs to another") {
+        spec.it("is raised, minimized and closed with it") callback {
+            d, clock, repl = schevana_desk()
+            panel = open_win(d, "repl", "Panel", 100, 100)
+            panel.owner = repl.id
+            focus_win(d, clock.id)
+            focus_win(d, repl.id)
+            spec.assert_eq(window_at_rank(d, 2).id, panel.id, "above its owner")
+            minimize(d, repl.id)
+            spec.assert_false(is_visible(panel), "minimized with it")
+            gone = close_win(d, repl.id)
+            spec.assert_eq(gone.len, 2, "closed with it")
+            spec.assert_eq(window_count(d), 1, "the clock is left")
+        }
+    }
+
+    spec.describe(fw, "a window's box") {
+        spec.it("can't be dragged out of reach") callback {
+            d, clock, _repl = schevana_desk()
+            move_win(d, clock, 5000, 5000)
+            spec.assert_true(clock.x <= 1172 && clock.y <= 722, box(clock))
+            move_win(d, clock, -5000, -5000)
+            spec.assert_true(clock.x >= -14 && clock.y + clock.h >= 108, box(clock))
+        }
+        spec.it("is never smaller than its least") callback {
+            d, clock, _repl = schevana_desk()
+            resize_win(d, clock, 10, 10)
+            spec.assert_str_eq(box(clock), "930 60 148 80", "the least")
+        }
+        spec.it("follows the desktop's size when maximized") callback {
+            d, clock, repl = schevana_desk()
+            toggle_maximize(d, repl.id)
+            resize_desk(d, 0, 28, 800, 500)
+            spec.assert_str_eq(box(repl), "0 28 800 500", "fills it")
+            spec.assert_true(clock.x <= 772, "and the clock is in reach")
+        }
+    }
+
+    spec.describe(fw, "an app's color") {
+        spec.it("is the one Schevana gives it") callback {
+            spec.assert_eq(app_color_index("repl", 9), 1, "repl")
+            spec.assert_eq(app_color_index("clock", 9), 6, "clock")
+            spec.assert_eq(app_color_index("prism-relay", 9), 2, "prism")
+        }
+    }
+    return spec.run_summary(fw)
+}

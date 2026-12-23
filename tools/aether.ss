@@ -463,6 +463,9 @@
     [(errorf) (list 'prim 'errorf (list 'const (caddr x)))]
     [(with-translation with-scale with-clip with-turn)
      (list 'with op (ps (cadr x)) (parse-sequence (cddr x) env f '()))]
+    [(ui-icon-grid)   ; a drawing on a grid of 24, s wide at (x, y)
+     (pt `(with-translation (,(caadr x) ,(cadadr x))
+            (with-scale ((/ ,(caddr (cadr x)) 24)) ,@(cddr x))))]
     [(random) (list 'prim 'random (p (cadr x)))]
     [else
      (cond
@@ -1307,7 +1310,8 @@
                                     (datum-text d t)))
                           (cadr values))])
           (cons (join-strings tests " || ") (if (null? (cdr tests)) 7 1)))
-        (call-text "has_int" (list it values)))))
+        (call-text (if (memq t '(symbol string)) "has_text" "has_int")
+                   (list it values)))))
 (define-prim (one-of memq memv) 'bool
   (lambda (args) (one-of (car args) (cadr args))))
 
@@ -2561,15 +2565,11 @@
                    "across")
            (format "// ~a's paint." (fun-out f)))
      (wrapped
-      (format "paint_~a(pix: @keep byte[], across: int, from: int, to: int~a) {"
+      (format "paint_~a(pix: byte[], across: int, from: int, to: int~a) {"
               (fun-out f)
               (apply string-append
-                     (map (lambda (p) (format ", ~a: ~a" (car p)
-                                              (if (memv #\[ (string->list
-                                                             (cdr p)))
-                                                  (string-append
-                                                   "@keep " (cdr p))
-                                                  (cdr p))))
+                     (map (lambda (p)
+                            (format ", ~a: ~a" (car p) (cdr p)))
                           ps))))
      (list "    for (py = from; py < to; py++) {"
            "        for (px = 0; px < across; px++) {"

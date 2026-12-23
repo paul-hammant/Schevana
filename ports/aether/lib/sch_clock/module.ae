@@ -1,0 +1,37 @@
+// sch_clock: what time it is here. Aether's library knows UTC, so the C
+// library says how the clock on the wall stands (GAPS.md).
+
+exports (here, date_text, clock_text, Stamp, ms_now)
+
+import std.time
+import sch_core (pad2)
+import sch_draw (Moment, moment)
+
+extern localtime_r(clock: ptr, out: ptr) -> ptr @c_import
+
+struct Stamp { year: int, month: int, day: int, weekday: int, at: Moment }
+
+ms_now() -> long { return time.now_ms() }
+
+here() -> Stamp {
+    clock = make([]long, 1)
+    clock[0] = time.now_ms() / 1000
+    tm = make([]int, 16)
+    _p = localtime_r(clock as ptr, tm as ptr)
+    return Stamp { year: 1900 + tm[5], month: tm[4] + 1, day: tm[3],
+                   weekday: tm[6], at: moment(tm[2], tm[1], tm[0]) }
+}
+
+const DAYS[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
+                  "Sep", "Oct", "Nov", "Dec"]
+
+// "Mon 23 Nov"
+date_text(s: Stamp) -> string {
+    return "${DAYS[s.weekday]} ${s.day} ${MONTHS[s.month - 1]}"
+}
+
+// "22:24:16"
+clock_text(s: Stamp) -> string {
+    return "${pad2(s.at.hour)}:${pad2(s.at.minute)}:${pad2(s.at.second)}"
+}

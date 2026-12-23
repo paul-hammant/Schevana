@@ -169,6 +169,36 @@
   '(imports sch_core sch_draw)
   '(roots (draw-clock-face Moment float float)))
 
+(port! 'sch_icons
+  '(from "schevana/apps/clock.sls" "schevana/apps/repl.sls"
+         "schevana/apps/tasks.sls" "schevana/apps/settings.sls"
+         "schevana/apps/monitor.sls" "schevana/apps/pipeline.sls"
+         "schevana/apps/envs.sls" "schevana/apps/debug-repl.sls"
+         "demo/boids.sls" "demo/boids3d.sls" "demo/life.sls"
+         "demo/rings.sls" "demo/sketch.sls" "demo/springies.sls"
+         "demo/widgets.sls" "games/fireflies.sls" "games/prism-relay.sls")
+  '(says "The apps' icons, each drawn s wide with its corner at (x, y).")
+  '(extern (ui-icon-ink ((slice symbol) ink) plain ink "icon_ink"))
+  '(imports sch_core sch_draw)
+  (cons 'roots
+        (map (lambda (name) (list name 'float 'float 'float '(slice symbol)))
+             '(clock-draw-icon
+               repl-draw-icon
+               tasks-draw-icon
+               settings-draw-icon
+               monitor-draw-icon
+               pipeline-draw-icon
+               debug-repl-draw-icon
+               boids-draw-icon
+               boids3d-draw-icon
+               life-draw-icon
+               rings-draw-icon
+               sketch-draw-icon
+               springies-draw-icon
+               widgets-draw-icon
+               fireflies-draw-icon
+               prism-draw-icon))))
+
 ;;; ------------------------------------------------------------------ data
 ;;; What a library registers as it loads is read out of its forms, and
 ;;; written as Aether's data.
