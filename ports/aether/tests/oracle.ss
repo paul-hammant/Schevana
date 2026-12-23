@@ -126,7 +126,8 @@
                       (map (lambda (c) (format " ~a" (ink-text c)))
                            colors))))]
     [else
-     (let-values ([(r g b a) (core-color-rgba c)])
+     (let-values ([(r g b a)
+                                                    (core-color-rgba c)])
        (format "~a,~a,~a,~a" (stroke-round r) (stroke-round g)
                (stroke-round b) (stroke-round a)))]))
 (define (shape what numbers c)
@@ -522,7 +523,8 @@
            (for-each (lambda (k)
                        (let ([c (core-theme k)])
                          (say p k (if (fixnum? c) c
-                                      (let-values ([(r g b a) (core-color-rgba c)])
+                                      (let-values ([(r g b a)
+                                                    (core-color-rgba c)])
                                         (ink-text c))))))
                      '(bg-0 bg-1 bg-2 bg-3 text text-dim text-faint accent
                        accent-2 red orange yellow green cyan teal magenta

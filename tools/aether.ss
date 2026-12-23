@@ -770,7 +770,8 @@
   (let ([t (join old new)])
     (unless (equal? t old) (set! changed? #t) (set t))))
 (define (grow-var! v t) (grow! (var-type v) t (lambda (t) (var-type-set! v t))))
-(define (grow-field! f t) (grow! (fld-type f) t (lambda (t) (fld-type-set! f t))))
+(define (grow-field! f t)
+  (grow! (fld-type f) t (lambda (t) (fld-type-set! f t))))
 
 (define (strip-opt t) (if (and (pair? t) (eq? (car t) 'opt)) (cadr t) t))
 (define (element t)

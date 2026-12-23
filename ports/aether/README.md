@@ -1,0 +1,111 @@
+# Schevana in Aether
+
+Schevana's desktop and its apps on [aether-ui](../../vendor/aether-ui): the
+windows with their titles turned up the left side (the Spine style), the
+bars, the launcher, and seventeen apps.
+
+```aether
+desktop("Schevana", 1200, 800) {
+    app("Life", 720, 466) callback |p: *Pane| {
+        content(p) {
+            surface() callback |w: float, h: float| { ... }
+            each_frame() callback { ... }
+            on_keys() callback |k: string| { ... }
+        }
+    }
+    starts("Life", -1, -1)
+}
+```
+
+## Running
+
+Aether first, into `/usr/local` or a prefix of yours; aether-ui's README says
+what it needs of the system (on Linux, GTK 4):
+
+```bash
+make -C vendor/aether -j4 install PREFIX=/usr/local
+```
+
+```bash
+mkdir -p ports/aether/build
+```
+
+```bash
+ae build ports/aether/schevana.ae --lib ports/aether/lib \
+  --lib vendor/aether-ui -o ports/aether/build/schevana
+```
+
+```bash
+ports/aether/build/schevana
+```
+
+With names after it, it opens those apps: `schevana Life "Boids 3D"`.
+
+## How it is made
+
+**Scheme translates Scheme.** `tools/aether.ss` reads Schevana's libraries as
+data, works out the types from how values are used, and writes Aether: a
+record becomes a struct, a named let a `while`, an inner procedure a function
+given what it captured, a shader a function of a pixel. It does the parts
+where a slip would be hard to see: puzzles, simulations, paints, compute
+shaders, icons, palettes, the backlog. `tools/aether/ports.ss` says what each
+port takes. The files it writes say so at the top; don't edit them, run
+
+```bash
+scheme --script tools/aether.ss --all
+```
+
+**The rest is written by hand**, in the style of Aether's
+`docs/closures-and-builder-dsl.md`:
+
+| Library | What it is | Useful elsewhere |
+|---|---|---|
+| `sch_desktop` | the desktop as a builder: apps, panes, bars, launcher | yes |
+| `sch_wm` | the window manager alone: stacking, snapping, focus; no UI | yes |
+| `sch_kit` | aether-ui's widgets in the theme's colors | yes |
+| `sch_draw` | shapes, inks and text, turned text too, and a recorder that turns drawing into lines a test can read | yes |
+| `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
+| `sch_complete` | the matcher that ranks `swt` as `set-window-title!` | yes |
+| `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
+| `sch_crew` | a loop shared out among threads | yes |
+| `sch_tasks` | a task board, and boards written as blocks | yes |
+| `app_*` | an app each | |
+
+## Tests
+
+```bash
+ports/aether/tests/run.sh
+```
+
+- **translator**: the written files are what the translator writes now.
+- **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
+  what they compute and draw; `trace.ae` does the same with the ports;
+  `compare.ss` holds the lists to each other, line by line. About 30,000
+  lines, over twelve scenarios.
+- **unit**: the window manager, the board, the Lisp, the crew.
+- **desktop**: the real program, driven by presses, drags and keys.
+
+The oracle doesn't cover Springies' and Boids' own random kicks (Schevana
+draws them in an order Scheme leaves open), the icons, the pixels that reach
+the screen, or the apps' own code around the ports, which was looked at.
+
+Only Linux with GTK 4 has been run. The changes to aether-ui's Windows back
+end were compiled, not run; those to the Mac's, iOS's and Android's were not
+even compiled.
+
+## What differs from Schevana
+
+- One style, Spine; all the palettes.
+- The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
+  and to define things, with no macros, libraries or live redefinition of the
+  system. Environments are namespaces of that Lisp, and the Debug REPL keeps
+  names only.
+- Paints and compute shaders run on the CPU, on four threads, at half the
+  size. Boids 3D takes up to 2000 birds, not 4096.
+- Pipeline shows the drawing's records; there is no GPU tape to show.
+- The look isn't saved, and cards aren't dragged on the Tasks board: their
+  status is chosen instead.
+- Four of the backlog's tasks, whose descriptions Schevana reads from files,
+  are left out.
+
+What Aether and aether-ui made hard is in [GAPS.md](GAPS.md).

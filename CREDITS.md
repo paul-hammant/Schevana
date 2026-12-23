@@ -168,3 +168,12 @@ window buttons' crosses, the dropdown's arrow, the spinner) are drawn from
 their geometry, and the wallpaper is circles over GNOME's fallback blues,
 not GNOME's image. The style's text is Cantarell, which Debian sets for
 GNOME 48; the OKLab conversion is Björn Ottosson's published one.
+
+## Aether and aether-ui
+
+`vendor/aether` and `vendor/aether-ui` are the sources of
+[Aether](https://github.com/aether-lang-dev/aether) and
+[aether-ui](https://github.com/aether-lang-dev/aether-ui), both MIT, with
+the notices they carry; `vendor/README.md` says at which commits and what
+is changed. The ports in `ports/aether` that `tools/aether.ss` translates
+keep the credits of what they come from, above.

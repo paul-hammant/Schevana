@@ -110,6 +110,12 @@ A programmer's guide, with examples to try at the REPL, in reading order:
 - [Platforms](docs/PLATFORMS.md): what has run where;
   [NVIDIA on Linux](docs/LINUX_NVIDIA_TUNING.md)
 
+## In Aether
+
+[ports/aether](ports/aether/README.md) is the desktop and its apps on
+aether-ui, much of it translated from these libraries by
+`tools/aether.ss` and held to what they compute and draw.
+
 ## Tests
 
 ```bash
