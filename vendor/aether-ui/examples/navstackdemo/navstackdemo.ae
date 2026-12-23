@@ -1,0 +1,84 @@
+// Aether UI NavigationStack example — push/pop pages with back chrome.
+//
+// The navstack ABI has existed as an UNEXERCISED stub: all three backends
+// implement push, but nothing drove it, nothing asserted it, and the `title`
+// argument was discarded by every one of them ((void)title in gtk4, win32 and
+// macOS alike) so there was no back chrome to speak of. This demo is the
+// exercise, and tests/spec_navstackdemo the assertion.
+//
+// Shape borrowed from swiby's multi-page apps: a stack of pages, each pushed
+// with a title, a back affordance that pops, and a breadcrumb showing where
+// you are. Everything here is REAL widgets, so the driver sees pages appear
+// and disappear -- which is the only way this feature can be tested at all.
+//
+//   AetherUIDriver: AETHER_UI_TEST_PORT arms the server (9222).
+
+import ui
+import ui (content_inset, window, vstack, hstack, text, btn, divider, navstack,
+    nav_push, nav_pop, nav_depth, nav_page, spacer, enable_test_server)
+import std.os (os_getenv)
+import std.string
+
+
+main() {
+    // Depth is tracked here rather than read back from the stack: no backend
+    // exposes its page count, which is itself worth noting -- the driver can
+    // see WHICH page is visible (the page's widgets appear in /widgets) but
+    // not how deep the stack is.
+    depth = 1
+
+    window("navstack demo", 520, 420) {
+        root = vstack(8) {
+            crumb = text("Home")
+            status = text("depth: 1")
+            // The BACKEND's own count, via nav_depth. Reported separately from
+            // the app's `depth` so the spec can prove the toolkit tracks this
+            // rather than the app having to.
+            backend_depth = text("pages: 0")
+            divider()
+
+            nav = navstack()
+
+            divider()
+            hstack(8) {
+                _push = btn("Push page") callback {
+                    depth = depth + 1
+                    title = string.concat("Page ", string.from_int(depth))
+                    // DECLARATIVE: the page IS the scope. nav_page is a
+                    // builder -- the block builds the body, then the body
+                    // pushes it. Compare the handle form this replaced, which
+                    // had to build a vstack outside the stack and hand the
+                    // handle over (docs/design/declarative-consistency-audit.md).
+                    nav_page(nav, title) {
+                        _t = text(title)
+                        _h = text("pushed onto the navigation stack")
+                    }
+                    ui.set_text(crumb, title)
+                    ui.set_text(status,
+                        string.concat("depth: ", string.from_int(depth)))
+                    ui.set_text(backend_depth,
+                        string.concat("pages: ", string.from_int(nav_depth(nav))))
+                }
+                _back = btn("Back") callback {
+                    if depth > 1 {
+                        nav_pop(nav)
+                        depth = depth - 1
+                        crumb_text = "Home"
+                        if depth > 1 {
+                            crumb_text = string.concat("Page ", string.from_int(depth))
+                        }
+                        ui.set_text(crumb, crumb_text)
+                        ui.set_text(status,
+                            string.concat("depth: ", string.from_int(depth)))
+                        ui.set_text(backend_depth,
+                            string.concat("pages: ", string.from_int(nav_depth(nav))))
+                    }
+                }
+                spacer()
+            }
+        }
+        // The standard window gutter: content not flush against the frame.
+        _ci = content_inset(root)
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

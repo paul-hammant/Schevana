@@ -1,0 +1,48 @@
+// Aether UI per-widget shortcut scope — a shortcut active only while a
+// particular widget has focus. Two fields; Enter means different things
+// depending on which is focused (and nothing when neither is).
+import ui
+import ui (NO_WIDGET, window, vstack, hstack, text, textfield, widget_shortcut, on_key,
+    focus, enable_test_server)
+import std.os (os_getenv)
+
+
+main() {
+    status_h = NO_WIDGET
+    window("per-widget shortcut", 360, 220) {
+        vstack(8) {
+            status = text("status: idle")
+            status_h = status
+            name = textfield("name…") callback |_v: string| {}
+            city = textfield("city…") callback |_v: string| {}
+            // Enter in `name` submits the name; Enter in `city` submits the city.
+            widget_shortcut(name, "Return") callback {
+                ui.set_text(status_h, "status: name submitted")
+            }
+            widget_shortcut(city, "Return") callback {
+                ui.set_text(status_h, "status: city submitted")
+            }
+            // A CONTAINER as the scope: `panel` never has focus itself, only
+            // the field two levels inside it does, and the shortcut must still
+            // fire -- "while widget (or a descendant) has focus". on_key makes
+            // the same promise for unbound keys.
+            panel = vstack(4) {
+                text("panel")
+                hstack(4) {
+                    _note = textfield("note…") callback |_v: string| {}
+                }
+            }
+            widget_shortcut(panel, "Ctrl+J") callback {
+                ui.set_text(status_h, "status: panel shortcut")
+            }
+            on_key(panel, |k: string, _m: int| {
+                if k == "k" {   // Ctrl+K: bound by no shortcut, so it reaches on_key
+                    ui.set_text(status_h, "status: panel key")
+                }
+            })
+            // Focus the name field by default so the spec has a known start.
+            focus(name)
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

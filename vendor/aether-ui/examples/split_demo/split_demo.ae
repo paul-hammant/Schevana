@@ -1,0 +1,101 @@
+// Aether UI layout example (roadmap item 7).
+//
+// ui.on_layout(stack) callback |w, h|: the generalized GeometryReader —
+// fires after the stack's allocation changes; the demo mirrors the root
+// size into a label.
+//
+// ui.splitview("h") { pane1  pane2 }: a native draggable two-pane splitter
+// (GtkPaned). The two panes are ordinary widget trees; the splitter position
+// is script- and driver-settable (split_set_position / POST
+// /widget/{id}/split_position?px=).
+
+import ui
+import ui (NO_WIDGET, content_inset, window, vstack, hstack, text, btn, divider, splitview,
+    split_position, split_set_position, on_layout, style_weight, wrap,
+    canvas_create, canvas_size, canvas_widget, fill_width,
+    enable_test_server)
+import std.os (os_getenv)
+import std.string
+
+
+main() {
+    geo = NO_WIDGET
+    window("split demo", 640, 400) {
+        root = vstack(6) {
+            status = text("position: ?")
+            geo = text("geometry: ?")
+            divider()
+            lbox = NO_WIDGET
+            rbox = NO_WIDGET
+            sv = splitview("h") {
+                lbox = vstack(4) {
+                    _l1 = text("left pane")
+                    _l2 = text("alpha")
+                }
+                rbox = vstack(4) {
+                    _r1 = text("right pane")
+                    _r2 = text("omega")
+                    // Sized, then told to fill: at least 120 wide, and the
+                    // pane's width -- a colour picker under an inspector's
+                    // fields. On AppKit the size stayed an equality, and the
+                    // canvas's stretch to the pane's edge held the pane at
+                    // its 120: the splitter could not widen it.
+                    strip = canvas_create(120, 24)
+                    canvas_size(strip, 120, 24)
+                    fill_width(canvas_widget(strip))
+                }
+            }
+            divider()
+            // weights: "one" and "three" split the row's leftover 1:3
+            // (the "fixed" label keeps its natural size).
+            wrow = hstack(0) {
+                _fx = text("fixed")
+                wa = text("one")
+                wb = text("three")
+                style_weight(wa, 1)
+                style_weight(wb, 3)
+            }
+            divider()
+            // wrap: chips flow onto more lines as the window narrows.
+            _wr = wrap() {
+                _c1 = text("chip-alpha")
+                _c2 = text("chip-beta")
+                _c3 = text("chip-gamma")
+                _c4 = text("chip-delta")
+                _c5 = text("chip-epsilon")
+                _c6 = text("chip-zeta")
+            }
+            _b = btn("Read position") callback {
+                p = split_position(sv)
+                ui.set_text(status, "position: ${p}")
+            }
+            _c = btn("Center") callback {
+                split_set_position(sv, 320)
+            }
+            // A hidden pane gives all of its room to the other.
+            _hl = btn("Left only") callback {
+                ui.set_hidden(lbox, 0)
+                ui.set_hidden(rbox, 1)
+            }
+            _hr = btn("Right only") callback {
+                ui.set_hidden(rbox, 0)
+                ui.set_hidden(lbox, 1)
+            }
+            _hb = btn("Both panes") callback {
+                ui.set_hidden(lbox, 0)
+                ui.set_hidden(rbox, 0)
+            }
+        }
+        // The standard window gutter -- and the parity guard for #185: the
+        // spec reads root's on_layout geometry and expects the window's
+        // width, insets included, on every backend.
+        _ci = content_inset(root)
+        // The GeometryReader: root reports its size whenever it changes
+        // (window resizes included). D2's driver spec resizes the window
+        // and reads this label.
+        on_layout(root) callback |w: int, h: int| {
+            ui.set_text(geo, "geometry: ${w}x${h}")
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

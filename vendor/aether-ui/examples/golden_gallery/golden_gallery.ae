@@ -1,0 +1,439 @@
+// golden_gallery.ae — the golden-image regression gallery.
+//
+// Four deterministic vg scenes — primitives, the geometric stroker, type
+// as paths, a fixed-pose vg3d cube — each on a size-PINNED canvas (unequal
+// canvas allocations once impersonated a renderer bug; never again). A
+// fifth, "themed", is drawn from a light or a dark colour scheme by the
+// mode the app is in (toolkit-envy T10): its goldens are per scheme
+// (tests/goldens/shared/themed-light.sig and -dark.sig) and shared by every
+// backend, since it is cell-aligned rectangles with no antialiased edge.
+// The spec checks all five in light and again in dark: the four fixed
+// scenes must not move with the mode, and the themed one must follow it.
+// "Check" reduces each canvas to a SIGNATURE — a 24x16 grid of per-cell
+// averaged RGB read through ui.canvas_read_pixel, i.e. through the same
+// replay path the platform paints with — and compares it against the
+// checked-in golden at tests/goldens/<backend>/<name>.sig with a per-cell
+// tolerance. The verdict lands in a label the AetherUIDriver spec asserts.
+//
+// Signatures, not PNGs, are the gate: text, git-diffable, no image
+// decoder needed anywhere. PNGs are still dumped beside the check (into
+// target/golden_out/) purely for human eyes when a golden breaks.
+//
+// Blessing: GOLDEN_UPDATE=1 makes "Check" WRITE the current signatures as
+// the new goldens instead of comparing. Goldens are per-BACKEND (gtk4 is
+// shared by Linux and FreeBSD; win32; macos) because antialiasing is a
+// renderer property, and the tolerance absorbs same-renderer version
+// drift: a cell fails at max-channel delta > 24, a canvas fails with > 2
+// bad cells of 384 — wide enough for AA shimmer, far too narrow for a
+// missing shape, a wrong colour, or a vanished background.
+//
+// Run: DISPLAY=:0 ./target/build/examples/golden_gallery/bin/golden_gallery
+
+import ui (
+    window, vstack, hstack, text, btn, enable_test_server,
+    canvas_read_pixel, canvas_widget, canvas_write_png, style_width, style_height,
+    backend_name, ui_state_s, ui_set_s, bind_text,
+    color_scheme, role, role_of, scheme_for_mode, is_dark_mode, on_appearance_change,
+    canvas_clear, canvas_redraw
+)
+import vg.live (vg, canvas_region, region_set_animated, vg_flush_live)
+import vg (
+    view_box, rect, circle, path, fill, stroke, linecap, linejoin,
+    vg_root, node_scene, scene_canvas, use_font, text_path
+)
+import vg.geom.polypath (
+    pp_new, pp_begin, pp_push, pp_stroke, pp_to_path, pp_free,
+    PP_JOIN_MITER, PP_JOIN_ROUND, PP_CAP_BUTT, PP_CAP_ARROW
+)
+import vg.geom.vec3 (v3_new)
+import vg.geom.mat4 (m4_mul, m4_perspective, m4_look_at, m4_rotation_y, m4_rotation_x)
+import vg.geom.mesh (mesh_box)
+import vg.render3d (render_mesh)
+import std.io (read_file, write_file)
+import std.strbuilder
+import std.string
+import std.os (os_getenv)
+
+extern malloc(size: int) -> ptr
+extern lrint(x: float) -> long
+
+const GG_W: int = 240
+const GG_H: int = 160
+const GG_GRID_X: int = 24
+const GG_GRID_Y: int = 16
+const GG_CELL_TOL: int = 24     // max per-channel delta before a cell fails
+const GG_BAD_CELLS: int = 2     // failing cells tolerated per canvas
+
+struct App {
+    c_prims: int
+    c_stroke: int
+    c_type: int
+    c_cube: int
+    c_themed: int
+    themed_scene: ptr
+    st_verdict: int
+}
+
+// The two colour schemes the themed scene is drawn from (toolkit-envy T10:
+// every golden in both schemes). Module state because a canvas_region draw
+// callback captures nothing.
+var g_light: ptr = null
+var g_dark: ptr = null
+
+// ─── The signature: 24x16 cells, 4 samples each, averaged, hex ──────────────
+cell_hex(v: int) -> string {
+    b = strbuilder.new(4)
+    _ = strbuilder.append_hex(b, v as long, 6)
+    return strbuilder.finish(b)
+}
+
+signature(cid: int) -> string {
+    b = strbuilder.new(GG_GRID_X * GG_GRID_Y * 8)
+    _ = strbuilder.append(b, "aeui-golden v1 ${GG_W}x${GG_H} ${GG_GRID_X}x${GG_GRID_Y}\n")
+    cw = GG_W / GG_GRID_X
+    ch = GG_H / GG_GRID_Y
+    gy = 0
+    while gy < GG_GRID_Y {
+        gx = 0
+        while gx < GG_GRID_X {
+            rs = 0
+            gs = 0
+            bs = 0
+            k = 0
+            while k < 4 {
+                ox = 2
+                oy = 2
+                if k == 1 || k == 3 { ox = cw - 3 }
+                if k == 2 || k == 3 { oy = ch - 3 }
+                pv = canvas_read_pixel(cid, gx * cw + ox, gy * ch + oy, GG_W, GG_H)
+                rs = rs + ((pv >> 16) & 255)
+                gs = gs + ((pv >> 8) & 255)
+                bs = bs + (pv & 255)
+                k = k + 1
+            }
+            packed = ((rs / 4) << 16) + ((gs / 4) << 8) + (bs / 4)
+            _ = strbuilder.append(b, cell_hex(packed))
+            if gx < GG_GRID_X - 1 { _ = strbuilder.append(b, " ") }
+            gx = gx + 1
+        }
+        _ = strbuilder.append(b, "\n")
+        gy = gy + 1
+    }
+    return strbuilder.finish(b)
+}
+
+// Parse one hex cell out of a signature body at cell index i (grid order).
+// Signatures are fixed-format, so cells sit at computable offsets.
+//
+// `eol` is the bytes each row's terminator occupies: 1 for LF, 2 for CRLF.
+// It is a PARAMETER rather than a constant because GIT hands this file over
+// with either one. winbaz has core.autocrlf=true, so `git checkout` wrote the
+// working copy as CRLF -- 2717 bytes in the repo becoming 2734 on disk. (Not
+// the writer: blessing on Windows produces LF, verified.) With a hardcoded
+// stride every offset past row 0 drifts by a byte per row and the file reads
+// as garbage. That is what "prims MALFORMED" on winbaz was.
+//
+// Reading it correctly did NOT make win32 green, and that is the point of
+// fixing it: underneath the corruption all four win32 goldens are simply
+// STALE -- 11 of 16 rows differ on stroke, real scene colours in shifted
+// positions, i.e. rendering that legitimately moved since 2026-08-01. The
+// CRLF bug had been hiding that behind an unreadable file. .gitattributes
+// pins *.sig to LF so the checkout stays canonical.
+sig_cell(sig: string, header_len: int, i: int, eol: int) -> int {
+    row = i / GG_GRID_X
+    col = i % GG_GRID_X
+    // 6 hex + a separator per cell, but the LAST separator on a row is the
+    // line terminator, which may be 2 bytes.
+    line_len = GG_GRID_X * 7 + (eol - 1)
+    at = header_len + row * line_len + col * 7
+    v = 0
+    k = 0
+    while k < 6 {
+        c = string_char_at(sig, at + k)
+        d = 0
+        if c >= 48 && c <= 57 { d = c - 48 }
+        if c >= 97 && c <= 102 { d = c - 87 }
+        v = v * 16 + d
+        k = k + 1
+    }
+    return v
+}
+extern string_char_at(s: string, index: int) -> int
+
+sig_header_len(sig: string) -> int {
+    at = string.string_index_of_from(sig, "\n", 0)
+    return at + 1
+}
+
+// Bytes this signature uses per line terminator: 2 for CRLF, 1 for LF. See
+// sig_cell for why a golden may legitimately be either.
+sig_eol(sig: string) -> int {
+    at = string.string_index_of_from(sig, "\n", 0)
+    if at < 1 { return 1 }
+    if string_char_at(sig, at - 1) == 13 { return 2 }
+    return 1
+}
+
+// The header without its line terminator, so a CRLF golden and an LF one
+// compare equal on version/dimensions/grid -- the thing the header is FOR.
+sig_header_text(sig: string, hl: int, eol: int) -> string {
+    return string_substring(sig, 0, hl - eol)
+}
+
+// Compare live vs golden: number of cells whose max channel delta exceeds
+// the tolerance; -1 if the golden is unreadable/malformed.
+compare(live: string, golden: string) -> int {
+    if string.length(golden) < 32 { return 0 - 1 }
+    hl_l = sig_header_len(live)
+    hl_g = sig_header_len(golden)
+    eol_l = sig_eol(live)
+    eol_g = sig_eol(golden)
+    // Headers must agree on version/dimensions/grid -- but NOT on their line
+    // terminator, which says nothing about the rendering and differs purely by
+    // which platform blessed the file.
+    if string.equals(sig_header_text(live, hl_l, eol_l),
+                     sig_header_text(golden, hl_g, eol_g)) == 0 {
+        return 0 - 1
+    }
+    bad = 0
+    n = GG_GRID_X * GG_GRID_Y
+    i = 0
+    while i < n {
+        a = sig_cell(live, hl_l, i, eol_l)
+        g = sig_cell(golden, hl_g, i, eol_g)
+        dr = ((a >> 16) & 255) - ((g >> 16) & 255)
+        if dr < 0 { dr = 0 - dr }
+        dg = ((a >> 8) & 255) - ((g >> 8) & 255)
+        if dg < 0 { dg = 0 - dg }
+        db = (a & 255) - (g & 255)
+        if db < 0 { db = 0 - db }
+        worst = dr
+        if dg > worst { worst = dg }
+        if db > worst { worst = db }
+        if worst > GG_CELL_TOL { bad = bad + 1 }
+        i = i + 1
+    }
+    return bad
+}
+extern string_substring(s: string, start: int, end: int) -> string @heap
+
+// Check (or bless, under GOLDEN_UPDATE=1) one canvas; returns its verdict.
+check_one(name: string, cid: int) -> string {
+    return check_at(name, "tests/goldens/${backend_name()}/${name}.sig", cid)
+}
+
+// check_one against a golden at a path of its own (the shared themed ones).
+check_at(name: string, gpath: string, cid: int) -> string {
+    live = signature(cid)
+    // Human artifact beside the gate, always.
+    _png = canvas_write_png(cid, "target/golden_out/${name}.png", GG_W, GG_H)
+    if os_getenv("GOLDEN_UPDATE") != null {
+        werr = write_file(gpath, live)
+        if string.length(werr) > 0 { return "${name} BLESS-FAILED(${werr})" }
+        return "${name} blessed"
+    }
+    golden, rerr = read_file(gpath)
+    if string.length(rerr) > 0 { return "${name} NO-GOLDEN" }
+    bad = compare(live, golden)
+    if bad < 0 { return "${name} MALFORMED" }
+    if bad > GG_BAD_CELLS { return "${name} FAIL(${bad} cells)" }
+    return "${name} PASS"
+}
+
+// The mode the app is drawing in now, as the themed golden's suffix and the
+// verdict's tag.
+mode_name() -> string {
+    if is_dark_mode() == 1 { return "dark" }
+    return "light"
+}
+
+run_check(app: *App) {
+    v1 = check_one("prims", app.c_prims)
+    v2 = check_one("stroke", app.c_stroke)
+    v3 = check_one("type", app.c_type)
+    v4 = check_one("cube", app.c_cube)
+    // The themed scene has a golden per scheme, the same on every backend:
+    // it is cell-aligned rectangles only, so no renderer's antialiasing
+    // reaches a sample.
+    tn = "themed-${mode_name()}"
+    v5 = check_at(tn, "tests/goldens/shared/${tn}.sig", app.c_themed)
+    all = "DIVERGED"
+    p1 = string.contains(v1, "PASS")
+    p2 = string.contains(v2, "PASS")
+    p3 = string.contains(v3, "PASS")
+    p4 = string.contains(v4, "PASS")
+    p5 = string.contains(v5, "PASS")
+    if p1 == 1 && p2 == 1 && p3 == 1 && p4 == 1 && p5 == 1 { all = "ALL-GREEN" }
+    if os_getenv("GOLDEN_UPDATE") != null { all = "BLESSED" }
+    s = ui_set_s(app.st_verdict, "golden (${mode_name()}): ${v1} | ${v2} | ${v3} | ${v4} | ${v5} | ${all}")
+    if s < 0 { return }
+}
+
+// "#rrggbb" for a role of the scheme the app is drawing in.
+role_hex(name: string) -> string {
+    sc = scheme_for_mode(g_light, g_dark)
+    b = strbuilder.new(8)
+    _ = strbuilder.append(b, "#")
+    _h = strbuilder.append_hex(b, role_of(sc, name) as long, 6)
+    return strbuilder.finish(b)
+}
+
+// Draw the themed scene: a page, a card with an outline, a primary button
+// with its label, lines of text and an accent mark, all from the scheme's
+// roles. Every edge is on the signature's 10 px cell grid.
+draw_themed(rn: ptr) {
+    page = rect(rn, 0.0, 0.0, 240.0, 160.0)
+    fill(page, role_hex("surface"))
+    edge = rect(rn, 20.0, 20.0, 200.0, 120.0)
+    fill(edge, role_hex("outline"))
+    card = rect(rn, 30.0, 30.0, 180.0, 100.0)
+    fill(card, role_hex("card"))
+    l1 = rect(rn, 40.0, 40.0, 120.0, 10.0)
+    fill(l1, role_hex("on_surface"))
+    l2 = rect(rn, 40.0, 60.0, 90.0, 10.0)
+    fill(l2, role_hex("on_surface"))
+    mark = rect(rn, 170.0, 40.0, 30.0, 30.0)
+    fill(mark, role_hex("accent"))
+    button = rect(rn, 40.0, 90.0, 100.0, 30.0)
+    fill(button, role_hex("primary"))
+    label = rect(rn, 60.0, 100.0, 60.0, 10.0)
+    fill(label, role_hex("on_primary"))
+}
+
+make_schemes() {
+    g_light = color_scheme()
+    role(g_light, "surface", 0xF4F5F7)
+    role(g_light, "card", 0xFFFFFF)
+    role(g_light, "outline", 0xC7CDD7)
+    role(g_light, "on_surface", 0x1F2937)
+    role(g_light, "accent", 0xDB2777)
+    role(g_light, "primary", 0x2563EB)
+    role(g_light, "on_primary", 0xFFFFFF)
+    g_dark = color_scheme()
+    role(g_dark, "surface", 0x101114)
+    role(g_dark, "card", 0x1B1D22)
+    role(g_dark, "outline", 0x3A3F4A)
+    role(g_dark, "on_surface", 0xE5E7EB)
+    role(g_dark, "accent", 0xF472B6)
+    role(g_dark, "primary", 0x3B82F6)
+    role(g_dark, "on_primary", 0x0B1220)
+}
+
+// ─── The scenes ────────────────────────────────────────────────────────
+pin(cid: int) {
+    _w = style_width(canvas_widget(cid), GG_W)
+    _h = style_height(canvas_widget(cid), GG_H)
+}
+
+main() {
+    app = malloc(sizeof(App)) as *App
+    verdict = ui_state_s("golden: unchecked")
+    app.st_verdict = verdict
+
+    make_schemes()
+    // The OS (or the driver's POST /appearance) flipped light and dark: draw
+    // the themed scene again from the other scheme.
+    on_appearance_change(|dark: int| {
+        canvas_clear(app.c_themed)
+        vg_flush_live(app.themed_scene, app.c_themed, 0.0)
+        canvas_redraw(app.c_themed)
+    })
+
+    window("Golden gallery", 560, 660) {
+        vstack(8) {
+            text("Deterministic scenes → per-cell signatures vs tests/goldens/<backend>/")
+            hstack(10) {
+                vg(view_box(0, 0, 240, 160), GG_W, GG_H) {
+                    anchor1 = rect(0.0, 0.0, 0.0, 0.0)
+                    app.c_prims = scene_canvas(node_scene(anchor1))
+                    pin(app.c_prims)
+                    bg = rect(0.0, 0.0, 240.0, 160.0)
+                    fill(bg, "#101018")
+                    r1 = rect(14.0, 14.0, 70.0, 46.0)
+                    fill(r1, "#2563eb")
+                    r2 = rect(30.0, 34.0, 70.0, 46.0)
+                    fill(r2, "#0e9f6e")
+                    c1 = circle(170.0, 50.0, 34.0)
+                    fill(c1, "#d9a13c")
+                    stroke(c1, "#f2f5f8", 3.0)
+                    star = path("M 120 92 L 138 148 L 90 113 L 150 113 L 102 148 Z")
+                    fill(star, "#db2777")
+                }
+                vg(view_box(0, 0, 240, 160), GG_W, GG_H) {
+                    anchor2 = rect(0.0, 0.0, 0.0, 0.0)
+                    app.c_stroke = scene_canvas(node_scene(anchor2))
+                    pin(app.c_stroke)
+                    bg2 = rect(0.0, 0.0, 240.0, 160.0)
+                    fill(bg2, "#101018")
+                    zz = pp_new()
+                    pp_begin(zz, 0)
+                    pp_push(zz, 16.0, 120.0)
+                    pp_push(zz, 60.0, 40.0)
+                    pp_push(zz, 104.0, 120.0)
+                    pp_push(zz, 148.0, 40.0)
+                    ol = pp_stroke(zz, 9.0, PP_JOIN_MITER, PP_CAP_BUTT, 4.0)
+                    p1 = path(pp_to_path(ol))
+                    fill(p1, "#7dd3fc")
+                    pp_free(ol)
+                    pp_free(zz)
+                    ar = pp_new()
+                    pp_begin(ar, 0)
+                    pp_push(ar, 165.0, 130.0)
+                    pp_push(ar, 200.0, 90.0)
+                    pp_push(ar, 226.0, 116.0)
+                    ao = pp_stroke(ar, 7.0, PP_JOIN_ROUND, PP_CAP_ARROW, 4.0)
+                    p2 = path(pp_to_path(ao))
+                    fill(p2, "#a78bfa")
+                    pp_free(ao)
+                    pp_free(ar)
+                }
+            }
+            hstack(10) {
+                vg(view_box(0, 0, 240, 160), GG_W, GG_H) {
+                    anchor3 = rect(0.0, 0.0, 0.0, 0.0)
+                    app.c_type = scene_canvas(node_scene(anchor3))
+                    pin(app.c_type)
+                    bg3 = rect(0.0, 0.0, 240.0, 160.0)
+                    fill(bg3, "#101018")
+                    _f = use_font("fonts/DejaVuSans-Bold.ttf")
+                    t1 = text_path(16.0, 100.0, 52.0, "Golden")
+                    fill(t1, "#f2f5f8")
+                }
+                vg(view_box(0, 0, 240, 160), GG_W, GG_H) {
+                    anchor4 = rect(0.0, 0.0, 0.0, 0.0)
+                    app.c_cube = scene_canvas(node_scene(anchor4))
+                    pin(app.c_cube)
+                    reg = canvas_region(vg_root(node_scene(anchor4)), 0.0, 0.0, 240.0, 160.0)
+                        callback |rn: ptr, t: float| {
+                            bgc = rect(rn, 0.0, 0.0, 240.0, 160.0)
+                            fill(bgc, "#101018")
+                            cube = mesh_box(50.0, 50.0, 50.0, 0.49, 0.83, 0.99)
+                            mdl = m4_mul(m4_rotation_y(35.0), m4_rotation_x(25.0))
+                            vw = m4_look_at(v3_new(0.0, 0.0, 260.0), v3_new(0.0, 0.0, 0.0),
+                                            v3_new(0.0, 1.0, 0.0))
+                            prj = m4_perspective(35.0, 1.5, 10.0, 2000.0)
+                            _n = render_mesh(rn, cube, mdl, vw, prj, 240, 160,
+                                             v3_new(0.35, 0.55, 1.0), 0.35)
+                        }
+                    region_set_animated(reg, 0)
+                }
+            }
+            hstack(10) {
+                vg(view_box(0, 0, 240, 160), GG_W, GG_H) {
+                    anchor5 = rect(0.0, 0.0, 0.0, 0.0)
+                    app.themed_scene = node_scene(anchor5)
+                    app.c_themed = scene_canvas(app.themed_scene)
+                    pin(app.c_themed)
+                    treg = canvas_region(vg_root(node_scene(anchor5)), 0.0, 0.0, 240.0, 160.0)
+                        callback |rn: ptr, t: float| { draw_themed(rn) }
+                    region_set_animated(treg, 0)
+                }
+                text("Themed: drawn from the light or the dark scheme")
+            }
+            btn("Check") callback { run_check(app) }
+            t_v = text("golden: unchecked")
+            bind_text(t_v, verdict)
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

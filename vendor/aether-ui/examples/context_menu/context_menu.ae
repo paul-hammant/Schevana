@@ -1,0 +1,79 @@
+// Aether UI context-menu example — right-click menus on ordinary widgets.
+//
+// Demonstrates ui.context_menu_item(handle, label) callback { … }:
+// attach one or more right-click menu items to ANY widget by handle. The
+// popover and its button-3 gesture are created lazily on the first item;
+// each further call appends an item. Choosing an item closes the menu and
+// fires the item's closure.
+//
+//   - the QUOTE label carries a three-item menu (Copy text / Shout / Reset)
+//   - the button carries its own separate one-item menu (Rename me) —
+//     left-click keeps its normal callback, right-click opens the menu
+//   - the status line at the bottom reports each action
+//
+// Platform note: real on all three backends. AppKit hands the items to
+// -[NSView setMenu:] and pops them on a right click; Win32 pops a
+// TrackPopupMenu from WM_CONTEXTMENU. On GTK4 the menu is a native
+// GtkPopover (positions at the pointer, themed) on mainstream Linux
+// desktops. On ChromeOS/Crostini's sommelier compositor — where GTK4
+// popovers report mapped but never display — it falls back to a borderless
+// top-level window (auto-detected via $SOMMELIER_VERSION; override with
+// $AETHER_UI_MENU=popover|window).
+//
+// Automation note: AetherUIDriver drives it directly:
+//   POST /widget/{id}/context_menu        → open the menu ({"mapped":1})
+//   POST /widget/{id}/context_menu/{idx}  → open, then activate item idx
+// See test_context_menu.sh. The trigger is a right-click (button 3 /
+// two-finger tap), delivered via a legacy event controller so it works even
+// where GtkGestureClick drops the emulated button (sommelier).
+//
+//   AetherUIDriver: set AETHER_UI_TEST_PORT to arm the HTTP test server
+//   (9222). GET /widgets shows the label/status mutations after menu use.
+
+import ui
+import ui (window, vstack, btn, text, divider,
+    context_menu_item, clipboard_write, set_button_label, enable_test_server)
+import std.os (os_getenv)
+
+
+const QUOTE: string = "The quick brown fox jumps over the lazy dog"
+const SHOUTED: string = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG"
+
+main() {
+    window("Context menu demo", 560, 240) {
+        vstack(10) {
+            text("Right-click the quote or the button below.")
+            divider()
+
+            quote = text(QUOTE)
+            action = btn("A button with its own menu") callback {
+                // Left-click keeps its ordinary behavior; menus are on
+                // right-click only. `status` is set below, before any
+                // click can happen (the window shows after this block).
+            }
+            divider()
+            status = text("—")
+
+            // Three items on the quote label.
+            context_menu_item(quote, "Copy text") callback {
+                clipboard_write(QUOTE)
+                ui.set_text(status, "Copied the quote to the clipboard")
+            }
+            context_menu_item(quote, "Shout") callback {
+                ui.set_text(quote, SHOUTED)
+                ui.set_text(status, "Shouted")
+            }
+            context_menu_item(quote, "Reset") callback {
+                ui.set_text(quote, QUOTE)
+                ui.set_text(status, "Reset")
+            }
+
+            // A separate one-item menu on the button.
+            context_menu_item(action, "Rename me") callback {
+                _ = set_button_label(action, "Renamed via the context menu")
+                ui.set_text(status, "Button renamed")
+            }
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

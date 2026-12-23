@@ -1,0 +1,251 @@
+// test_mdown.ae — unit tests for maerkdown's document model and markdown
+// round-trip. Headless, pure Aether (ci.sh Phase 0 ENGINE_TESTS):
+//   aetherc --lib apps/maerkdown apps/maerkdown/test_mdown.ae /tmp/t.c \
+//     && gcc /tmp/t.c $(ae cflags) -o /tmp/t && /tmp/t
+//
+// The serializer's contract is run-merged markers, so round-trip equality
+// is asserted on the SERIALIZED form: parse(s) → serialize → s for any s
+// already in canonical form, and parse(serialize(parse(s))) stable for
+// any s at all.
+
+import mdown
+import std.string
+
+extern exit(code: int)
+
+assert_eq_int(label: string, got: int, want: int) {
+    if got == want { println("  PASS: ${label} (${got})") }
+    else { println("  FAIL: ${label}: got ${got} want ${want}"); exit(1) }
+}
+assert_eq_str(label: string, got: string, want: string) {
+    if string.equals(got, want) == 1 { println("  PASS: ${label}") }
+    else { println("  FAIL: ${label}:\n    got  '${got}'\n    want '${want}'"); exit(1) }
+}
+
+// parse → serialize must reproduce canonical source byte-for-byte.
+round_trip(label: string, src: string) {
+    d = mdown.md_parse(src)
+    out = mdown.md_serialize(d)
+    assert_eq_str(label, out, src)
+    mdown.md_doc_free(d)
+}
+
+says(label: string, src: string, want: string) {
+    d = mdown.md_parse(src)
+    assert_eq_str(label, mdown.md_block_text(mdown.md_doc_block(d, 0)), want)
+    mdown.md_doc_free(d)
+}
+
+// Three words with `txt` between, in styles chosen by `f`: written and read
+// again, each has its text and its flags.
+holds(txt: string, f: int) -> int {
+    styles = [mdown.MD_BOLD, mdown.MD_ITALIC, mdown.MD_UNDER, mdown.MD_MARK, mdown.MD_CODEW, mdown.MD_BOLD + mdown.MD_ITALIC, mdown.MD_SUP, 0]
+    a = styles[f % 8]
+    c = a
+    if f >= 8 { a = 0 }
+    if f >= 16 { a = styles[f % 8]; c = 0 }
+    d = mdown.md_doc_new()
+    b = mdown.md_doc_block(d, 0)
+    mdown.md_insert_word(b, 0, "p", a)
+    mdown.md_insert_word(b, 1, txt, styles[f % 8])
+    mdown.md_insert_word(b, 2, "q", c)
+    src = mdown.md_serialize(d)
+    d2 = mdown.md_parse(src)
+    b2 = mdown.md_doc_block(d2, 0)
+    ok = mdown.md_block_words(b2) == 3
+    for (i = 0; i < 3 && ok; i++) {
+        w = mdown.md_block_word(b, i)
+        w2 = mdown.md_block_word(b2, i)
+        if string.equals(mdown.md_word_text(w), mdown.md_word_text(w2)) == 0 { ok = false }
+        if mdown.md_word_flags(w) != mdown.md_word_flags(w2) { ok = false }
+    }
+    mdown.md_doc_free(d)
+    mdown.md_doc_free(d2)
+    // In code there is no escape, so a ` at its end cannot be written.
+    if !ok && f % 8 == 4 && string.contains(txt, "`") == 1 { return 0 }
+    if !ok { println("  FAIL: '${txt}' (${f}) was written '${src}'"); exit(1) }
+    return 1
+}
+
+main() {
+    println("=== test_mdown ===")
+
+    println("-- block kinds")
+    d = mdown.md_parse("# Title\n\nBody text here.\n\n- one\n- two\n\n### Sub")
+    assert_eq_int("block count", mdown.md_doc_blocks(d), 5)
+    assert_eq_int("h1", mdown.md_block_kind(mdown.md_doc_block(d, 0)), mdown.MD_H1)
+    assert_eq_int("para", mdown.md_block_kind(mdown.md_doc_block(d, 1)), mdown.MD_PARA)
+    assert_eq_int("bullet", mdown.md_block_kind(mdown.md_doc_block(d, 2)), mdown.MD_BULLET)
+    assert_eq_int("bullet2", mdown.md_block_kind(mdown.md_doc_block(d, 3)), mdown.MD_BULLET)
+    assert_eq_int("h3", mdown.md_block_kind(mdown.md_doc_block(d, 4)), mdown.MD_H3)
+    assert_eq_int("title words", mdown.md_block_words(mdown.md_doc_block(d, 0)), 1)
+    assert_eq_int("body words", mdown.md_block_words(mdown.md_doc_block(d, 1)), 3)
+    assert_eq_str("block text", mdown.md_block_text(mdown.md_doc_block(d, 1)),
+                  "Body text here.")
+    mdown.md_doc_free(d)
+
+    println("-- star bullets normalise to dashes")
+    d2 = mdown.md_parse("* starred")
+    assert_eq_int("star bullet kind",
+                  mdown.md_block_kind(mdown.md_doc_block(d2, 0)), mdown.MD_BULLET)
+    assert_eq_str("star → dash", mdown.md_serialize(d2), "- starred")
+    mdown.md_doc_free(d2)
+
+    println("-- inline spans set word flags")
+    d3 = mdown.md_parse("plain **bold pair** *ital* `mono` tail")
+    b = mdown.md_doc_block(d3, 0)
+    assert_eq_int("word count", mdown.md_block_words(b), 6)
+    assert_eq_int("plain flags", mdown.md_word_flags(mdown.md_block_word(b, 0)), 0)
+    assert_eq_int("bold 1", mdown.md_word_flags(mdown.md_block_word(b, 1)), mdown.MD_BOLD)
+    assert_eq_int("bold 2 (span crosses space)",
+                  mdown.md_word_flags(mdown.md_block_word(b, 2)), mdown.MD_BOLD)
+    assert_eq_int("italic", mdown.md_word_flags(mdown.md_block_word(b, 3)), mdown.MD_ITALIC)
+    assert_eq_int("code", mdown.md_word_flags(mdown.md_block_word(b, 4)), mdown.MD_CODEW)
+    assert_eq_int("tail plain", mdown.md_word_flags(mdown.md_block_word(b, 5)), 0)
+    assert_eq_str("markers stripped from text",
+                  mdown.md_word_text(mdown.md_block_word(b, 1)), "bold")
+    mdown.md_doc_free(d3)
+
+    println("-- bold+italic combine")
+    d4 = mdown.md_parse("***both*** endsit")
+    b4 = mdown.md_doc_block(d4, 0)
+    assert_eq_int("both flags", mdown.md_word_flags(mdown.md_block_word(b4, 0)),
+                  mdown.MD_BOLD + mdown.MD_ITALIC)
+    assert_eq_int("neighbour unaffected",
+                  mdown.md_word_flags(mdown.md_block_word(b4, 1)), 0)
+    mdown.md_doc_free(d4)
+
+    println("-- extended inline set (++ || == ^ ~)")
+    dx = mdown.md_parse("plain ++under a b++ ||hush|| ==note== ^up^ ~down~")
+    bx = mdown.md_doc_block(dx, 0)
+    assert_eq_int("ext word count", mdown.md_block_words(bx), 8)
+    assert_eq_int("under 1", mdown.md_word_flags(mdown.md_block_word(bx, 1)), mdown.MD_UNDER)
+    assert_eq_int("under span crosses space",
+                  mdown.md_word_flags(mdown.md_block_word(bx, 3)), mdown.MD_UNDER)
+    assert_eq_int("spoiler", mdown.md_word_flags(mdown.md_block_word(bx, 4)), mdown.MD_SPOIL)
+    assert_eq_int("mark", mdown.md_word_flags(mdown.md_block_word(bx, 5)), mdown.MD_MARK)
+    assert_eq_int("sup", mdown.md_word_flags(mdown.md_block_word(bx, 6)), mdown.MD_SUP)
+    assert_eq_int("sub", mdown.md_word_flags(mdown.md_block_word(bx, 7)), mdown.MD_SUB)
+    assert_eq_str("ext text stripped",
+                  mdown.md_word_text(mdown.md_block_word(bx, 4)), "hush")
+    mdown.md_doc_free(dx)
+
+    println("-- word source form (expand/collapse for the editor)")
+    dsw = mdown.md_parse("==note== plain **++both++**")
+    bsw = mdown.md_doc_block(dsw, 0)
+    assert_eq_str("mark source",
+                  mdown.md_word_source(mdown.md_block_word(bsw, 0)), "==note==")
+    assert_eq_str("plain source",
+                  mdown.md_word_source(mdown.md_block_word(bsw, 1)), "plain")
+    assert_eq_str("nested source",
+                  mdown.md_word_source(mdown.md_block_word(bsw, 2)), "**++both++**")
+    pw = mdown.md_parse_word("==note==")
+    assert_eq_str("parse_word text", mdown.md_word_text(pw), "note")
+    assert_eq_int("parse_word flags", mdown.md_word_flags(pw), mdown.MD_MARK)
+    pw2 = mdown.md_parse_word("**++x++**")
+    assert_eq_int("parse_word nested flags", mdown.md_word_flags(pw2),
+                  mdown.MD_BOLD + mdown.MD_UNDER)
+    pw3 = mdown.md_parse_word("plain")
+    assert_eq_int("parse_word plain", mdown.md_word_flags(pw3), 0)
+    pw4 = mdown.md_parse_word("``")
+    assert_eq_str("marker-only → empty text", mdown.md_word_text(pw4), "")
+    mdown.md_doc_free(dsw)
+
+    println("-- round trips (canonical form reproduced byte-for-byte)")
+    round_trip("heading", "# Title words here")
+    round_trip("paragraph", "One two three.")
+    round_trip("bold run merges", "a **b c d** e")
+    round_trip("italic + code", "start *i j* then `k` end")
+    round_trip("bold italic nest", "***x y*** z")
+    round_trip("bullets stack tight", "- alpha\n- beta gamma\n- delta")
+    round_trip("mixed doc",
+        "# Head\n\npara **strong** text\n\n- item one\n- item `two`\n\n## Next")
+    round_trip("underline run merges", "a ++b c++ d")
+    round_trip("spoiler and mark", "tell ||no one|| but ==this==")
+    round_trip("sup sub", "x ^2^ and H ~2~ O")
+    round_trip("bold underline nest", "**++x y++** z")
+    round_trip("fence exact",
+        "```\nfn main() {   spaced   }\n    indented line\n```")
+    round_trip("fence between paras",
+        "before\n\n```\ncode line\n```\n\nafter")
+
+    println("-- escapes")
+    says("escaped", "\\++ a\\*b \\*x\\* \\\\*y \\`t", "++ a*b *x* \\*y `t")
+    says("only before a marker", "C:\\dir \\\\server\\share \\n", "C:\\dir \\\\server\\share \\n")
+    says("not in code", "`a\\*b x\\` c", "a\\*b x\\ c")
+    round_trip("escapes stay as they were written", "\\++ and 2\\*3\\*4 \\==no\\== \\`t\\` \\^a \\~b \\||c")
+    round_trip("in a style", "**a\\** b** ++C\\++ c++ *d\\* e*")
+    round_trip("backslash before a marker's end", "**dir\\\\** x")
+    round_trip("a backslash is itself", "C:\\dir\\ \\\\server \\d+ \\{x\\}")
+    round_trip("no heading, no bullet", "\\# not one\n\n\\- nor this\n\n\\* or this")
+    round_trip("nothing open, nothing closed", "C++ and g++ 5* a==")
+    round_trip("code keeps its marks", "`x* **y a**` b `c++` **`d`**")
+
+    println("-- what is in a word is what comes back, whatever it is in")
+    bits = ["*", "**", "\\", "+", "++", "=", "==", "`", "~", "^", "||", "a", "{red}", "\\*", "#", "-"]
+    tried = 0
+    for (x = 0; x < bits.len; x++) {
+        for (y = 0; y < bits.len; y++) {
+            for (z = 0; z < bits.len; z++) {
+                for (f = 0; f < 24; f++) { tried = tried + holds("${bits[x]}${bits[y]}${bits[z]}", f) }
+            }
+        }
+    }
+    println("  PASS: ${tried} words in styles")
+
+    println("-- coloured highlights")
+    dc = mdown.md_parse("=={red}a b== =={green}c== ==d== =={mauve}e== ==\\{red}f==")
+    bc = mdown.md_doc_block(dc, 0)
+    assert_eq_str("tags are not words", mdown.md_block_text(bc), "a b c d {mauve}e {red}f")
+    want = [1, 1, 4, 0, 0, 0]
+    for (k = 0; k < 6; k++) {
+        wfk = mdown.md_word_flags(mdown.md_block_word(bc, k))
+        assert_eq_int("marked", (wfk / mdown.MD_MARK) % 2, 1)
+        assert_eq_int("its colour", mdown.md_mark_colour(wfk), want[k])
+    }
+    mdown.md_doc_free(dc)
+    round_trip("each colour", "=={red}a== =={orange}b== =={yellow}c== =={green}d== =={blue}e== =={purple}f== =={pink}g==")
+    round_trip("a run, and next to another", "x =={red}a b== =={blue}c== ==d== y")
+    round_trip("with other styles", "**=={blue}*a* b== c** =={red}`d`==")
+    round_trip("a name that is no colour", "=={mauve}a== and {red} alone")
+    round_trip("words that look like one", "==\\{red}a==")
+    pc = mdown.md_parse_word("=={pink}hi==")
+    assert_eq_str("word source", mdown.md_word_source(pc), "=={pink}hi==")
+    mdown.md_word_set_flags(pc, mdown.md_word_flags(pc) - mdown.MD_MARK)
+    assert_eq_str("no highlight, no colour", mdown.md_word_source(pc), "hi")
+
+    println("-- parse is idempotent on non-canonical input")
+    d5 = mdown.md_parse("hello   **there**\n\n\n\nworld")
+    once = mdown.md_serialize(d5)
+    d6 = mdown.md_parse(once)
+    twice = mdown.md_serialize(d6)
+    assert_eq_str("stable after one pass", twice, once)
+    assert_eq_str("canonicalised", once, "hello **there**\n\nworld")
+    mdown.md_doc_free(d5)
+    mdown.md_doc_free(d6)
+
+    println("-- editing operations")
+    d7 = mdown.md_doc_new()
+    assert_eq_int("new doc has one para", mdown.md_doc_blocks(d7), 1)
+    b7 = mdown.md_doc_block(d7, 0)
+    mdown.md_insert_word(b7, 0, "world", 0)
+    mdown.md_insert_word(b7, 0, "hello", 0)
+    mdown.md_insert_word(b7, 1, "brave", mdown.MD_ITALIC)
+    assert_eq_str("insert order", mdown.md_block_text(b7), "hello brave world")
+    assert_eq_str("insert serialize", mdown.md_serialize(d7), "hello *brave* world")
+    mdown.md_remove_word(b7, 1)
+    assert_eq_str("remove middle", mdown.md_block_text(b7), "hello world")
+    nb = mdown.md_insert_block(d7, 1, mdown.MD_BULLET)
+    mdown.md_insert_word(nb, 0, "item", 0)
+    assert_eq_str("insert block", mdown.md_serialize(d7), "hello world\n\n- item")
+    mdown.md_block_set_kind(nb, mdown.MD_H2)
+    assert_eq_str("retype block", mdown.md_serialize(d7), "hello world\n\n## item")
+    mdown.md_remove_block(d7, 0)
+    mdown.md_remove_block(d7, 0)
+    assert_eq_int("never zero blocks", mdown.md_doc_blocks(d7), 1)
+    assert_eq_int("survivor is empty para",
+                  mdown.md_block_words(mdown.md_doc_block(d7, 0)), 0)
+    mdown.md_doc_free(d7)
+
+    println("=== test_mdown passed ===")
+}

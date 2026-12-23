@@ -1,0 +1,105 @@
+// spec_golden_gallery.ae — golden-image regression, driven over the
+// AetherUIDriver.
+//
+// The gallery renders four deterministic vg scenes (primitives, the
+// geometric stroker, type-as-paths, a fixed-pose vg3d cube) and a fifth
+// drawn from a light or a dark colour scheme, reduces each
+// canvas to a per-cell signature through the SAME replay path the
+// platform paints with, and compares against the checked-in golden at
+// tests/goldens/<backend>/. This spec drives the check and asserts the
+// verdict — so every matrix run on every platform re-proves the pixels
+// against a blessed reference, and a rendering regression fails with the
+// canvas name and its failing cell count in the message.
+//
+// Blessing a NEW reference (after an intentional visual change, or on a
+// backend's first run): GOLDEN_UPDATE=1 <the app>, click Check, commit
+// the tests/goldens/<backend>/*.sig diff. The negative case is covered
+// by construction: corrupting a golden turns the verdict to
+// "<name> FAIL(n cells) … DIVERGED" (verified when the gate was built).
+//
+// Run via tests/spec_matrix.sh golden, or by hand:
+//   AETHER_UI_TEST_PORT=9222 \
+//     ./target/build/examples/golden_gallery/bin/golden_gallery &
+//   UI_SPEC=golden_gallery/spec_golden_gallery tests/run_spec.sh
+import std.spec
+import uidriver
+import std.string
+
+// Put the app in light (0) or dark (1), press Check, and assert all five
+// canvases matched their goldens for that mode.
+check_in(dark: int, mode: string) {
+    uidriver.post_ok("/appearance?dark=${dark}", "appearance ${mode}")
+    b = uidriver.widget_id_of("button", "Check")
+    spec.assert_gt(b, 0, "check button")
+    uidriver.click_widget(b)
+    ok = uidriver.wait_body_contains("/widgets", "golden (${mode}): ", 30)
+    spec.assert_true(ok, "the check ran in ${mode}")
+    v = verdict(uidriver.get_body("/widgets"))
+    spec.assert_false(string.contains(v, "NO-GOLDEN"),
+        "goldens exist for this backend (bless with GOLDEN_UPDATE=1)")
+    spec.assert_false(string.contains(v, "MALFORMED"), "goldens parse")
+    spec.assert_false(string.contains(v, "FAIL("), "no canvas diverged from its golden")
+    spec.assert_contains(v, "themed-${mode} PASS", "the themed scene matches its ${mode} golden")
+    spec.assert_contains(v, "ALL-GREEN", "all five canvases match their goldens in ${mode}")
+}
+
+// The verdict line out of /widgets, so a failure names the canvas and its
+// bad cells rather than printing every widget.
+verdict(body: string) -> string {
+    at = string.index_of(body, "golden (")
+    if at < 0 { return "" }
+    end = string.string_index_of_from(body, "\"", at)
+    if end < 0 { end = string.length(body) }
+    return string.substring(body, at, end)
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "golden gallery over AetherUIDriver") {
+        spec.it("shows the gallery unchecked") callback {
+            body = uidriver.get_body("/widgets")
+            spec.assert_contains(body, "golden: unchecked", "starts unchecked")
+            spec.assert_contains(body, "\"canvas\"", "canvases present")
+        }
+
+        // GEOMETRY, before pixels. The gallery pins each canvas to
+        // GG_W x GG_H (240x160) with ui.width/height, and a pin means "this
+        // is exactly my size" — GTK4 documents that rule in
+        // aether_ui_set_width and every backend owes it.
+        //
+        // WHY THIS EXISTS: win32 ignored the pin and stretched these
+        // canvases to 275x187. The signature is sampled in CANVAS
+        // coordinates, so the pixel check stayed green against references
+        // blessed at the stretched size — a backend could disagree with the
+        // others about layout indefinitely and this suite would not notice.
+        // That is what let the divergence sit until an unrelated layout fix
+        // surfaced it. Assert the size the app ASKED for, on every backend.
+        spec.it("each canvas is laid out at the size it was pinned to") callback {
+            body = uidriver.get_body("/widgets")
+            n240 = uidriver.count_occurrences(body, "\"w\":240,\"h\":160")
+            spec.assert_eq(n240, 5,
+                "all five canvases are 240x160 — a pin is not a suggestion")
+        }
+
+        // Every golden in both schemes (toolkit-envy T10). The driver's
+        // POST /appearance sets what is_dark_mode answers and fires
+        // on_appearance_change, as the OS flipping would. The four fixed
+        // scenes must match the SAME goldens in both modes (the OS scheme
+        // must not leak into a drawn canvas); the themed one must follow
+        // the mode, against tests/goldens/shared/themed-<mode>.sig.
+        spec.it("every canvas matches its blessed golden, in light") callback {
+            check_in(0, "light")
+        }
+
+        spec.it("every canvas matches its blessed golden again, in dark") callback {
+            check_in(1, "dark")
+        }
+
+        spec.it("back in light, the themed scene follows") callback {
+            check_in(0, "light")
+        }
+    }
+    return spec.run_summary(fw)
+}

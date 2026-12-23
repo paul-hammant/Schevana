@@ -1,0 +1,140 @@
+// ui/chromed.ae — OPT-IN wiring for chrome-drawn control faces (vg-drawn
+// controls phase 2, docs/design/vg-drawn-controls.md).
+//
+//   import ui.chromed
+//   ...
+//   chromed.enable()          // once, before building windows
+//
+// then AETHER_UI_CHROME=drawn swaps every ui.btn's face for a chrome-
+// rendered canvas; without the env flag enable() is inert (native stays
+// the default — the fork's guardrail). The renderer registers through a C
+// cell rather than living in ui/module.ae for two load-bearing reasons:
+// apps that never opt in never link the vg tree, and routing vg through
+// ui transitively tripped an aetherc closure-param bug in vg's tween_fill
+// (the #1657 shadowing family — filed with aether).
+
+exports ( enable )
+
+import ui
+import ui (NO_WIDGET, canvas_widget, button_set_content, Widget)
+import ui.chrome (chrome_tokens, chrome_measure, chrome_control,
+                  chrome_toggle, chrome_toggle_measure, CHROME_NORMAL)
+import vg (scene_new, vg_root, scene_set_deferred, vg_flush, scene_free_recording)
+import vg.backend.gtk (gtk_backend_new)
+import vg.grammar.factories
+import std.string
+
+extern lrint(x: float) -> long
+extern box_closure(f: fn) -> ptr
+extern unbox_closure(boxed: ptr) -> fn
+extern aether_ui_chrome_face_set_impl(boxed: ptr)
+extern aether_ui_widget_set_child_impl(parent_handle: Widget, child_handle: Widget)
+extern aether_ui_canvas_create_impl(width: int, height: int) -> int
+extern aether_ui_canvas_redraw_impl(canvas_id: int)
+
+// Render a chrome face onto canvas `cv`. A DEFERRED vg scene flushed once:
+// immediate scenes dispatch each shape at creation with the DEFAULT
+// (black) fill — the trailing fill() only patches the element, never the
+// already-emitted command ("everything renders black", test_vg's
+// deferred-mode note; same fix vg() and ui.frames use). No vg.live, no
+// timer — the font_picker stall class is structurally excluded.
+_face(cv: int, label: string, w: float, h: float) {
+    opts = factories.opts_new()
+    factories.opts_set_view_box(opts, "0 0 ${w} ${h}")
+    factories.opts_set_width(opts, w)
+    factories.opts_set_height(opts, h)
+    ctx = factories.create_aevg_context(opts)
+    sc = scene_new(ctx, gtk_backend_new(cv))
+    scene_set_deferred(sc, 1)
+    root = vg_root(sc)
+    t = chrome_tokens()
+    _n, _fw, _fh = chrome_control(root, 0.0, 0.0, label, t, CHROME_NORMAL, 0)
+    vg_flush(sc)
+    scene_free_recording(sc)
+    aether_ui_canvas_redraw_impl(cv)
+}
+
+// The registered renderer: measure with REAL canvas font metrics, size a
+// canvas face, make it the button's single child (the backend stashes the
+// native label so /widgets keeps answering it — the parity contract), draw.
+_btn_face(handle: Widget, label: string) {
+    t = chrome_tokens()
+    w, h = chrome_measure(label, t)
+    cv = aether_ui_canvas_create_impl(lrint(w) as int, lrint(h) as int)
+    button_set_content(handle, canvas_widget(cv))
+    _face(cv, label, w, h)
+}
+
+// ── toggle ──────────────────────────────────────────────────────────
+// The toggle face must RE-RENDER on every state change (the knob slides,
+// the track recolours), whatever caused it — pointer, driver /toggle, or
+// set_toggle — so this path is creation-owning: it builds the native
+// toggle itself with a WRAPPED on_change that repaints the face after
+// invoking the user's callback. A malloc'd cell carries the handles the
+// wrapper needs; closures capture it by value before the fields are
+// written, which is safe because field reads through the pointer are
+// live (the turtle/auto_hide capture rule).
+
+struct ToggleFace {
+    handle: Widget
+    cv: int
+    label: string
+}
+
+extern aether_ui_toggle_create(label: string, boxed_closure: ptr) -> Widget
+extern aether_ui_toggle_get_active(handle: Widget) -> int
+extern aether_ui_chrome_toggle_set_impl(boxed: ptr)
+extern aether_ui_canvas_clear_impl(canvas_id: int)
+extern malloc(size: int) -> ptr
+
+_invoke_user(cb: fn, active: int) {
+    cb(active)
+}
+
+_toggle_render(tf: *ToggleFace) {
+    t = chrome_tokens()
+    w, h = chrome_toggle_measure(tf.label, t)
+    on = aether_ui_toggle_get_active(tf.handle)
+    aether_ui_canvas_clear_impl(tf.cv)
+    opts = factories.opts_new()
+    factories.opts_set_view_box(opts, "0 0 ${w} ${h}")
+    factories.opts_set_width(opts, w)
+    factories.opts_set_height(opts, h)
+    ctx = factories.create_aevg_context(opts)
+    sc = scene_new(ctx, gtk_backend_new(tf.cv))
+    scene_set_deferred(sc, 1)
+    root = vg_root(sc)
+    _n, _w2, _h2 = chrome_toggle(root, 0.0, 0.0, tf.label, on, t, CHROME_NORMAL, 0)
+    vg_flush(sc)
+    scene_free_recording(sc)
+    aether_ui_canvas_redraw_impl(tf.cv)
+}
+
+_mk_toggle(label: string, on_change: fn) -> Widget {
+    tf = malloc(sizeof(ToggleFace)) as *ToggleFace
+    tf.handle = NO_WIDGET
+    tf.cv = 0
+    tf.label = label
+    wrapped = box_closure(|active: int| {
+        _invoke_user(on_change, active)
+        _toggle_render(tf)
+    })
+    handle = aether_ui_toggle_create(label, wrapped)
+    tf.handle = handle
+    t = chrome_tokens()
+    w, h = chrome_toggle_measure(label, t)
+    cv = aether_ui_canvas_create_impl(lrint(w) as int, lrint(h) as int)
+    tf.cv = cv
+    aether_ui_widget_set_child_impl(handle, canvas_widget(cv))
+    _toggle_render(tf)
+    return handle
+}
+
+// Register the face renderers. Inert without AETHER_UI_CHROME=drawn —
+// ui.btn/ui.toggle check the flag before consulting the cells.
+enable() {
+    // Named fns, not lambdas: a closure literal cannot carry a return
+    // annotation, and box_closure boxes a named fn just as happily.
+    aether_ui_chrome_face_set_impl(box_closure(_btn_face))
+    aether_ui_chrome_toggle_set_impl(box_closure(_mk_toggle))
+}

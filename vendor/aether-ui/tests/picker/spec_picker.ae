@@ -1,0 +1,113 @@
+// spec_picker.ae — drives the picker example over the AetherUIDriver. Proves
+// the picker ABI behaves identically on BOTH surfaces:
+//   - the native GtkDropDown (default), and
+//   - the DRAWN dropdown (AETHER_UI_PICKER=drawn) — a button trigger + an
+//     in-window overlay list, for compositors where the native popup doesn't
+//     display (sommelier).
+// The SAME assertions run either way: select an index (set_value), read it
+// back ("selected"), and see the label track the selection. ci.sh runs this
+// under the drawn surface (Phase 5d); the native surface is the everyday path.
+//
+// Run by hand (either surface):
+//   AETHER_UI_TEST_PORT=9222 [AETHER_UI_PICKER=drawn] \
+//     ./target/build/examples/picker/bin/picker &
+//   UI_SPEC=picker/spec_picker tests/run_spec.sh
+import std.spec
+import uidriver
+import std.string
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "picker ABI over AetherUIDriver (surface-agnostic)") {
+        spec.it("the picker exists and starts at index 0 (Red)") callback {
+            p = uidriver.widget_id_of("picker", "")
+            spec.assert_gt(p, 0, "a picker widget is present")
+            sel = uidriver.widget_int_field_by_id(p, "selected")
+            spec.assert_eq(sel, 0, "selection starts at 0")
+            txt = uidriver.widget_text_by_id(p)
+            spec.assert_str_eq(txt, "Red", "label shows the first item")
+            // Adding items is not a pick: the on-change has not run.
+            spec.assert_contains(uidriver.get_body("/widgets"), "Changes: 0",
+                "adding the items did not run the change handler")
+        }
+
+        spec.it("selecting index 2 round-trips (selected + label)") callback {
+            p = uidriver.widget_id_of("picker", "")
+            uidriver.post_ok("/widget/${p}/set_value?v=2", "select index 2")
+            ok = uidriver.wait_body_contains("/widget/${p}", "\"selected\":2", 20)
+            spec.assert_true(ok, "selection is 2")
+            txt = uidriver.widget_text_by_id(p)
+            spec.assert_str_eq(txt, "Blue", "label tracks the selection")
+            // The app's change handler ran, as it does for a person's pick:
+            // it sets the state the "Selected index:" text is bound to.
+            // (macOS's selectItemAtIndex: and GTK's drawn picker both moved
+            // the selection without calling it.)
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Selected index: 2", 20),
+                "the change handler ran")
+            spec.assert_contains(uidriver.get_body("/widgets"), "Changes: 1",
+                "once")
+        }
+
+        spec.it("selecting index 3 round-trips") callback {
+            p = uidriver.widget_id_of("picker", "")
+            uidriver.post_ok("/widget/${p}/set_value?v=3", "select index 3")
+            ok = uidriver.wait_body_contains("/widget/${p}", "\"selected\":3", 20)
+            spec.assert_true(ok, "selection is 3")
+            txt = uidriver.widget_text_by_id(p)
+            spec.assert_str_eq(txt, "Yellow", "label shows Yellow")
+        }
+    }
+
+    // Choosing from code (ui.picker_set_selected / picker_get_selected): the
+    // same on every backend, native or drawn. It shows the item, reads back,
+    // and runs the on-change ONCE, with the new index, when it is a change.
+    spec.describe(fw, "picker_set_selected / picker_get_selected (surface-agnostic)") {
+        spec.it("choosing an item from code shows it, reads back, and runs the change handler once") callback {
+            p = uidriver.widget_id_of("picker", "")
+            // The earlier specs left it at Yellow (3), with one handler run each.
+            spec.assert_gt(uidriver.widget_id_by_text("Changes: 2"), 0, "two driven picks so far")
+            uidriver.click_widget(uidriver.widget_id_of("button", "Choose Blue"))
+            ok = uidriver.wait_body_contains("/widget/${p}", "\"selected\":2", 20)
+            spec.assert_true(ok, "the picker now selects index 2")
+            spec.assert_str_eq(uidriver.widget_text_by_id(p), "Blue", "and shows Blue")
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Selected index: 2", 20),
+                "the change handler ran with the new index")
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Changes: 3", 20), "once")
+            uidriver.click_widget(uidriver.widget_id_of("button", "Read back"))
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Read back: 2", 20),
+                "picker_get_selected answers 2")
+        }
+
+        spec.it("choosing the item already selected runs nothing") callback {
+            p = uidriver.widget_id_of("picker", "")
+            uidriver.click_widget(uidriver.widget_id_of("button", "Choose Blue"))
+            sleep(300)
+            spec.assert_gt(uidriver.widget_id_by_text("Changes: 3"), 0, "no change of selection, no handler")
+            spec.assert_true(uidriver.wait_body_contains("/widget/${p}", "\"selected\":2", 5), "still Blue")
+        }
+
+        spec.it("an index outside the items is ignored") callback {
+            p = uidriver.widget_id_of("picker", "")
+            uidriver.click_widget(uidriver.widget_id_of("button", "Choose 9"))
+            sleep(300)
+            spec.assert_gt(uidriver.widget_id_by_text("Changes: 3"), 0, "nothing ran")
+            spec.assert_true(uidriver.wait_body_contains("/widget/${p}", "\"selected\":2", 5), "the selection stays")
+            spec.assert_str_eq(uidriver.widget_text_by_id(p), "Blue", "and the shown item")
+        }
+
+        spec.it("back to the first item from code") callback {
+            p = uidriver.widget_id_of("picker", "")
+            uidriver.click_widget(uidriver.widget_id_of("button", "Choose Red"))
+            ok = uidriver.wait_body_contains("/widget/${p}", "\"selected\":0", 20)
+            spec.assert_true(ok, "selects index 0")
+            spec.assert_str_eq(uidriver.widget_text_by_id(p), "Red", "shows Red")
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Selected index: 0", 20), "handler ran with 0")
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Changes: 4", 20), "once more")
+            uidriver.click_widget(uidriver.widget_id_of("button", "Read back"))
+            spec.assert_true(uidriver.wait_body_contains("/widgets", "Read back: 0", 20), "picker_get_selected answers 0")
+        }
+    }
+    return spec.run_summary(fw)
+}

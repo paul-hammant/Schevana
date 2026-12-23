@@ -1,0 +1,56 @@
+// Aether UI double-click — listbox rows fire on_row_double_click, and a
+// view-only datagrid's cells fire on_cell_double_click. The driver fires both
+// headlessly via POST /widget/{id}/double_click.
+import ui
+import ui (window, vstack, text, listbox, listbox_update,
+    on_row_double_click, datagrid, datagrid_set_view_only, cells,
+    on_cell_double_click, enable_test_server)
+import std.os (os_getenv)
+import std.string
+import std.list
+
+extern malloc(size: int) -> ptr
+
+struct Item { name: string }
+mk_item(n: int) -> ptr {
+    it = malloc(sizeof(Item)) as *Item
+    it.name = string.concat("item ", string.from_int(n))
+    return it as ptr
+}
+
+main() {
+    items = list.new()
+    k = 1
+    while k <= 3 {
+        _ = list.add(items, mk_item(k))
+        k = k + 1
+    }
+
+    window("double-click demo", 360, 300) {
+        vstack(8) {
+            status = text("dbl: none")
+            rows = listbox(2) callback |item: ptr, i: int, row: Widget| {
+                it = item as *Item
+                _t = text(row as int, it.name)
+            }
+            on_row_double_click(rows) callback |i: int| {
+                ui.set_text(status,
+                    string.concat("dbl: ", string.from_int(i)))
+            }
+            listbox_update(rows, items)
+
+            // A grid nobody edits: its double click is the app's to hear.
+            gstatus = text("grid: none")
+            g = datagrid(4, 3, 4, 3, 0) {
+                cells() callback |r: int, c: int| {
+                    return "G${r}${c}"
+                }
+                on_cell_double_click() callback |r: int, c: int| {
+                    ui.set_text(gstatus, "grid: ${r},${c}")
+                }
+            }
+            _vo = datagrid_set_view_only(g, 1)
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

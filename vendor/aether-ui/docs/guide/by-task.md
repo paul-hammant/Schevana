@@ -1,0 +1,115 @@
+# Examples by task
+
+Before writing a piece of UI, open the example that already does it and
+copy its shape. Each line names the example, under `examples/` or `apps/`,
+and what to look at in it. Every example has a driver spec under
+`tests/<name>/` showing how to test the same thing.
+
+## Laying out a window
+
+| To | Look at |
+|---|---|
+| Build a window as nested blocks, styled where written | `examples/calculator`: `window { vstack { grid { … } } }`, `bg_color` and `margin` inside the blocks, closures that write the variables around them |
+| Size inside the block: a row that takes the leftover, a fixed-width column | `examples/fillacross_demo`: `weight(1)`, `width(140)` |
+| A bar of fixed height over a filling body | `examples/barfill_demo`: `height(56)` in the bar's block |
+| A weighted area beside a fixed-height box, in a split view's pane | `examples/splitfill_demo` |
+| A weighted row of columns in a pane | `examples/fillnest_demo` |
+| A pane that is a row: a weighted column beside a fixed-width one | `examples/splitcol_demo` |
+| A split view whose divider opens at a position and holds it | `examples/splithold_demo`, `examples/split_demo` |
+| Tabs | `examples/tabs_demo` |
+| A toolbar button whose face is a picture (a canvas of vector symbols) and is still a button: clicks, takes the keyboard, is named by its label | `examples/button_content_demo`: `button("Raise") { canvas_create(24, 24) … }`, or `button_set_content(button, face)` by handle |
+
+The in-block words and their handle forms are tabled in
+[dsl-with-scope.md](dsl-with-scope.md).
+
+## State that widgets follow
+
+| To | Look at |
+|---|---|
+| A status line, a greyed button, a spinner, bound to state | [state-and-binding.md](state-and-binding.md), then `examples/bindings_demo`: `ui_state_s`, `bind_text`, `bind_enabled`, `bind_hidden` |
+| A text field two-way bound to a string | `examples/bindings_demo`, `examples/submit_demo`: `textfield_bound` |
+| A number typed or stepped, saved once on commit (Return, focus out, an arrow), not per keystroke | `examples/numberfield_demo`: `numberfield(min, max, step, value) callback \|v: float\| { … }` |
+| A value derived from two others, a list rebuilt from list state | `examples/rbind_demo`: `computed_s`, `each_bind` |
+
+## Lists, grids and text
+
+| To | Look at |
+|---|---|
+| A list whose rows are built by a callback, and its selection | `examples/listbox_demo`; `apps/font_picker` for `listbox` with `on_select` |
+| A large virtualised grid configured in its own block | `examples/datagrid_demo`: `datagrid(…) { cells() callback …; headers() callback … }` |
+| A results grid that fills its region and takes a new result of any size | `examples/gridfill_demo`: `datagrid(0, 0, 0, 0, 0) { … }` (0 shown rows and columns: as many as fit), `datagrid_set_rows`, `datagrid_set_cols` |
+| A grid's row double-click | `examples/dblclick_demo` |
+| A multi-line editor with key handling | `examples/textarea_demo`: `text_editor(…) { onkey() callback … }`; `apps/maerkdown` for a whole editor |
+| A Markdown document to read: a preview, help, release notes | `import ui.markdown`: `m = markdown(src, folder)`, `markdown_on_link(m) callback \|to: string\| { … }`; `examples/markdown_demo`. To edit one, `apps/maerkdown`. `ui.mdtext` is the reader by itself |
+| A pager under a long list: which page numbers and gaps to show | `import ui.pagination`: `pagination_len(page, total, 1, 1)` and `pagination_at(…, i)` (0 is a gap, "…"); `ui/pagination.ae` has the loop |
+| Two letters and a stable colour for a person with no picture | `import ui.avatar`: `initials("Ada Lovelace")` is "AL", `avatar_color(email)` a packed 0xRRGGBB that is the same on every launch |
+| Calendar arithmetic: a month grid, the same day next month, ISO weeks | `import ui.civildate`: a date is an int (days since 1970-01-01), so `d + 1`, `b - a` and `<` work; `date_add_months` clamps 31 Jan to the end of February |
+| A value that moves to a goal and can be sent elsewhere on its way: a drawn thing that springs, slides or is flung | `import ui.motion`: `t = track_retarget(t, goal, spring(3.0, 0.75))` when the goal changes, `t = track_advance(t, dt)` each frame, draw `t.x`; `ui/motion.ae` has the loop |
+| Which fields of a form are wrong, in order, with one message each | `import ui.formrules`: `f = form_check()`, `check_required(f, "name", v, "Enter a name")`, then `form_error(f, "name")` ("" when right) and `form_valid(f)` |
+| Whether a theme's text and edges can be read, light and dark | `scheme_contrast_issues(sc)` is 0 when they can, and `scheme_contrast_issue(sc, i)` names each pair that cannot; `import ui.contrast` for `contrast_ratio(a, b)` of any two colours |
+| A light theme that is the dark one with some colours changed | `day = scheme_derive(night)`, then `role(day, "surface", …)`; `tests/scheme_contrast` does it |
+
+## Doing work, and talking to the user
+
+| To | Look at |
+|---|---|
+| Work off the UI thread, the result back on it | `apps/LisMusic`, `lis_net.ae`: `worker.run(|| { … }, |r| { … })`; the done closure runs on the UI thread |
+| A lookup at each keystroke, where only the latest answer may be shown | `background_keyed("search", results, work, done, dropped)`: starting work under a key cancels the work in flight under it; `tests/background_keyed` |
+| Open and save dialogs, answerable from a test | `examples/prompt_demo`: `open_file`, and the driver's queued answers |
+| Keyboard shortcuts, chords, shortcuts in a scope | `examples/shortcut_demo` |
+| A context menu | `examples/context_menu` |
+| A command palette over every command | `examples/palette_demo`: `command_palette("Primary+Shift+P")` |
+| A popover beside its button: below it, above it near the bottom, kept in the window | `examples/popover_demo`: `overlay_beside(0, card, anchor, "bottom", "center")`; `overlay_beside_rect` beside a caret or a point |
+| Motion that stops when the person asked their OS for less | `reduced_motion()`; `transition` and overlay tweens already do |
+| A row of actions the keyboard reaches as one Tab stop, arrows across it | `examples/toolbar_demo`: `toolbar("Format") { btn(…); btn(…) }` (`toolbar_vertical` for a column); `toolbar_active(tb)` is the Tab stop |
+| A shortcut shown as keycaps ("press Ctrl+K") | `examples/toolbar_demo`: `kbd("Primary+K")`, spelt as `shortcut` takes it and shown as the platform's menus show it |
+| An action refused without an alert ("Can't move a folder inside itself.") | `examples/toolbar_demo`, the recipe below: an inline notice |
+
+## In a frame something else owns
+
+| To | Look at |
+|---|---|
+| A game's HUD and menus drawn by aether-ui into the game's own frame (a texture, or a list of ops for its renderer), with the game's input passed in | `examples/offscreen_hud`: `offscreen(w, h)`, `frame(off) { …vg DSL… }`, `pixels(off)` or `draw_list(off)`, `input_pointer` / `input_key` / `on_key`; [design/offscreen-host-frame.md](../design/offscreen-host-frame.md) |
+
+## Testing it
+
+| To | Look at |
+|---|---|
+| Arm the driver and drive an app from a spec | `examples/testable` and `tests/testable/`; `tests/lib/uidriver.ae` for the verbs. Build with `AETHER_UI_WITH_DRIVER=1`, or the app never opens its port ([porting.md](porting.md), "Testing") |
+| Read layout back as numbers, not screenshots | any `tests/*demo/spec_*.ae` reading `widget_int_field_by_id(id, "h")`, e.g. `tests/splitfill_demo`; `tests/gridfill_demo` checks a region is filled, at several window sizes |
+| Port a whole app, test-first | [porting.md](porting.md) |
+
+## Recipe: an inline notice for a refused action
+
+When an action is refused and there is nothing for the person to decide
+("Can't move a folder inside itself."), an alert is too loud: it takes the
+focus and wants a click. Say it in one quiet line where the action was, with
+a way to dismiss it, and tell a screen reader. It needs no API of its own
+(after TokitoUI's `feedback/notice.rs`, toolkit-envy T9):
+
+```aether
+refused = ui_state_b(0)
+notice = NO_WIDGET
+btn("Move") callback {
+    if inside_itself() == 1 {
+        ui_set_b(refused, 1)
+        a11y_announce(notice, "Can't move a folder inside itself.")
+        return
+    }
+    …
+}
+notice = hstack(8) {
+    margin(2, 2, 2, 10)
+    text("ⓘ")
+    text("Can't move a folder inside itself.")
+    spacer()
+    btn("Dismiss") callback { ui_set_b(refused, 0) }
+}
+_n = style_bg_color(notice, 0.5, 0.5, 0.5, 0.12)   // a tint, never red
+_c = style_corner_radius(notice, 6.0)
+bind_hidden(notice, refused, 1)                      // shown while refused
+```
+
+`examples/toolbar_demo` has it working, and its spec shows it and
+dismisses it.
+

@@ -1,0 +1,97 @@
+// Aether UI menu example — shows a native menu bar with File, Edit, and
+// Help menus. Every action mutates a shared counter so the effect is
+// visible in the app body.
+//
+// Build and run:
+//   ./build.sh examples/menu/menu.ae
+//   ./build/menu          (Linux/macOS)
+//   ./build/menu.exe      (Windows)
+
+import ui
+import std.os (os_getenv)
+
+extern println(s: string)
+
+main() {
+    counter = ui.ui_state(0)
+
+    root = ui.root_vstack(10) {
+        ui.text("Menu demo — use the bar above.")
+        ui.text_bound(counter, "Actions taken: ", "")
+        ui.divider()
+        ui.text("(Click a menu item to bump the counter.)")
+    }
+
+    app = ui.app_create("Menu Demo", 500, 260)
+
+    // --- Build the menu bar ---
+    bar = ui.menu_bar()
+
+    file_menu = ui.menu("File")
+    ui.menu_item(file_menu, "New") callback {
+        ui.ui_set(counter, ui.ui_get(counter) + 1)
+    }
+    ui.menu_item(file_menu, "Open...") callback {
+        ui.ui_set(counter, ui.ui_get(counter) + 1)
+    }
+    ui.menu_item(file_menu, "Save") callback {
+        ui.ui_set(counter, ui.ui_get(counter) + 1)
+    }
+    ui.menu_separator(file_menu)
+    ui.menu_item(file_menu, "Quit") callback {
+        println("Quit clicked")
+        exit(0)
+    }
+    ui.menu_bar_add(bar, file_menu)
+
+    edit_menu = ui.menu("Edit")
+    ui.menu_item(edit_menu, "Undo") callback {
+        ui.ui_set(counter, ui.ui_get(counter) - 1)
+    }
+    ui.menu_item(edit_menu, "Redo") callback {
+        ui.ui_set(counter, ui.ui_get(counter) + 1)
+    }
+    ui.menu_bar_add(bar, edit_menu)
+
+    // View: labels with a space and a literal '+' (the driver must decode
+    // both), and an item AFTER a separator. GTK4 used to number item actions
+    // per section, so "Actual Size" shared "Zoom +"'s GAction name and a real
+    // click on one ran the other. Each item SETS a distinct value, so a spec
+    // can tell exactly which closure ran.
+    view_menu = ui.menu("View")
+    ui.menu_item(view_menu, "Zoom +") callback {
+        ui.ui_set(counter, 500)
+    }
+    ui.menu_item(view_menu, "Zoom -") callback {
+        ui.ui_set(counter, 300)
+    }
+    ui.menu_separator(view_menu)
+    ui.menu_item(view_menu, "Actual Size") callback {
+        ui.ui_set(counter, 700)
+    }
+    ui.menu_bar_add(bar, view_menu)
+
+    // The DECLARATIVE form (docs/design/declarative-consistency-audit.md):
+    // the menu is the ambient scope, so items name themselves rather than
+    // repeating the handle. Compare the File and Edit menus above, which use
+    // the handle form -- both work, and both are here on purpose.
+    help_menu = ui.menu("Help") {
+        ui.menu_entry("About") callback {
+            ui.alert("About", "Aether UI menu demo")
+        }
+        ui.separator()
+        ui.menu_entry("Shortcuts") callback {
+            ui.alert("Shortcuts", "Ctrl+N new, Ctrl+S save")
+        }
+    }
+    ui.menu_bar_add(bar, help_menu)
+
+    ui.attach_menu_bar(app, bar)
+
+    // Driver-testable: the spec drives the menu bar over the AetherUIDriver
+    // (GET /menus, POST /menu/{h}/activate) and checks the counter text.
+    if os_getenv("AETHER_UI_TEST_PORT") != null {
+        ui.enable_test_server_root(9222, root)
+    }
+    ui.app_start(app, root)
+}

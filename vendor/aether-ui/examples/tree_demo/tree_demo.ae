@@ -1,0 +1,47 @@
+// Aether UI tree — hierarchical rows with expand/collapse.
+import ui
+import ui (content_inset, window, vstack, text, btn,
+    tree, tree_node, tree_add_child, tree_refresh, tree_visible_count, tree_select,
+    tree_set_expanded,
+    enable_test_server)
+import std.os (os_getenv)
+import std.string
+import std.list
+
+
+main() {
+    // Documents/ (report.pdf, notes.txt)  +  Pictures/ (vacation.jpg)
+    docs = tree_node("Documents")
+    tree_add_child(docs, tree_node("report.pdf"))
+    tree_add_child(docs, tree_node("notes.txt"))
+    pics = tree_node("Pictures")
+    vacation = tree_node("vacation.jpg")
+    tree_add_child(pics, vacation)
+
+    roots = list.new()
+    _ = list.add(roots, docs as ptr)
+    _ = list.add(roots, pics as ptr)
+
+    window("tree demo", 380, 360) {
+        root = vstack(6) {
+            status = text("visible rows: 2")
+            t = tree(roots)
+            // Refresh the count readout for the spec.
+            _r = btn("count") callback {
+                ui.set_text(status,
+                    string.concat("visible rows: ",
+                        string.from_int(tree_visible_count(t))))
+            }
+            // A selection made by the program, as an app restoring the file
+            // it shows: the node's folder opened and the node selected.
+            _p = btn("pick vacation") callback {
+                tree_set_expanded(pics, 1)
+                tree_refresh(t)
+                tree_select(t, vacation)
+            }
+        }
+        // The standard window gutter: content not flush against the frame.
+        _ci = content_inset(root)
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

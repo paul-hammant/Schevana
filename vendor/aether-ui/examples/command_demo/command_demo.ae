@@ -1,0 +1,115 @@
+// Aether UI `command` example — the Swing Action shape (toolkit-envy C1).
+//
+// A command bundles a label, an accelerator and a callback. Any number of
+// SURFACES attach to it — a button, a menu item, the keystroke — and
+// disabling the command disables every one of them with a single call.
+//
+// Swing's Action does this so that File>Save, the toolbar's save button and
+// Ctrl+S are one object: set it disabled and the whole app agrees. Before
+// this, an aether-ui app wiring the same action three ways had to remember to
+// grey three things, and had no way at all to stop the keystroke.
+//
+// THE PART WORTH TESTING is that last clause. An accelerator, once
+// registered, keeps firing — there is no portable unregister across GTK4 /
+// win32 / AppKit. So the command wraps the app's callback in a guard and every
+// surface fires THROUGH it: disabling flips one int and the keystroke becomes
+// inert, with no backend involvement. The spec asserts both halves — the
+// widgets grey (driver "enabled" field) AND the key stops running the
+// callback (a counter that must not move).
+//
+//   AetherUIDriver: AETHER_UI_TEST_PORT arms the server (9222).
+import ui
+import ui (NO_WIDGET, window, vstack, hstack, text, btn, divider,
+    command, command_set_enabled, command_enabled, btn_command,
+    commands, action, does, on_button, command_group_set_enabled,
+    menu_bar, menu, menu_bar_add, attach_menu_bar, menu_item_command,
+    keymap, keymap_register, keymap_bind, keymap_unbind, keymap_attach,
+    enable_test_server)
+import std.os (os_getenv)
+
+
+main() {
+    fires = 0
+    copies = 0
+    status = NO_WIDGET
+    counter = NO_WIDGET
+    copied = NO_WIDGET
+
+    window("command demo", 460, 300) {
+        vstack(10) {
+            status = text("save: enabled")
+            counter = text("fired: 0")
+            divider()
+
+            // ONE command, wired to a keystroke here and to a button below.
+            save = command("Save", "Ctrl+S") callback {
+                fires = fires + 1
+                ui.set_text(counter, "fired: ${fires}")
+            }
+
+            // A button surface. Greys automatically when the command does.
+            _b = btn_command(save)
+
+            divider()
+            text("declared, not wired:")
+            // THE DECLARATIVE FORM -- same feature, read as structure. The
+            // action is declared, and what it DOES plus every surface it has
+            // are declared inside it. on_button() takes no command and no
+            // parent. Compare the four imperative lines above, which thread a
+            // handle through three calls.
+            //
+            // NB `commands()` keeps its parentheses: without them the call
+            // compiles to a function-pointer read and pushes no context, so
+            // everything inside silently sees the wrong scope. See the ask in
+            // ~/scm/aether/asks/.
+            _grp = commands() {
+                action("Reload", "Ctrl+R") {
+                    does() callback {
+                        fires = fires + 1
+                        ui.set_text(counter, "fired: ${fires}")
+                    }
+                    on_button()
+                }
+            }
+
+            divider()
+            // A command whose key a KEYMAP owns, shown on a menu item. The
+            // item must follow a rebind: it shows the key the keymap binds
+            // now, the old key goes inert (command() registered it too), and
+            // the new key fires (toolkit-envy G3).
+            copied = text("copied: 0")
+            copy = command("Copy", "Ctrl+Shift+C") callback {
+                copies = copies + 1
+                ui.set_text(copied, "copied: ${copies}")
+            }
+            km = keymap(null)
+            keymap_register(km, "edit.copy", copy)
+            keymap_bind(km, "Ctrl+Shift+C", "edit.copy")
+            bar = menu_bar()
+            edit = menu("Edit")
+            menu_item_command(edit, copy)
+            menu_bar_add(bar, edit)
+            attach_menu_bar(0, bar)
+            keymap_attach(km)
+            _rb = btn("Rebind copy") callback {
+                _u = keymap_unbind(km, "Ctrl+Shift+C")
+                keymap_bind(km, "Ctrl+Shift+Y", "edit.copy")
+            }
+
+            divider()
+            hstack(8) {
+                // Disabling must take the BUTTON and the KEYSTROKE together.
+                _d = btn("Disable") callback {
+                    command_set_enabled(save, 0)
+                    ui.set_text(status, "save: disabled")
+                }
+                _e = btn("Enable") callback {
+                    command_set_enabled(save, 1)
+                    ui.set_text(status, "save: enabled")
+                }
+            }
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+    return 0
+}

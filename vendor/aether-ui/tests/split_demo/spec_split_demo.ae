@@ -1,0 +1,223 @@
+// spec_split_demo.ae — drives the splitview example over the AetherUIDriver.
+// Proves item 7 D1: the splitter and both panes are REAL widgets in
+// /widgets; POST /widget/{id}/split_position moves the splitter and the
+// panes' allocations follow; the app-side split_position/split_set_position
+// round-trip works (Read position / Center buttons).
+//
+// Run via ci.sh Phase 5i, or by hand:
+//   AETHER_UI_TEST_PORT=9222 ./target/build/examples/split_demo/bin/split_demo &
+//   UI_SPEC=split_demo/spec_split_demo tests/run_spec.sh
+import std.spec
+import uidriver
+import std.string
+
+// The pane vstack CONTAINING the label `txt` (labels have the text; panes
+// are their parents).
+pane_of(txt: string) -> int {
+    lbl = uidriver.widget_id_by_text(txt)
+    if lbl == 0 { return 0 }
+    return uidriver.widget_int_field_by_id(lbl, "parent")
+}
+
+press(label: string) {
+    uidriver.post_ok("/widget/${uidriver.widget_id_by_text(label)}/click", label)
+}
+
+// The widget's width, once it is `want` or three seconds have gone.
+settles_at(id: int, want: int) -> int {
+    w = 0
+    for (i = 0; i < 20; i++) {
+        w = uidriver.widget_int_field_by_id(id, "w")
+        if w >= want - 1 { return w }
+        sleep(150)
+    }
+    return w
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "splitview over AetherUIDriver") {
+        spec.it("both panes render as real widgets") callback {
+            // Pin the window size first: GTK4 on a cold Xvfb sometimes maps
+            // at NATURAL size (CSD-min 187px wide), ignoring the app's
+            // 640x400 default — a startup race, not an app bug. Every
+            // geometry assertion below assumes 640, so make it true.
+            uidriver.resize_window(640, 400)
+            okg = uidriver.wait_body_contains("/widgets", "geometry: 640x", 30)
+            spec.assert_true(okg, "window pinned at 640 wide")
+            lp = pane_of("left pane")
+            rp = pane_of("right pane")
+            spec.assert_gt(lp, 0, "left pane found")
+            spec.assert_gt(rp, 0, "right pane found")
+            svl = uidriver.widget_int_field_by_id(lp, "parent")
+            svr = uidriver.widget_int_field_by_id(rp, "parent")
+            spec.assert_eq(svl, svr, "panes share the splitview parent")
+            b = uidriver.get_body("/widget/${svl}")
+            spec.assert_contains(b, "\"type\":\"splitview\"", "parent is a splitview")
+            spec.assert_contains(b, "splitPosition", "splitPosition reported")
+        }
+
+        spec.it("a splitview takes the height the window gives it, not its panes' content height") callback {
+            // The panes hold two or three short rows (about 64 pt). Given a
+            // tall window the splitview has to grow with it, as GtkPaned
+            // does; AppKit kept it at its tallest pane's content height.
+            lp = pane_of("left pane")
+            rp = pane_of("right pane")
+            sv = uidriver.widget_int_field_by_id(lp, "parent")
+            uidriver.resize_window(640, 900)
+            okg = uidriver.wait_body_contains("/widgets", "geometry: 640x8", 30)
+            spec.assert_true(okg, "window pinned at 640x900")
+            i = 0
+            h = 0
+            while i < 30 && h < 300 {
+                h = uidriver.widget_int_field_by_id(sv, "h")
+                sleep(150)
+                i = i + 1
+            }
+            spec.assert_true(h >= 300, "the splitview grew with the window (h ${h})")
+            lh = uidriver.widget_int_field_by_id(lp, "h")
+            rh = uidriver.widget_int_field_by_id(rp, "h")
+            spec.assert_true(lh >= h - 2 && lh <= h + 2, "left pane is as tall as the splitview (${lh} for ${h})")
+            spec.assert_true(rh >= h - 2 && rh <= h + 2, "right pane is as tall as the splitview (${rh} for ${h})")
+        }
+
+        spec.it("a widget with insets reports its frame, its children inside it") callback {
+            // root carries the 12 px gutter (content_inset). Its box in
+            // /widgets is the window's, 0 to 640, with the insets inside
+            // it, as AppKit's and win32's are; GTK put it 12 px left of the
+            // window and 664 wide, the insets counted a second time over
+            // a box that already held them (ae3d#885).
+            lp = pane_of("left pane")
+            sv = uidriver.widget_int_field_by_id(lp, "parent")
+            root = uidriver.widget_int_field_by_id(sv, "parent")
+            rx = uidriver.widget_int_field_by_id(root, "x")
+            rw = uidriver.widget_int_field_by_id(root, "w")
+            spec.assert_eq(rx, 0, "root starts at the window's edge (x ${rx})")
+            spec.assert_eq(rw, 640, "root is the window's width, insets included (w ${rw})")
+            svx = uidriver.widget_int_field_by_id(sv, "x")
+            svw = uidriver.widget_int_field_by_id(sv, "w")
+            spec.assert_true(svx >= 12, "the splitview sits inside root's gutter (x ${svx})")
+            spec.assert_true(svx + svw <= 628, "and ends inside it (${svx}+${svw})")
+        }
+
+        spec.it("split_position route moves the splitter, panes follow") callback {
+            lp = pane_of("left pane")
+            sv = uidriver.widget_int_field_by_id(lp, "parent")
+            uidriver.post_ok("/widget/${sv}/split_position?px=150", "drag to 150")
+            ok = uidriver.wait_body_contains("/widget/${sv}", "\"splitPosition\":150", 20)
+            spec.assert_true(ok, "splitter at 150")
+            okw = uidriver.wait_body_contains("/widget/${lp}", "\"w\":150", 20)
+            spec.assert_true(okw, "left pane reallocated to 150")
+            rw = uidriver.widget_int_field_by_id(pane_of("right pane"), "w")
+            spec.assert_gt(rw, 300, "right pane grew")
+        }
+
+        spec.it("a canvas sized and then filled widens with its pane, and lets the splitter go") callback {
+            // The right pane holds a canvas given 120 x 24 and then
+            // fill_width. With the splitter at 150 the pane is the rest of
+            // the 640, and the canvas has to be its width, not its 120 --
+            // and the splitter has to move back the other way too.
+            lp = pane_of("left pane")
+            rp = pane_of("right pane")
+            sv = uidriver.widget_int_field_by_id(lp, "parent")
+            strip = uidriver.canvas_widget_id()
+            spec.assert_gt(strip, 0, "the strip is in the tree, the demo's one canvas")
+            uidriver.post_ok("/widget/${sv}/split_position?px=150", "drag to 150")
+            ok = uidriver.wait_body_contains("/widget/${sv}", "\"splitPosition\":150", 20)
+            spec.assert_true(ok, "splitter at 150")
+            rw = uidriver.widget_int_field_by_id(rp, "w")
+            sw = uidriver.widget_int_field_by_id(strip, "w")
+            spec.assert_gt(rw, 400, "right pane is the rest of the window (${rw})")
+            spec.assert_gt(sw, rw - 40, "the strip fills its pane (${sw} of ${rw}), not its 120")
+            uidriver.post_ok("/widget/${sv}/split_position?px=450", "drag to 450")
+            ok2 = uidriver.wait_body_contains("/widget/${sv}", "\"splitPosition\":450", 20)
+            spec.assert_true(ok2, "splitter at 450: the strip gives way")
+            sw2 = uidriver.widget_int_field_by_id(strip, "w")
+            spec.assert_gt(sw2, 119, "and keeps its 120 at the least (${sw2})")
+            uidriver.post_ok("/widget/${sv}/split_position?px=150", "back to 150")
+            ok3 = uidriver.wait_body_contains("/widget/${sv}", "\"splitPosition\":150", 20)
+            spec.assert_true(ok3, "and back at 150")
+        }
+
+        spec.it("app-side split_position reads the moved splitter") callback {
+            rb = uidriver.widget_id_by_text("Read position")
+            uidriver.post_ok("/widget/${rb}/click", "read position")
+            ok = uidriver.wait_body_contains("/widgets", "position: 150", 20)
+            spec.assert_true(ok, "status shows position: 150")
+        }
+
+        spec.it("app-side split_set_position moves it back") callback {
+            cb = uidriver.widget_id_by_text("Center")
+            uidriver.post_ok("/widget/${cb}/click", "center")
+            lp = pane_of("left pane")
+            sv = uidriver.widget_int_field_by_id(lp, "parent")
+            ok = uidriver.wait_body_contains("/widget/${sv}", "\"splitPosition\":320", 20)
+            spec.assert_true(ok, "splitter back at 320")
+        }
+
+        spec.it("a pane whose fellow is hidden has the whole splitview") callback {
+            // Win32 kept the hidden pane's share, and the divider's, empty;
+            // AppKit did once a position was set, as Center has by now.
+            lp = pane_of("left pane")
+            rp = pane_of("right pane")
+            sv = uidriver.widget_int_field_by_id(lp, "parent")
+            all_ = uidriver.widget_int_field_by_id(sv, "w")
+            at = uidriver.widget_int_field_by_id(sv, "x")
+            press("Left only")
+            lw = settles_at(lp, all_)
+            spec.assert_true(lw >= all_ - 1, "the left by itself (${lw} of ${all_})")
+            press("Right only")
+            rw = settles_at(rp, all_)
+            spec.assert_true(rw >= all_ - 1, "the right by itself (${rw} of ${all_})")
+            rx = uidriver.widget_int_field_by_id(rp, "x")
+            spec.assert_true(rx <= at + 1, "from the left edge (${rx} for ${at})")
+            press("Both panes")
+            ok = uidriver.wait_body_contains("/widget/${lp}", "\"w\":320", 20)
+            spec.assert_true(ok, "and the divider is where it was, at 320")
+        }
+
+        spec.it("weight splits leftover 1:3, fixed child keeps natural size") callback {
+            fx = uidriver.widget_id_by_text("fixed")
+            wa = uidriver.widget_id_by_text("one")
+            wb = uidriver.widget_id_by_text("three")
+            fxw = uidriver.widget_int_field_by_id(fx, "w")
+            aw = uidriver.widget_int_field_by_id(wa, "w")
+            bw = uidriver.widget_int_field_by_id(wb, "w")
+            spec.assert_gt(fxw, 0, "fixed child has natural width")
+            spec.assert_gt(100, fxw, "fixed child stays natural (< 100)")
+            // 1:3 within integer-division slack.
+            diff = bw - aw * 3
+            if diff < 0 { diff = 0 - diff }
+            spec.assert_gt(4, diff, "weighted widths in 1:3 (|b-3a| < 4, a=${aw} b=${bw})")
+        }
+
+        spec.it("wrap flows chips to more lines when narrow") callback {
+            ca = uidriver.widget_id_by_text("chip-alpha")
+            cz = uidriver.widget_id_by_text("chip-zeta")
+            ya0 = uidriver.widget_int_field_by_id(ca, "y")
+            yz0 = uidriver.widget_int_field_by_id(cz, "y")
+            spec.assert_eq(ya0, yz0, "wide: all chips on one line")
+            uidriver.resize_window(300, 560)
+            ok = uidriver.wait_body_contains("/widgets", "geometry: 300x", 30)
+            spec.assert_true(ok, "narrow layout settled")
+            yz1 = uidriver.widget_int_field_by_id(cz, "y")
+            ya1 = uidriver.widget_int_field_by_id(ca, "y")
+            spec.assert_gt(yz1, ya1, "narrow: last chip wrapped below the first")
+        }
+
+        spec.it("on_layout fires on window resize (GeometryReader)") callback {
+            // The demo mirrors the root stack's size into the geometry
+            // label from inside on_layout. The wrap test just left the
+            // window at 300 wide — the label must say so — and a resize
+            // must re-fire the hook with the new width.
+            ok0 = uidriver.wait_body_contains("/widgets", "geometry: 300x", 20)
+            spec.assert_true(ok0, "current allocation reported")
+            uidriver.resize_window(760, 480)
+            ok1 = uidriver.wait_body_contains("/widgets", "geometry: 760x", 30)
+            spec.assert_true(ok1, "resize re-fired on_layout with the new width")
+        }
+    }
+    return spec.run_summary(fw)
+}

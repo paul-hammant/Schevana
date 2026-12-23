@@ -1,0 +1,143 @@
+// spec_pills_demo.ae — borders reach the backend, per-widget AND via AeCS.
+//
+// The readback is the point: /widgets carries borderWidth + borderColor
+// only when a border was explicitly set, so a spec can prove the property
+// crossed the C ABI rather than merely sitting in the style model.
+//
+// Encoding note: the stash packs (width << 24) | flag | rgb, with the flag
+// clear of both fields — the first cut ORed it into the RED byte and
+// corrupted every colour, which is exactly the class of bug this readback
+// exists to catch.
+//
+// Run via ci.sh Phase 5 / tests/spec_matrix.sh, or by hand:
+//   AETHER_UI_TEST_PORT=9222 ./target/build/examples/pills_demo/bin/pills_demo &
+//   UI_SPEC=pills_demo/spec_pills_demo tests/run_spec.sh
+import std.spec
+import uidriver
+import std.string
+import std.os
+import std.fs
+
+// The window as a PNG; "" when the backend has no /screenshot. A capture can
+// miss a frame in flight (GTK under Xvfb), so it is taken again.
+snapshot(name: string) -> string {
+    dir = "${os.os_getenv("PWD")}/target/pills-snapshots"
+    _mk = fs.mkdir_p(dir)   // not `mkdir -p`: Windows runs os.exec through cmd.exe
+    tries = 0
+    while tries < 5 {
+        out, _ce = os.exec("curl -s -o ${dir}/${name}.png -w '%{http_code}' ${uidriver.url_of("/screenshot")}")
+        if string.contains(out, "200") == 1 { return "${dir}/${name}.png" }
+        tries = tries + 1
+        sleep(300)
+    }
+    return ""
+}
+
+// The pixels in a rectangle of the capture (given in points; a retina
+// capture is 2x) that differ from its top-left one.
+ink(png: string, x: int, y: int, w: int, h: int) -> int {
+    root = uidriver.widget_int_field_by_id(1, "w")
+    sw, _se = os.exec("python3 -I ../lib/png_pixel.py ${png} width")
+    pw, _pe = string.to_int(string.trim(sw))
+    out, _e = os.exec("python3 -I ../lib/png_pixel.py ${png} ink ${x * pw / root} ${y * pw / root} ${w * pw / root} ${h * pw / root}")
+    n, _ne = string.to_int(string.trim(out))
+    return n
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "pills_demo over AetherUIDriver") {
+        spec.it("shows the chip rows") callback {
+            body = uidriver.get_body("/widgets")
+            spec.assert_gt(uidriver.widget_id_of("button", "Serif"), 0, "outline chip")
+            spec.assert_gt(uidriver.widget_id_of("button", "Sans-serif"), 0, "filled chip")
+            spec.assert_gt(uidriver.widget_id_of("button", "Handwriting"), 0, "sheet chip")
+            spec.assert_contains(body, "borderWidth", "border readback present")
+        }
+
+        spec.it("per-widget style_border sets width AND colour") callback {
+            body = uidriver.get_body("/widgets")
+            // The outline chip: 1px in the accent colour. 0.13/0.45/0.98 →
+            // 33/114/249 → #2172f9 (int truncation, not rounding).
+            spec.assert_contains(body, "\"borderWidth\":1", "1px border")
+            spec.assert_contains(body, "\"borderColor\":\"#2172f9\"", "accent colour")
+        }
+
+        spec.it("width 0 records a border explicitly CLEARED") callback {
+            // The filled + cleared chips set width 0: a re-theme must be able
+            // to REMOVE a border, not only add one (the two-valued discipline
+            // font weight already has). Absent ≠ zero: absent emits nothing.
+            body = uidriver.get_body("/widgets")
+            spec.assert_contains(body, "\"borderWidth\":0", "cleared border recorded")
+        }
+
+        spec.it("hover/active states reach the backend") callback {
+            // Without these a control reads as dead; the only previous route
+            // was swapping whole sheets from an enter/leave handler.
+            body = uidriver.get_body("/widgets")
+            spec.assert_contains(body, "\"hoverBg\"", "hover recorded")
+            spec.assert_contains(body, "\"activeBg\"", "active recorded")
+            // Per-widget (the outline chip) and via the sheet (the class row).
+            spec.assert_contains(body, "\"hoverBg\":\"#e8effd\"", "per-widget hover")
+            spec.assert_contains(body, "\"hoverBg\":\"#e8f0fe\"", "sheet hover")
+            spec.assert_contains(body, "\"activeBg\":\"#2176fe\"", "sheet active")
+        }
+
+        spec.it("hover is DRIVABLE — the pointer can be placed by the driver") callback {
+            // Before this route existed, :hover could only be tested by
+            // moving a real pointer (impossible headless, impossible on a
+            // session-0 Windows box). Now a spec can hover a widget and
+            // assert what the user would see.
+            chip = uidriver.widget_id_of("button", "Handwriting")
+            spec.assert_gt(chip, 0, "sheet-styled chip")
+            uidriver.hover_widget(chip)
+            // The widget reports its hover STATE, so the assertion does not
+            // depend on reading pixels.
+            hb = uidriver.widget_bool_by_text("Handwriting", "hovered")
+            spec.assert_true(hb, "the chip reports itself hovered")
+            uidriver.unhover()
+            hb2 = uidriver.widget_bool_by_text("Handwriting", "hovered")
+            spec.assert_false(hb2, "unhover clears it")
+        }
+
+        spec.it("st_border flows through the AeCS cascade") callback {
+            // The bottom row is styled ONLY by the sheet's `chip` class rule.
+            body = uidriver.get_body("/widgets")
+            spec.assert_contains(body, "\"borderWidth\":2", "2px from the sheet")
+            spec.assert_contains(body, "\"borderColor\":\"#2176fe\"", "sheet colour")
+            spec.assert_contains(body, "\"classes\":\"chip\"", "class carried")
+        }
+
+        spec.it("a capsule radius is drawn as a capsule in /screenshot (#222)") callback {
+            // Every chip asks for a radius of 999, far more than half its
+            // height. On screen AppKit clamps that itself; -renderInContext:,
+            // which /screenshot renders through, did not, and drew the chips
+            // as window-sized arcs and lines over the whole window (the
+            // font picker's Select button came out as a solid blue fill).
+            png = snapshot("pills")
+            if string.length(png) == 0 {
+                spec.assert_true(false, "screenshot failed after 5 tries")
+                return
+            }
+            // Below the last line of text the window is empty: no ink at all.
+            last = uidriver.widget_id_by_text("A ring, a fill, a cleared border, and interaction states.")
+            spec.assert_gt(last, 0, "the last caption")
+            y0 = uidriver.widget_int_field_by_id(last, "y") + uidriver.widget_int_field_by_id(last, "h") + 8
+            rw = uidriver.widget_int_field_by_id(1, "w")
+            rh = uidriver.widget_int_field_by_id(1, "h")
+            below = ink(png, 4, y0, rw - 8, rh - y0 - 4)
+            spec.assert_eq(below, 0, "nothing is drawn in the empty part of the window (${below} px)")
+            // And the filled chip is drawn where it is.
+            b = uidriver.widget_id_of("button", "Sans-serif")
+            bx = uidriver.widget_int_field_by_id(b, "x")
+            by = uidriver.widget_int_field_by_id(b, "y")
+            bw = uidriver.widget_int_field_by_id(b, "w")
+            bh = uidriver.widget_int_field_by_id(b, "h")
+            chip = ink(png, bx, by, bw, bh)
+            spec.assert_gt(chip, bw * bh / 4, "the filled chip is drawn in its own box (${chip} px)")
+        }
+    }
+    return spec.run_summary(fw)
+}

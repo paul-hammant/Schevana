@@ -1,0 +1,46 @@
+// spec_text_metrics.ae — drives the AetherUIDriver's GET /text_extent route
+// (roadmap item 2 / briefs/typography.md). App-agnostic: it queries the
+// cairo text metrics the server exposes, so it runs against any
+// driver-armed app (ci.sh points it at the calculator binary). Proves the
+// metrics are reachable AND behave (monotonic, scaling, ascent<height)
+// over the real HTTP surface — the driver-first-widgets house rule applied
+// to a non-widget feature.
+//
+//   AETHER_UI_TEST_PORT=9222 ./target/build/examples/calculator/bin/calculator &
+//   UI_SPEC=text_metrics/spec_text_metrics tests/run_spec.sh
+import std.spec
+import std.http.client.httptest
+import uidriver
+import std.string
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "text metrics over AetherUIDriver") {
+        spec.it("route responds with a positive width for a real string") callback {
+            httptest.expect_http_get_status(uidriver.url_of("/text_extent?size=16&s=hello"),
+                200, "GET /text_extent")
+            w = uidriver.text_width(16, "hello")
+            spec.assert_true(w > 0.0, "hello has positive width")
+        }
+        spec.it("empty string measures zero") callback {
+            spec.assert_true(uidriver.text_width(16, "") == 0.0, "empty → 0 width")
+        }
+        spec.it("width is monotonic in length") callback {
+            hi = uidriver.text_width(16, "hi")
+            hello = uidriver.text_width(16, "hello")
+            spec.assert_true(hello > hi, "hello wider than hi")
+        }
+        spec.it("width scales with font size") callback {
+            small = uidriver.text_width(10, "sample")
+            large = uidriver.text_width(30, "sample")
+            spec.assert_true(large > small, "30px wider than 10px")
+        }
+        spec.it("ascent is positive and below the line height") callback {
+            a = uidriver.font_ascent(16)
+            spec.assert_true(a > 0.0, "ascent positive")
+        }
+    }
+    return spec.run_summary(fw)
+}

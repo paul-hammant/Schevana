@@ -1,0 +1,90 @@
+// spec_fileicon_demo.ae: file_icon asks the OS for the icon of a KIND of
+// file, and set_file_icon rebinds an existing widget to a new path.
+//
+// image(path) already existed and loads the file itself; this is the other
+// question, the one a file browser asks. What the driver can see is whether
+// an image widget actually carries a picture ("has_image"), which is enough
+// to tell a real platform icon from an empty box, and enough to prove a
+// rebind did something: the last widget starts empty and must fill in.
+//
+// Run via ci.sh Phase 5e3, or by hand:
+//   AETHER_UI_TEST_PORT=9222 ./target/build/examples/fileicon_demo/bin/fileicon_demo &
+//   UI_SPEC=fileicon_demo/spec_fileicon_demo tests/run_spec.sh
+import std.spec
+import uidriver
+import std.string
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "file icons over AetherUIDriver") {
+
+        spec.it("a directory, a document and an unseen path all get an icon") callback {
+            b = uidriver.get_body("/widgets")
+            // Three icons that must resolve, plus the deliberately empty one.
+            n = uidriver.count_occurrences(b, "\"has_image\":true")
+            // three from the first block, plus the tinted pair below it
+            spec.assert_eq(n, 6, "every path resolved to a platform icon")
+        }
+
+        spec.it("the empty widget starts with no picture") callback {
+            b = uidriver.get_body("/widgets")
+            spec.assert_contains(b, "\"has_image\":false",
+                "file_icon(\"\") is an empty box, not a broken one")
+        }
+
+        spec.it("image_tint recolours a template image") callback {
+            b = uidriver.get_body("/widgets")
+            // All three backends tint now: contentTintColor over a template
+            // image on AppKit, the CSS colour of a symbolic GIcon on GTK4,
+            // and a recoloured DIB on win32. The field is still the EFFECTIVE
+            // tint, so this fails rather than passing quietly if any backend
+            // goes back to only recording the request.
+            tinted = uidriver.count_occurrences(b, "\"tint\":\"#337fff\"")
+            spec.assert_eq(tinted, 2, "exactly the tinted icons report the colour")
+            // The control: exactly ONE widget carries a tint field at all.
+            // Counting a label string here instead was backend-dependent and
+            // wrong, because GTK4 emits a label as both "text" and
+            // "a11y_name" while AppKit emits it once. Counting the field
+            // itself is the claim being made and reads the same everywhere.
+            any_tint = uidriver.count_occurrences(b, "\"tint\":")
+            spec.assert_eq(any_tint, 2, "no widget beyond the tinted pair reports one")
+        }
+
+        spec.it("a tint survives the icon being rebound") callback {
+            // HONEST LIMIT: this asserts the tint is still REPORTED after a
+            // rebind, which the driver reads from the view. It cannot see
+            // whether the new image is a template, and AppKit only applies a
+            // tint to a template image, so this case passes either way on
+            // that half. It is here to catch the tint being cleared outright,
+            // and to record where the driver's sight ends.
+            before = uidriver.count_occurrences(uidriver.get_body("/widgets"),
+                                                "\"tint\":\"#337fff\"")
+            spec.assert_eq(before, 2, "two icons are tinted to start with")
+
+            r = uidriver.widget_id_by_text("Rebind the tinted icon")
+            spec.assert_gt(r, 0, "the rebind button is there")
+            uidriver.post_ok("/widget/${r}/click", "rebind a tinted icon")
+
+            after = uidriver.count_occurrences(uidriver.get_body("/widgets"),
+                                               "\"tint\":\"#337fff\"")
+            spec.assert_eq(after, 2, "the rebound icon is still tinted")
+        }
+
+        spec.it("set_file_icon rebinds a live widget") callback {
+            sw = uidriver.widget_id_by_text("Show a .txt here")
+            spec.assert_gt(sw, 0, "the rebind button is there")
+            uidriver.post_ok("/widget/${sw}/click", "rebind the icon")
+
+            ok = uidriver.wait_body_contains("/widgets", "\"has_image\":true", 20)
+            spec.assert_true(ok, "the rebound widget now carries a picture")
+            b = uidriver.get_body("/widgets")
+            n = uidriver.count_occurrences(b, "\"has_image\":true")
+            spec.assert_eq(n, 7, "every icon widget now has a picture")
+            spec.assert_eq(string.contains(b, "\"has_image\":false"), 0,
+                "no icon widget is left empty")
+        }
+    }
+    return spec.run_summary(fw)
+}

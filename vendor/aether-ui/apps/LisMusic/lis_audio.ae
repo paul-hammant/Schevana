@@ -1,0 +1,152 @@
+// lis_audio.ae — playback (original: musicplay.h / musicplay.cpp).
+//
+// REAL now, backed by std.audio (0.413 — vendored miniaudio). The original
+// wraps QMediaPlayer + QAudioOutput; this wraps std.audio's playback tier:
+// load_wav decodes bytes into a source, play/pause/stop/seek/volume operate
+// on it. Faithful to the original's Q_INVOKABLE surface —
+//   play_local(path)  → fs.read_binary + load_wav + play
+//   start_play / stop_play / is_playing
+//   position_ms / duration_ms / seek_frac / set_voice
+//   trans_time(ms) -> "MM:SS"
+//
+// SCOPE (std.audio v1 is a playback tier): local WAV files are real. mp3/flac
+// decode too (miniaudio has the decoders), but the demo ships a wav. Network
+// STREAM playback stays with lis_net (a URL, not local bytes) — play_net still
+// stubs. On headless CI std.audio falls back to a NULL backend (silent but
+// fully functional: load/duration/position/seek all work), so the driver spec
+// is deterministic — is_null_backend() reports which path won.
+
+import std.string
+import std.audio
+import std.fs
+
+extern println(s: string)
+extern malloc(size: int) -> ptr
+
+exports (
+    Player, mk_player, close_audio, play_local, play_net, start_play, stop_play,
+    is_playing, cur_title, cur_author, set_voice, trans_time, seek_frac,
+    player_position_ms, player_duration_ms
+)
+
+struct Player {
+    title: string
+    author: string
+    voice: float
+    src: ptr        // std.audio source (null = nothing loaded)
+    engine_ok: int  // 1 once audio.open() succeeded
+}
+
+mk_player() -> *Player {
+    p = malloc(sizeof(Player)) as *Player
+    p.title = "Lumière"
+    p.author = "Unknown"
+    p.voice = 0.5
+    p.src = null
+    p.engine_ok = 0
+    // Initialise the engine once. v1 always succeeds (real device or the
+    // null fallback); guard anyway.
+    if audio.open() == true {
+        p.engine_ok = 1
+        if audio.is_null_backend() == true {
+            println("[lis_audio] engine up (NULL backend — silent, headless)")
+        } else {
+            println("[lis_audio] engine up (real device)")
+        }
+    } else {
+        println("[lis_audio] engine open failed — playback disabled")
+    }
+    return p
+}
+
+close_audio(p: *Player) {
+    if p.src != null { audio.unload(p.src); p.src = null }
+    if p.engine_ok == 1 { audio.close(); p.engine_ok = 0 }
+}
+
+// Load a local audio file and start it (original: playmusic). Reads the file
+// into bytes, decodes via load_wav, plays. Replaces any current source.
+play_local(p: *Player, path: string) {
+    if p.engine_ok == 0 { println("[lis_audio] no engine; can't play ${path}"); return }
+    data, n, rerr = fs.read_binary(path)
+    if rerr != "" {
+        println("[lis_audio] read failed ${path}: ${rerr}")
+        return
+    }
+    src, lerr = audio.load_wav(data, n)
+    if lerr != "" {
+        println("[lis_audio] decode failed ${path}: ${lerr}")
+        return
+    }
+    if p.src != null { audio.unload(p.src) }
+    p.src = src
+    p.title = path
+    p.author = "Local file"
+    _ = audio.volume(p.src, p.voice)
+    _ = audio.play(p.src)
+    println("[lis_audio] playing ${path} (${audio.duration_ms(p.src)}ms)")
+}
+
+// Network STREAM playback — still stubbed: std.audio v1 takes decoded local
+// bytes, not a URL. A real version fetches the stream (lis_net) to bytes,
+// then goes through the same load_wav+play path.
+play_net(p: *Player, url: string) {
+    println("[lis_audio] play_net ${url} (stream playback not in std.audio v1)")
+}
+
+start_play(p: *Player) {
+    if p.src != null { _ = audio.play(p.src) }
+}
+
+stop_play(p: *Player) {
+    if p.src != null { _ = audio.pause(p.src) }
+}
+
+is_playing(p: *Player) -> int {
+    if p.src == null { return 0 }
+    if audio.is_playing(p.src) == true { return 1 }
+    return 0
+}
+
+cur_title(p: *Player) -> string { return p.title }
+cur_author(p: *Player) -> string { return p.author }
+
+set_voice(p: *Player, v: float) {
+    p.voice = v
+    if p.src != null { _ = audio.volume(p.src, v) }
+}
+
+// Seek to a fraction 0..1 of the duration.
+seek_frac(p: *Player, frac: float) {
+    if p.src == null { return }
+    dur = audio.duration_ms(p.src)
+    target = f_to_long((dur / 1.0) * frac)
+    _ = audio.seek_ms(p.src, target)
+}
+
+// Live position / duration in ms (for the seek slider + time labels).
+player_position_ms(p: *Player) -> long {
+    if p.src == null { return 0 }
+    return audio.position_ms(p.src)
+}
+player_duration_ms(p: *Player) -> long {
+    if p.src == null { return 0 }
+    return audio.duration_ms(p.src)
+}
+
+// float → long (round to nearest), for seek target math.
+extern lrint(x: float) -> long
+f_to_long(x: float) -> long { return lrint(x) }
+
+// Milliseconds → "MM:SS" (the original's transtime).
+trans_time(ms: long) -> string {
+    if ms < 0 { return "00:00" }
+    total_s = ms / 1000
+    mins = total_s / 60
+    secs = total_s % 60
+    mm = "${mins}"
+    if mins < 10 { mm = "0${mins}" }
+    ss = "${secs}"
+    if secs < 10 { ss = "0${secs}" }
+    return "${mm}:${ss}"
+}

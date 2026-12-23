@@ -1,0 +1,490 @@
+// frames_demo — Stage-0 retained-compositor harness.
+//
+// Two draggable/resizable internal frames live inside one AeVG canvas. The
+// labels below the canvas expose the retained model to AetherUIDriver specs.
+
+import ui (
+    window, vstack, hstack, text, enable_test_server,
+    canvas_on_click, canvas_on_move, canvas_on_release,
+    canvas_set_clip_rects, backend_name, canvas_widget, style_width, style_height,
+    ui_state_s, ui_set_s, bind_text, canvas_cmd_count
+)
+import vg.live (vg, canvas_region, region_set_animated)
+import vg (view_box, rect, text_sized, fill, stroke, vg_root, node_scene,
+           scene_canvas, scene_refresh, scene_set_refreshing,
+           scene_is_refreshing, path, opacity)
+import ui.frames (
+    frames, frame,
+    frame_invalidate, frame_set_opacity,
+    frames_occluded_count, frames_total_occluded_count,
+    frame_bounds, frame_z, frames_hit, frames_draw,
+    frames_rerender_count, frames_blit_count,
+    frames_total_rerender_count, frames_total_blit_count,
+    frames_dirty_nrects, frames_dirty_rect, frames_clear_dirty,
+    frames_on_click, frames_on_move, frames_on_release
+)
+import std.os (os_getenv)
+import std.string
+import std.floatarr
+import vg.geom.vec3 (v3_new, v3_x, v3_y, v3_z)
+import vg.geom.mat4 (
+    m4_mul, m4_rotation_x, m4_rotation_y, m4_transform_point, m4_transform_dir
+)
+import vg.geom.polypath (pp_new, pp_begin, pp_push, pp_to_path, pp_free)
+
+extern malloc(size: int) -> ptr
+extern lrint(x: float) -> long
+
+const FW: int = 960
+const FH: int = 640
+
+struct App {
+    host: ptr
+    scene: ptr
+    canvas: int
+    alpha: ptr
+    beta: ptr
+    gamma: ptr
+    delta: ptr
+    delta_draws: int
+    epsilon: ptr
+    epsilon_draws: int
+    alpha_draws: int
+    beta_draws: int
+    beta_next_t: float
+    gamma_draws: int
+    paints: int
+    cube_a: ptr
+    cube_b: ptr
+    st_bounds: int
+    st_z: int
+    st_hit: int
+    st_clip: int
+    st_composite: int
+    clip_enabled: int
+    clip_mode: int       // 0 configured off, 1 full paint, 2 clipped paint
+}
+
+publish_composite(app: *App) {
+    rerenders = frames_rerender_count(app.host)
+    blits = frames_blit_count(app.host)
+    trr = frames_total_rerender_count(app.host)
+    tbl = frames_total_blit_count(app.host)
+    gd = app.gamma_draws
+    pc = app.paints
+    // Whether THIS backend can cache frames. Distinct from painted_pixels,
+    // which reports on a retained PAINT surface -- macOS caches frames but
+    // has no paint surface, so inferring one from the other is wrong.
+    // Backend CAPABILITY, not observed outcome. Deriving this from blit
+    // counts was circular: sabotaging the cache flipped cache= to 0, every
+    // spec took the "uncached backend" branch, and the suite stayed green
+    // while the feature was broken. canvas_cmd_count returns -1 exactly
+    // where render_range_rgba is unavailable (win32 today), so it reports
+    // whether this backend CAN cache regardless of whether it did.
+    cch = 0
+    if canvas_cmd_count(app.canvas) >= 0 { cch = 1 }
+    occ = frames_occluded_count(app.host)
+    tocc = frames_total_occluded_count(app.host)
+    ddraw = app.delta_draws
+    edraw = app.epsilon_draws
+    adraw = app.alpha_draws
+    bdraw = app.beta_draws
+    _c = ui_set_s(app.st_composite,
+        "composite: rerender=${rerenders} blit=${blits} total=${trr}/${tbl} gdraw=${gd} paints=${pc} cache=${cch} occ=${occ}/${tocc} ddraw=${ddraw} edraw=${edraw} adraw=${adraw} bdraw=${bdraw}")
+}
+
+struct CubeSpin {
+    ax: float
+    ay: float
+    vx: float
+    vy: float
+    last_t: float
+    tint: int
+}
+
+mk_cube(ax: float, ay: float, vx: float, vy: float, tint: int) -> ptr {
+    c = malloc(sizeof(CubeSpin)) as *CubeSpin
+    c.ax = ax
+    c.ay = ay
+    c.vx = vx
+    c.vy = vy
+    c.last_t = 0.0 - 1.0
+    c.tint = tint
+    return c as ptr
+}
+
+publish(app: *App, hx: float, hy: float) {
+    ax, ay, aw, ah = frame_bounds(app.alpha)
+    bx, by, bw, bh = frame_bounds(app.beta)
+    sai = lrint(ax) as int
+    say = lrint(ay) as int
+    saw = lrint(aw) as int
+    sah = lrint(ah) as int
+    sbi = lrint(bx) as int
+    sby = lrint(by) as int
+    sbw = lrint(bw) as int
+    sbh = lrint(bh) as int
+    _b = ui_set_s(app.st_bounds,
+        "bounds: alpha=${sai},${say},${saw},${sah} beta=${sbi},${sby},${sbw},${sbh}")
+    az = frame_z(app.alpha)
+    bz = frame_z(app.beta)
+    _z = ui_set_s(app.st_z, "z: alpha=${az} beta=${bz}")
+    clip_status = "clip: off"
+    if app.clip_mode == 1 { clip_status = "clip: on/full" }
+    if app.clip_mode == 2 { clip_status = "clip: on/clipped" }
+    _c = ui_set_s(app.st_clip, clip_status)
+    hit = frames_hit(app.host, hx, hy)
+    name = "none"
+    if hit == app.alpha { name = "Alpha" }
+    if hit == app.beta { name = "Beta" }
+    hxi = lrint(hx) as int
+    hyi = lrint(hy) as int
+    _h = ui_set_s(app.st_hit, "hit: ${name} at ${hxi},${hyi}")
+}
+
+apply_dirty_clip(app: *App) {
+    n = frames_dirty_nrects(app.host)
+    if n <= 0 {
+        if app.clip_enabled == 1 { app.clip_mode = 1 }
+        return
+    }
+    // Stage 2.5 makes the painter preserve pixels outside this damage clip by
+    // clearing and replaying only inside the same region. Keep an escape hatch
+    // for local comparison against the full-canvas path.
+    if app.clip_enabled != 1 {
+        app.clip_mode = 0
+        frames_clear_dirty(app.host)
+        return
+    }
+    // A clip is only valid if everything OUTSIDE it is already correct on the
+    // surface. With live content that is never true: the cubes advance every
+    // frame, so the other frame's pixels are stale the moment we skip them —
+    // it goes blank, and the dragged frame leaves a copy of its old content
+    // behind. Dragging while the scene animates therefore takes the
+    // full-canvas path. (docs/design/stage2-clip-flicker-fix.md, Round 3.)
+    if scene_is_refreshing(app.scene) == 1 {
+        app.clip_mode = 1
+        frames_clear_dirty(app.host)
+        return
+    }
+    rects = floatarr_new_raw(n * 4)
+    tmp = floatarr_new_raw(4)
+    i = 0
+    while i < n {
+        _ok = frames_dirty_rect(app.host, i, tmp)
+        floatarr_set_raw(rects, i * 4, floatarr_get_raw(tmp, 0))
+        floatarr_set_raw(rects, i * 4 + 1, floatarr_get_raw(tmp, 1))
+        floatarr_set_raw(rects, i * 4 + 2, floatarr_get_raw(tmp, 2))
+        floatarr_set_raw(rects, i * 4 + 3, floatarr_get_raw(tmp, 3))
+        i = i + 1
+    }
+    canvas_set_clip_rects(app.canvas, rects, n)
+    app.clip_mode = 2
+    frames_clear_dirty(app.host)
+    floatarr_free(tmp)
+    floatarr_free(rects)
+}
+
+draw_alpha(rn: ptr, t: float, x: float, y: float, w: float, h: float, cube: ptr) {
+    draw_tumbling_payload(rn, t, x, y, w, h, cube)
+    label = text_sized(rn, x + 12.0, y + 22.0, 13.0, "Alpha cube")
+    fill(label, "#dbeafe")
+}
+
+draw_beta(rn: ptr, t: float, x: float, y: float, w: float, h: float, cube: ptr) {
+    draw_tumbling_payload(rn, t, x, y, w, h, cube)
+    label = text_sized(rn, x + 12.0, y + 22.0, 13.0, "Beta cube")
+    fill(label, "#fde68a")
+}
+
+draw_static_epsilon(rn: ptr, x: float, y: float, w: float, h: float) {
+    bg = rect(rn, x, y, w, h)
+    fill(bg, "#1e3a5f")
+    label = text_sized(rn, x + 10.0, y + 20.0, 12.0, "Epsilon - visible through Beta")
+    fill(label, "#bfdbfe")
+}
+
+draw_static_delta(rn: ptr, x: float, y: float, w: float, h: float) {
+    bg = rect(rn, x, y, w, h)
+    fill(bg, "#7f1d1d")
+    label = text_sized(rn, x + 10.0, y + 20.0, 12.0, "Delta - should be hidden")
+    fill(label, "#fecaca")
+}
+
+draw_static_gamma(rn: ptr, x: float, y: float, w: float, h: float) {
+    bg = rect(rn, x, y, w, h)
+    fill(bg, "#111827")
+    opacity(bg, 0.72)
+    stroke(bg, "#334155", 1.0)
+    label = text_sized(rn, x + 12.0, y + 22.0, 13.0, "Gamma - static, no payload")
+    fill(label, "#fde68a")
+}
+
+const F_VERTS: float[24] = [
+    -1.0, -1.0, -1.0,   1.0, -1.0, -1.0,  -1.0, 1.0, -1.0,   1.0, 1.0, -1.0,
+    -1.0, -1.0,  1.0,   1.0, -1.0,  1.0,  -1.0, 1.0,  1.0,   1.0, 1.0,  1.0]
+const F_FACE_VERTS: int[24] = [
+    4, 5, 7, 6, 1, 0, 2, 3, 5, 1, 3, 7, 0, 4, 6, 2, 6, 7, 3, 2, 0, 1, 5, 4]
+const F_FACE_NX: float[6] = [0.0, 0.0, 1.0, -1.0, 0.0, 0.0]
+const F_FACE_NY: float[6] = [0.0, 0.0, 0.0, 0.0, 1.0, -1.0]
+const F_FACE_NZ: float[6] = [1.0, -1.0, 0.0, 0.0, 0.0, 0.0]
+const F_FACE_BIT: int[6] = [1, 2, 4, 8, 16, 32]
+const F_COLORS_A: string[6] = ["#5aa0e6", "#64748b", "#ef7058", "#9ac65c", "#f7bd4a", "#9876d9"]
+const F_COLORS_B: string[6] = ["#36b7a8", "#64748b", "#e08f3d", "#7cb342", "#ffd166", "#7e57c2"]
+
+cube_step(c: *CubeSpin, t: float) {
+    if c.last_t < 0.0 { c.last_t = t }
+    dt = t - c.last_t
+    c.last_t = t
+    if dt < 0.0 { dt = 0.0 }
+    if dt > 0.05 { dt = 0.05 }
+    c.ax = c.ax + c.vx * dt
+    c.ay = c.ay + c.vy * dt
+}
+
+cube_model(c: *CubeSpin) -> ptr {
+    return m4_mul(m4_rotation_x((0.0 - c.ax) * 57.29577951308232),
+                  m4_rotation_y(c.ay * 57.29577951308232)) as ptr
+}
+
+cube_face_depth(f: int, mdl: ptr) -> float {
+    nd = m4_transform_dir(mdl, v3_new(F_FACE_NX[f], F_FACE_NY[f], F_FACE_NZ[f]))
+    return v3_z(nd)
+}
+
+cube_project(mdl: ptr, x: float, y: float, z: float,
+             cx: float, cy: float, sc: float) -> ptr {
+    p = m4_transform_point(mdl, v3_new(x, y, z))
+    d = 3.0 - v3_z(p)
+    return v3_new(cx + v3_x(p) * sc / d, cy + v3_y(p) * sc / d, v3_z(p)) as ptr
+}
+
+face_color(c: *CubeSpin, f: int) -> string {
+    if c.tint == 1 { return F_COLORS_B[f] }
+    return F_COLORS_A[f]
+}
+
+draw_cube_face(rn: ptr, c: *CubeSpin, f: int, mdl: ptr,
+               cx: float, cy: float, sc: float) {
+    pp = pp_new()
+    pp_begin(pp, 1)
+    k = 0
+    while k < 4 {
+        vi = F_FACE_VERTS[f * 4 + k]
+        sp = cube_project(mdl, F_VERTS[vi * 3], F_VERTS[vi * 3 + 1], F_VERTS[vi * 3 + 2],
+                          cx, cy, sc)
+        pp_push(pp, v3_x(sp), v3_y(sp))
+        k = k + 1
+    }
+    p = path(rn, pp_to_path(pp))
+    pp_free(pp)
+    fill(p, face_color(c, f))
+    opacity(p, 0.62)
+    stroke(p, "#111827", 1.4)
+}
+
+draw_tumbling_payload(rn: ptr, t: float, x: float, y: float, w: float, h: float,
+                      cube: ptr) {
+    c = cube as *CubeSpin
+    cube_step(c, t)
+    bg = rect(rn, x, y, w, h)
+    fill(bg, "#111827")
+    opacity(bg, 0.72)
+    stroke(bg, "#334155", 1.0)
+    side = w
+    if h < side { side = h }
+    cx = x + w / 2.0
+    cy = y + h / 2.0 + 6.0
+    sc = side * 0.44
+    mdl = cube_model(c)
+    painted = 0
+    pass_i = 0
+    while pass_i < 6 {
+        best = -1
+        bestd = 10.0
+        f = 0
+        while f < 6 {
+            if (painted / F_FACE_BIT[f]) % 2 == 0 {
+                d = cube_face_depth(f, mdl)
+                if d < bestd { bestd = d; best = f }
+            }
+            f = f + 1
+        }
+        painted = painted + F_FACE_BIT[best]
+        draw_cube_face(rn, c, best, mdl, cx, cy, sc)
+        pass_i = pass_i + 1
+    }
+}
+
+main() {
+    // 256, not 128: App outgrew the old hardcoded size when Stage 5 added
+    // its draw counters, and the overflow showed up as
+    // "malloc(): unaligned tcache chunk detected" at startup rather than as
+    // anything pointing at this line. Sized with headroom deliberately --
+    // the next field added should not corrupt the heap.
+    app = malloc(sizeof(App)) as *App
+    app.st_bounds = ui_state_s("bounds: pending")
+    app.st_z = ui_state_s("z: pending")
+    app.st_hit = ui_state_s("hit: none")
+    app.st_clip = ui_state_s("clip: pending")
+    app.st_composite = ui_state_s("composite: pending")
+    app.gamma_draws = 0
+    app.delta_draws = 0
+    app.epsilon_draws = 0
+    app.alpha_draws = 0
+    app.beta_draws = 0
+    app.beta_next_t = 0.0
+    app.paints = 0
+    app.clip_enabled = 1
+    app.clip_mode = 1
+    // Dirty clipping is only CORRECT where the painter retains its
+    // surface between paints (Stage 2.5). Today that is GTK4 alone —
+    // win32 rebuilds a fresh CreateCompatibleBitmap per paint, so pixels
+    // outside the clip are uninitialised, and macOS survives only because
+    // AppKit happens to preserve its backing store, which is not a
+    // contract. Default OFF where the invariant cannot be honoured rather
+    // than shipping something we have proven wrong; see Stage 2.5b in
+    // docs/design/retained-compositor.md.
+    if string.equals(backend_name(), "gtk4") == 0 {
+        app.clip_enabled = 0
+        app.clip_mode = 0
+    }
+    // Explicit override either way, for measurement on any backend.
+    if os_getenv("AETHER_UI_FRAMES_DIRTY_CLIP") != null {
+        if string.equals(os_getenv("AETHER_UI_FRAMES_DIRTY_CLIP"), "0") == 1 {
+            app.clip_enabled = 0
+            app.clip_mode = 0
+        }
+        if string.equals(os_getenv("AETHER_UI_FRAMES_DIRTY_CLIP"), "1") == 1 {
+            app.clip_enabled = 1
+            app.clip_mode = 1
+        }
+    }
+    app.cube_a = mk_cube(0.0 - 0.35, 0.55, 0.52, 0.78, 0)
+    app.cube_b = mk_cube(0.45, 0.0 - 0.25, 0.66, 0.44, 1)
+
+    window("ui.frames retained harness", 1020, 740) {
+        vstack(8) {
+            vg(view_box(0, 0, FW, FH), FW, FH) {
+                anchor = rect(0.0, 0.0, 0.0, 0.0)
+                root = vg_root(node_scene(anchor))
+                app.scene = node_scene(root)
+                if os_getenv("AETHER_UI_NO_ANIMATION") == null {
+                    scene_set_refreshing(app.scene, 1)
+                }
+                app.canvas = scene_canvas(app.scene)
+                // PIN the canvas to its viewBox size. Without this it
+                // stretches to fill the window, so drawing happens in
+                // FWxFH space while damage rects are computed against the
+                // stretched allocation — the two disagree and a clipped
+                // drag leaves the old frame outline behind. (Same idiom as
+                // sketchpad and maerkdown.)
+                _cw = style_width(canvas_widget(app.canvas), FW)
+                _ch = style_height(canvas_widget(app.canvas), FH)
+                host = frames(app.scene, 0.0, 0.0, FW * 1.0, FH * 1.0) {
+                    app.alpha = frame("Alpha", 60.0, 60.0, 460.0, 320.0)
+                        callback |rn: ptr, t: float, x: float, y: float, w: float, h: float| {
+                            app.alpha_draws = app.alpha_draws + 1
+                            frame_invalidate(app.alpha)
+                            draw_alpha(rn, t, x, y, w, h, app.cube_a)
+                        }
+                    // Epsilon sits wholly inside BETA, which is 0.42-alpha.
+                    // A translucent cover must NOT occlude, so Epsilon has to
+                    // keep drawing every paint. The demo previously had no
+                    // frame fully inside another translucent one, which made
+                    // the honesty check untriggerable -- it passed even with
+                    // the opacity test disabled.
+                    app.epsilon = frame("Epsilon (under glass)", 240.0, 170.0, 180.0, 110.0)
+                        callback |rn: ptr, t: float, x: float, y: float, w: float, h: float| {
+                            app.epsilon_draws = app.epsilon_draws + 1
+                            draw_static_epsilon(rn, x, y, w, h)
+                        }
+                    app.beta = frame("Beta", 180.0, 110.0, 500.0, 360.0)
+                        callback |rn: ptr, t: float, x: float, y: float, w: float, h: float| {
+                            // Stage 5: Beta animates at ~5fps, not 60. It
+                            // re-invalidates only when its own interval has
+                            // elapsed, so between those it must stay cached
+                            // while Alpha keeps re-rendering every tick.
+                            // That is the claim: each frame re-renders at
+                            // ITS OWN rate, independent of its neighbours.
+                            app.beta_draws = app.beta_draws + 1
+                            if t >= app.beta_next_t {
+                                app.beta_next_t = t + 0.2
+                                frame_invalidate(app.beta)
+                            }
+                            draw_beta(rn, t, x, y, w, h, app.cube_b)
+                        }
+                    // Gamma holds no animating payload and never invalidates
+                    // itself, so after its first paint it stays valid. It is
+                    // the ONLY frame that demonstrates validity persisting
+                    // across paints, and it exists in every configuration --
+                    // the counters must be provable in the build users run,
+                    // not only under a test-only env var.
+                    // Delta sits UNDER Gamma and is completely covered by
+                    // it. Added before Gamma so its z is lower.
+                    app.delta = frame("Delta (hidden)", 650.0, 430.0, 200.0, 120.0)
+                        callback |rn: ptr, t: float, x: float, y: float, w: float, h: float| {
+                            // Ground truth for Stage 4: if occlusion works,
+                            // this never runs after the first paint.
+                            app.delta_draws = app.delta_draws + 1
+                            draw_static_delta(rn, x, y, w, h)
+                        }
+                    app.gamma = frame("Gamma (static)", 620.0, 400.0, 300.0, 200.0)
+                        callback |rn: ptr, t: float, x: float, y: float, w: float, h: float| {
+                            // Ground truth for the Stage 3 acceptance test:
+                            // how many times Gamma's PIXELS were produced.
+                            app.gamma_draws = app.gamma_draws + 1
+                            draw_static_gamma(rn, x, y, w, h)
+                        }
+                }
+                // Stage 4 needs an OPAQUE occluder. The other frames stay
+                // translucent -- that is the demo's look, and it also keeps
+                // the honesty check honest: only Gamma can occlude.
+                frame_set_opacity(app.gamma, 1.0)
+                app.host = host
+                reg = canvas_region(root, 0.0, 0.0, FW * 1.0, FH * 1.0)
+                    callback |rn: ptr, t: float| {
+                        back = rect(rn, 0.0, 0.0, FW * 1.0, FH * 1.0)
+                        fill(back, "#dfe5ec")
+                        app.paints = app.paints + 1
+                        frames_draw(app.host, rn, t)
+                        publish_composite(app)
+                    }
+                region_set_animated(reg, 0)
+            }
+            row = hstack(14) {
+                tb = text("bounds: pending")
+                bind_text(tb, app.st_bounds)
+            }
+            _ = row
+            tz = text("z: pending")
+            bind_text(tz, app.st_z)
+            th = text("hit: none")
+            bind_text(th, app.st_hit)
+            tc = text("clip: pending")
+            bind_text(tc, app.st_clip)
+            tcomp = text("composite: pending")
+            bind_text(tcomp, app.st_composite)
+            canvas_on_click(app.canvas) callback |x: float, y: float| {
+                frames_on_click(app.host, x, y)
+                apply_dirty_clip(app)
+                _r = scene_refresh(app.scene)
+                publish(app, x, y)
+            }
+            canvas_on_move(app.canvas) callback |x: float, y: float| {
+                frames_on_move(app.host, x, y)
+                apply_dirty_clip(app)
+                _r = scene_refresh(app.scene)
+                publish(app, x, y)
+            }
+            canvas_on_release(app.canvas) callback |x: float, y: float| {
+                frames_on_release(app.host, x, y)
+                apply_dirty_clip(app)
+                publish(app, x, y)
+            }
+            publish(app, 200.0, 130.0)
+            frames_clear_dirty(app.host)
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

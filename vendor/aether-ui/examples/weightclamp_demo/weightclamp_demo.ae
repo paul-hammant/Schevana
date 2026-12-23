@@ -1,0 +1,34 @@
+// Aether UI weight min-clamp — a weighted child is never squeezed below its
+// minimum. Two rows in one fixed-width window, so no resize is needed:
+//   row 1 (clamp): A has a min-width bigger than its fair share → A clamps to
+//     its min, B (flexible) takes the rest.
+//   row 2 (share): C and D have tiny mins → they split the row ~equally.
+import ui
+import ui (window, vstack, hstack, text, style_weight, style_width, enable_test_server)
+import std.os (os_getenv)
+
+main() {
+    // 360px content: each weighted child's fair 1/2 share ~= 176.
+    window("weight clamp", 380, 220) {
+        vstack(12) {
+            // Row 1: A min-width 260 > its ~176 share → clamp; B takes rest.
+            r1 = hstack(8) {
+                a = text("AAAA")
+                style_weight(a, 1)
+                style_width(a, 260)
+                b = text("BBBB")
+                style_weight(b, 1)
+            }
+            // Row 2: C/D small mins → equal split.
+            r2 = hstack(8) {
+                c = text("CCCC")
+                style_weight(c, 1)
+                style_width(c, 20)
+                d = text("DDDD")
+                style_weight(d, 1)
+                style_width(d, 20)
+            }
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

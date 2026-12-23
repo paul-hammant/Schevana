@@ -1,0 +1,186 @@
+// aetherui — consumer-local aeb library module for building aether-ui apps.
+//
+// Factors the ~50-line per-platform backend-link block (GTK4 / AppKit / Win32)
+// out of every app's .build.ae. `ui_backend` is a `builder` so its bare setter
+// calls (include_dir/link_flag) bind to the enclosing
+// aether.program(b){} block's injected _ctx — call it INSIDE that block:
+//
+//   aether.program(b) {
+//       source("../../<app>.ae")    // path relative to this app's module dir
+//       output("<app>")
+//       no_closure_regen()
+//       ui_backend(root)            // applies the native backend for this OS
+//   }
+//
+// The backend C/ObjC/headers live under backend/, addressed absolutely via root.
+
+import std.string
+import std.os (platform, os_getenv)
+import aether
+import aether (link_flag, include_dir, define)
+
+// The Aether SDK prefix. /usr/local is the Linux/FreeBSD default; macOS
+// installs under ~/.local and any pinned-toolchain box may use another
+// prefix entirely. A hardcoded /usr/local silently version-skews such a
+// box: aeb resolves aetherc/libaether from `command -v ae` (correct), but
+// these -I/-L flags kept pointing at whatever /usr/local held — the class
+// of bug behind "rubiks red on one box, green on another, same version
+// string" (asks/ci-sh-on-a-fresh-headless-box.md §1c) and macvm's contrib
+// archives not resolving at all. Override with AETHER_UI_SDK_PREFIX.
+sdk_prefix() -> string {
+    p = os_getenv("AETHER_UI_SDK_PREFIX")
+    if p != null {
+        if string.length(p) > 0 { return p }
+    }
+    return "/usr/local"
+}
+
+// The AetherUIDriver "control" surface: a localhost HTTP server used only by
+// specs/CI (spec_matrix.sh, ci.sh). A listening socket must NOT ship in a
+// release / App Store binary, so it is OUT of the build by DEFAULT. ui/module.ae
+// links backend/aether_ui_control.c, which compiles the real server when the C
+// macro AETHER_UI_WITH_DRIVER is defined and the no-op otherwise. `ae build
+// -DAETHER_UI_WITH_DRIVER` turns on ui/module.ae's `when defined` arm, whose
+// @cflags carry the macro to that file; aeb's define() (aeb >= v0.354) is the
+// same -D, set here when AETHER_UI_WITH_DRIVER is in the environment (ci.sh
+// and the spec runs set it). Not a link_flag("-D..."), which reaches the file
+// only as a project-wide C flag and so skips aetherc's `when defined` (aeb
+// main 7db34651..9ed6d56b dropped it from @source compiles altogether).
+with_driver() -> int {
+    v = os_getenv("AETHER_UI_WITH_DRIVER")
+    if v != null {
+        if string.length(v) > 0 { return 1 }
+    }
+    return 0
+}
+
+builder ui_backend(root: string) {
+    // The backend's C and ObjC come from ui/module.ae's @source lines, which
+    // aeb compiles itself (the `// aether-source:` header), as it takes its
+    // @link lines. aeb does not read @cflags or @pkg_config yet, so the
+    // compile flags below stay here. Those @source lines follow aetherc's
+    // target, which under aeb is the host: the ios and android arms below
+    // give only flags, and a runnable app for either comes from
+    // tools/ios-app.sh or tools/android-apk.sh.
+    if with_driver() == 1 { define("AETHER_UI_WITH_DRIVER") }
+    // Aether runtime headers + libaether (+ its transitive deps via ae cflags).
+    sdk = sdk_prefix()
+    include_dir("${sdk}/include/aether/runtime")
+    include_dir("${sdk}/include/aether/runtime/actors")
+    include_dir("${sdk}/include/aether/std")
+    include_dir("${sdk}/include/aether/std/collections")
+    link_flag("-L${sdk}/lib/aether")
+    link_flag("-laether")
+    link_flag("-pthread")
+    link_flag("-lm")
+    // PCRE2/SSL/zlib etc. — apps importing std.regex-using modules need these
+    // (same reason build.sh appended it on Linux + macOS).
+    link_flag("$(ae cflags --libs 2>/dev/null)")
+
+    // Effective target. There is no iOS *host*, so platform() can never report
+    // "ios"; an app cross-building for iOS/iPadOS sets AETHER_UI_TARGET=ios and
+    // gets the UIKit backend instead of a host one. NOTE: this arm compiles and
+    // links the backend, but producing a RUNNABLE .app still needs the packaging
+    // layer that does not exist yet — libaether built for arm64-apple-ios, an
+    // Info.plist, code-signing and the bundle. Until then AETHER_UI_TARGET=ios is
+    // dormant (nothing sets it in the normal build); ci.sh Phase 1e is what
+    // actually gates that this backend builds against the iOS SDK. See the header
+    // of backend/aether_ui_uikit.m for the full status.
+    os_name = platform()
+    is_ios = 0
+    is_android = 0
+    ui_target = os_getenv("AETHER_UI_TARGET")
+    if ui_target != null {
+        if string.equals(ui_target, "ios") == 1 { is_ios = 1 }
+        if string.equals(ui_target, "android") == 1 { is_android = 1 }
+    }
+    // Force os_name off every host branch when cross-targeting iOS (on macOS,
+    // platform() would otherwise also fire the AppKit arm alongside UIKit).
+    if is_ios == 1 { os_name = "ios" }
+    // Android the same way (AETHER_UI_TARGET=android): the native-Views
+    // backend over JNI, the shared driver + system extras, liblog,
+    // libandroid (ALooper), libjnigraphics, libEGL and libGLESv3. Like the
+    // iOS arm this only selects the sources: an Android app is a shared
+    // library (--emit=lib with main() renamed) inside an APK, which aeb has
+    // no verb for yet, so the working path is tools/android-apk.sh. See
+    // docs/design/android-backend.md.
+    if is_android == 1 { os_name = "android" }
+    if is_android == 1 {
+        link_flag("-llog")
+        link_flag("-landroid")
+        link_flag("-ljnigraphics")   // the canvas reads its Bitmaps' pixels
+        link_flag("-lEGL")           // the GPU view's context ...
+        link_flag("-lGLESv3")        // ... and the GL an app calls in it
+    }
+    if is_ios == 1 {
+        link_flag("-fobjc-arc")
+        link_flag("-framework UIKit")       // AppKit's iOS counterpart
+        link_flag("-framework Foundation")
+        link_flag("-framework QuartzCore")
+        link_flag("-framework CoreGraphics")  // canvas: CGBitmapContext/CGGradient
+        link_flag("-framework CoreText")    // text metrics (vg.text_extent)
+        link_flag("-framework ImageIO")     // headless canvas_write_png
+        link_flag("-framework UserNotifications")  // local notifications
+    }
+    // Linux and FreeBSD share the GTK4 backend verbatim — the backend sources
+    // carry no Linux-only syscalls/headers, and GTK4 (gtk4.pc) plus GDBus (in
+    // GIO) are provided on FreeBSD via pkg. FreeBSD needs pkgconf installed and
+    // a zlib.pc for the freetype2->zlib chain (base zlib ships none); AE_CC
+    // must be clang (no gcc in the base system). See docs/freebsd.md.
+    if string.equals(os_name, "linux") == 1 {
+        link_flag("$(pkg-config --cflags gtk4)")
+        // gpuview (#92) calls GL directly, and gtk4.pc exposes neither
+        // epoxy's include path nor its library even though GTK4 hard-depends
+        // on it. Referencing epoxy_gl* from our own object needs both: the
+        // header to compile, and -lepoxy to link, since GTK4 having it inside
+        // libgtk does not satisfy a reference from this translation unit.
+        link_flag("$(pkg-config --cflags epoxy)")
+        link_flag("$(pkg-config --libs epoxy)")
+        link_flag("$(pkg-config --libs gtk4)")
+    }
+    if string.equals(os_name, "freebsd") == 1 {
+        link_flag("$(pkg-config --cflags gtk4)")
+        // gpuview (#92) calls GL directly, and gtk4.pc exposes neither
+        // epoxy's include path nor its library even though GTK4 hard-depends
+        // on it. Referencing epoxy_gl* from our own object needs both: the
+        // header to compile, and -lepoxy to link, since GTK4 having it inside
+        // libgtk does not satisfy a reference from this translation unit.
+        link_flag("$(pkg-config --cflags epoxy)")
+        link_flag("$(pkg-config --libs epoxy)")
+        link_flag("$(pkg-config --libs gtk4)")
+    }
+    if string.equals(os_name, "darwin") == 1 {
+        link_flag("-fobjc-arc")
+        link_flag("-framework AppKit")
+        link_flag("-framework Foundation")
+        link_flag("-framework QuartzCore")
+        link_flag("-framework CoreText")   // text metrics (vg.text_extent)
+        link_flag("-framework ImageIO")    // headless canvas_write_png
+        link_flag("-framework OpenGL")     // gpuview's GL context (#92)
+    }
+    if string.equals(os_name, "windows") == 1 {
+        link_flag("-luser32")
+        link_flag("-lgdi32")
+        link_flag("-lgdiplus")
+        link_flag("-lmsimg32")
+        link_flag("-lcomctl32")
+        link_flag("-lcomdlg32")
+        link_flag("-lshell32")
+        link_flag("-lole32")
+        // VariantInit/VariantClear — the MSAA Dynamic Annotation path in
+        // aether_ui_win32.c (a11y_role/label) calls them.
+        link_flag("-loleaut32")
+        link_flag("-luuid")
+        link_flag("-ldwmapi")
+        link_flag("-luxtheme")
+        link_flag("-lws2_32")
+        link_flag("-lbcrypt")   // libaether crypto: BCryptGenRandom
+        // libaether panic traces: ae >= 0.541 symbolises via the DbgHelp API
+        // (SymInitialize/SymFromAddr in runtime/aether_panic.c). aether's own
+        // Makefile links it (WIN_LINK_LIBS has -ldbghelp); aeb's link line
+        // does not — filed as aeb/asks/win32-link-needs-ldbghelp-after-0541.md.
+        // Until aeb reads aether's published lib list, carry it here like
+        // ws2_32/bcrypt above.
+        link_flag("-ldbghelp")
+    }
+}

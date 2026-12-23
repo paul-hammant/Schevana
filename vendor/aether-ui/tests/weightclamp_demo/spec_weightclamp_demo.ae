@@ -1,0 +1,39 @@
+// spec_weightclamp_demo.ae — weight min-clamping.
+// Two rows, one fixed window (no resize — avoids per-backend resize-direction
+// quirks): row 1 has a weighted child A whose min-width (260) exceeds its fair
+// half-share, so A clamps to its min and B takes the rest; row 2's C/D have
+// tiny mins so they split ~equally. Pin the window first (house rule 6).
+import std.spec
+import uidriver
+import std.string
+
+width_of(label: string) -> int {
+    id = uidriver.widget_id_by_text(label)
+    return uidriver.widget_int_field_by_id(id, "w")
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    uidriver.resize_window(380, 220)
+
+    spec.describe(fw, "weight min-clamp over AetherUIDriver") {
+        spec.it("a weighted child is not squeezed below its min-width") callback {
+            wa = width_of("AAAA")
+            spec.assert_true(wa >= 260, "A held its min-width (got ${wa}, min 260)")
+            wb = width_of("BBBB")
+            spec.assert_true(wb > 0, "B still gets space (got ${wb})")
+            spec.assert_true(wb < wa, "B (flexible) is narrower than the clamped A")
+        }
+
+        spec.it("weighted children with room share ~equally") callback {
+            wc = width_of("CCCC")
+            wd = width_of("DDDD")
+            spec.assert_true(wc > 40, "C got a real share (got ${wc})")
+            d = wc - wd
+            if d < 0 { d = 0 - d }
+            spec.assert_true(d <= 24, "C/D split roughly equally (C=${wc} D=${wd})")
+        }
+    }
+    return spec.run_summary(fw)
+}

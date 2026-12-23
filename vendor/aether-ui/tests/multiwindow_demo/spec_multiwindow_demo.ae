@@ -1,0 +1,133 @@
+// spec_multiwindow_demo.ae — co-equal multi-window.
+// A main window opens a second top-level window; GET /windows lists both,
+// widgets carry a "window":N tag, cross-window state updates both windows, and
+// closing the second leaves the first live (the loop keeps running).
+import std.spec
+import uidriver
+import std.string
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "multi-window over AetherUIDriver") {
+        spec.it("starts with one window") callback {
+            b = uidriver.get_body("/windows")
+            spec.assert_contains(b, "\"id\":1", "primary window present")
+            spec.assert_contains(b, "\"live\":true", "primary is live")
+            two = string.contains(b, "\"id\":2")
+            spec.assert_eq(two, 0, "no second window yet")
+        }
+
+        // "mapped" is the OS's word, not the toolkit's: live says the window
+        // exists, mapped that the window system has it on screen. Here the app
+        // is launched with a display, so every live window is mapped; the
+        // headless twin (spec_headless_mapped) has live windows that are not.
+        spec.it("the primary window is mapped") callback {
+            ok = uidriver.wait_body_contains("/windows", "\"id\":1,\"title\":\"Multi-window demo\",\"live\":true,\"mapped\":true", 30)
+            spec.assert_true(ok, "window 1 is live and mapped")
+        }
+
+        spec.it("opening a window adds a co-equal top-level") callback {
+            o = uidriver.widget_id_by_text("open window 2")
+            uidriver.post_ok("/widget/${o}/click", "open window 2")
+            ok = uidriver.wait_body_contains("/windows", "\"id\":2", 20)
+            spec.assert_true(ok, "second window opened")
+            b = uidriver.get_body("/windows")
+            spec.assert_contains(b, "\"title\":\"Window 2\"", "its title")
+            spec.assert_true(uidriver.wait_body_contains("/windows", "\"title\":\"Window 2\",\"live\":true,\"mapped\":true", 30),
+                "the second window is mapped once the OS shows it")
+        }
+
+        spec.it("widgets are tagged with their window") callback {
+            b = uidriver.get_body("/widgets")
+            // "Main window" text is window 1; "Second window" text is window 2.
+            spec.assert_contains(b, "\"text\":\"Second window\",\"visible\":true", "2nd window's label exists")
+            // Its window field is 2 (the tag follows the label in the JSON).
+            spec.assert_contains(b, "\"text\":\"Second window\"", "second label present")
+            id2 = uidriver.widget_id_by_text("Second window")
+            w = uidriver.widget_int_field_by_id(id2, "window")
+            spec.assert_eq(w, 2, "Second-window label is in window 2")
+            id1 = uidriver.widget_id_by_text("Main window")
+            w1 = uidriver.widget_int_field_by_id(id1, "window")
+            spec.assert_eq(w1, 1, "Main-window label is in window 1")
+        }
+
+        spec.it("cross-window state updates both windows") callback {
+            bmp = uidriver.widget_id_by_text("bump")
+            uidriver.post_ok("/widget/${bmp}/click", "bump the shared counter")
+            ok = uidriver.wait_body_contains("/widgets", "\"text\":\"count: 1\"", 20)
+            spec.assert_true(ok, "counter updated")
+            // Both windows show count: 1 — count how many "count: 1" labels.
+            b = uidriver.get_body("/widgets")
+            n = 0
+            rest = b
+            while string.contains(rest, "\"text\":\"count: 1\"") == 1 {
+                n = n + 1
+                idx = string.string_index_of(rest, "\"text\":\"count: 1\"")
+                rest = string.string_substring(rest, idx + 18, string.length(rest))
+            }
+            spec.assert_eq(n, 2, "the shared count shows in both windows")
+        }
+
+        spec.it("an overlay opened on window 2 lands in window 2") callback {
+            t = uidriver.widget_id_by_text("toast in w2")
+            uidriver.post_ok("/widget/${t}/click", "toast in window 2")
+            ok = uidriver.wait_body_contains("/widgets", "\"text\":\"w2 toast\"", 20)
+            spec.assert_true(ok, "the toast rendered")
+            tid = uidriver.widget_id_by_text("w2 toast")
+            w = uidriver.widget_int_field_by_id(tid, "window")
+            spec.assert_eq(w, 2, "the toast is in window 2, not the primary")
+        }
+
+        spec.it("closing the second window leaves the first live") callback {
+            uidriver.post_ok("/window/2/close", "close window 2")
+            ok = uidriver.wait_body_contains("/windows", "\"id\":2,\"title\":\"Window 2\",\"live\":false,\"mapped\":false", 20)
+            spec.assert_true(ok, "window 2 is closed")
+            b = uidriver.get_body("/windows")
+            spec.assert_contains(b, "\"id\":1,\"title\":\"Multi-window demo\",\"live\":true", "window 1 still live")
+        }
+
+        // Regression: /windows reported an OPEN secondary window as not live.
+        // The macOS backend inferred it from -isVisible for want of a delegate
+        // to observe a close, and headless never orders a window onto the
+        // desktop, so a window that window_show() had opened read false. The
+        // case below it, asserting live:false after a close, therefore passed
+        // on a lie: the answer was false the whole time. gtk4 and win32 have
+        // always kept an explicit flag; macOS now does too.
+        spec.it("an OPEN second window reports live, not merely visible") callback {
+            o = uidriver.widget_id_by_text("open window 2")
+            uidriver.post_ok("/widget/${o}/click", "open window 2 again")
+            ok = uidriver.wait_body_contains("/windows", "\"title\":\"Window 2\",\"live\":true", 20)
+            spec.assert_true(ok, "an open window 2 reports live:true")
+        }
+
+        // Regression: closing a window must UNREGISTER its widget subtree, not
+        // just flip the window's own flag. It did not, so every open/close
+        // cycle stranded the window's widgets: the census never fell and a
+        // label inside a closed window still answered /widget/{id} with
+        // "visible":true. On GTK4 that was worse than a leak -- `widgets`
+        // holds raw unreffed pointers and destroying the window finalizes its
+        // children, so the stale entries dangled.
+        spec.it("closing a window unregisters the widgets inside it") callback {
+            c = uidriver.widget_id_by_text("close window 2")
+            uidriver.post_ok("/widget/${c}/click", "close window 2")
+
+            b = uidriver.get_body("/widgets")
+            stale = uidriver.count_occurrences(b, "\"text\":\"Second window\"")
+            spec.assert_eq(stale, 0, "no label from the closed window is left registered")
+
+            base = uidriver.count_occurrences(b, "\"id\":")
+            o = uidriver.widget_id_by_text("open window 2")
+            uidriver.post_ok("/widget/${o}/click", "open once more")
+            opened = uidriver.count_occurrences(uidriver.get_body("/widgets"), "\"id\":")
+            spec.assert_gt(opened, base, "opening registers the new window's widgets")
+
+            c2 = uidriver.widget_id_by_text("close window 2")
+            uidriver.post_ok("/widget/${c2}/click", "close it again")
+            after = uidriver.count_occurrences(uidriver.get_body("/widgets"), "\"id\":")
+            spec.assert_eq(after, base, "the census returns to its pre-open baseline")
+        }
+    }
+    return spec.run_summary(fw)
+}

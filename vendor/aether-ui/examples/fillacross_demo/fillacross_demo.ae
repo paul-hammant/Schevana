@@ -1,0 +1,33 @@
+// fillacross_demo — a window's layout of a header, a weighted body and a
+// status line, the body a row of a narrow column beside a weighted pane.
+// The body fills the window from the header down to the status line, as a
+// weighted child takes its stack's leftover and every stack above it
+// expands to give it some (GTK left the window's vstack at its content
+// height, so there was no leftover); and the row's columns take its full
+// height, as a box fills its children across (AppKit centred them at their
+// own height when the row's height came from weight()). Driven by
+// tests/fillacross_demo. Sized with the in-block words, weight(n) and
+// width(px), which act on the element their block is of.
+import ui (window, vstack, hstack, text, weight, width, enable_test_server)
+import std.os (os_getenv)
+
+main() {
+    window("fill across demo", 600, 500) {
+        vstack(0) {
+            text("header")
+            hstack(0) {
+                weight(1)
+                vstack(4) {
+                    width(140)
+                    text("side column")
+                }
+                vstack(4) {
+                    weight(1)
+                    text("main pane")
+                }
+            }
+            text("status")
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+}

@@ -1,0 +1,79 @@
+// spec_shortcut_demo.ae — conditional (scoped) shortcuts + chords.
+//   - shortcut_when: Ctrl+E only fires while an "edit mode" flag is on.
+//   - shortcut_chord: Ctrl+K then Ctrl+S fires "saved".
+// Driven via POST /window/key?combo=…, observed through a status label.
+import std.spec
+import uidriver
+import std.string
+
+status() -> string {
+    b = uidriver.get_body("/widgets")
+    // Find the status label text.
+    if string.contains(b, "\"text\":\"status: saved\"") == 1 { return "saved" }
+    if string.contains(b, "\"text\":\"status: edit fired\"") == 1 { return "edit fired" }
+    if string.contains(b, "\"text\":\"status: primary chord\"") == 1 { return "primary chord" }
+    return "idle"
+}
+
+// Press `combo` as a real key event; the status then says `want`.
+pressed(combo: string, want: string) {
+    body = uidriver.post_body("/window/key?combo=${combo}&real=1")
+    spec.assert_contains(body, "\"fired\":true", "${combo} was taken")
+    ok = uidriver.wait_body_contains("/widgets", "\"text\":\"status: ${want}\"", 10)
+    spec.assert_true(ok == 1, "${combo} ran \"${want}\"")
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+
+    spec.describe(fw, "scoped + chorded shortcuts over AetherUIDriver") {
+        spec.it("a scoped shortcut is inert while its scope is off") callback {
+            uidriver.window_key("Ctrl+E")
+            spec.assert_str_eq(status(), "idle", "Ctrl+E did nothing (edit mode off)")
+        }
+
+        spec.it("the same shortcut fires once its scope turns on") callback {
+            t = uidriver.widget_id_by_text("toggle edit mode")
+            uidriver.post_ok("/widget/${t}/click", "turn edit mode on")
+            uidriver.window_key("Ctrl+E")
+            ok = uidriver.wait_body_contains("/widgets", "status: edit fired", 20)
+            spec.assert_true(ok, "Ctrl+E fired while edit mode on")
+        }
+
+        spec.it("a chord fires only after both keys in sequence") callback {
+            // First key alone arms the chord — status must not change yet.
+            uidriver.window_key("Ctrl+K")
+            spec.assert_true(string.equals(status(), "saved") == 0,
+                "chord not fired on the prefix key alone")
+            // Second key completes it.
+            uidriver.window_key("Ctrl+S")
+            ok = uidriver.wait_body_contains("/widgets", "status: saved", 20)
+            spec.assert_true(ok, "Ctrl+K Ctrl+S fired the chord")
+        }
+
+        spec.it("a chord registered with Primary fires on Primary+J, Primary+B") callback {
+            uidriver.window_key("Primary+J")
+            spec.assert_true(string.equals(status(), "primary chord") == 0,
+                "not fired on the prefix key alone")
+            uidriver.window_key("Primary+B")
+            ok = uidriver.wait_body_contains("/widgets", "status: primary chord", 20)
+            spec.assert_true(ok, "Primary+J Primary+B fired the chord")
+        }
+
+        // Keys as a person presses them, not combos handed to the matcher.
+        // On AppKit Shift was dropped from a letter's combo, so Cmd+Shift+U
+        // ran Cmd+U (and redo ran undo), and function and arrow keys matched
+        // no shortcut; the driver's plain route missed all of it.
+        spec.it("a real key press with Shift is its own shortcut") callback {
+            pressed("Primary+U", "plain U")
+            pressed("Primary+Shift+U", "shifted U")
+            pressed("Primary+U", "plain U")
+        }
+        spec.it("a real function key and a real arrow with Alt fire theirs") callback {
+            pressed("F5", "F5")
+            pressed("Alt+Left", "Alt+Left")
+        }
+    }
+    return spec.run_summary(fw)
+}

@@ -1,0 +1,99 @@
+// Aether UI listbox example — rows over a list with selection (item 4 D1).
+//
+// A listbox renders one row (an hstack the template fills) per item, wires
+// row-click → selection (.aui-row-selected) → on_select, and resets selection
+// on update (clear+rebuild; no row identity until track-by lands). Rows are
+// REAL widgets: the driver clicks one via POST /widget/{row}/click and reads
+// selection from the row JSON's "classes" field.
+//
+//   AetherUIDriver: AETHER_UI_TEST_PORT arms the server on that port.
+
+import ui
+import ui (content_inset, window, vstack, hstack, text, btn, divider, scrollview,
+    listbox, listbox_update, listbox_select, listbox_selected, listbox_count,
+    on_select, on_row_double_click, enable_test_server, fill_height)
+import std.os (os_getenv)
+import std.string
+import std.list
+
+extern malloc(size: int) -> ptr
+
+struct Person { name: string, size: string }
+
+mk_person(n: int) -> ptr {
+    p = malloc(sizeof(Person)) as *Person
+    p.name = string.concat("person ", string.from_int(n))
+    p.size = string.concat(string.from_int(n * 7), " KB")
+    return p as ptr
+}
+
+main() {
+    items = list.new()
+    next_n = 0
+
+    window("listbox demo", 520, 480) {
+        root = vstack(8) {
+            status = text("status: idle")
+            counter = text("rows: 0")
+            divider()
+
+            people = listbox(2) callback |item: ptr, i: int, row: Widget| {
+                p = item as *Person
+                _t1 = text(row as int, p.name)
+                _t2 = text(row as int, p.size)
+            }
+            on_select(people) callback |i: int| {
+                ui.set_text(status,
+                    string.concat("selected index ", string.from_int(i)))
+            }
+            // Activation: a double-click, or Enter on the selected row.
+            on_row_double_click(people) callback |i: int| {
+                ui.set_text(status,
+                    string.concat("opened index ", string.from_int(i)))
+            }
+            divider()
+
+            hstack(10) {
+                _a = btn("Add") callback {
+                    next_n = next_n + 1
+                    list.add(items, mk_person(next_n))
+                    listbox_update(people, items)
+                    ui.set_text(counter,
+                        string.concat("rows: ", string.from_int(listbox_count(people))))
+                }
+                _s2 = btn("Select #2") callback {
+                    listbox_select(people, 1)
+                }
+                _rm = btn("Remove last") callback {
+                    n = list.size(items)
+                    if n > 0 {
+                        list.remove(items, n - 1)
+                        listbox_update(people, items)
+                    }
+                    ui.set_text(counter,
+                        string.concat("rows: ", string.from_int(listbox_count(people))))
+                }
+                _big = btn("Add 200") callback {
+                    k = 0
+                    while k < 200 {
+                        next_n = next_n + 1
+                        list.add(items, mk_person(next_n))
+                        k = k + 1
+                    }
+                    listbox_update(people, items)
+                    ui.set_text(counter,
+                        string.concat("rows: ", string.from_int(listbox_count(people))))
+                }
+            }
+        }
+        // The standard window gutter: content not flush against the frame.
+        _ci = content_inset(root)
+        // Arm the driver on the port AETHER_UI_TEST_PORT names (reorder_demo's
+        // shape): ci.sh's iOS phase passes its $PORT through SIMCTL_CHILD_.
+        port = os_getenv("AETHER_UI_TEST_PORT")
+        if string.length(port) > 0 {
+            pnum, _pe = string.to_int(port)
+            enable_test_server(pnum)
+        }
+    }
+}

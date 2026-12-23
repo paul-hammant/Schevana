@@ -1,0 +1,119 @@
+// spec_splithold_demo.ae — split_set_position holds, whenever it was called.
+// A position set as the window was built came out scaled on GTK (GtkPaned
+// resized both panes as the window took its size) and on AppKit (the split
+// view was laid out again after setPosition:); one set from a split view's
+// on_layout never ran on GTK, which registered on_layout for stacks only.
+import std.spec
+import uidriver
+import std.string
+
+// The split view holding the pane whose label is `txt`.
+split_of(txt: string) -> int {
+    lbl = uidriver.widget_id_by_text(txt)
+    if lbl == 0 { return 0 }
+    // The split view is the nearest splitview above the label.
+    p = uidriver.widget_int_field_by_id(lbl, "parent")
+    while p > 0 && string.contains(uidriver.get_body("/widget/${p}"), "\"type\":\"splitview\"") == 0 {
+        p = uidriver.widget_int_field_by_id(p, "parent")
+    }
+    return p
+}
+
+at(sv: int, px: int) -> int {
+    return uidriver.wait_body_contains("/widget/${sv}", "\"splitPosition\":${px}", 30)
+}
+
+// An iOS window is the screen: the driver cannot size it, so the check that
+// the end pane takes a window's growth runs where it can (the desktops and
+// Android).
+// resize_window says which: 0 where the platform sizes the window (409).
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    uidriver.resize_window(700, 360)
+
+    spec.describe(fw, "split_set_position holds") {
+        spec.it("set as the window is built") callback {
+            sv = split_of("A-left")
+            spec.assert_gt(sv, 0, "found split A")
+            spec.assert_true(at(sv, 160) == 1,
+                "A at 160 (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+        }
+        spec.it("set from the split view's on_layout") callback {
+            sv = split_of("B-left")
+            spec.assert_true(at(sv, 160) == 1,
+                "B at 160 (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+        }
+        spec.it("set once the window has settled") callback {
+            sv = split_of("C-left")
+            spec.assert_true(at(sv, 160) == 1,
+                "C at 160 (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+        }
+        spec.it("the start pane keeps it as the window widens, the end pane takes the change") callback {
+            sv = split_of("A-left")
+            right = uidriver.widget_int_field_by_id(uidriver.widget_id_by_text("A-right"), "parent")
+            was = uidriver.widget_int_field_by_id(right, "w")
+            if uidriver.resize_window(1000, 400) == 1 {
+                grew = uidriver.wait_int_field_change(right, "w", was, 30)
+                spec.assert_true(grew == 1, "the end pane changed width")
+            }
+            spec.assert_true(at(sv, 160) == 1,
+                "A still at 160 (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+            spec.assert_true(at(split_of("C-left"), 160) == 1, "and C")
+        }
+        spec.it("a position moved later holds the same way") callback {
+            sv = split_of("A-left")
+            uidriver.post_ok("/widget/${sv}/split_position?px=240", "move A to 240")
+            spec.assert_true(at(sv, 240) == 1, "A at 240")
+            uidriver.resize_window(800, 380)
+            spec.assert_true(at(sv, 240) == 1,
+                "A still at 240 after a resize (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+        }
+        spec.it("a position below the start pane's minimum stops at the minimum") callback {
+            // AppKit asked for the position again on every constraint pass
+            // while the minimum held the divider elsewhere, and threw.
+            sv = split_of("D-left")
+            spec.assert_true(at(sv, 160) == 1, "D at 160")
+            uidriver.post_ok("/widget/${sv}/split_position?px=60", "move D to 60")
+            spec.assert_true(at(sv, 120) == 1,
+                "D at its pane's 120 minimum (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+            uidriver.post_ok("/widget/${sv}/split_position?px=200", "move D to 200")
+            spec.assert_true(at(sv, 200) == 1,
+                "and moves on from it (${uidriver.widget_int_field_by_id(sv, "splitPosition")})")
+        }
+        spec.it("a pane hidden in a split view leaves the one around it alone") callback {
+            // On AppKit the lone start pane pulled the outer divider off its
+            // position (220 went to 563), and a position asked for as the
+            // pane was shown, the window grown meanwhile, came out 135.
+            outer = split_of("E-side")
+            inner = split_of("E-view")
+            narrow = uidriver.widget_int_field_by_id(inner, "w")
+            if uidriver.resize_window(1280, 700) == 1 {
+                // GTK's window takes its size a moment after it is asked.
+                _w = uidriver.wait_int_field_change(inner, "w", narrow, 30)
+                spec.assert_gt(uidriver.widget_int_field_by_id(inner, "w"), 1000, "the window grew")
+                list = uidriver.widget_int_field_by_id(uidriver.widget_id_by_text("E-list"), "parent")
+                spec.assert_true(at(outer, 220) == 1, "the outer at 220")
+                for (i = 0; i < 3; i++) {
+                    uidriver.post_ok("/widget/${uidriver.widget_id_by_text("Show view")}/click", "show")
+                    spec.assert_true(at(inner, 715) == 1,
+                        "shown: the inner at 715 (${uidriver.widget_int_field_by_id(inner, "splitPosition")})")
+                    spec.assert_true(at(outer, 220) == 1,
+                        "and the outer at 220 (${uidriver.widget_int_field_by_id(outer, "splitPosition")})")
+                    was = uidriver.widget_int_field_by_id(list, "w")
+                    uidriver.post_ok("/widget/${uidriver.widget_id_by_text("Hide view")}/click", "hide")
+                    _g = uidriver.wait_int_field_change(list, "w", was, 30)
+                    sleep(300)
+                    iw = uidriver.widget_int_field_by_id(inner, "w")
+                    lw = uidriver.widget_int_field_by_id(list, "w")
+                    // two dividers' room at most: the hidden list has none
+                    spec.assert_true(lw >= iw - 3, "hidden: the list has the width (${lw} of ${iw})")
+                    spec.assert_true(at(outer, 220) == 1,
+                        "and the outer at 220 (${uidriver.widget_int_field_by_id(outer, "splitPosition")})")
+                }
+            }
+        }
+    }
+    return spec.run_summary(fw)
+}

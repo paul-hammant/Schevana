@@ -1,0 +1,117 @@
+// Aether UI semantic colour ROLES example — the Flutter ColorScheme idea on
+// AeCS (see docs/design/styling.md).
+//
+// The point: a theme is a table of MEANINGS, not a list of widget kinds. You
+// say "primary is this purple, and white sits on it" once; every button, the
+// backdrop, the danger action and the dividers follow. A dark theme is the
+// same eight decisions with different values -- not a second stylesheet to
+// keep in sync.
+//
+// Roles GENERATE an ordinary AeCS sheet (scheme_sheet), so nothing else in the
+// system had to change: the cascade, ui_states, load_styles and the driver's
+// fg/bg readback all work on the result exactly as they do on a hand-written
+// sheet. That is also why there is no backend change -- by the time a colour
+// reaches the platform it is just a colour.
+//
+// The driver proves it from the BACKEND: /widgets entries carry "fg"/"bg",
+// the last colours the platform was actually given.
+//
+//   AetherUIDriver: set AETHER_UI_TEST_PORT to arm the HTTP test server (9222).
+import ui
+import ui (NO_WIDGET, window, vstack, hstack, text, btn, textfield, divider,
+    add_css_class, color_scheme, role, scheme_sheet, use_styles,
+    scheme, primary, on_primary, surface, on_surface, error_role,
+    on_error, accent, outline,
+    load_styles, enable_test_server)
+import std.os (os_getenv)
+
+
+// The two themes, as eight decisions each. Compare this with writing out
+// button.bg / button.color / root.bg / root.color / divider.bg / ... twice.
+_light() -> ptr {
+    sc = color_scheme()
+    role(sc, "surface", 0xF4F2F8)
+    role(sc, "on_surface", 0x1A1626)
+    role(sc, "primary", 0x5C458A)
+    role(sc, "on_primary", 0xFFFFFF)
+    role(sc, "error", 0xB3261E)
+    role(sc, "on_error", 0xFFFFFF)
+    role(sc, "accent", 0x1F6F4A)
+    role(sc, "outline", 0xC7C1D4)
+    return sc
+}
+
+// The same eight decisions, DECLARED (docs/design/declarative-consistency-audit.md).
+// Compare _light() above: no `sc` on every line, and the roles read as what
+// they mean rather than as strings passed to a setter.
+_slate() -> ptr {
+    sc = scheme() {
+        surface(0x2A2F3A)
+        on_surface(0xE6EAF2)
+        primary(0x7FB3D5)
+        on_primary(0x10141C)
+        error_role(0xE57373)
+        on_error(0x1A0000)
+        accent(0xF0C674)
+        outline(0x4A5160)
+    }
+    return sc
+}
+
+_dark() -> ptr {
+    sc = color_scheme()
+    role(sc, "surface", 0x1A1626)
+    role(sc, "on_surface", 0xE8E4F0)
+    role(sc, "primary", 0xB9A3E3)
+    role(sc, "on_primary", 0x241C36)
+    role(sc, "error", 0xF2B8B5)
+    role(sc, "on_error", 0x3B0907)
+    role(sc, "accent", 0x7ADBA8)
+    role(sc, "outline", 0x4A4359)
+    return sc
+}
+
+main() {
+    status = NO_WIDGET
+    window("roles demo", 460, 300) {
+        vstack(10) {
+            status = text("theme: none")
+            divider()
+            text("Semantic colour roles")
+            hint = text("secondary emphasis")
+            add_css_class(hint, "accent")
+            _f = textfield("outline shows as a border") callback |val: string| { }
+            hstack(8) {
+                _save = btn("Save") callback { }
+                del = btn("Delete") callback { }
+                add_css_class(del, "danger")   // opts into the error role
+            }
+            divider()
+            hstack(8) {
+                _l = btn("Light") callback {
+                    use_styles(scheme_sheet(_light()))
+                    ui.set_text(status, "theme: light")
+                }
+                _d = btn("Dark") callback {
+                    use_styles(scheme_sheet(_dark()))
+                    ui.set_text(status, "theme: dark")
+                }
+                // Roles from a FILE: same eight decisions, written as
+                // "role.<name> = #RRGGBB" lines (see theme/teal.aecs).
+                _s2 = btn("Slate (declared)") callback {
+                    use_styles(scheme_sheet(_slate()))
+                    ui.set_text(status, "theme: slate")
+                }
+                _t = btn("Teal (file)") callback {
+                    fsheet = load_styles("examples/roles_demo/theme/teal.aecs")
+                    if fsheet != null {
+                        use_styles(fsheet)
+                        ui.set_text(status, "theme: teal")
+                    }
+                }
+            }
+        }
+        if os_getenv("AETHER_UI_TEST_PORT") != null { enable_test_server(9222) }
+    }
+    return 0
+}

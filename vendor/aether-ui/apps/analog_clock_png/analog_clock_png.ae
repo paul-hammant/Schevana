@@ -1,0 +1,47 @@
+// Headless analog-clock snapshot, using the live app's scoped drawing verbs.
+// AEVG_CLOCK_SECS fixes the time; AEVG_OUT selects the PNG path.
+
+import apps.analog_clock.analog_clock
+import apps.analog_clock.analog_clock (clock_face, hour_marker, hour_hand,
+                                      minute_hand, second_hand, centre_pin)
+import ui
+import vg
+import vg.backend.gtk
+import vg.grammar.factories
+import std.os (os_getenv)
+import std.string
+
+main() {
+    out = os_getenv("AEVG_OUT")
+    if string.length(out) == 0 { out = "/tmp/clock.png" }
+    clock = analog_clock.clock_time()
+    fixed = os_getenv("AEVG_CLOCK_SECS")
+    if string.length(fixed) > 0 {
+        seconds, err = string.to_float(fixed)
+        if err == "" { clock.secs = seconds }
+    }
+
+    cid = ui.canvas_create(250, 250)
+    opts = factories.opts_new()
+    factories.opts_set_view_box(opts, vg.view_box(0, 0, 200, 200))
+    factories.opts_set_width(opts, 250.0)
+    factories.opts_set_height(opts, 250.0)
+    scene = vg.scene_new(factories.create_aevg_context(opts), gtk.gtk_backend_new(cid))
+    vg.scene_set_canvas(scene, cid)
+    vg.scene_set_deferred(scene, 1)
+
+    clock_face(vg.vg_root(scene)) {
+        for hour in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+            hour_marker(hour)
+        }
+        hour_hand(clock)
+        minute_hand(clock)
+        second_hand(clock)
+        centre_pin()
+    }
+
+    ui.canvas_clear(cid)
+    vg.vg_flush(scene)
+    png_ok = ui.canvas_write_png(cid, out, 250, 250)
+    if png_ok == 1 { println("wrote ${out}") } else { println("PNG fail") }
+}

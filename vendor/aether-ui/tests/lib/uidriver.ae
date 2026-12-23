@@ -1,0 +1,772 @@
+// uidriver.ae — generic AetherUIDriver client for Aeocha specs.
+//
+// Everything app-agnostic about driving an aether-ui app over the driver's
+// HTTP API: asserting actions (clicks/keys/moves/toggles/resize fail the
+// surrounding `it` on any non-2xx, via httptest's POST matchers), raw
+// GET/POST primitives for the odd shapes (403-expected posts, response
+// bodies), /widgets JSON queries, /state access, and polling waits.
+//
+// App-specific vocabulary (status-line keywords, breadcrumb filters,
+// fixtures) belongs in a per-app module built on this one — see
+// tests/grand_perspective/gp_driver.ae.
+//
+// Resolution: specs reach this module via AETHER_LIB_DIR (multi-entry,
+// platform path separator) — tests/run_spec.sh wires it.
+
+exports(
+    url_of, get_body, get_status, post_ok, post_status, post_body,
+    text_width, font_ascent,
+    click, click_widget, click_widget_mods, toggle_widget, key, move_to, right_press, right_release, pointer_delta, canvas_key_down, canvas_key_up, pointer_captured, native_view_pixel, native_view_size, resize_window, drag_window, wait_int_field_change,
+    hover_widget, unhover, press_widget, release_widget,
+    window_key, focus_widget, focused_widget, focus_move, focus_move_body, focus_next, focus_prev,
+    set_state, state_value_int,
+    widget_id_by_text, widget_id_of, widget_id_of_parent, widget_id_last_of, widget_text_by_id, widget_bool_by_text,
+    widget_bool_by_id, widget_int_field_by_id, widget_str_field_by_id, field_str, field_int,
+    canvas_w, canvas_h, canvas_widget_id, canvas_debug_area, canvas_debug_commands,
+    canvas_debug_w, canvas_debug_h, canvas_painted_pixels,
+    wait_server, wait_body_contains, count_occurrences,
+    wait_root_height_change,
+    menus_body, menu_handle_with, menu_activate, menu_activate_item,
+    menu_native_activate,
+    answer_prompt, answer_prompt_status, prompts, opened_urls, clipboard, set_clipboard,
+    frame_clock_source, frame_clock_frames, frame_clock_subscribers,
+    frame_clock_running
+)
+
+import std.string
+import std.math
+import std.list
+import std.os
+import std.json
+import std.url
+import std.http.client
+import std.spec
+import std.http.client.httptest
+
+// The driver's port: AETHER_UI_TEST_PORT when the harness set it (the same
+// variable that arms the app's server, which binds that port -- see
+// aether_ui_test_server_start), else 9222. Read per request, so a spec needs
+// no setup call; run_spec.sh exports it from its numeric port argument.
+base_url() -> string {
+    p = os.getenv("AETHER_UI_TEST_PORT")
+    if p != null {
+        if string.length(p) > 0 { return string.concat("http://127.0.0.1:", p) }
+    }
+    return "http://127.0.0.1:9222"
+}
+
+url_of(path: string) -> string { return string.concat(base_url(), path) }
+
+// ─── HTTP primitives ─────────────────────────────────────────────
+
+get_body(path: string) -> string {
+    req = client.request("GET", url_of(path))
+    resp, cerr = client.send_request(req)
+    client.request_free(req)
+    if string.length(cerr) > 0 { return "" }
+    body = string.concat(client.response_body(resp), "") // own a copy
+    client.response_free(resp)
+    return body
+}
+
+// Non-asserting GET returning the HTTP status (0 = transport error). The
+// route-parity spec uses this to tell "this backend HAS this route" from
+// "404": a body check cannot distinguish a route that is missing from one
+// that legitimately answers empty.
+get_status(path: string) -> int {
+    req = client.request("GET", url_of(path))
+    resp, cerr = client.send_request(req)
+    client.request_free(req)
+    if string.length(cerr) > 0 { return 0 }
+    st = client.response_status(resp)
+    client.response_free(resp)
+    return st
+}
+
+// Asserting POST: any transport error or non-2xx fails the current `it`.
+post_ok(path: string, msg: string) {
+    httptest.expect_http_post_ok(url_of(path), msg)
+}
+
+// Non-asserting POST returning the HTTP status (0 = transport error) — for
+// routes that are SUPPOSED to refuse (sealed widgets → 403).
+post_status(path: string) -> int {
+    req = client.request("POST", url_of(path))
+    resp, cerr = client.send_request(req)
+    client.request_free(req)
+    if string.length(cerr) > 0 { return 0 }
+    st = client.response_status(resp)
+    client.response_free(resp)
+    return st
+}
+
+// Non-asserting POST returning the status and the body (0 and "" on a
+// transport error) — for a route whose answer needs both to read.
+post_answer(path: string) -> (int, string) {
+    req = client.request("POST", url_of(path))
+    resp, cerr = client.send_request(req)
+    client.request_free(req)
+    if string.length(cerr) > 0 { return 0, "" }
+    st = client.response_status(resp)
+    body = string.concat(client.response_body(resp), "")
+    client.response_free(resp)
+    return st, body
+}
+
+// Non-asserting POST returning the response body — for routes whose JSON
+// the spec inspects ("mapped":1, "activated":0).
+post_body(path: string) -> string {
+    req = client.request("POST", url_of(path))
+    resp, cerr = client.send_request(req)
+    client.request_free(req)
+    if string.length(cerr) > 0 { return "" }
+    body = string.concat(client.response_body(resp), "")
+    client.response_free(resp)
+    return body
+}
+
+// ─── Driver actions (all assert via std.spec) ──────────────────────
+
+// std.math, not a bare `extern lrint`: the C prototype aether emits for that
+// extern is int64_t lrint(double), which clang rejects as an incompatible
+// redeclaration of its own builtin (long lrint(double)), so every spec build
+// carried a warning.
+f_to_i(x: float) -> int { return math.round(x) as int }
+
+click(x: float, y: float) {
+    xi = f_to_i(x)
+    yi = f_to_i(y)
+    post_ok("/canvas/1/click?x=${xi}&y=${yi}", "POST canvas click")
+}
+
+click_widget(id: int) { post_ok("/widget/${id}/click", "POST widget click") }
+// A click with modifier keys held (1 shift, 2 ctrl, 4 alt, 8 super/command),
+// as modifiers() reads them in its handler.
+click_widget_mods(id: int, mods: int) { post_ok("/widget/${id}/click?mods=${mods}", "POST widget click with mods ${mods}") }
+toggle_widget(id: int) { post_ok("/widget/${id}/toggle", "POST widget toggle") }
+
+// Put the pointer over a widget — for asserting :hover styling, tooltips
+// and hover-revealed affordances without a real pointer (so it works on a
+// headless CI box). unhover() moves it off everything.
+hover_widget(id: int) { post_ok("/widget/${id}/hover", "POST widget hover") }
+unhover() { post_ok("/widget/0/hover", "POST unhover") }
+
+// Hold a widget pressed / let it go — for asserting the ACTIVE visual
+// state, and for press-drag-release gestures on ordinary widgets.
+press_widget(id: int) { post_ok("/widget/${id}/press", "POST widget press") }
+release_widget(id: int) { post_ok("/widget/${id}/unpress", "POST widget unpress") }
+key(name: string) { post_ok(string.concat("/canvas/1/key?name=", name), "POST canvas key") }
+
+// ─── Game input on a canvas: the secondary button held, pointer deltas,
+// capture. `real` 1 sends the platform's own events where the backend can
+// (AppKit, Win32, GTK4); 0 calls the canvas's closure.
+
+// Press / release the secondary button at (x, y), as aim-while-held hears it.
+right_press(cid: int, x: int, y: int, real: int) {
+    post_ok("/canvas/${cid}/rightpress?x=${x}&y=${y}&real=${real}", "POST canvas right press")
+}
+right_release(cid: int, x: int, y: int, real: int) {
+    post_ok("/canvas/${cid}/rightrelease?x=${x}&y=${y}&real=${real}", "POST canvas right release")
+}
+// Move the pointer by (dx, dy) points, as canvas_on_pointer_delta hears it.
+pointer_delta(cid: int, dx: int, dy: int, real: int) {
+    post_ok("/canvas/${cid}/delta?dx=${dx}&dy=${dy}&real=${real}", "POST canvas pointer delta")
+}
+// A key down / up on canvas `cid` by GDK name; the modifiers alone
+// ("Shift_L", "Control_R", "Alt_L", "Super_L") are keys too.
+canvas_key_down(cid: int, name: string, real: int) {
+    post_ok("/canvas/${cid}/key?name=${name}&real=${real}", "POST canvas key down")
+}
+canvas_key_up(cid: int, name: string, real: int) {
+    post_ok("/canvas/${cid}/keyup?name=${name}&real=${real}", "POST canvas key up")
+}
+// One pixel of what the engine presenting into native view `vid` shows,
+// 0xRRGGBBAA, as the app's on_native_view_pixels closure gives it; -1 when
+// there is none. (x, y) in the panel's pixels.
+native_view_pixel(vid: int, x: int, y: int) -> int {
+    v, _jerr = json.parse(get_body("/nativeview/${vid}/pixel?x=${x}&y=${y}"))
+    if v == null { return -1 }
+    return field_int(v, "pixel")
+}
+// The panel's size in pixels as the driver sees it: w * 100000 + h, 0 when
+// the view is not realized or the backend has none.
+native_view_size(vid: int) -> int {
+    v, _jerr = json.parse(get_body("/nativeview/${vid}/pixel?x=0&y=0"))
+    if v == null { return 0 }
+    return field_int(v, "w") * 100000 + field_int(v, "h")
+}
+// What the platform gave canvas `cid` for pointer capture, as /widgets
+// reports it: 0 none, 1 held, 2 hidden only; -1 when there is no such canvas.
+pointer_captured(cid: int) -> int {
+    v, _jerr = json.parse(get_body("/widgets"))
+    if v == null { return -1 }
+    out = -1
+    i = 0
+    while i < json.json_array_size(v) {
+        w = json.json_array_get_raw(v, i)
+        if field_int(w, "canvas") == cid { out = field_int(w, "pointer_captured") }
+        i = i + 1
+    }
+    json.json_free(v)
+    return out
+}
+
+move_to(x: float, y: float) {
+    xi = f_to_i(x)
+    yi = f_to_i(y)
+    post_ok("/canvas/1/move?x=${xi}&y=${yi}", "POST canvas move")
+}
+
+// resize_window(w, h): 1 when the window took the size; 0 where the platform
+// sizes the window itself (iOS: 409, the window keeps the size it has), so a
+// spec carries on at that size. Anything else fails the current `it`.
+resize_window(w: int, h: int) -> int { return resize_status("/window/resize?w=${w}&h=${h}", "POST window resize") }
+// drag_window(w, h): as a user dragging the window's edge (AppKit: priority
+// 510, the start-size floor kept); resize_window is the driver's fiat.
+drag_window(w: int, h: int) -> int { return resize_status("/window/resize?w=${w}&h=${h}&drag=1", "POST window drag") }
+
+resize_status(path: string, msg: string) -> int {
+    st = post_status(path)
+    if st == 409 { return 0 }
+    if st >= 200 && st < 300 { return 1 }
+    spec.fail("${msg}: HTTP ${st}")
+    return 0
+}
+
+// ─── Focus + shortcuts (item 9) ──────────────────────────────────
+
+// Fire a key combo through the window's shortcut dispatch ("Ctrl+R",
+// "Tab", "Escape"). Returns 1 if something handled it.
+window_key(combo: string) -> int {
+    body = post_body("/window/key?combo=${combo}")
+    return string.contains(body, "\"fired\":true")
+}
+
+focus_widget(id: int) { post_ok("/widget/${id}/focus", "POST widget focus") }
+
+// The handle that currently has keyboard focus (0 = none tracked).
+focused_widget() -> int {
+    body = get_body("/focus")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    r = field_int(v, "handle")
+    json.json_free(v)
+    return r
+}
+
+// Focus moved as Tab (back 0) or Shift+Tab (back 1) moves it, through the
+// toolkit's own focus order and nothing else (POST /focus/move): returns the
+// handle that has the focus now, 0 when none does or the move found nothing
+// to move to. The reply also carries "moved", "type" and the widget as
+// /widget/{id} reports it; focus_move_body is the whole answer.
+focus_move_body(back: int) -> string {
+    dir = "forward"
+    if back == 1 { dir = "backward" }
+    return post_body("/focus/move?dir=${dir}")
+}
+
+focus_move(back: int) -> int {
+    v, _jerr = json.parse(focus_move_body(back))
+    if v == null { return 0 }
+    r = field_int(v, "handle")
+    json.json_free(v)
+    return r
+}
+
+focus_next() -> int { return focus_move(0) }
+focus_prev() -> int { return focus_move(1) }
+
+// ─── Reactive state ──────────────────────────────────────────────
+
+set_state(id: int, v: int) { post_ok("/state/${id}/set?v=${v}", "POST state set") }
+
+// GET /state/{id} → the value as an int (the driver reports a double).
+state_value_int(id: int) -> int {
+    body = get_body("/state/${id}")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 - 999999 }
+    f = json.json_object_get_raw(v, "value")
+    r = 0 - 999999
+    if f != null { r = f_to_i(json.json_get_number(f)) }
+    json.json_free(v)
+    return r
+}
+
+// ─── Text metrics (GET /text_extent) ─────────────────────────────
+
+// Measured advance width of `s` at `size`px, via the app's cairo text
+// metrics (the same font it renders with). -1 on transport/parse failure.
+text_width(size: int, s: string) -> float {
+    body = get_body("/text_extent?size=${size}&s=${s}")
+    v, _jerr = json.parse(body)
+    if v == null { return 0.0 - 1.0 }
+    f = json.json_object_get_raw(v, "width")
+    r = 0.0 - 1.0
+    if f != null { r = json.json_get_number(f) }
+    json.json_free(v)
+    return r
+}
+
+// Font ascent at `size`px (top-to-baseline). -1 on failure.
+font_ascent(size: int) -> float {
+    body = get_body("/text_extent?size=${size}&s=x")
+    v, _jerr = json.parse(body)
+    if v == null { return 0.0 - 1.0 }
+    f = json.json_object_get_raw(v, "ascent")
+    r = 0.0 - 1.0
+    if f != null { r = json.json_get_number(f) }
+    json.json_free(v)
+    return r
+}
+
+// ─── /widgets JSON queries ───────────────────────────────────────
+
+field_str(w: ptr, name: string) -> string {
+    f = json.json_object_get_raw(w, name)
+    if f == null { return "" }
+    s, serr = json.get_string(f)
+    if string.length(serr) > 0 { return "" }
+    return s
+}
+
+field_int(w: ptr, name: string) -> int {
+    f = json.json_object_get_raw(w, name)
+    if f == null { return 0 }
+    return json.json_get_int(f)
+}
+
+field_bool(w: ptr, name: string) -> int {
+    f = json.json_object_get_raw(w, name)
+    if f == null { return 0 }
+    return json.json_get_bool(f)
+}
+
+// Widget id whose text equals `text` (any type), or 0.
+widget_id_by_text(text: string) -> int {
+    return widget_id_of("", text)
+}
+
+// Widget id by (type, text). Empty type = any type; empty text = first
+// widget of the type (e.g. the app's only toggle or textfield).
+widget_id_of(wtype: string, text: string) -> int {
+    body = get_body("/widgets")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    found = 0
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        w = json.json_array_get_raw(v, i)
+        tok = 1
+        if string.length(wtype) > 0 {
+            if string.equals(field_str(w, "type"), wtype) == 0 { tok = 0 }
+        }
+        if tok == 1 {
+            if string.length(text) > 0 {
+                if string.equals(field_str(w, "text"), text) == 0 { tok = 0 }
+            }
+        }
+        if tok == 1 { if found == 0 { found = field_int(w, "id") } }
+        i = i + 1
+    }
+    json.json_free(v)
+    return found
+}
+
+// widget_id_of_parent(wtype, parent_id) — first widget of `wtype` whose
+// PARENT is the given id. First consumer: the chrome-drawn proof spec,
+// which identifies a drawn face as "the canvas child of this button".
+widget_id_of_parent(wtype: string, parent_id: int) -> int {
+    body = get_body("/widgets")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    found = 0
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        w = json.json_array_get_raw(v, i)
+        tok = 1
+        if string.length(wtype) > 0 {
+            if string.equals(field_str(w, "type"), wtype) == 0 { tok = 0 }
+        }
+        if tok == 1 {
+            if field_int(w, "parent") != parent_id { tok = 0 }
+        }
+        if tok == 1 { if found == 0 { found = field_int(w, "id") } }
+        i = i + 1
+    }
+    json.json_free(v)
+    return found
+}
+
+// Like widget_id_of, but returns the LAST match rather than the first — for
+// disambiguating duplicate labels (e.g. a "Search" tab-strip button vs. the
+// "Search" search-bar button, which is built later so it sorts last).
+widget_id_last_of(wtype: string, text: string) -> int {
+    body = get_body("/widgets")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    found = 0
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        w = json.json_array_get_raw(v, i)
+        tok = 1
+        if string.length(wtype) > 0 {
+            if string.equals(field_str(w, "type"), wtype) == 0 { tok = 0 }
+        }
+        if tok == 1 {
+            if string.length(text) > 0 {
+                if string.equals(field_str(w, "text"), text) == 0 { tok = 0 }
+            }
+        }
+        if tok == 1 { found = field_int(w, "id") }
+        i = i + 1
+    }
+    json.json_free(v)
+    return found
+}
+
+// The text of widget `id` ("" when absent).
+widget_text_by_id(id: int) -> string {
+    body = get_body("/widgets")
+    v, _jerr = json.parse(body)
+    if v == null { return "" }
+    r = ""
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        w = json.json_array_get_raw(v, i)
+        if field_int(w, "id") == id { r = field_str(w, "text") }
+        i = i + 1
+    }
+    json.json_free(v)
+    return r
+}
+
+// An integer field ("x", "y", "w", "h") of widget `id`; 0 when absent.
+// Used to compute a widget's on-screen center for /window/pick tests.
+widget_int_field_by_id(id: int, fieldname: string) -> int {
+    body = get_body("/widget/${id}")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    r = field_int(v, fieldname)
+    json.json_free(v)
+    return r
+}
+
+// A string field ("fill", "role", "text") of widget `id`; "" when absent.
+widget_str_field_by_id(id: int, fieldname: string) -> string {
+    body = get_body("/widget/${id}")
+    v, _jerr = json.parse(body)
+    if v == null { return "" }
+    r = string.concat(field_str(v, fieldname), "")
+    json.json_free(v)
+    return r
+}
+
+// A boolean field ("enabled", "active", "visible") of widget `id` — for
+// containers with no text of their own to key off (widget_bool_by_text
+// needs a label; a plain vstack used as a panel has none).
+widget_bool_by_id(id: int, fieldname: string) -> int {
+    body = get_body("/widget/${id}")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 - 1 }
+    r = field_bool(v, fieldname)
+    json.json_free(v)
+    return r
+}
+
+// A boolean field ("enabled", "active", "visible") of the first widget
+// whose text equals `text`; -1 when no such widget.
+widget_bool_by_text(text: string, fieldname: string) -> int {
+    body = get_body("/widgets")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 - 1 }
+    r = 0 - 1
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        w = json.json_array_get_raw(v, i)
+        if string.equals(field_str(w, "text"), text) == 1 {
+            if r < 0 { r = field_bool(w, fieldname) }
+        }
+        i = i + 1
+    }
+    json.json_free(v)
+    return r
+}
+
+canvas_w() -> int { return canvas_field("w") }
+canvas_h() -> int { return canvas_field("h") }
+canvas_widget_id() -> int { return canvas_field("id") }
+
+canvas_debug_area() -> int { return canvas_debug_field("area") }
+// Pixels of the PAINTER'S retained surface differing from the background,
+// sampled on a grid. 0 = the app painted nothing; -1 = this backend has no
+// retained paint surface to read (win32/macOS -- Stage 2.5b).
+//
+// The honest "did anything reach the screen" probe. Every other canvas
+// metric replays the command buffer into a private surface, so all of them
+// stay green when commands are queued and then freed before the painter
+// runs -- which is exactly how a blank-canvas regression passed the whole
+// frames suite, the goldens and the Stage 3 acceptance test at once.
+canvas_painted_pixels() -> int { return canvas_debug_field("painted_pixels") }
+canvas_debug_commands() -> int { return canvas_debug_field("commands") }
+// The canvas allocation the last paint covered — the denominator a
+// dirty-region compositor's repaint area must eventually fall below.
+canvas_debug_w() -> int { return canvas_debug_field("w") }
+canvas_debug_h() -> int { return canvas_debug_field("h") }
+
+canvas_debug_field(f: string) -> int {
+    body = get_body("/canvas/1/debug")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    r = field_int(v, f)
+    json.json_free(v)
+    return r
+}
+
+canvas_field(f: string) -> int {
+    body = get_body("/widgets")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    r = 0
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        w = json.json_array_get_raw(v, i)
+        if string.equals(field_str(w, "type"), "canvas") == 1 {
+            if r == 0 { r = field_int(w, f) }
+        }
+        i = i + 1
+    }
+    json.json_free(v)
+    return r
+}
+
+// ─── Waits (poll every 150ms up to `tries`) ──────────────────────
+
+// Wait until GET <path>'s body contains `needle`. The universal wait: a
+// widget label change, a state value ("42.000000"), a status line — all
+// are substrings of some GET body.
+// How many times `needle` appears in `hay`. For "exactly N widgets report X"
+// without parsing the whole body: a plain contains() cannot tell one match
+// from five, which is the difference between "an icon resolved" and "every
+// icon resolved".
+count_occurrences(hay: string, needle: string) -> int {
+    n = 0
+    from = 0
+    nlen = string.length(needle)
+    if nlen == 0 { return 0 }
+    i = string.index_of_from(hay, needle, from)
+    while i >= 0 {
+        n = n + 1
+        from = i + nlen
+        i = string.index_of_from(hay, needle, from)
+    }
+    return n
+}
+
+// Wait for a widget's height to CHANGE from a known value. A resize is not
+// instant and the new number is not knowable in advance (a window manager may
+// grant a different size than asked), so polling for "different" is the only
+// honest wait.
+wait_root_height_change(id: int, was: int, tries: int) -> int {
+    return wait_int_field_change(id, "h", was, tries)
+}
+
+// The same wait for any integer field ("x", "y", "w", "h") of any widget:
+// 1 once it reads other than `was`, 0 when it never did within `tries`.
+wait_int_field_change(id: int, fieldname: string, was: int, tries: int) -> int {
+    i = 0
+    while i < tries {
+        if widget_int_field_by_id(id, fieldname) != was { return 1 }
+        sleep(150)
+        i = i + 1
+    }
+    return 0
+}
+
+wait_body_contains(path: string, needle: string, tries: int) -> int {
+    i = 0
+    while i < tries {
+        if string.contains(get_body(path), needle) == 1 { return 1 }
+        sleep(150)
+        i = i + 1
+    }
+    return 0
+}
+
+// Wait for the driver's HTTP server AND a settled widget tree: the widget
+// list must carry the injected banner and read identically twice in a row.
+// A bare "server responds" wait races the app's widget build-out — the
+// first lookups then miss widgets that exist a beat later.
+wait_server() {
+    prev = ""
+    i = 0
+    while i < 60 {
+        body = get_body("/widgets")
+        ok = 0
+        if string.contains(body, "banner") == 1 {
+            if string.length(prev) > 0 {
+                if string.equals(body, prev) == 1 { ok = 1 }
+            }
+        }
+        if ok == 1 { i = 60 }
+        else {
+            prev = body
+            sleep(200)
+        }
+        i = i + 1
+    }
+}
+
+// ─── Menus (GET /menus, POST /menu/{handle}/activate?label=X) ─────
+// The menu bar isn't in the widget tree; menus live in their own store.
+
+// The raw /menus body: [{"handle":N,"items":["New","Open",…]}, …].
+menus_body() -> string { return get_body("/menus") }
+
+// The menu handle that contains an item with exactly `label`; 0 if none.
+menu_handle_with(label: string) -> int {
+    body = get_body("/menus")
+    v, _jerr = json.parse(body)
+    if v == null { return 0 }
+    found = 0
+    n = json.json_array_size(v)
+    i = 0
+    while i < n {
+        m = json.json_array_get_raw(v, i)
+        items = json.json_object_get_raw(m, "items")
+        if items != null {
+            k = 0
+            kn = json.json_array_size(items)
+            while k < kn {
+                lab = json.json_get_string_raw(json.json_array_get_raw(items, k))
+                if lab != null { if string.equals(lab, label) == 1 {
+                        if found == 0 { found = field_int(m, "handle") }
+                    } }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+    json.json_free(v)
+    return found
+}
+
+// Fire the menu item `label` under menu `handle` by LABEL, through the shared
+// side-store. Asserts the POST is 2xx. The label is query-encoded here (space
+// -> '+', a literal '+' -> %2B), so pass it exactly as the menu shows it.
+menu_activate(handle: int, label: string) {
+    q = url.encode(label)
+    post_ok("/menu/${handle}/activate?label=${q}", "activate menu item ${label}")
+}
+
+// Fire the item through the toolkit's OWN binding (GTK4 GAction, AppKit
+// target/action, Win32 WM_COMMAND id), i.e. what a real click runs, and
+// return the HTTP status (200 fired, 404 no such item, 409 not bound), or -1
+// where the platform has no menu bar (iOS: a 409 that says so). menu_activate
+// cannot see an item bound to the wrong closure; this can.
+menu_native_activate(handle: int, label: string) -> int {
+    q = url.encode(label)
+    st, body = post_answer("/menu/${handle}/native_activate?label=${q}")
+    if st == 409 && string.index_of(body, "no menu bar") >= 0 { return -1 }
+    return st
+}
+
+// Convenience: find the item's menu and activate it in one call.
+menu_activate_item(label: string) {
+    h = menu_handle_with(label)
+    menu_activate(h, label)
+}
+
+// ─── Headless dialogs + opened URLs (toolkit-envy G6) ─────────────
+// Under AETHER_UI_HEADLESS a dialog never opens: it takes the next answer a
+// spec queued for its kind, else cancels (""). Kinds: "open" (open_file),
+// "save" (save_file), "folder" (pick_folder). An alert takes no answer.
+
+// Queue `value` as the next answer to a dialog of `kind` (FIFO per kind).
+// Asserts the POST is 2xx. The value is query-encoded here (space -> '+',
+// a literal '+' -> %2B), so pass the path exactly as the app should get it;
+// "" queues a scripted cancel.
+answer_prompt(kind: string, value: string) {
+    k = url.encode(kind)
+    v = url.encode(value)
+    post_ok("/prompts/answer?kind=${k}&value=${v}", "queue a ${kind} answer")
+}
+
+// The same, non-asserting: the HTTP status (200 queued, 400 a kind that
+// takes no answer or does not exist).
+answer_prompt_status(kind: string, value: string) -> int {
+    k = url.encode(kind)
+    v = url.encode(value)
+    return post_status("/prompts/answer?kind=${k}&value=${v}")
+}
+
+// The raw GET /prompts body: every dialog asked for, in order --
+// [{"kind":"open","title":"…","start_dir":"…","answer":"…","scripted":true}]
+// (save carries "default_name", alert "message", instead of "start_dir").
+prompts() -> string { return get_body("/prompts") }
+
+// The raw GET /opened_urls body: ["url", …] in the order open_url was called.
+opened_urls() -> string { return get_body("/opened_urls") }
+
+// The headless clipboard (GET /clipboard): what the app last copied. Under
+// AETHER_UI_HEADLESS the app's clipboard is a buffer the driver reads and
+// sets, never the system's.
+clipboard() -> string { return get_body("/clipboard") }
+
+// Put `text` on the headless clipboard, for the app to paste.
+set_clipboard(text: string) {
+    t = url.encode(text)
+    post_ok("/clipboard?text=${t}", "set the clipboard")
+}
+
+// ─── The frame clock (GET /frame_clock) ──────────────────────────
+// {"source":S,"frames":N,"subscribers":K,"running":R}: the clock that
+// delivered the last ui.on_frame frame, frames delivered so far, live
+// subscribers, 1 while a clock (native or fallback) runs.
+
+frame_clock_field_(name: string) -> string {
+    b = get_body("/frame_clock")
+    key = "\"${name}\":"
+    i = string.string_index_of(b, key)
+    if i < 0 { return "" }
+    rest = string.string_substring(b, i + string.length(key), string.length(b))
+    if string.starts_with(rest, "\"") == 1 {
+        rest = string.string_substring(rest, 1, string.length(rest))
+        j = string.string_index_of(rest, "\"")
+        if j < 0 { return "" }
+        return string.string_substring(rest, 0, j)
+    }
+    j = 0
+    n = string.length(rest)
+    while j < n {
+        c = string.char_at(rest, j)
+        if c < 48 || c > 57 { break }
+        j = j + 1
+    }
+    return string.string_substring(rest, 0, j)
+}
+
+frame_clock_source() -> string { return frame_clock_field_("source") }
+
+frame_clock_frames() -> int {
+    v, err = string.to_int(frame_clock_field_("frames"))
+    if err != "" { return 0 - 1 }
+    return v
+}
+
+frame_clock_subscribers() -> int {
+    v, err = string.to_int(frame_clock_field_("subscribers"))
+    if err != "" { return 0 - 1 }
+    return v
+}
+
+frame_clock_running() -> int {
+    v, err = string.to_int(frame_clock_field_("running"))
+    if err != "" { return 0 - 1 }
+    return v
+}
