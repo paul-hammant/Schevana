@@ -4216,6 +4216,21 @@ static void aether_ui_apply_css(int handle, GtkWidget* widget, const char* prope
     widget_css_set(handle, key, css);
 }
 
+// A widget whose face is drawn by a node inside its own: a text area is a
+// scrolled window round a text view, a picker a drop-down round a button, and
+// the theme paints the inner one. Its rules name that node too, as a direct
+// child, so that nothing else inside a coloured container is touched.
+// Writes the selector of w's inner face, under the class cls, or "".
+static void aeui_inner_selector(GtkWidget* w, const char* cls, char* out, size_t n) {
+    out[0] = '\0';
+    if (GTK_IS_DROP_DOWN(w)) {
+        snprintf(out, n, ".%s > button", cls);
+    } else if (GTK_IS_SCROLLED_WINDOW(w)
+               && GTK_IS_TEXT_VIEW(gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(w)))) {
+        snprintf(out, n, ".%s > textview, .%s > textview > text", cls, cls);
+    }
+}
+
 void aether_ui_set_bg_color(int handle, double r, double g, double b, double a) {
     GtkWidget* w = aether_ui_get_widget(handle);
     if (!w) return;
@@ -4233,9 +4248,11 @@ void aether_ui_set_bg_color(int handle, double r, double g, double b, double a) 
             "button.flat.%s:hover { background-color: rgb(%d,%d,%d); background-image: none; }",
             cls, ri, gi, bi, cls, ri, gi, bi);
     } else {
+        char inner[160];
+        aeui_inner_selector(w, cls, inner, sizeof(inner));
         snprintf(css, sizeof(css),
-            ".%s { background: rgba(%d,%d,%d,%.2f); }",
-            cls, ri, gi, bi, a);
+            ".%s%s%s { background: rgba(%d,%d,%d,%.2f); }",
+            cls, inner[0] ? ", " : "", inner, ri, gi, bi, a);
     }
     global_css_set_keyed(cls, css);
     // Stash the packed color for driver readback (styled_bg_impl): a theme
@@ -4278,6 +4295,14 @@ void aether_ui_set_text_color(int handle, double r, double g, double b) {
         snprintf(prop, sizeof(prop), "color: rgb(%d,%d,%d);",
             (int)(r * 255), (int)(g * 255), (int)(b * 255));
         aether_ui_apply_css(handle, w, prop);
+        char cls[32], inner[160], css[320];
+        snprintf(cls, sizeof(cls), "aui-fg-%d", handle);
+        aeui_inner_selector(w, cls, inner, sizeof(inner));
+        if (inner[0]) {
+            gtk_widget_add_css_class(w, cls);
+            snprintf(css, sizeof(css), "%s { %s caret-%s }", inner, prop, prop);
+            global_css_set_keyed(cls, css);
+        }
     }
     // Stash for driver readback (styled_fg_impl); marker bit distinguishes
     // "explicitly black" from "never set".

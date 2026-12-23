@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [current]
 
+### Fixed
+
+- **A text area's and a picker's colours, on GTK4.** `style_bg_color` and
+  `style_text_color` coloured the scrolled window or the drop-down and not
+  the text view or the button that the theme paints over it, so both stayed
+  white in a dark app. The caret takes the text's colour too.
+
 ### Added
 
 - **`zstack_raise(h)`: a zstack's child above the others.** It keeps its
