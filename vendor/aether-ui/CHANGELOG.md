@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`zstack_raise(h)`: a zstack's child above the others.** It keeps its
+  place, its state and the keyboard, so panels that overlap can come forward
+  when they are clicked. All five backends; run on GTK4 only, the Win32 one
+  compiled but not run. From Schevana's desktop, whose windows are a zstack's
+  children. `examples/raise_demo` and its spec show it.
+
 - **`ui.markdown`: a Markdown document as a page to read.** `markdown(src,
   folder)` in any container: headings, lists in lists, quotes, code, tables,
   links and local pictures, laid out again when its width changes. Links go to

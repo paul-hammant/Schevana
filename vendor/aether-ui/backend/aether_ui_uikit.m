@@ -6158,6 +6158,14 @@ void aether_ui_zstack_place(int handle, int x, int y) {
     }
 }
 
+// zstack_raise: above its siblings, its constraints kept.
+void aether_ui_zstack_raise(int handle) {
+    UIView* v = (__bridge UIView*)aether_ui_get_widget(handle);
+    UIView* p = v ? v.superview : nil;
+    if (!v || !p || get_widget_type(aether_ui_handle_for_widget((__bridge void*)p)) != AUI_ZSTACK) return;
+    [p bringSubviewToFront:v];
+}
+
 // click_through: a view that takes no touches, and none of what is in it:
 // hit-testing answers the view beneath.
 void aether_ui_set_click_through(int handle, int on) {

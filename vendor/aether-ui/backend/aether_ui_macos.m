@@ -5033,6 +5033,22 @@ void aether_ui_zstack_place(int handle, int x, int y) {
     }
 }
 
+// zstack_raise: the last subview is the topmost. They are sorted, not added
+// again: taking v out of its superview would drop its constraints and the
+// keyboard with them.
+static NSComparisonResult aeui_raise_last(NSView* a, NSView* b, void* raised) {
+    if (a == (__bridge NSView*)raised) return NSOrderedDescending;
+    if (b == (__bridge NSView*)raised) return NSOrderedAscending;
+    return NSOrderedSame;
+}
+void aether_ui_zstack_raise(int handle) {
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    NSView* p = v ? [v superview] : nil;
+    if (!v || !p || get_widget_type(handle_for_view(p)) != AUI_ZSTACK) return;
+    if ([[p subviews] lastObject] == v) return;
+    [p sortSubviewsUsingFunction:aeui_raise_last context:(__bridge void*)v];
+}
+
 // click_through: hitTest: answers nil for the view and what is in it, so the
 // press goes to the sibling beneath. The view's class is swapped for a
 // subclass of its own that says so (made once for each class).

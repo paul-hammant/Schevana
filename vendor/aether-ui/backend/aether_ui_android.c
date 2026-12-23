@@ -3039,6 +3039,7 @@ JMETHOD(M_View_requestFocus, C_View, "requestFocus", "()Z");
 JMETHOD(M_View_requestFocusDir, C_View, "requestFocus", "(I)Z");
 JMETHOD(M_View_requestFocusFromTouch, C_View, "requestFocusFromTouch", "()Z");
 JMETHOD(M_View_requestLayout, C_View, "requestLayout", "()V");
+JMETHOD(M_View_bringToFront, C_View, "bringToFront", "()V");
 JMETHOD(M_View_setContentDescription, C_View, "setContentDescription", "(Ljava/lang/CharSequence;)V");
 JMETHOD(M_View_announceForAccessibility, C_View, "announceForAccessibility", "(Ljava/lang/CharSequence;)V");
 JMETHOD(M_View_setAccessibilityDelegate, C_View, "setAccessibilityDelegate",
@@ -4987,6 +4988,18 @@ void aether_ui_zstack_place(int handle, int x, int y) {
     JNIEnv* env = aeui_frame(16);
     if (!env) return;
     aeui_apply_lp(env, handle);
+    aeui_unframe(env);
+}
+
+// zstack_raise: the last child of a frame is drawn, and touched, on top.
+void aether_ui_zstack_raise(int handle) {
+    AeuiWidget* w = live_widget(handle);
+    if (!w || !w->parent || !w->view) return;
+    AeuiWidget* p = live_widget(w->parent);
+    if (!p || p->type != AUI_ZSTACK) return;
+    JNIEnv* env = aeui_frame(16);
+    if (!env) return;
+    JV(w->view, M_View_bringToFront);
     aeui_unframe(env);
 }
 

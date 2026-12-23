@@ -361,6 +361,9 @@ void aether_ui_set_font_family(int handle, const char* family);   // "" takes th
    negative), at the size it asks for, not filling it; the zstack clips what
    lies outside it. Above the children before it. */
 void aether_ui_zstack_place(int handle, int x, int y);
+/* Brings a zstack's child above the others, as if it had been added last. It
+   keeps its place, its size, its state and the keyboard. */
+void aether_ui_zstack_raise(int handle);
 /* The pointer passes through the widget and everything in it to what lies
    beneath (hit-testing skips it; it is drawn as ever). on=0 takes it back. */
 void aether_ui_set_click_through(int handle, int on);

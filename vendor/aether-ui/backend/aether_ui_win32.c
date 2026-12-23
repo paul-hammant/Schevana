@@ -6692,6 +6692,20 @@ void aether_ui_zstack_place(int handle, int x, int y) {
     w32_request_layout(parent);
 }
 
+// zstack_raise: the top of the parent's z-order, which is also where a child
+// goes when it is added.
+void aether_ui_zstack_raise(int handle) {
+    Widget* w = widget_at(handle);
+    if (!w || !w->hwnd) return;
+    HWND parent = GetAncestor(w->hwnd, GA_PARENT);
+    Widget* pw = widget_at(handle_for_hwnd(parent));
+    if (!pw || pw->kind != WK_ZSTACK) return;
+    if (!GetWindow(w->hwnd, GW_HWNDPREV)) return;
+    SetWindowPos(w->hwnd, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    RedrawWindow(w->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
 void aether_ui_set_width_impl(int handle, int px) {
     Widget* w = widget_at(handle);
     if (!w) return;

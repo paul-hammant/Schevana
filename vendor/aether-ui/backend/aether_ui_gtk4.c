@@ -3710,6 +3710,16 @@ void aether_ui_zstack_place(int handle, int x, int y) {
     gtk_widget_queue_allocate(p);
 }
 
+// zstack_raise: GTK draws and picks a widget's children in their order, the
+// last on top, so a raised one goes to the end. Reordering never unparents it.
+void aether_ui_zstack_raise(int handle) {
+    GtkWidget* w = aether_ui_get_widget(handle);
+    GtkWidget* p = w ? gtk_widget_get_parent(w) : NULL;
+    if (!w || !p || !GTK_IS_OVERLAY(p)) return;
+    if (!gtk_widget_get_next_sibling(w)) return;
+    gtk_widget_insert_before(w, p, NULL);
+}
+
 // click_through: the pointer passes through the widget and what is in it
 // (GTK picks only widgets that can be targets, a subtree at a time).
 void aether_ui_set_click_through(int handle, int on) {
