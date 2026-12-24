@@ -1,19 +1,23 @@
 # Monitor
 
-How the desktop does: its facts and windows, a bar for each frame with who spent the time, the frames that came late with what made them so, and the platform.
+How the desktop does: its facts, its windows and its processes, each of which can be killed; a bar for each frame with who spent the time, the frames that came late with what made them so, and the platform.
 
 The original is [schevana/apps/monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
 
-![The Ticks tab, with Rings open: six paints on the CPU make every frame late, and it says who](monitor.png)
+![The Overview, with a process that is busy and one that sleeps](monitor.png)
 
-*The Ticks tab, with Rings open: six paints on the CPU make every frame late, and it says who*
+*The Overview, with a process that is busy and one that sleeps*
+
+![The Ticks tab: the busy one has the processes' share of each frame, and no more](monitor_ticks.png)
+
+*The Ticks tab: the busy one has the processes' share of each frame, and no more*
 
 | | |
 |---|---|
 | Original | `schevana/apps/monitor.sls` |
 | Port | [`app_monitor.ae`](app_monitor.ae), by hand; the history is [`sch_profile`](../lib/sch_profile/module.ae) |
-| Stands on | `sch_profile`, `sch_charts`, `sch_table` |
-| Checked by | oracle `charts`; unit `spec_profile`; desktop |
+| Stands on | `sch_profile`, `sch_proc`, `sch_charts`, `sch_table` |
+| Checked by | oracle `charts`; unit `spec_profile`, `spec_proc`, `spec_fiber`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -54,9 +58,9 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-The charts are held to Schevana's in six styles. The profiler reads no clock, so its specs move time by hand: rates, late frames, what is kept of a long run. A control's own work, the toolkit's and the wait are one band, as nothing can tell them apart; there are no processes to list.
+The charts are held to Schevana's in six styles. The profiler reads no clock, so its specs move time by hand: rates, late frames, what is kept of a long run. A control's own work, the toolkit's and the wait are one band, as nothing can tell them apart. `spec_proc` holds the processes to their turns, and to what may be freed while they run; the desktop spec lists an endless one and kills it.
 
-## The picture
+## The pictures
 
 ```bash
 ./build.sh --driver

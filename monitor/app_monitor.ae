@@ -1,5 +1,5 @@
 // app_monitor: Monitor: how the desktop does, on four tabs. Overview has the
-// world's facts and its windows; Ticks draws a bar for each tick, says who
+// world's facts, its windows and its processes; Ticks draws a bar for each tick, says who
 // spent the time and how the memory went; Flags lists the ticks that came
 // late, with what made them so; Platform says what this runs on. What it
 // tells is sch_profile's.
@@ -22,6 +22,7 @@ import sch_kit (*)
 import sch_label (*)
 import sch_look
 import sch_palettes
+import sch_proc (*)
 import sch_profile (*)
 import sch_profile
 import sch_table (*)
@@ -38,6 +39,10 @@ struct Watch {
     numbers: Widget[]       // the facts' texts, and what they are of
     facts: string[]
     table: ptr              // the tab's table, or null
+    procs: ptr              // Overview's processes, and the one that is chosen
+    proc: int
+    proc_about: Widget
+    kill: Widget
     chart: int              // the Ticks' canvases, or 0
     lines: int
     chart_w: float          // and their sizes
@@ -53,8 +58,8 @@ struct Watch {
 
 const TABS[] = ["Overview", "Ticks", "Flags", "Platform"]
 const SECONDS: int = 5      // over which the consumers are told
-const PHASE_NAMES[] = ["events", "timers", "ticks", "render"]
-const PHASE_COLORS[] = ["chart-1", "chart-2", "chart-4", "chart-5"]
+const PHASE_NAMES[] = ["events", "timers", "ticks", "render", "processes"]
+const PHASE_COLORS[] = ["chart-1", "chart-2", "chart-4", "chart-5", "chart-3"]
 const WAITS: string = "chart-muted-1"
 const TOP_NS: long = 33333334       // two periods
 
@@ -109,6 +114,7 @@ go_to(w: *Watch, tab: string) {
     for (i = 0; i < w.tabs.len; i++) { _c = chosen(w.tabs[i], TABS[i] == tab) }
     ui.clear_children(w.page)
     w.table = null
+    w.procs = null
     w.chart = 0
     w.numbers = make([]Widget, 0)
     w.facts = make([]string, 0)
@@ -124,7 +130,10 @@ go_to(w: *Watch, tab: string) {
 refresh(w: *Watch) {
     for (i = 0; i < w.facts.len; i++) { label_set(w.numbers[i], fact(w, w.facts[i])) }
     match w.shows {
-        "Overview" -> { fill_windows(w) }
+        "Overview" -> {
+            fill_windows(w)
+            fill_procs(w)
+        }
         "Ticks" -> {
             if w.chart != 0 {
                 draw_ticks(w)
@@ -261,6 +270,64 @@ build_overview(w: *Watch) {
         if p != null { focus_pane(p) }
     }
     on_fit(t) callback { fill_windows(w) }
+    build_procs(w)
+}
+
+const PROCS_HIGH: int = 110
+
+build_procs(w: *Watch) {
+    hstack(w.page as int, 8) {
+        heading("Processes")
+        spacer()
+        w.proc_about = faintly("")
+        w.kill = press("Kill") callback {
+            p = find_proc(w.proc)
+            if p != null { proc_kill(p) }
+            refresh(w)
+        }
+    }
+    t = table(w.page as int, false)
+    w.procs = t as ptr
+    ui.style_height(table_canvas(t), PROCS_HIGH)
+    say_table(t, "Processes")
+    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
+        p = find_proc(id)
+        if p != null { write_cell(x, y, cw, h, proc_cell(p, k), "text") }
+    }
+    on_row(t) callback |id: int| {
+        w.proc = id
+        fill_procs(w)
+    }
+    on_fit(t) callback { fill_procs(w) }
+}
+
+proc_cell(p: *Proc, key: string) -> string {
+    return match key {
+        "id" -> "${p.id}"
+        "name" -> p.name
+        "state" -> proc_state(p)
+        "steps" -> steps_text(proc_steps(p))
+        _ -> span_text((os.now_monotonic_ms() - p.began) / 1000)
+    }
+}
+
+steps_text(n: long) -> string {
+    return if n < 1000 { "${n}" } else if n < 1000000 { "${n / 1000} k" } else {
+        "${fixed(n as float / 1000000.0, 1)} M" }
+}
+
+fill_procs(w: *Watch) {
+    if w.procs == null { return }
+    t = w.procs as *Table
+    rows = make([]Row, 0)
+    for p in procs() { rows.push(sch_table.row((p as *Proc).id, 0, false, false)) }
+    label_set(w.proc_about, if rows.len == 0 {
+        "none · (spawn \"x\" (lambda () (let l () (l)))) at a REPL is one" } else {
+        "${rows.len} running · a click chooses one" })
+    turn_off(w.kill, find_proc(w.proc) == null)
+    show_rows(t, columns_of(t, strings(["id", "name", "state", "steps", "age"]),
+                            strings(["Id", "Name", "State", "Steps", "Running"]),
+                            floats([0.08, 0.46, 0.17, 0.15, 0.14])), rows, w.proc, "", "")
 }
 
 window_cell(p: *Pane, key: string) -> string {
@@ -329,9 +396,16 @@ build_ticks(w: *Watch) {
     }
 }
 
-// A row is a subject and one of its phases, or -1 for them all.
-row_of(subject: int, phase: int) -> int { return (subject + 1) * 8 + phase + 1 }
-subject_of(id: int) -> int { return id / 8 - 1 }
+// A row is a subject and one of its phases, or -1 for them all. A process is a
+// subject less than 0: they take the odd numbers.
+row_of(subject: int, phase: int) -> int {
+    n = if subject < 0 { -2 * subject - 1 } else { 2 * subject }
+    return (n + 1) * 8 + phase + 1
+}
+subject_of(id: int) -> int {
+    n = id / 8 - 1
+    return if n % 2 == 1 { -(n + 1) / 2 } else { n / 2 }
+}
 phase_of(id: int) -> int { return id % 8 - 1 }
 
 toggle_open(w: *Watch, subject: int) {
@@ -348,6 +422,10 @@ is_open(w: *Watch, subject: int) -> bool {
 
 subject_name(subject: int) -> string {
     if subject == 0 { return "the bars" }
+    if subject < 0 {
+        q = find_proc(-subject)
+        return if q == null { "process ${-subject}, done" } else { q.name }
+    }
     p = find_pane(shell(), subject)
     return if p == null { "window ${subject}, closed" } else { pane_title(p) }
 }
@@ -459,7 +537,8 @@ consumer_cell(w: *Watch, x: float, y: float, cw: float, h: float, id: int, key: 
         if phase >= 0 {
             write_cell(x, y, cw, h, PHASE_NAMES[phase], "text-dim")
         } else {
-            gone = subject != 0 && find_pane(shell(), subject) == null
+            gone = if subject < 0 { find_proc(-subject) == null } else {
+                subject != 0 && find_pane(shell(), subject) == null }
             write_cell(x, y, cw, h, subject_name(subject), if gone { "text-dim" } else { "text" })
         }
         return
