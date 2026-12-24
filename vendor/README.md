@@ -6,10 +6,11 @@ own.
 
 | Folder | From | At | Changed here |
 |---|---|---|---|
-| `aether` | [aether-lang-dev/aether](https://github.com/aether-lang-dev/aether) (MIT) | `fc48763248c7` (0.1023.0) | nothing |
-| `aether-ui` | [aether-lang-dev/aether-ui](https://github.com/aether-lang-dev/aether-ui) (MIT, and the notices in its README) | `ac12515da3ef` | `zstack_raise`, `canvas_waits_for_focus`; a text area's and a picker's colors, and a text field's height, in GTK (its `CHANGELOG.md`) |
+| `aether` | [aether-lang-dev/aether](https://github.com/aether-lang-dev/aether) (MIT) | `c6a9f5b0b7a4` (0.1025.0) | nothing |
+| `aether-ui` | [aether-lang-dev/aether-ui](https://github.com/aether-lang-dev/aether-ui) (MIT, and the notices in its README) | `94a0ad0a91bd` | nothing: what the port needed is upstream |
 
 ae3d isn't here: Boids 3D, the one app in three dimensions, projects its own
 birds in the shaders it is translated from.
 
-`git log -- vendor/aether-ui` lists the changes, each fit to send upstream.
+A change made here is a commit of its own after the vendoring one, so that
+`git log -- vendor/aether-ui` lists them, each fit to send upstream.
