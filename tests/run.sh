@@ -5,6 +5,7 @@
 #   tests/run.sh translator   the written ports are up to date
 #   tests/run.sh oracle       the ports do what Schevana does
 #   tests/run.sh unit         the parts written by hand
+#   tests/run.sh gpu          the paints on this machine's GPU, held to the CPU's
 #   tests/run.sh desktop      the program, driven on a screen
 #
 # It needs scheme (and SDL3, for Schevana's core) and ae on the path, and
@@ -14,7 +15,7 @@
 cd "$(dirname "$0")/.." || exit 2
 root=$PWD
 out=build
-libs="--lib . --lib lib --lib vendor/aether-ui"
+libs="--lib . --lib lib --lib vendor/ae3d/src --lib vendor/aether-ui"
 scenarios="prism glass frames bars controls menus boards cards tables edit
            popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete"
 port=${AETHER_UI_TEST_PORT:-9731}
@@ -42,6 +43,18 @@ oracle() {
 
 unit() {
   each unit tests/unit/spec_*.ae || fail unit
+}
+
+gpu() {
+  ae build tests/gpu.ae $libs -o $out/gpu >$out/gpu.log 2>&1 ||
+    { cat $out/gpu.log; fail "building gpu"; return; }
+  screen=
+  [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
+    screen="xvfb-run -a -s '-screen 0 400x300x24'"
+  eval "$screen timeout 60 $out/gpu" 2>/dev/null >$out/gpu.said
+  # a machine with no GPU has nothing to hold: it says so, and that is no failure
+  tail -2 $out/gpu.said
+  case $(tail -1 $out/gpu.said) in same|"no GPU") ;; *) fail gpu ;; esac
 }
 
 desktop() {
@@ -91,10 +104,10 @@ if [ "$1" = --one ]; then
   exit
 fi
 
-for part in ${@:-translator oracle unit desktop}; do
+for part in ${@:-translator oracle unit gpu desktop}; do
   echo "--- $part"
   case $part in
-    translator|oracle|unit|desktop) $part ;;
+    translator|oracle|unit|gpu|desktop) $part ;;
     *) echo "no part $part"; exit 2 ;;
   esac
 done

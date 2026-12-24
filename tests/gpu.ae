@@ -1,0 +1,79 @@
+// gpu: the paints on the GPU of this machine, held to the same paints run
+// here. It opens a window, draws each moment and reads pixels back; a GPU counts
+// in halves of our digits, so a byte may be a little off. Its last line is
+// "same", "differs" or "no GPU".
+import std.os
+import ae3d.gpu
+import rings.rings_shader (*)
+import sch_gpu (*)
+import ui
+import ui (window, vstack)
+
+// How far a byte may be off, and how many of a thousand pixels may be further:
+// where a paint changes at once, a rounding is another cell.
+const CLOSE: int = 3
+const ODD: int = 10
+
+const W: int = 308
+const H: int = 228
+
+off_by(a: int, b: int) -> int {
+    most = 0
+    for (by = 0; by <= 16; by += 8) {
+        d = ((a >> by) & 255) - ((b >> by) & 255)
+        if d < 0 { d = -d }
+        if d > most { most = d }
+    }
+    return most
+}
+
+struct Run { moment: int, asked: int, odd: int, worst: int }
+
+moments() -> float[] {
+    out = make([]float, 0)
+    for t in [1.5, 3.4, 20.0] { out.push(t) }
+    return out
+}
+
+import std.heap
+main() {
+    r = heap.new(Run)
+    window("gpu", W, H) {
+        vstack(0) {
+            if !gpu_here() {
+                println("no GPU")
+                exit(0)
+            }
+            s = rings_shader(W, H, 24, 4, -1, moments()[0], -1.0, -1.0)
+            v = gpu_view(s)
+            ui.style_weight(gpu_widget(v), 1)
+            _k = ui.timer(120) callback {
+                if gpu_failed(v) != "" {
+                    println(gpu_failed(v))
+                    println("differs")
+                    exit(1)
+                }
+                if gpu_drawn(v) > r.moment + 1 {
+                    t = moments()[r.moment]
+                    for (y = 2; y < H; y += 9) {
+                        for (x = 3; x < W; x += 9) {
+                            there = (ui.gpuview_read_pixel(gpu_id(v), x, y) >> 8) & 0xffffff
+                            d = off_by(there, shows(x, y, W, H, 24, 4, -1, t, -1.0, -1.0))
+                            r.asked = r.asked + 1
+                            if d > CLOSE { r.odd = r.odd + 1 }
+                            if d > r.worst { r.worst = d }
+                        }
+                    }
+                    r.moment = r.moment + 1
+                    if r.moment == moments().len {
+                        println("${r.asked} pixels, ${r.odd} further off than ${CLOSE}, at worst ${r.worst}")
+                        println(if r.odd * 1000 <= ODD * r.asked { "same" } else { "differs" })
+                        exit(0)
+                    }
+                    _t = gpu.set_float(s, "t", moments()[r.moment])
+                }
+                gpu_draw(v)
+            }
+        }
+    }
+}

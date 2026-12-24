@@ -1,0 +1,47 @@
+// spec_shaders: the GPU's shaders, with no GPU: what is written for OpenGL, and
+// which paint a pixel of the window is of.
+import std.spec
+import std.string
+import ae3d.gpu
+import rings.rings
+import rings.rings_shader (*)
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "Rings' view") {
+        spec.it("has six tiles, each with its paint, and gaps between them") callback {
+            // 308 by 228: tiles of 100 by 100, gaps of 4, a foot of 24
+            spec.assert_eq(shows(10, 20, 308, 228, 24, 4, -1, 1.5, -1.0, -1.0) & 0xffffff,
+                           rings.ripples(10, 20, 100, 100, 1.5, 50.0 + 30.0 * cos_of(1.05), 50.0 + 30.0 * sin_of(1.35)) & 0xffffff,
+                           "the first")
+            spec.assert_eq(shows(104 + 7, 9, 308, 228, 24, 4, -1, 1.5, -1.0, -1.0),
+                           rings.plasma(7, 9, 100, 100, 1.5), "the second, from its own corner")
+            spec.assert_eq(shows(208 + 3, 104 + 5, 308, 228, 24, 4, -1, 1.5, -1.0, -1.0),
+                           rings.fire(3, 5, 100, 100, 1.5), "the last")
+            spec.assert_eq(shows(101, 50, 308, 228, 24, 4, -1, 1.5, -1.0, -1.0), 0x101018, "a gap")
+            spec.assert_eq(shows(50, 210, 308, 228, 24, 4, -1, 1.5, -1.0, -1.0), 0x101018, "the foot")
+        }
+        spec.it("has one alone over it all, and follows the pointer") callback {
+            spec.assert_eq(shows(200, 90, 308, 228, 24, 4, 2, 1.5, -1.0, -1.0),
+                           rings.julia(200, 90, 308, 204, 1.5), "Julia alone")
+            spec.assert_eq(shows(10, 20, 308, 228, 24, 4, -1, 1.5, 60.0, 70.0),
+                           rings.ripples(10, 20, 100, 100, 1.5, 60.0, 70.0), "a source at the pointer")
+        }
+    }
+    spec.describe(fw, "Rings' shader") {
+        spec.it("is written for OpenGL, with what it is given each frame") callback {
+            s = rings_shader(308, 228, 24, 4, -1, 1.5, -1.0, -1.0)
+            text = gpu.emit_glsl(s, gpu.GL)
+            spec.assert_str_eq(gpu.last_error(), "", "it can be")
+            spec.assert_contains(text, "#version 410 core", "OpenGL's")
+            for u in ["int wide", "int high", "int foot", "int gap", "int alone", "float t", "float mx", "float my"] {
+                spec.assert_contains(text, "uniform ${u};", u)
+            }
+            spec.assert_contains(text, "fire(int x, int y", "with the paints")
+        }
+    }
+    return spec.run_summary(fw)
+}
+import std.math
+cos_of(v: float) -> float { return math.cos(v) }
+sin_of(v: float) -> float { return math.sin(v) }

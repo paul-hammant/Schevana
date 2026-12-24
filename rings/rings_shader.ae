@@ -1,0 +1,59 @@
+// rings_shader: the six paints on one view, for the GPU: which paint a pixel
+// of the window is of, and where in its tile. It is ordinary Aether, so a test
+// can ask it for a pixel with no GPU.
+
+exports (shows, rings_shader)
+
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (sin, cos, float_of, int_of, frag_coord, vec2)
+import rings.rings
+import sch_shade (ink_of)
+
+// The pixel of paint i at (x, y) of its tile, w by h. The pointer, at
+// (mx, my) of the tile, moves the ripples' second source and a ball while it
+// is over the tile, and else a point that goes round does.
+@quotable
+painted(i: int, x: int, y: int, w: int, h: int, t: float, mx: float, my: float) -> int {
+    px = float_of(w) * (0.5 + 0.3 * cos(0.7 * t))
+    py = float_of(h) * (0.5 + 0.3 * sin(0.9 * t))
+    if mx >= 0.0 && my >= 0.0 && mx <= float_of(w) && my <= float_of(h) {
+        px = mx
+        py = my
+    }
+    if i == 0 { return rings.ripples(x, y, w, h, t, px, py) }
+    if i == 1 { return rings.plasma(x, y, w, h, t) }
+    if i == 2 { return rings.julia(x, y, w, h, t) }
+    if i == 3 { return rings.metaballs(x, y, w, h, t, px, py) }
+    if i == 4 { return rings.cells(x, y, w, h, t) }
+    return rings.fire(x, y, w, h, t)
+}
+
+// The pixel at (x, y) of a view: three tiles across and two down with a gap
+// between them, or paint `alone` over all of it, and a foot below for words.
+@quotable
+shows(x: int, y: int, wide: int, high: int, foot: int, gap: int, alone: int, t: float,
+        mx: float, my: float) -> int {
+    room = high - foot
+    if y >= room { return 0x101018 }
+    if alone >= 0 { return painted(alone, x, y, wide, room, t, mx, my) }
+    tw = (wide - 2 * gap) / 3
+    th = (room - gap) / 2
+    col = x / (tw + gap)
+    row = y / (th + gap)
+    left = col * (tw + gap)
+    top = row * (th + gap)
+    if col > 2 || row > 1 || x - left >= tw || y - top >= th { return 0x101018 }
+    return painted(row * 3 + col, x - left, y - top, tw, th, t, mx - float_of(left),
+                   my - float_of(top))
+}
+
+rings_shader(wide: int, high: int, foot: int, gap: int, alone: int, t: float, mx: float,
+        my: float) -> *GpuShader {
+    return gpu.fragment("rings") quote |_uv: vec2| {
+        at = frag_coord()
+        // OpenGL counts rows from the bottom
+        return ink_of(shows(int_of(at.x), high - 1 - int_of(at.y), wide, high, foot, gap, alone,
+                            t, mx, my))
+    }
+}

@@ -1,0 +1,207 @@
+// sch_gpu: a shader over a box of a window, drawn by the GPU. The shader is
+// Aether's own code in a quote, which ae3d.gpu writes out in OpenGL's language,
+// and aether-ui's gpuview is where it shows. It has no paints of its own.
+//
+//   if gpu_here() {
+//       v = gpu_view(column, rings_shader())
+//       before_each(v) callback { _t = gpu.set_float(v.shader, "t", now) }
+//       gpu_draw(v)                        // once, or each frame
+//   }
+//
+// Where there is no GPU, no OpenGL or no shader that it takes, gpu_failed says
+// what is wrong, and the program paints on the CPU as if this weren't here.
+
+exports (GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size)
+
+import std.heap
+import std.mem
+import std.string
+import ui
+import ui (Widget)
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+
+struct GpuView {
+    id: int
+    shader: *GpuShader
+    before: fn
+    has_before: bool
+    program: int        // 0 until it is made
+    block: ptr          // the values of the shader, as it would read them
+    places: int[]       // where each goes in the program
+    failed: string
+    drawn: int
+    w: int              // its size, in the screen's own pixels
+    h: int
+}
+
+// ---- OpenGL, looked up when it is first called, so that a machine without it
+// can still run the program
+
+extern malloc(size: int) -> ptr
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+extern dlopen(path: ptr, flags: int) -> ptr
+extern dlsym(handle: ptr, name: string) -> ptr
+extern aether_string_data(s: string) -> ptr @c_import
+
+const RTLD_LAZY: int = 1
+var library: ptr = null
+
+entry(name: string) -> ptr {
+    found = dlsym(null, name)
+    if found != null { return found }
+    if library == null {
+        library = dlopen(aether_string_data("libGL.so.1"), RTLD_LAZY)
+        if library == null { return null }
+    }
+    return dlsym(library, name)
+}
+
+const VERTEX: int = 0x8B31
+const FRAGMENT: int = 0x8B30
+const COMPILED: int = 0x8B81
+const LINKED: int = 0x8B82
+const TRIANGLES: int = 4
+const DEPTH_TEST: int = 0x0B71
+
+// One triangle that covers the view, with no buffers to make: the corners come
+// from their numbers.
+const CORNERS: string = "#version 410 core\nout vec2 uv;\nvoid main() {\n    uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n}\n"
+
+// Compiles one half of a program: its number, or 0 and what is wrong.
+half(kind: int, text: string) -> (int, string) {
+    create = entry("glCreateShader") as fn(int) -> int
+    source = entry("glShaderSource") as fn(int, int, ptr, ptr)
+    compile = entry("glCompileShader") as fn(int)
+    ask = entry("glGetShaderiv") as fn(int, int, ptr)
+    log = entry("glGetShaderInfoLog") as fn(int, int, ptr, ptr)
+    s = create(kind)
+    at = malloc(8)
+    mem.set_ptr(at, 0, aether_string_data(text))
+    source(s, 1, at, null)
+    free(at)
+    compile(s)
+    ok = malloc(4)
+    ask(s, COMPILED, ok)
+    good = mem.get_int(ok, 0)
+    free(ok)
+    if good != 0 { return (s, "") }
+    said = calloc(1, 2048)
+    log(s, 2047, null, said)
+    why, _bad = string.from_ptr(said)
+    free(said)
+    return (0, "the shader isn't taken: ${why}")
+}
+
+make_program(v: *GpuView) {
+    if entry("glCreateShader") == null || entry("glGenVertexArrays") == null {
+        v.failed = "there is no OpenGL"
+        return
+    }
+    text = gpu.emit_glsl(v.shader, gpu.GL)
+    if text == "" {
+        v.failed = gpu.last_error()
+        return
+    }
+    top, bad = half(VERTEX, CORNERS)
+    bottom, worse = half(FRAGMENT, text)
+    if top == 0 || bottom == 0 {
+        v.failed = "${bad}${worse}"
+        return
+    }
+    create = entry("glCreateProgram") as fn() -> int
+    attach = entry("glAttachShader") as fn(int, int)
+    link = entry("glLinkProgram") as fn(int)
+    ask = entry("glGetProgramiv") as fn(int, int, ptr)
+    program = create()
+    attach(program, top)
+    attach(program, bottom)
+    link(program)
+    ok = malloc(4)
+    ask(program, LINKED, ok)
+    if mem.get_int(ok, 0) == 0 { v.failed = "the shader doesn't link" }
+    // the core profile draws nothing without one of these, though it is empty
+    arrays = entry("glGenVertexArrays") as fn(int, ptr)
+    bind = entry("glBindVertexArray") as fn(int)
+    arrays(1, ok)
+    bind(mem.get_int(ok, 0))
+    free(ok)
+    place = entry("glGetUniformLocation") as fn(int, ptr) -> int
+    v.places = make([]int, 0)
+    for (i = 0; i < gpu.uniforms_count(v.shader); i++) {
+        v.places.push(place(program, aether_string_data(gpu.uniforms_name(v.shader, i))))
+    }
+    v.block = calloc(1, imax(16, gpu.params_size(v.shader)))
+    if v.failed == "" { v.program = program }
+}
+
+// Hands the shader's values over, whatever they are now.
+give_values(v: *GpuView) {
+    one = entry("glUniform1f") as fn(int, f32)
+    whole = entry("glUniform1i") as fn(int, int)
+    gpu.params_write(v.shader, v.block)
+    for (i = 0; i < v.places.len; i++) {
+        at = gpu.uniforms_offset(v.shader, i)
+        if gpu.uniforms_type(v.shader, i) == "float" {
+            one(v.places[i], mem.get_float32(v.block, at))
+        } else {
+            whole(v.places[i], mem.get_int(v.block, at))
+        }
+    }
+}
+
+render(v: *GpuView) {
+    if v.failed != "" { return }
+    if v.program == 0 { make_program(v) }
+    if v.program == 0 { return }
+    if v.has_before { call(v.before) }
+    use = entry("glUseProgram") as fn(int)
+    draw = entry("glDrawArrays") as fn(int, int, int)
+    // the toolkit's view has a depth buffer, which nobody clears
+    off = entry("glDisable") as fn(int)
+    off(DEPTH_TEST)
+    use(v.program)
+    give_values(v)
+    draw(TRIANGLES, 0, 3)
+    v.drawn = v.drawn + 1
+}
+
+imax(a: int, b: int) -> int { return if a > b { a } else { b } }
+
+// ---- the view
+
+gpu_here() -> bool { return ui.gpuview_available() == 1 }
+
+gpu_view(_ctx: ptr, shader: *GpuShader) -> *GpuView {
+    v = heap.new(GpuView)
+    v.shader = shader
+    v.failed = ""
+    v.id = ui.gpuview_create(_ctx, 64, 64)
+    ui.gpuview_on_resize(v.id) callback |w: int, h: int| {
+        // (pixels, not points)
+        v.w = w
+        v.h = h
+        if entry("glViewport") != null {
+            port = entry("glViewport") as fn(int, int, int, int)
+            port(0, 0, w, h)
+        }
+    }
+    ui.gpuview_on_render(v.id) callback |_dt: float| { render(v) }
+    return v
+}
+
+// Called with the view about to be drawn: the time to set the shader's values.
+before_each(v: *GpuView, cb: @keep fn) {
+    v.before = cb
+    v.has_before = true
+}
+
+gpu_draw(v: *GpuView) { ui.gpuview_request_render(v.id) }
+gpu_size(v: *GpuView) -> (int, int) { return (v.w, v.h) }
+gpu_id(v: *GpuView) -> int { return v.id }
+gpu_widget(v: *GpuView) -> Widget { return ui.gpuview_widget(v.id) }
+// What went wrong, or "".
+gpu_failed(v: *GpuView) -> string { return v.failed }
+// How many times it has been drawn.
+gpu_drawn(v: *GpuView) -> int { return v.drawn }
