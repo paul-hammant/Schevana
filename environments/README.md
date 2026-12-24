@@ -43,7 +43,8 @@ lookup(e: *Env, name: string) -> *Val {
         if v != null { return v }
         if at.sealed {
             target = shared_from(at, name)
-            return if target != "" { lookup(at.parent, target) } else {
+            // (what a thread was shared is a copy, among its own)
+            return if target != "" && at.kind != "thread" { lookup(at.parent, target) } else {
                 own_value(scheme_alone(), name) }
         }
         at = at.parent
