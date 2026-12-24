@@ -1,0 +1,205 @@
+// sch_task_cells: Tasks' List and Tree: their columns, and a cell of a task.
+
+exports (list_columns, tree_columns, draw_cell, draw_node, id_width,
+         titles, named)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_board (sign)
+import sch_boards (*)
+import sch_cards (*)
+import sch_table (Column, column, fit_columns)
+import sch_tables (cell_inset, draw_dim)
+import sch_table_words (widest)
+import sch_tasks
+import sch_tasks (Board, Task, NO_DATE)
+
+id_width(b: *Board) -> float {
+    most = 100
+    for p in b.tasks { most = imax(most, (p as *Task).id) }
+    return text_width("TASK-${most}", font("mono-small"))
+}
+
+// The columns that a view may have, by their names.
+made(b: *Board, key: string) -> Column {
+    in2 = 2.0 * cell_inset()
+    f = font("ui")
+    marked = in2 + 8.0 + mark_size()
+    return match key {
+        "id" -> column(key, "ID", in2 + id_width(b))
+        "status" -> column(key, "Status", marked + widest(titles(sch_tasks.statuses()), f))
+        "priority" -> column(key, "Priority", marked + widest(named(sch_tasks.priorities()), f))
+        "kind" -> column(key, "Kind", marked + widest(named(sch_tasks.kinds()), f))
+        "assignee" -> {
+            names = sch_tasks.names(b)
+            names.push("Assignee")
+            column(key, "Assignee", fmin(9.0 * font_line_height(f), in2 + 24.0 + widest(names, f)))
+        }
+        "due" -> column(key, "Due", in2 + text_width("Nov 15, 2026", f))
+        _ -> column(key, if key == "task" { "Task" } else { "Title" }, 0.0)
+    }
+}
+titles(xs: string[]) -> string[] {
+    out = make([]string, 0)
+    for x in xs { out.push(sch_tasks.status_title(x)) }
+    return out
+}
+
+// "high" is shown as High.
+named(xs: string[]) -> string[] {
+    out = make([]string, 0)
+    for x in xs { out.push(shown(x)) }
+    return out
+}
+shown(x: string) -> string {
+    return "${string.to_upper(first_letters(x, 1))}${string.substring(x, 1, string.length(x))}"
+}
+
+fitted(b: *Board, w: float, keys: string[], drops: string[]) -> Column[] {
+    all = make([]Column, 0)
+    for k in keys { all.push(made(b, k)) }
+    return fit_columns(w, all, drops, 13.0 * font_line_height(font("ui")))
+}
+
+list_columns(b: *Board, w: float) -> Column[] {
+    return fitted(b, w, strings(["id", "title", "status", "priority", "kind",
+                                 "assignee", "due"]),
+                  strings(["kind", "due", "assignee", "priority", "status"]))
+}
+tree_columns(b: *Board, w: float) -> Column[] {
+    return fitted(b, w, strings(["task", "status", "priority", "assignee", "due"]),
+                  strings(["due", "assignee", "priority", "status"]))
+}
+
+title_ink(t: *Task) -> Ink {
+    return ink(if t.title == "" { "text-faint" } else if t.status == "done" {
+        "text-dim" } else { "text" })
+}
+
+// Draws a task's cell under that key. The flags: blocked, and dim where the
+// search leaves the task out.
+draw_cell(x: float, y: float, w: float, h: float, flags: string[], t: *Task,
+          key: string, now: int) {
+    f = font("ui")
+    m = mark_size()
+    in_ = cell_inset()
+    px = x + in_
+    ty = y + (h - font_line_height(f)) / 2.0
+    my = y + (h - m) / 2.0
+    cw = w - 2.0 * in_
+    none_ = make([]string, 0)
+    match key {
+        "id" -> { draw_id(px, y, h, t) }
+        "title" -> { draw_title(px, y, cw, h, flags, t) }
+        "status" -> {
+            dw = draw_mark(px, my, m, sign("dot", 0, 0), status_ink(t.status))
+            words(if dw > 0.0 { px + m + 8.0 } else { px }, ty, px + cw,
+                  sch_tasks.status_title(t.status), ink("text-dim"))
+        }
+        "priority" -> {
+            priority_mark(px, my, m, t.priority)
+            words(px + m + 8.0, ty, px + cw, shown(t.priority), ink("text-dim"))
+        }
+        "kind" -> {
+            kind_mark(px, my, m, t.kind)
+            words(px + m + 8.0, ty, px + cw, shown(t.kind), ink("text-dim"))
+        }
+        "assignee" -> {
+            if t.assignee == "" {
+                words(px, ty, px + cw, "—", ink("text-faint"))
+            } else {
+                beside = strings(["named"])
+                aw, ah = avatar_size(beside, t.assignee)
+                draw_avatar(px, y + (h - ah) / 2.0, aw, ah, beside, t.assignee)
+                words(if aw > 0.0 { px + aw + 8.0 } else { px }, ty, px + cw,
+                      t.assignee, ink("text-dim"))
+            }
+        }
+        _ -> {
+            if t.due != NO_DATE {
+                draw_due(px, ty, cw, sch_tasks.due_label(t, now), due_state(t, now), f)
+            }
+        }
+    }
+    draw_dim(x, y, w, h, flags)
+}
+
+// Draws a tree's first cell: the id, ids wide with the others', and the title.
+// Where the task has its own row elsewhere, under is the label of the task it
+// is there under, and the cell says so.
+draw_node(x: float, y: float, w: float, h: float, flags: string[], t: *Task,
+          under: string, ids: float) {
+    f = font("ui")
+    small = font("ui-small")
+    m = mark_size()
+    px = x + cell_inset()
+    right = x + w - cell_inset()
+    ty = y + (h - font_line_height(f)) / 2.0
+    tx = px + ids + 8.0
+    draw_id(px, y, h, t)
+    if has_text("blocked", flags) {
+        _b = draw_mark(tx, y + (h - m) / 2.0, m, sign("blocked", 0, 0), ink("orange"))
+        tx = tx + m + 6.0
+    }
+    title = sch_tasks.title_of(t)
+    if under == "" {
+        _e = draw_text(tx, ty, text_fit(title, right - tx, f), title_ink(t), f)
+    } else {
+        room = right - tx
+        keep = fmin(text_width(text_within(title, room), f), room / 2.0)
+        hint = "↑ under ${under}"
+        if 8.0 + text_width(hint, small) > room - keep { hint = "↑ ${under}" }
+        if 8.0 + text_width(hint, small) > room - keep { hint = "" }
+        end = right
+        if hint != "" { end = right - text_width(hint, small) }
+        cut = if hint != "" { end - 8.0 } else { right }
+        _e = draw_text(tx, ty, text_fit(title, cut - tx, f), ink("text-faint"), f)
+        if hint != "" {
+            _h = draw_text(end, y + (h - font_line_height(small)) / 2.0, hint,
+                           ink("text-faint"), small)
+        }
+    }
+    draw_dim(x, y, w, h, flags)
+}
+
+// Text from x on, cut before right.
+words(x: float, y: float, right: float, s: string, c: Ink) {
+    _e = draw_text(x, y, text_fit(s, right - x, font("ui")), c, font("ui"))
+}
+
+draw_id(x: float, y: float, h: float, t: *Task) {
+    f = font("mono-small")
+    _e = draw_text(x, y + (h - font_line_height(f)) / 2.0, sch_tasks.label_of(t),
+                   ink("text-faint"), f)
+}
+
+// The title, after the mark of a task that waits, and up to two tags in the
+// room it leaves.
+draw_title(x: float, y: float, w: float, h: float, flags: string[], t: *Task) {
+    f = font("ui")
+    m = mark_size()
+    tx = x
+    if has_text("blocked", flags) {
+        _b = draw_mark(x, y + (h - m) / 2.0, m, sign("blocked", 0, 0), ink("orange"))
+        tx = x + m + 6.0
+    }
+    end = draw_text(tx, y + (h - font_line_height(f)) / 2.0,
+                    text_fit(sch_tasks.title_of(t), x + w - tx, f), title_ink(t), f)
+    cx = end + 8.0
+    n = 0
+    for (i = 0; i < imin(2, t.tags.len); i++) {
+        cw, _ch = chip_size(t.tags[i])
+        if cx + cw > x + w { break }
+        cx = cx + cw + 4.0
+        n = n + 1
+    }
+    cx = end + 8.0
+    for (i = 0; i < n; i++) {
+        cw, ch = chip_size(t.tags[i])
+        last = make([]string, 0)
+        if i == n - 1 { last.push("last") }
+        draw_chip(cx, y + (h - ch) / 2.0, cw, ch, last, t.tags[i])
+        cx = cx + cw + 4.0
+    }
+}

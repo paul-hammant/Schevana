@@ -1,0 +1,74 @@
+// spec_scrollbar: what a press and a drag of a scroll bar scroll to, and which
+// of a table's columns fit.
+import std.spec
+import sch_core (fabs_of)
+import sch_look (set_look)
+import sch_scrollbar (*)
+import sch_table (Column, column, fit_columns)
+
+// 1000 high, of which 200 show, in a bar 200 high: a thumb 40 high.
+bar(top: float) -> ScrollBar {
+    return scroll_bar(90.0, 10.0, 200.0, 1000.0, 200.0, top)
+}
+
+is_near(a: float, b: float) -> bool { return fabs_of(a - b) < 0.01 }
+
+shown(cs: Column[]) -> string {
+    out = ""
+    for c in cs { out = "${out}${c.key} ${c.w} " }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    _s = set_look("spine")
+
+    spec.describe(fw, "a scroll bar") {
+        spec.it("goes a page at a time from a press beside its thumb") callback {
+            spec.assert_true(is_near(bar_press(bar(0.0), 200.0).top, 180.0), "down")
+            spec.assert_true(is_near(bar_press(bar(400.0), 12.0).top, 220.0), "up")
+            spec.assert_true(is_near(bar_press(bar(100.0), 12.0).top, 0.0), "to its end")
+        }
+        spec.it("goes with its thumb while that is held") callback {
+            held = bar_press(bar(0.0), 20.0)
+            spec.assert_true(held.held, "held, and nowhere else yet")
+            spec.assert_true(is_near(held.top, 0.0), "not moved")
+            spec.assert_true(is_near(bar_drag(held, 100.0).top, 400.0), "half of the way down")
+            spec.assert_true(is_near(bar_drag(held, 9999.0).top, 800.0), "no further than the end")
+            spec.assert_true(is_near(bar_drag(held, -50.0).top, 0.0), "nor than the start")
+        }
+        spec.it("stays where it is when nothing holds it") callback {
+            spec.assert_true(is_near(bar_drag(bar(300.0), 100.0).top, 300.0), "still")
+            b = bar_release(bar_press(bar(300.0), 75.0))
+            spec.assert_true(is_near(bar_drag(b, 180.0).top, 300.0), "after it is let go")
+        }
+        spec.it("isn't there where everything shows") callback {
+            all = scroll_bar(90.0, 10.0, 200.0, 150.0, 200.0, 0.0)
+            spec.assert_true(!bar_shows(all, true), "not even under the pointer")
+            spec.assert_true(!is_on_bar(all, 92.0, 20.0), "nor to a press")
+        }
+    }
+
+    spec.describe(fw, "a table's columns") {
+        spec.it("give what is left to the one that takes it") callback {
+            spec.assert_str_eq(shown(fit(300.0)), "id 50 title 130 kind 60 due 60 ", "all four")
+        }
+        spec.it("go in the order they are told, while that one is too narrow") callback {
+            spec.assert_str_eq(shown(fit(260.0)), "id 50 title 150 due 60 ", "without the kind")
+            spec.assert_str_eq(shown(fit(190.0)), "id 50 title 140 ", "nor the date")
+        }
+    }
+    return spec.run_summary(fw)
+}
+
+fit(w: float) -> Column[] {
+    all = make([]Column, 0)
+    all.push(column("id", "ID", 50.0))
+    all.push(column("title", "Title", 0.0))
+    all.push(column("kind", "Kind", 60.0))
+    all.push(column("due", "Due", 60.0))
+    drops = make([]string, 0)
+    drops.push("kind")
+    drops.push("due")
+    return fit_columns(w, all, drops, 120.0)
+}

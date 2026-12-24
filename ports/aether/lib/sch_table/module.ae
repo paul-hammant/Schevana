@@ -1,0 +1,322 @@
+// sch_table: a table or a tree as one canvas, drawn as the style in use draws
+// it: headings that sort, rows that are chosen, a twisty that opens a row,
+// and a scroll bar. It holds no data but its rows' numbers: a cell is drawn by
+// whoever has the table, and what is done to it is said to them.
+//
+//   t = table(row)
+//   on_cell(t) callback |x: float, y: float, w: float, h: float, id: int,
+//                          key: string| { ... }
+//   on_row(t) callback |id: int| { ... }
+//   show_rows(t, columns, rows, selected, "due", "up")
+
+exports (
+    Table, Column, Row, column, row, table, on_cell, on_row, on_open,
+    on_twist, on_sort, on_fit, show_rows, table_canvas, fit_columns, say_table
+)
+
+import std.heap
+import ui
+import ui (Widget)
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (theme, region_named)
+import sch_look (look_text)
+import sch_scrollbar (*)
+import sch_tables
+
+// A column w wide; one that is 0 wide takes what the others leave.
+struct Column { key: string, title: string, w: float }
+column(key: string, title: string, w: float) -> Column {
+    return Column { key: key, title: title, w: w }
+}
+
+// A row by its number, which no other has, and in a tree its depth, whether
+// it has any under it, and whether they show.
+struct Row { id: int, depth: int, kids: bool, open: bool }
+row(id: int, depth: int, kids: bool, open: bool) -> Row {
+    return Row { id: id, depth: depth, kids: kids, open: open }
+}
+
+struct Table {
+    cid: int
+    w: float
+    h: float
+    asked: Column[]     // the columns as they were given, and as they fit
+    columns: Column[]
+    rows: Row[]
+    is_tree: bool
+    selected: int
+    sort_by: string
+    sort_dir: string
+    bar: ScrollBar
+    over: bool          // the pointer is over it
+    at_x: float
+    at_y: float
+    cell: fn
+    choose: fn
+    open: fn
+    twist: fn
+    sort: fn
+    fit: fn
+}
+
+const LEAST: int = 120
+
+nothing_yet() { }
+
+table(_ctx: ptr, is_tree: bool) -> *Table {
+    t = heap.new(Table)
+    t.is_tree = is_tree
+    t.asked = make([]Column, 0)
+    t.columns = make([]Column, 0)
+    t.rows = make([]Row, 0)
+    t.sort_by = ""
+    t.sort_dir = ""
+    t.w = LEAST as float
+    t.h = LEAST as float
+    t.bar = scroll_bar(0.0, 0.0, 1.0, 0.0, 1.0, 0.0)
+    t.cell = || { nothing_yet() }
+    t.choose = || { nothing_yet() }
+    t.open = || { nothing_yet() }
+    t.twist = || { nothing_yet() }
+    t.sort = || { nothing_yet() }
+    t.fit = || { nothing_yet() }
+    t.cid = ui.canvas_create(_ctx, LEAST, LEAST)
+    ui.canvas_on_resize(t.cid) callback |w: float, h: float| {
+        t.w = w
+        t.h = h
+        call(t.fit)
+        paint(t)
+    }
+    _h = ui.on_hover(ui.canvas_widget(t.cid)) callback |inside: int| {
+        t.over = inside != 0
+        paint(t)
+    }
+    ui.canvas_on_move(t.cid) callback |x: float, y: float| { move(t, x, y) }
+    ui.canvas_on_click(t.cid) callback |x: float, y: float| { press(t, x, y) }
+    ui.canvas_on_release(t.cid) callback |_x: float, _y: float| {
+        if t.bar.held {
+            t.bar = bar_release(t.bar)
+            paint(t)
+        }
+    }
+    ui.canvas_on_double_click(t.cid) callback |x: float, y: float| {
+        i = row_at(t, x, y)
+        if i >= 0 { call(t.open, t.rows[i].id) }
+    }
+    ui.canvas_on_scroll(t.cid) callback |_dx: float, dy: float| {
+        step = if ui.scroll_in_points() { 1.0 } else {
+            3.0 * font_line_height(font("ui")) }
+        t.bar.top = held_top(t.bar, t.bar.top + dy * step)
+        paint(t)
+    }
+    return t
+}
+
+on_cell(t: *Table, cb: @keep fn) { t.cell = cb }
+on_row(t: *Table, cb: @keep fn) { t.choose = cb }
+on_open(t: *Table, cb: @keep fn) { t.open = cb }
+on_twist(t: *Table, cb: @keep fn) { t.twist = cb }
+on_sort(t: *Table, cb: @keep fn) { t.sort = cb }
+// It has another size: other columns may fit.
+on_fit(t: *Table, cb: @keep fn) { t.fit = cb }
+table_canvas(t: *Table) -> Widget { return ui.canvas_widget(t.cid) }
+say_table(t: *Table, label: string) { ui.a11y_label(table_canvas(t), label) }
+
+// Shows these rows under these columns, with one row chosen (or none, for 0)
+// and in view when another is chosen than before.
+show_rows(t: *Table, columns: Column[], rows: Row[], selected: int,
+          sort_by: string, sort_dir: string) {
+    was = t.selected
+    t.asked = columns
+    t.rows = rows
+    t.selected = selected
+    t.sort_by = sort_by
+    t.sort_dir = sort_dir
+    lay(t)
+    if selected != was { reveal(t) }
+    paint(t)
+}
+
+// The columns that fit in w: those named in drops go, in that order, while
+// the one that takes the rest would be narrower than least.
+fit_columns(w: float, columns: Column[], drops: string[], least: float) -> Column[] {
+    kept = make([]Column, 0)
+    for c in columns { kept.push(c) }
+    for d in drops {
+        if taken(kept) + least <= w { break }
+        next = make([]Column, 0)
+        for c in kept { if c.key != d { next.push(c) } }
+        kept = next
+    }
+    rest = w - taken(kept)
+    out = make([]Column, 0)
+    for c in kept { out.push(column(c.key, c.title, if c.w > 0.0 { c.w } else { rest })) }
+    return out
+}
+taken(columns: Column[]) -> float {
+    sum = 0.0
+    for c in columns { sum = sum + c.w }
+    return sum
+}
+
+// ---- where things are
+
+header() -> float { return theme("table-header-height") }
+row_height() -> float { return theme("table-row-height") }
+
+// The bar, as the rows and the room are now.
+lay(t: *Table) {
+    held = t.bar.held
+    grip = t.bar.grip
+    top = t.bar.top
+    view = fmax(1.0, t.h - header())
+    b = scroll_bar(bar_x(0.0, t.w), header(), view, t.rows.len * row_height(), view, 0.0)
+    b.top = held_top(b, top)
+    b.held = held
+    b.grip = grip
+    t.bar = b
+    room = t.w - (if bar_shows(b, false) { bar_width() } else { 0.0 })
+    t.columns = fit_columns(room, t.asked, make([]string, 0), 0.0)
+}
+
+// The cells keep clear of a bar at the left that always shows.
+left(t: *Table) -> float {
+    return if t.bar.x == 0.0 && bar_shows(t.bar, false) { bar_width() } else { 0.0 }
+}
+
+row_at(t: *Table, x: float, y: float) -> int {
+    if y < header() || y >= t.h || x < left(t) || x >= t.w { return -1 }
+    i = ((y - header() + t.bar.top) / row_height()) as int
+    return if i < t.rows.len { i } else { -1 }
+}
+
+reveal(t: *Table) {
+    for (i = 0; i < t.rows.len; i++) {
+        if t.rows[i].id == t.selected {
+            y = i * row_height()
+            if y < t.bar.top { t.bar.top = held_top(t.bar, y) }
+            if y + row_height() > t.bar.top + t.bar.view {
+                t.bar.top = held_top(t.bar, y + row_height() - t.bar.view)
+            }
+            return
+        }
+    }
+}
+
+is_on_twisty(t: *Table, r: Row, x: float) -> bool {
+    if !t.is_tree || !r.kids || t.columns.len == 0 { return false }
+    a = region_named(sch_tables.tree_areas(left(t), 0.0, t.columns[0].w, row_height(),
+                                           r.depth), "twisty")!
+    return x >= a.x && x < a.x + a.w
+}
+
+// ---- the pointer
+
+move(t: *Table, x: float, y: float) {
+    t.at_x = x
+    t.at_y = y
+    t.over = true
+    if t.bar.held { t.bar = bar_drag(t.bar, y) }
+    paint(t)
+}
+
+press(t: *Table, x: float, y: float) {
+    if is_on_bar(t.bar, x, y) && bar_shows(t.bar, true) {
+        t.bar = bar_press(t.bar, y)
+        paint(t)
+        return
+    }
+    if y < header() {
+        cx = left(t)
+        for c in t.columns {
+            if x >= cx && x < cx + c.w {
+                call(t.sort, c.key)
+                return
+            }
+            cx = cx + c.w
+        }
+        return
+    }
+    i = row_at(t, x, y)
+    if i < 0 { return }
+    r = t.rows[i]
+    if is_on_twisty(t, r, x) { call(t.twist, r.id) } else { call(t.choose, r.id) }
+}
+
+// ---- the drawing
+
+paint(t: *Table) {
+    lay(t)
+    _c = painting(t.cid)
+    fill_box(0.0, 0.0, t.w, t.h, ink("window-bg"), 0.0)
+    in_ = left(t)
+    hot = if t.over && !t.bar.held { row_at(t, t.at_x, t.at_y) } else { -1 }
+
+    push_clip(0.0, header(), t.w, t.h - header())
+    first = (t.bar.top / row_height()) as int
+    for (i = first; i < t.rows.len; i++) {
+        y = header() + i * row_height() - t.bar.top
+        if y >= t.h { break }
+        paint_row(t, t.rows[i], in_, y, i == hot)
+    }
+    pop_frame()
+
+    x = in_
+    over_head = t.over && t.at_y < header()
+    for (i = 0; i < t.columns.len; i++) {
+        c = t.columns[i]
+        flags = make([]string, 0)
+        if over_head && t.at_x >= x && t.at_x < x + c.w { flags.push("hover") }
+        sch_tables.draw_header(x, 0.0, c.w, header(), flags, c.title,
+                               if t.sort_by == c.key { t.sort_dir } else { "" })
+        x = x + c.w
+        shows = match_dividers(over_head)
+        if shows && i < t.columns.len - 1 {
+            sch_tables.draw_divider(x, 0.0, header(), make([]string, 0))
+        }
+    }
+    if bar_shows(t.bar, t.over) {
+        draw_bar(t.bar, t.over && is_on_bar(t.bar, t.at_x, t.at_y))
+    }
+    ui.canvas_redraw(t.cid)
+}
+
+// Whether the lines between the headings show at rest.
+match_dividers(over_head: bool) -> bool {
+    return match look_text("table-dividers") {
+        "always" -> true
+        "hover" -> over_head
+        _ -> false
+    }
+}
+
+paint_row(t: *Table, r: Row, x: float, y: float, hot: bool) {
+    h = row_height()
+    flags = make([]string, 0)
+    if hot && !is_on_twisty(t, r, t.at_x) { flags.push("hover") }
+    if r.id == t.selected { flags.push("selected") }
+    if t.is_tree && t.columns.len > 0 {
+        tree = make([]string, 0)
+        for f in flags { tree.push(f) }
+        if hot && flags.len == 0 { tree.push("hover") }
+        if r.kids { tree.push("kids") }
+        if r.open { tree.push("expanded") }
+        sch_tables.draw_tree_row(x, y, t.w - x, h, tree, t.columns[0].w, r.depth)
+    } else {
+        sch_tables.draw_row(x, y, t.w - x, h, flags)
+    }
+    cx = x
+    for (i = 0; i < t.columns.len; i++) {
+        c = t.columns[i]
+        at_ = cx
+        wide = c.w
+        if t.is_tree && i == 0 {
+            a = region_named(sch_tables.tree_areas(cx, y, c.w, h, r.depth), "cell")!
+            at_ = a.x
+            wide = a.w
+        }
+        call(t.cell, at_, y, wide, h, r.id, c.key)
+        cx = cx + c.w
+    }
+}

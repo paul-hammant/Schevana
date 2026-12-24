@@ -772,6 +772,7 @@
   '(insets radius regions draw-under draw-over)
   '(own-colors (adwaita-own-colors adwaita-headerbar
                                   adwaita-headerbar-shade
+                                  adwaita-scrollbar-outline
                                   ;; GNOME's dash
                                   adwaita-dash adwaita-dash-hover
                                   adwaita-dash-checked
@@ -781,6 +782,7 @@
                                   adwaita-popover adwaita-tooltip
                                   adwaita-sidebar adwaita-sidebar-border
                                   adwaita-headerbar-shade
+                                  adwaita-scrollbar-outline adwaita-link
                                   adwaita-shell-dim adwaita-shell-border
                                   adwaita-shell-hover
                                   adwaita-shell-pressed
@@ -1143,6 +1145,161 @@
          (define (ui-draw-mark x y s mark color)
            (genera-mark x y s mark color))))
 
+;;; The fields, drop-downs, scroll bars and the rows of tables and trees.
+
+(define table-words
+  '((sorted? ((opt symbol)) plain bool "is_sorted")
+    (ink-of (symbol) plain ink "ink")
+    (genera-italic-of (font) plain font "italic_of")
+    (ui-small-glyph-size () plain float "small_glyph_size")
+    (ui-scrollbar-width () plain int "scrollbar_width")
+    (clamp (float float float) plain float "clamped")
+    (text-widest ((slice string) font) plain float "widest")
+    (theme (symbol) keyed
+     ((genera-heading-font font) (genera-heading-underline bool)
+      (genera-shadow bool) (scrollbar-show symbol))
+     "theme")))
+
+(define table-forms
+  '(((or (memq 'join-left flags) (memq 'join-right flags)) #f)
+    ;; a field's text is in the text's own font: none here is large
+    ((if (memq 'large flags) 'heading 'ui) 'ui)
+    ((list 'edit (+ x left) (+ y top) (max 0 (- w left 8))
+           (max 0 (- h top top)) font)
+     (list 'edit (+ x left) (+ y top) (max 0 (- w left 8))
+           (max 0 (- h top top))))
+    ((list 'edit (+ x left) (+ y top) (max 0 (- w left 9))
+           (max 0 (- h top top)) font)
+     (list 'edit (+ x left) (+ y top) (max 0 (- w left 9))
+           (max 0 (- h top top))))
+    ((list 'edit (+ x left) (+ y top) (max 0 (- w left 3))
+           (max 0 (- h top top)) font)
+     (list 'edit (+ x left) (+ y top) (max 0 (- w left 3))
+           (max 0 (- h top top))))
+    ((list 'edit (+ x left) (+ y top) (max 0 (- w left right))
+           (max 0 (- h top top)) font)
+     (list 'edit (+ x left) (+ y top) (max 0 (- w left right))
+           (max 0 (- h top top))))
+    ((list-ref a 5) 'ui)
+    ((or dir (memq 'hover flags)) (or (sorted? dir) (memq 'hover flags)))
+    ((and (on? 'open) ink) (if (on? 'open) (ink-of ink) #f))
+    ('((ink . text)) (list (cons 'ink 'text)))
+    ('((ink . cons-ink)) (list (cons 'ink 'cons-ink)))
+    ;; glyphs in the ink their flags give
+    ((ui-draw-glyph (- (+ x w) 6 s) (+ y (/ (- h s) 2)) s s flags
+                    'chevron-down)
+     (flag-glyph (- (+ x w) 6 s) (+ y (/ (- h s) 2)) s s flags
+                 'chevron-down))
+    ((ui-draw-glyph (if right? (- tx 4 g) (+ end 4)) (+ y (/ (- h g) 2)) g g
+                    '(hover) dir)
+     (flag-glyph (if right? (- tx 4 g) (+ end 4)) (+ y (/ (- h g) 2)) g g
+                 '(hover) dir))
+    ((ui-draw-glyph (+ (car t) (/ (- (caddr t) g) 2)) (+ y (/ (- h g) 2)) g g
+                    (if (memq 'hover flags) '(hover) '(quiet))
+                    (if (memq 'expanded flags) 'chevron-down 'chevron-right))
+     (flag-glyph (+ (car t) (/ (- (caddr t) g) 2)) (+ y (/ (- h g) 2)) g g
+                 (if (memq 'hover flags) '(hover) '(quiet))
+                 (if (memq 'expanded flags) 'chevron-down 'chevron-right)))))
+
+(define (table-port! name files strip parts . more)
+  (define (given key)
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (define box '(float float float float (slice symbol)))
+  (apply port! name (cons 'from files)
+         (list 'says (format "Fields, drop-downs, scroll bars and tables, \
+                              as ~a draws them."
+                             (if (string=? strip "ui-") "no style of its own"
+                                 strip)))
+         (list 'strip strip)
+         '(imports sch_core sch_draw sch_frame sch_table_words)
+         (cons 'never (append '(thumbless?) (given 'never)))
+         (cons 'extern (append (given 'extern-too) table-words control-words
+                               frame-words))
+         (cons 'replace (append (given 'replace) table-forms control-forms))
+         (cons 'roots
+               (map (lambda (p)
+                      (cons (car p)
+                            (case (cdr p)
+                              [(box) box]
+                              [(labeled) (append box '(string))]
+                              [(labels) '((slice string))]
+                              [(bar) (append box '(float float))]
+                              [(bar-areas) '(float float float float float
+                                                   float)]
+                              [(header) (append box '(string (opt symbol)))]
+                              [(divider) '(float float float (slice symbol))]
+                              [(tree-row) (append box '(float int))]
+                              [(tree-areas) '(float float float float int)]
+                              [else '()])))
+                    parts))
+         (remp (lambda (c) (memq (car c) '(extern-too replace never))) more)))
+
+(table-port! 'tables_plain '("schevana/kits/ui.sls") "ui-"
+  '((ui-draw-field . box) (ui-text-box-areas . box)
+    (ui-draw-dropdown . labeled) (ui-dropdown-size . labels)
+    (ui-draw-scrollbar . bar) (ui-scrollbar-areas . bar-areas)
+    (ui-draw-table-header . header) (ui-draw-table-row . box)
+    (ui-draw-table-divider . divider) (ui-draw-tree-row . tree-row)
+    (ui-tree-areas . tree-areas) (ui-draw-dim . box)
+    (ui-table-cell-inset . none)))
+(table-port! 'tables_adwaita
+  '("schevana/styles/adwaita/controls.sls"
+    "schevana/styles/adwaita/fields.sls" "schevana/styles/adwaita/popups.sls"
+    "schevana/styles/adwaita/text.sls" "schevana/kits/ui.sls")
+  "adwaita-"
+  '((adwaita-field . box) (adwaita-text-box-areas . box)
+    (adwaita-dropdown . labeled) (adwaita-dropdown-size . labels)
+    (adwaita-scrollbar . bar) (adwaita-scrollbar-areas . bar-areas)
+    (adwaita-table-header . header) (adwaita-table-row . box)
+    (adwaita-table-divider . divider) (adwaita-table-cell-inset . none)
+    (ui-draw-tree-row . tree-row))
+  '(as (adwaita-box "fill_paper"))
+  '(also (define (ui-draw-table-row x y w h flags)
+           (adwaita-table-row x y w h flags))))
+(table-port! 'tables_cons
+  '("schevana/styles/cons/cells.sls" "schevana/styles/cons/widgets.sls"
+    "schevana/styles/cons/board.sls" "schevana/styles/cons/popups.sls"
+    "schevana/kits/ui.sls")
+  "cons-"
+  '((cons-field . box) (cons-text-box-areas . box)
+    (cons-dropdown . labeled) (cons-dropdown-size . labels)
+    (cons-scrollbar . bar) (cons-scrollbar-areas . bar-areas)
+    (cons-table-header . header) (cons-table-row . box)
+    (cons-table-cell-inset . none) (cons-tree-row . tree-row))
+  '(also (define (ui-text-box-areas x y w h flags)
+           (cons-text-box-areas x y w h flags))
+         (define (ui-scrollbar-areas x y w h start size)
+           (cons-scrollbar-areas x y w h start size))
+         (define (ui-draw-table-row x y w h flags)
+           (cons-table-row x y w h flags)))
+  '(types (cons-pair-h! cdr-tint (opt ink)) (cons-nil! cross (opt ink))
+          (cons-nil-h! cross (opt ink))))
+(table-port! 'tables_interlisp
+  '("schevana/styles/interlisp.sls" "schevana/kits/ui.sls") "ui-"
+  '((interlisp-scrollbar . bar)))
+(table-port! 'tables_genera
+  '("schevana/styles/genera.sls" "schevana/styles/cadr.sls"
+    "schevana/kits/px.sls" "schevana/kits/ui.sls")
+  "genera-"
+  '((genera-field . box) (genera-text-box-areas . box)
+    (genera-dropdown . labeled) (genera-dropdown-size . labels)
+    (genera-scrollbar . bar) (genera-scrollbar-areas . bar-areas)
+    (cadr-scrollbar . bar) (cadr-scrollbar-areas . bar-areas)
+    (genera-table-header . header) (genera-table-row . box)
+    (genera-tree-row . tree-row) (genera-dim . box))
+  '(as (genera-box "draw_box"))
+  '(types (genera-box ink (slice ink)))
+  '(replace ((and (pair? rule) (eq? (car rule) 'mac)) #f))
+  '(also (define (ui-draw-table-row x y w h flags)
+           (genera-table-row x y w h flags))
+         (define (ui-draw-dim x y w h flags) (genera-dim x y w h flags))
+         (define (ui-draw-focus x y w h flags r)
+           (genera-focus x y w h flags r))
+         (define (ui-scrollbar-areas x y w h start size)
+           (if (eq? (theme 'scrollbar-show) 'bar)
+               (cadr-scrollbar-areas x y w h start size)
+               (genera-scrollbar-areas x y w h start size)))))
+
 ;;; The menus: where each entry goes and how it is drawn. A menu and an entry
 ;;; are sch_menu's; an entry's area is called by its place, #0 and on.
 
@@ -1335,7 +1492,8 @@
                     (cons-nil-h! cross (opt ink))))
 (menu-port! 'menus_gnome
             '("schevana/styles/gnome.sls" "schevana/styles/adwaita/controls.sls"
-              "schevana/styles/adwaita/colors.sls")
+              "schevana/styles/adwaita/colors.sls"
+              "schevana/styles/adwaita/popups.sls")
             "gnome-" '(gnome-menu-areas gnome-draw-menu)
             '(gnome-toast-boxes gnome-draw-toasts)
             '(as (gnome-menu-filter "filter_field")
@@ -1347,10 +1505,9 @@
                        (toast-box (+ dx (floor (/ (- dw bw) 2))) y bw h
                                   (text-fit (toast-text t) (- bw 24) 'ui)
                                   (toast-color t)))
-                      ((gnome-shell-menu? m) (menu-shell? m))
-                      ;; every menu here is the Shell's
-                      ((ui-draw-panel x y w h '(menu))
-                       (gnome-shell-panel x y w h))))
+                      ((gnome-shell-menu? m) (menu-shell? m)))
+            '(also (define (ui-draw-panel x y w h flags)
+                     (adwaita-panel x y w h flags))))
 (menu-port! 'menus_interlisp '("schevana/styles/interlisp.sls"
                                "schevana/desktop/toasts.sls"
                                "schevana/kits/ui.sls")

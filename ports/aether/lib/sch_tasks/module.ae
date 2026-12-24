@@ -19,7 +19,7 @@ exports (
     priorities, status_title, title_of, matches, any_filter, blockers, blocks,
     open_blockers, done_note, cycle_of, names, tags, tag_of, words_of, due_label,
     is_overdue, checks_done, label_of, set_status, toggle_check, board_order,
-    today, neighbor, rank, NO_DATE
+    today, neighbor, rank, NO_DATE, Node, forest, sorted_by
 )
 
 import std.heap
@@ -341,6 +341,114 @@ done_note(b: *Board, t: *Task) -> string {
     }
     return if waits == "" { "" } else {
         "${label_of(t)} is done, though it waits for ${waits}" }
+}
+
+// A row of the tree: a task, how deep it is, whether it waits for any, and,
+// where it has its own row elsewhere, the task it is there under (else 0).
+// (home says so of the roots too, which are under none.)
+struct Node { id: int, depth: int, kids: bool, elsewhere: bool, under: int }
+
+// Every task once, with those it waits for under it, and a mention wherever
+// else it is waited for. First the tasks that nothing waits for.
+forest(b: *Board) -> Node[] {
+    waited = make([]int, 0)
+    ts = board_order(b)
+    for p in ts { for w in (p as *Task).waits { waited.push(w) } }
+    homes = make([]int, 0)      // pairs: a task, and the one it is under
+    for pass in [0, 1] {
+        for p in ts {
+            id = (p as *Task).id
+            if home_of(homes, id) < 0 && (pass == 1 || !has_number(waited, id)) {
+                homes = settle(b, homes, id, 0)
+            }
+        }
+    }
+    out = make([]Node, 0)
+    for (i = 0; i < homes.len; i += 2) {
+        if homes[i + 1] == 0 { out = with_kids(b, out, homes, homes[i], 0) }
+    }
+    return out
+}
+
+has_number(xs: int[], n: int) -> bool {
+    for x in xs { if x == n { return true } }
+    return false
+}
+
+// What a task is under: another's id, 0 for none, or -1 before it has a home.
+home_of(homes: int[], id: int) -> int {
+    for (i = 0; i < homes.len; i += 2) { if homes[i] == id { return homes[i + 1] } }
+    return -1
+}
+
+settle(b: *Board, homes: int[], id: int, under: int) -> int[] {
+    out = homes
+    out.push(id)
+    out.push(under)
+    t = find_task(b, id)
+    for w in t.waits {
+        if find_task(b, w) != null && home_of(out, w) < 0 { out = settle(b, out, w, id) }
+    }
+    return out
+}
+
+with_kids(b: *Board, rows: Node[], homes: int[], id: int, depth: int) -> Node[] {
+    out = rows
+    kids = blockers(b, find_task(b, id))
+    out.push(Node { id: id, depth: depth, kids: kids.len > 0, elsewhere: false, under: 0 })
+    for p in kids {
+        k = (p as *Task).id
+        if home_of(homes, k) == id {
+            out = with_kids(b, out, homes, k, depth + 1)
+        } else {
+            out.push(Node { id: k, depth: depth + 1, kids: false, elsewhere: true,
+                            under: home_of(homes, k) })
+        }
+    }
+    return out
+}
+
+// The tasks by a column of theirs, up or down; in the board's order for "".
+// One that has nothing there comes last either way.
+sorted_by(b: *Board, key: string, dir: string) -> ptr[] {
+    out = board_order(b)
+    if key == "" { return out }
+    // (an insertion sort: it keeps equals in their order)
+    for (i = 1; i < out.len; i++) {
+        j = i
+        while j > 0 && goes_before(out[j] as *Task, out[j - 1] as *Task, key, dir) {
+            held = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = held
+            j = j - 1
+        }
+    }
+    return out
+}
+
+goes_before(x: *Task, y: *Task, key: string, dir: string) -> bool {
+    if key == "title" || key == "assignee" {
+        a = string.to_lower(if key == "title" { x.title } else { x.assignee })
+        c = string.to_lower(if key == "title" { y.title } else { y.assignee })
+        if key == "assignee" && (a == "" || c == "") { return a != "" }
+        d = string.compare(a, c)
+        return if dir == "up" { d < 0 } else { d > 0 }
+    }
+    if key == "due" && (x.due == NO_DATE || y.due == NO_DATE) {
+        return x.due != NO_DATE && y.due == NO_DATE
+    }
+    m = number_in(x, key)
+    n = number_in(y, key)
+    return if dir == "up" { m < n } else { m > n }
+}
+number_in(t: *Task, key: string) -> int {
+    return match key {
+        "status" -> rank(statuses(), t.status)
+        "kind" -> rank(kinds(), t.kind)
+        "priority" -> rank(priorities(), t.priority)
+        "due" -> t.due
+        _ -> t.id
+    }
 }
 
 // The tasks that wait for t.

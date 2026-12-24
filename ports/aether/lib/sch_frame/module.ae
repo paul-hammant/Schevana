@@ -205,6 +205,10 @@ made_size(key: string) -> float {
                 key == "scrollbar-margin" { return cons_space() }
         if key == "scrollbar-width" { return 2.0 * cons_space() }
     }
+    if key == "gap" || key == "pad" || key == "small-glyph-size" ||
+            key == "table-header-height" || key == "table-row-height" {
+        return kit_size(key)
+    }
     if key == "progress-height" {
         if look() == "cadr" { return font_line_height(font("ui-small")) }
         if look_text(key) == "" {
@@ -212,6 +216,27 @@ made_size(key: string) -> float {
         }
     }
     return 0.0
+}
+// The kit's own sizes, where the style names no number.
+kit_size(key: string) -> float {
+    if look_text(key) != "" { return look_number(key) }
+    ui_ = font_line_height(font("ui"))
+    small = font_line_height(font("ui-small"))
+    s = look()
+    return match key {
+        "gap" -> if s == "cons" { cons_space() } else {
+            fmax(8.0, round_even(ui_ / 2.0)) }
+        "pad" -> if s == "cons" { 2.0 * cons_space() } else {
+            fmax(12.0, round_even(0.8 * ui_)) }
+        "small-glyph-size" -> round_even(0.8 * small)
+        "table-header-height" -> if s == "genera" || s == "cadr" {
+            round_even(ui_ + 6.0) } else if s == "adwaita" || s == "gnome" {
+            6.0 + fmax(24.0, round_even(font_line_height(font("ui-small-bold"))))
+        } else { round_even(small + 13.0) }
+        _ -> if s == "genera" || s == "cadr" { round_even(ui_ + 6.0) }
+             else if s == "adwaita" || s == "gnome" { round_even(ui_ + 16.0) }
+             else { round_even(ui_ + 13.0) }
+    }
 }
 cons_cell() -> float {
     return 2.0 * math.floor((round_even(font_line_height(font("title"))) + 6.0) / 2.0)
@@ -293,8 +318,22 @@ ui_draw_glyph(x: float, y: float, w: float, h: float, marks: Mark[],
         "chevron-up" -> { chevron([0.25, 0.62, 0.5, 0.37, 0.75, 0.62], ox, oy, s, c) }
         "chevron-left" -> { chevron([0.62, 0.25, 0.37, 0.5, 0.62, 0.75], ox, oy, s, c) }
         "chevron-right" -> { chevron([0.38, 0.25, 0.63, 0.5, 0.38, 0.75], ox, oy, s, c) }
+        "search" -> {
+            stroke_circle(ox + 0.43 * s, oy + 0.43 * s, 0.25 * s, c, lw)
+            draw_polyline([at(0.62, 0.62, ox, oy, s), at(0.82, 0.82, ox, oy, s)], c, lw)
+        }
+        "up" -> { wedge([0.5, 0.3, 0.8, 0.7, 0.2, 0.7], ox, oy, s, c) }
+        "down" -> { wedge([0.5, 0.7, 0.8, 0.3, 0.2, 0.3], ox, oy, s, c) }
+        "left" -> { wedge([0.3, 0.5, 0.7, 0.2, 0.7, 0.8], ox, oy, s, c) }
+        "right" -> { wedge([0.7, 0.5, 0.3, 0.2, 0.3, 0.8], ox, oy, s, c) }
         _ -> { panic("no glyph ${name}") }
     }
+}
+
+// The three points filled.
+wedge(at_: float[], x: float, y: float, s: float, c: Ink) {
+    fill_polygon([at(at_[0], at_[1], x, y, s), at(at_[2], at_[3], x, y, s),
+                  at(at_[4], at_[5], x, y, s)], c)
 }
 
 // Three points of a square s wide, by their shares of it, joined by a line.

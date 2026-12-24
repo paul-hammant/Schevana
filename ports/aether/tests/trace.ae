@@ -22,7 +22,9 @@ import sch_menu (*)
 import sch_menus (*)
 import sch_board (sign)
 import sch_boards
+import sch_tables
 import sch_cards
+import sch_task_cells
 import sch_tasks
 import sch_tasks (Check, Task, NO_DATE)
 import ui.civildate
@@ -219,6 +221,8 @@ menus() {
     later.ready = false
     some_.push(later)
     some_.push(deed("Three and more words"))
+    kinds_ = make([]Entry, 0)
+    for k in ["Any", "bug  ✓", "chore"] { kinds_.push(deed(k)) }
     menu_room(1200.0, 800.0, 28.0, 734.0)
     typed = menu_of(6.0, 4.0, apps, true)
     typed.typed = "clo"
@@ -236,6 +240,9 @@ menus() {
         say_menu(s, 2, menu_of(1100.0, 700.0, window, false), "#1", false)
         say_menu(s, 3, menu_of(300.0, 200.0, window, false), "#3", true)
         say_menu(s, 4, menu_of(300.0, 200.0, some_, false), "", false)
+        mine = menu_of(400.0, 90.0, kinds_, false)
+        mine.shell = false
+        say_menu(s, 5, mine, "#1", false)
         println("toasts ${s} ")
         boxes = toast_boxes()
         record_drawing()
@@ -314,6 +321,64 @@ say_boards(style: string) {
     print_drawing()
 }
 
+tables() {
+    for s in ["spine", "curses", "mac", "interlisp", "adwaita", "gnome", "cons",
+              "genera", "cadr"] { say_tables(s) }
+}
+
+say_tables(style: string) {
+    _u = use_style(style)
+    println("tables ${style} ")
+    for f in ["field", "field focused", "field hover", "field disabled",
+              "field search", "lines"] {
+        record_drawing()
+        say_areas(sch_tables.field_areas(10.0, 20.0, 180.0, 28.0, words_of(f)))
+        sch_tables.draw_field(10.0, 20.0, 180.0, 28.0, words_of(f))
+        print_drawing()
+    }
+    record_drawing()
+    w, h = sch_tables.dropdown_size(strings(["Kind", "feature"]))
+    println("dropdown ${n2(w)} ${n2(h)} ")
+    for f in ["", "hover", "open", "set", "placeholder", "disabled", "focused",
+              "hover placeholder", "pressed set"] {
+        sch_tables.draw_dropdown(10.0, 20.0, 120.0, 28.0, words_of(f), "feature")
+    }
+    print_drawing()
+    states = strings(["", "hover", "pressed"])
+    starts = floats([0.0, 0.25, 0.9])
+    sizes = floats([0.5, 0.25, 0.1])
+    wide = theme("scrollbar-width")
+    for (i = 0; i < 3; i++) {
+        record_drawing()
+        say_areas(sch_tables.scrollbar_areas(200.0, 20.0, wide, 300.0, starts[i], sizes[i]))
+        sch_tables.draw_scrollbar(200.0, 20.0, wide, 300.0, words_of(states[i]),
+                                  starts[i], sizes[i])
+        print_drawing()
+    }
+    println("inset ${n2(sch_tables.cell_inset())} ")
+    record_drawing()
+    heads = strings(["", "hover", "right", "right", ""])
+    labels = strings(["Title", "Title", "Size", "Size", ""])
+    dirs = strings(["", "up", "down", "", ""])
+    for (i = 0; i < 5; i++) {
+        sch_tables.draw_header(10.0, 20.0, 90.0, 24.0, words_of(heads[i]), labels[i], dirs[i])
+    }
+    for f in ["", "hover", "selected", "hover selected"] {
+        sch_tables.draw_row(10.0, 40.0, 300.0, 28.0, words_of(f))
+    }
+    for f in states { sch_tables.draw_divider(100.0, 20.0, 24.0, words_of(f)) }
+    print_drawing()
+    record_drawing()
+    say_areas(sch_tables.tree_areas(10.0, 40.0, 200.0, 28.0, 2))
+    rows = strings(["", "kids", "kids expanded", "kids hover", "kids selected dim", "dim"])
+    depths = ints([0, 1, 1, 2, 0, 9])
+    for (i = 0; i < 6; i++) {
+        sch_tables.draw_tree_row(10.0, 40.0, 300.0, 28.0, words_of(rows[i]), 200.0, depths[i])
+    }
+    sch_tables.draw_dim(10.0, 40.0, 300.0, 28.0, words_of("dim"))
+    print_drawing()
+}
+
 card(id: int, title: string, status: string, kind: string, priority: string,
      who: string, tags: string, due: int, done: int, checks: int, w: float,
      flags: string) {
@@ -340,7 +405,8 @@ card(id: int, title: string, status: string, kind: string, priority: string,
 cards() {
     _u = use_style("spine")
     for name in ["check", "cross", "plus", "minus", "chevron-down",
-                 "chevron-up", "chevron-left", "chevron-right"] {
+                 "chevron-up", "chevron-left", "chevron-right", "up", "down",
+                 "left", "right", "search"] {
         println("glyph ${name} ")
         record_drawing()
         flag_glyph(10.0, 20.0, 16.0, 12.0, words_of("hover"), name)
@@ -358,6 +424,71 @@ cards() {
     card(105, "set-window-title-and-everything-else-of-it! breaks", "todo", "bug",
          "high", "", "a-very-long-tag-that-is-cut core", d + 1, 0, 12, 160.0, "blocked")
     card(6, "Waits", "done", "chore", "normal", "", "", d - 23, 0, 0, 200.0, "")
+    cells()
+}
+
+cells() {
+    d = civildate.date_of(2026, 12, 24)
+    b = sch_tasks.new_board()
+    titles = strings(["Plan", "build a house", "Paint",
+                      "Buy bricks of many colors and sizes", "Dig"])
+    states = strings(["todo", "todo", "doing", "review", "done"])
+    kinds = strings(["chore", "bug", "feature", "chore", "chore"])
+    ranks = strings(["low", "high", "urgent", "normal", "high"])
+    who = strings(["", "Bo", "ada", "Claude", "bo"])
+    dues = ints([NO_DATE, d + 6, d - 23, d, NO_DATE])
+    for (i = 0; i < 5; i++) {
+        t = sch_tasks.new_task(b, titles[i])
+        t.status = states[i]
+        t.kind = kinds[i]
+        t.priority = ranks[i]
+        t.assignee = who[i]
+        t.due = dues[i]
+        t.tags = words_of("ui core")
+    }
+    waits = ints([1, 4, 1, 2, 2, 5, 3, 2, 3, 4])
+    for (i = 0; i < waits.len; i += 2) {
+        _w = sch_tasks.waits_for(b, waits[i], waits[i + 1])
+    }
+    rows = sch_tasks.forest(b)
+    roots = "roots"
+    for r in rows { if r.depth == 0 { roots = "${roots} ${r.id}" } }
+    println("${roots} ")
+    for (i = 0; i < rows.len; i++) {
+        if rows[i].elsewhere { continue }
+        under = 0
+        for (k = i - 1; k >= 0; k--) {
+            if rows[k].depth < rows[i].depth && !rows[k].elsewhere {
+                under = rows[k].id
+                break
+            }
+        }
+        println("home ${rows[i].id} ${under} ")
+    }
+    keys = strings(["id", "title", "status", "priority", "kind", "assignee", "due"])
+    for key in keys {
+        for dir in ["up", "down"] {
+            line = "sorted ${key} ${dir}"
+            for p in sch_tasks.sorted_by(b, key, dir) { line = "${line} ${(p as *Task).id}" }
+            println("${line} ")
+        }
+    }
+    record_drawing()
+    flags = strings(["", "blocked", "hover dim", "selected dim", ""])
+    for (i = 0; i < 5; i++) {
+        t = sch_tasks.find_task(b, i + 1)
+        for key in keys {
+            sch_task_cells.draw_cell(10.0, 20.0, 160.0, 29.0, words_of(flags[i]), t, key, d)
+        }
+    }
+    wide = floats([300.0, 300.0, 260.0, 300.0, 180.0])
+    where_ = strings(["", "TASK-2", "TASK-3", "TASK-4", "TASK-5"])
+    more = strings(["", "blocked", "", "dim", ""])
+    for (i = 0; i < 5; i++) {
+        sch_task_cells.draw_node(10.0, 20.0, wide[i], 29.0, words_of(more[i]),
+                                 sch_tasks.find_task(b, i + 1), where_[i], 60.0)
+    }
+    print_drawing()
 }
 
 // The parts a style has, over the states a control may be in.
@@ -703,6 +834,7 @@ main() {
         "controls" -> { controls() }
         "menus" -> { menus() }
         "boards" -> { boards() }
+        "tables" -> { tables() }
         "cards" -> { cards() }
         "frames" -> { frames() }
         "rules" -> { flocking_rules() }

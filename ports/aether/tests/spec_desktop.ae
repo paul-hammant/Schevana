@@ -73,15 +73,6 @@ shown(what: string) -> bool {
     return found
 }
 
-// The last canvas that a wheel works on, or 0.
-scrolling_canvas() -> int {
-    found = 0
-    for (i = 1; i < 120; i++) {
-        if uidriver.post_status("/canvas/${i}/scroll?dx=0&dy=0") == 200 { found = i }
-    }
-    return found
-}
-
 // The widget whose accessible name has this in it, or 0.
 named_like(part: string) -> int {
     v, _e = json.parse(uidriver.get_body("/widgets"))
@@ -95,6 +86,9 @@ named_like(part: string) -> int {
     json.json_free(v)
     return found
 }
+
+// The field with the hint Search.
+search_field() -> int { return named("Search") }
 
 // How many menus are open.
 menus_open() -> int {
@@ -411,8 +405,7 @@ main() {
             settle()
             id = named("Board")
             spec.assert_true(id != 0, "nothing is chosen yet")
-            at = scrolling_canvas()
-            spec.assert_true(at != 0, "it scrolls")
+            at = f(id, "canvas")
             wide = f(id, "w")
             uidriver.post_ok("/canvas/${at}/click?x=60&y=70", "press the first card")
             settle()
@@ -423,6 +416,48 @@ main() {
             uidriver.post_ok("/canvas/${at}/release?x=${wide * 3 / 8}&y=70", "let go")
             settle()
             spec.assert_true(named_like("In progress") != 0, "it is there")
+        }
+        spec.it("is a list too, sorted by the heading that is pressed") callback {
+            press("v")
+            settle()
+            spec.assert_true(named_like("List: TASK-16") != 0, "the same task is chosen")
+            at = f(named_like("List: TASK"), "canvas")
+            // it is scrolled to the chosen one: back to the top
+            uidriver.post_ok("/canvas/${at}/scroll?dx=0&dy=-9999", "the wheel")
+            // the first row, and again once the ids go up from 1
+            uidriver.post_ok("/canvas/${at}/click?x=40&y=40", "the first row")
+            settle()
+            spec.assert_eq(named_like("List: TASK-1 "), 0, "the board's order")
+            uidriver.post_ok("/canvas/${at}/click?x=20&y=10", "the heading ID")
+            settle()
+            uidriver.post_ok("/canvas/${at}/click?x=40&y=40", "the first row")
+            settle()
+            spec.assert_true(named_like("List: TASK-1 ") != 0, "the ids' order")
+        }
+        spec.it("shows what a filter's menu lets through") callback {
+            uidriver.focus_widget(named("Filter by Kind: Kind"))
+            press("space")
+            settle()
+            spec.assert_true(named("Menu: Any") != 0, "the menu, at none of them")
+            press("Down")
+            press("Return")
+            settle()
+            spec.assert_true(named("Filter by Kind: Bug") != 0, "it says which")
+            uidriver.focus_widget(named("Filter by Kind: Bug"))
+            press("space")
+            settle()
+            press("Up")
+            press("Return")
+            settle()
+            spec.assert_true(named("Filter by Kind: Kind") != 0, "and any again")
+        }
+        spec.it("finds what is typed in its field") callback {
+            uidriver.post_ok("/widget/${search_field()}/set_text?v=zebra", "nothing has it")
+            settle()
+            spec.assert_true(uidriver.widget_id_by_text("0 tasks") != 0, "none")
+            uidriver.post_ok("/widget/${search_field()}/set_text?v=", "all again")
+            settle()
+            spec.assert_eq(uidriver.widget_id_by_text("0 tasks"), 0, "some")
         }
     }
 

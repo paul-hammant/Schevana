@@ -12,15 +12,21 @@ exports (
     swatch, turn_off,
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
-    slide_set, line_of, pill
+    slide_set, line_of, pill, choice, choice_set, meter, meter_set, field, field_width, field_grows
 )
 
 import std.heap
 import ui
-import ui (Widget, vstack, hstack, text, btn, spacer, width, weight)
+import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
-import sch_desktop (typing, works_by_key)
+import sch_desktop (typing, works_by_key, open_choices)
+import sch_menu (Entry, separator)
+import sch_menu
+import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height)
+import sch_frame (theme)
+import sch_boards
+import sch_tables
 import sch_draw (Ink, ink, faint, blend, readable_on, font, painting, push_shift,
     pop_frame)
 import sch_controls (*)
@@ -99,6 +105,7 @@ dressed(w: Widget, back: Ink, front: Ink) -> Widget {
 const BUTTON: int = 0
 const SWITCH: int = 1
 const SLIDER: int = 2
+const CHOICE: int = 3
 
 // Room around a control for its focus ring, and beside a slider's track for
 // its knob.
@@ -122,6 +129,10 @@ struct Control {
     hi: float
     value: float
     held: float
+    named: string[] // a choice's, which one it is, or -1 for its hint
+    at: int
+    hint: string
+    open: bool
 }
 
 var controls: ptr[] = []
@@ -136,6 +147,8 @@ flags_of(c: *Control) -> string[] {
     if c.primary { out.push("primary") }
     if c.selected { out.push("selected") }
     if c.on { out.push("checked") }
+    if c.open { out.push("open") }
+    if c.hint != "" && c.at >= 0 { out.push("set") }
     if c.off { out.push("disabled") }
     if c.hover { out.push("hover") }
     if c.pressed { out.push("pressed") }
@@ -152,6 +165,7 @@ paint_control(c: *Control) {
     match c.kind {
         0 -> { draw_button(0.0, 0.0, w, h, flags_of(c), c.label, "") }
         1 -> { draw_switch(0.0, 0.0, w, h, flags_of(c), c.label) }
+        3 -> { sch_tables.draw_dropdown(0.0, 0.0, w, h, flags_of(c), choice_says(c)) }
         _ -> {
             frac = clamp01((c.value - c.lo) / (c.hi - c.lo))
             draw_slider((KNOB - RING) as float, 0.0, w - 2 * (KNOB - RING), h,
@@ -168,6 +182,9 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
     c.kind = kind
     c.label = label
     c.act = act
+    c.named = make([]string, 0)
+    c.at = -1
+    c.hint = ""
     wide = math.ceil(w) as int + 2 * RING
     high = math.ceil(h) as int + 2 * RING
     c.cid = ui.canvas_create(_ctx, wide, high)
@@ -176,12 +193,13 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
     controls.push(c as ptr)
     ui.a11y_role(c.face, match kind { 0 -> "button"
                                       1 -> "switch"
+                                      3 -> "combobox"
                                       _ -> "slider" })
     ui.a11y_label(c.face, label)
     ui.set_focusable(c.face, 1)
     works_by_key(c.face) callback |k: string| { control_key(c, k) }
     ui.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_control(c) }
-    ui.canvas_on_hover(c.cid) callback |inside: int| {
+    _h = ui.on_hover(ui.canvas_widget(c.cid)) callback |inside: int| {
         c.hover = inside != 0
         paint_control(c)
     }
@@ -220,6 +238,8 @@ act_on(c: *Control) {
         c.on = !c.on
         paint_control(c)
         call(act, if c.on { 1 } else { 0 })
+    } else if c.kind == CHOICE {
+        open_choice(c)
     } else {
         call(act)
     }
@@ -244,6 +264,57 @@ control_key(c: *Control, k: string) {
     } else if k == " " || k == "return" {
         act_on(c)
     }
+}
+
+// One of several, by its number, or -1 for none of them where there is a
+// hint, which it shows then: a filter's name. cb hears which is chosen.
+choice(_ctx: ptr, label: string, hint: string, named: string[], at: int,
+       cb: @keep fn) -> Widget {
+    all = make([]string, 0)
+    if hint != "" { all.push(hint) }
+    for n in named { all.push(n) }
+    // a filter is as wide as its name, and cuts what is chosen
+    one = make([]string, 0)
+    one.push(hint)
+    w, h = sch_tables.dropdown_size(if hint != "" { one } else { all })
+    c = new_control(_ctx, CHOICE, label, w, h, cb)
+    c.hint = hint
+    for n in named { c.named.push(n) }
+    choice_set(c.face, at)
+    return c.face
+}
+
+// Shows another choice, and says nothing of it to whoever listens.
+choice_set(w: Widget, at: int) {
+    c = control_of(w)
+    c.at = at
+    ui.a11y_label(w, "${c.label}: ${choice_says(c)}")
+    paint_control(c)
+}
+
+choice_says(c: *Control) -> string {
+    return if c.at >= 0 && c.at < c.named.len { c.named[c.at] } else { c.hint }
+}
+
+open_choice(c: *Control) {
+    items = make([]Entry, 0)
+    if c.hint != "" {
+        items.push(sch_menu.entry("Any", "", || { choose_one(c, -1) }))
+    }
+    for (i = 0; i < c.named.len; i++) {
+        which = i
+        // the one it is, marked: GNOME draws the mark at the end
+        says_ = if i == c.at { "${c.named[i]}  ✓" } else { c.named[i] }
+        items.push(sch_menu.entry(says_, "", || { choose_one(c, which) }))
+    }
+    open_choices(c.face, items, if c.hint != "" { c.at + 1 } else { c.at })
+}
+
+choose_one(c: *Control, at: int) {
+    if at == c.at { return }
+    choice_set(c.face, at)
+    act = c.act
+    call(act, at)
 }
 
 press(_ctx: ptr, label: string, cb: @keep fn) -> Widget {
@@ -294,6 +365,96 @@ pill(_ctx: ptr, s: string, c: Ink) -> Widget {
 // A field to type in.
 entry(w: Widget) -> Widget {
     return typing(dressed(w, ink("bg-0"), ink("text")))
+}
+
+// How far something has come, 0 to 1.
+struct Meter { cid: int, value: float }
+
+meter(_ctx: ptr, v: float) -> *Meter {
+    m = heap.new(Meter)
+    m.value = v
+    m.cid = ui.canvas_create(_ctx, 120, theme("progress-height") as int)
+    ui.a11y_role(ui.canvas_widget(m.cid), "progressbar")
+    ui.canvas_on_resize(m.cid) callback |_w: float, _h: float| { paint_meter(m) }
+    return m
+}
+meter_set(m: *Meter, v: float) {
+    m.value = v
+    paint_meter(m)
+}
+paint_meter(m: *Meter) {
+    w = ui.get_width(ui.canvas_widget(m.cid)) as float
+    if w <= 0.0 { return }
+    _p = painting(m.cid)
+    sch_boards.draw_progress(0.0, 0.0, w, theme("progress-height"),
+                             make([]string, 0), m.value)
+    ui.canvas_redraw(m.cid)
+}
+
+// A field to type in, in the box that the style draws: the text itself is the
+// toolkit's, and lies over the box where the style has a field's text. How is
+// plain, search or secret.
+struct Field { box: Widget, entry: Widget, cid: int, how: string, focused: bool }
+
+var fields: ptr[] = []
+
+field(_ctx: ptr, hint: string, how: string, cb: fn) -> Widget {
+    f = heap.new(Field)
+    f.how = how
+    f.box = zstack(_ctx) {
+        f.cid = ui.canvas_create(120, ui_control_height() + 2 * RING)
+        f.entry = if how == "secret" { ui.securefield(hint, cb) } else {
+            ui.textfield(hint, cb) }
+    }
+    fields.push(f as ptr)
+    e = f.entry
+    ui.style_height(f.box, ui_control_height() + 2 * RING)
+    ui.a11y_label(e, hint)
+    ui.style_bg_color(e, 0.0, 0.0, 0.0, 0.0)
+    _b = ui.style_border(e, 0.0, 0.0, 0.0, 0.0)
+    ui.style_font_size(e, 0.75 * font("ui").size)
+    ui.edge_insets(e, 0.0, 0.0, 0.0, 0.0)
+    _t = tint(typing(e), ink("text"))
+    ui.canvas_on_resize(f.cid) callback |_w: float, _h: float| { paint_field(f) }
+    _f = ui.on_focus_change(e) callback |inside: int| {
+        f.focused = inside != 0
+        paint_field(f)
+    }
+    paint_field(f)
+    return e
+}
+
+field_of(e: Widget) -> *Field {
+    for p in fields { if (p as *Field).entry == e { return p as *Field } }
+    return null
+}
+field_width(e: Widget, w: int) { ui.style_width(field_of(e).box, w) }
+field_grows(e: Widget) { ui.style_weight(field_of(e).box, 1) }
+
+paint_field(f: *Field) {
+    canvas = ui.canvas_widget(f.cid)
+    w = ui.get_width(canvas) as float - 2 * RING
+    h = ui_control_height() as float
+    if w <= 0.0 { return }
+    flags = strings(["field"])
+    if f.how == "search" { flags.push("search") }
+    if f.focused { flags.push("focused") }
+    _p = painting(f.cid)
+    push_shift(RING as float, RING as float)
+    sch_tables.draw_field(0.0, 0.0, w, h, flags)
+    a = region_named(sch_tables.field_areas(0.0, 0.0, w, h, flags), "edit")!
+    if f.how == "search" {
+        g = ui_glyph_size() + 2.0
+        flag_glyph(7.0, (h - g) / 2.0, g, g, strings(["quiet"]), "search")
+    }
+    pop_frame()
+    ui.canvas_redraw(f.cid)
+    // (a line of the toolkit's text may be a little higher than the theme's)
+    line = imin(ui_control_height(), a.h as int + 4)
+    ui.style_width(f.entry, a.w as int)
+    ui.style_height(f.entry, line)
+    _q = ui.zstack_place(f.entry, a.x as int + RING,
+                         RING + (ui_control_height() - line) / 2)
 }
 
 // A row of a label, a slider and what the slider says.

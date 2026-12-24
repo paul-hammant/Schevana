@@ -24,6 +24,7 @@ import sch_boards
 import sch_controls
 import sch_cards
 import sch_lanes (*)
+import sch_scrollbar (*)
 import sch_tasks
 import sch_tasks (Board, Task, Filter)
 
@@ -35,6 +36,8 @@ struct TaskBoard {
     w: float
     h: float
     scrolls: float[]
+    grips: float[]      // where a column's thumb is held, or -1
+    over: bool
     hover: int          // the card under the pointer
     over_add: string    // the column whose + is
     held: int           // the card that is pressed, and maybe dragged
@@ -61,6 +64,8 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
     b.tasks = tasks
     b.filter = sch_tasks.any_filter()
     b.scrolls = make([]float, sch_tasks.statuses().len)
+    b.grips = make([]float, 0)
+    for _s in b.scrolls { b.grips.push(-1.0) }
     b.w = LEAST as float
     b.h = LEAST as float
     b.choose = || { nothing_yet() }
@@ -81,6 +86,10 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
     ui.canvas_on_move(b.cid) callback |x: float, y: float| { move(b, x, y) }
     ui.canvas_on_release(b.cid) callback |x: float, y: float| {
         release(b, x, y)
+    }
+    _h = ui.on_hover(ui.canvas_widget(b.cid)) callback |inside: int| {
+        b.over = inside != 0
+        paint(b)
     }
     ui.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
         step = if ui.scroll_in_points() { 1.0 } else {
@@ -115,8 +124,8 @@ refresh(b: *TaskBoard, filter: Filter, selected: int) {
 
 // ---- where things are
 
-pad() -> float { return if theme("pad") > 0.0 { theme("pad") } else { 10.0 } }
-gap() -> float { return if theme("gap") > 0.0 { theme("gap") } else { 8.0 } }
+pad() -> float { return theme("pad") }
+gap() -> float { return theme("gap") }
 
 across(b: *TaskBoard) -> (float[], float) {
     xs, w = lanes_across(b.w, b.scrolls.len, pad(), gap())
@@ -169,6 +178,21 @@ add_under(b: *TaskBoard, x: float, y: float) -> string {
         "" }
 }
 
+// The scroll bar of the i-th column, as it is now.
+lane_bar(b: *TaskBoard, i: int, l: Lane) -> ScrollBar {
+    y = l.y + l.room.header
+    view = l.y + l.h - y
+    out = scroll_bar(bar_x(l.x, l.w), y, view, most_scroll(l) + view, view, l.scroll)
+    out.held = b.grips[i] >= 0.0
+    out.grip = b.grips[i]
+    return out
+}
+
+held_lane(b: *TaskBoard) -> int {
+    for (i = 0; i < b.grips.len; i++) { if b.grips[i] >= 0.0 { return i } }
+    return -1
+}
+
 // ---- the pointer
 
 press(b: *TaskBoard, x: float, y: float) {
@@ -177,9 +201,18 @@ press(b: *TaskBoard, x: float, y: float) {
         call(b.add, status)
         return
     }
+    at = lane_index(b, x)
+    bar = lane_bar(b, at, lane(b, at, 0))
+    if is_on_bar(bar, x, y) && bar_shows(bar, true) {
+        bar = bar_press(bar, y)
+        b.scrolls[at] = bar.top
+        if bar.held { b.grips[at] = bar.grip }
+        paint(b)
+        return
+    }
     id = card_under(b, x, y)
     if id == 0 { return }
-    l = lane(b, lane_index(b, x), 0)
+    l = lane(b, at, 0)
     for (i = 0; i < l.ids.len; i++) {
         if l.ids[i] == id {
             b.grip_x = x - l.x - l.room.left
@@ -201,6 +234,13 @@ const DRAGS_FROM: float = 4.0
 move(b: *TaskBoard, x: float, y: float) {
     b.at_x = x
     b.at_y = y
+    b.over = true
+    i = held_lane(b)
+    if i >= 0 {
+        b.scrolls[i] = bar_drag(lane_bar(b, i, lane(b, i, 0)), y).top
+        paint(b)
+        return
+    }
     if b.held != 0 {
         if fabs_of(x - b.from_x) + fabs_of(y - b.from_y) > DRAGS_FROM {
             b.moving = true
@@ -218,6 +258,12 @@ move(b: *TaskBoard, x: float, y: float) {
 }
 
 release(b: *TaskBoard, x: float, y: float) {
+    i = held_lane(b)
+    if i >= 0 {
+        b.grips[i] = -1.0
+        paint(b)
+        return
+    }
     id = b.held
     moved = b.moving
     b.held = 0
@@ -239,7 +285,14 @@ paint(b: *TaskBoard) {
     moving = if b.moving { b.held } else { 0 }
     target = if b.moving { lane_index(b, b.at_x) } else { -1 }
     for (i = 0; i < b.scrolls.len; i++) {
-        paint_lane(b, lane(b, i, moving), i == target, now)
+        l = lane(b, i, moving)
+        paint_lane(b, l, i == target, now)
+        bar = lane_bar(b, i, l)
+        // over the cards: only where the style keeps no room for it does it
+        // wait for the pointer
+        if bar_shows(bar, b.over && lane_index(b, b.at_x) == i) {
+            draw_bar(bar, b.over && is_on_bar(bar, b.at_x, b.at_y))
+        }
     }
     if moving != 0 {
         t = sch_tasks.find_task(b.tasks, moving)

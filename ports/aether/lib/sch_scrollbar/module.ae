@@ -1,0 +1,104 @@
+// sch_scrollbar: a view's scroll bar on a canvas: where it stands, its thumb,
+// and what a press or a drag of it scrolls to. The style draws it.
+
+exports (ScrollBar, scroll_bar, bar_width, bar_x, bar_shows, most_top, held_top,
+         bar_press, bar_drag, bar_release, is_on_bar, draw_bar)
+
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (theme, region_named)
+import sch_look (look_text)
+import sch_tables
+
+struct ScrollBar {
+    x: float
+    y: float
+    w: float
+    h: float
+    content: float      // how high all of it is, and what shows of it
+    view: float
+    top: float          // how much of it is scrolled away
+    held: bool
+    grip: float         // where in the thumb it is held
+}
+
+bar_width() -> float { return theme("scrollbar-width") }
+
+// Where a bar stands in a view from x on that is w wide: a style may have it
+// at the left. (Medley's stands outside the window, and here at the right.)
+bar_x(x: float, w: float) -> float {
+    return if look_text("scrollbar-side") == "left" { x } else {
+        x + w - bar_width() }
+}
+
+scroll_bar(x: float, y: float, h: float, content: float, view: float,
+           top: float) -> ScrollBar {
+    return ScrollBar { x: x, y: y, w: bar_width(), h: h, content: content,
+                       view: view, top: top, held: false, grip: 0.0 }
+}
+
+most_top(b: ScrollBar) -> float { return fmax(0.0, b.content - b.view) }
+held_top(b: ScrollBar, top: float) -> float {
+    return fmax(0.0, fmin(most_top(b), top))
+}
+
+// Whether it shows: where there is more than the view has, always, or while
+// the pointer is over the view, as the style has it.
+bar_shows(b: ScrollBar, over: bool) -> bool {
+    if most_top(b) <= 0.0 { return false }
+    return b.held || over || look_text("scrollbar-show") == "always"
+}
+
+is_on_bar(b: ScrollBar, x: float, y: float) -> bool {
+    return most_top(b) > 0.0 && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+}
+
+// The thumb's top and height.
+thumb(b: ScrollBar) -> (float, float) {
+    areas = sch_tables.scrollbar_areas(b.x, b.y, b.w, b.h, b.top / b.content,
+                                       b.view / b.content)
+    t = region_named(areas, "thumb")!
+    return (t.y, t.h)
+}
+
+// The bar after a press at y: the thumb is taken hold of, and elsewhere the
+// view goes a page towards the pointer.
+bar_press(b: ScrollBar, y: float) -> ScrollBar {
+    out = b
+    ty, th = thumb(b)
+    if y >= ty && y < ty + th {
+        out.held = true
+        out.grip = y - ty
+    } else {
+        page = 0.9 * b.view
+        out.top = held_top(b, if y < ty { b.top - page } else { b.top + page })
+    }
+    return out
+}
+
+// The bar with the thumb it is held by brought to y.
+bar_drag(b: ScrollBar, y: float) -> ScrollBar {
+    if !b.held { return b }
+    out = b
+    out.top = 0.0
+    first, th = thumb(out)
+    out.top = most_top(b)
+    last, _h = thumb(out)
+    if last <= first { return b }
+    out.top = held_top(b, most_top(b) * (y - b.grip - first) / (last - first))
+    return out
+}
+
+bar_release(b: ScrollBar) -> ScrollBar {
+    out = b
+    out.held = false
+    return out
+}
+
+draw_bar(b: ScrollBar, hover: bool) {
+    flags = make([]string, 0)
+    if hover { flags.push("hover") }
+    if b.held { flags.push("pressed") }
+    sch_tables.draw_scrollbar(b.x, b.y, b.w, b.h, flags, b.top / b.content,
+                              b.view / b.content)
+}

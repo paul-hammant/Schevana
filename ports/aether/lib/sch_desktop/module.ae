@@ -24,7 +24,7 @@
 // nothing of widgets; this module shows what it says.
 
 exports (
-    works_by_key,
+    works_by_key, open_choices,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
@@ -106,6 +106,8 @@ struct Pane {
     face: int           // where the pointer works the frame
     over: int           // what the frame draws over the content
     hold: Widget
+    inside: bool        // the keyboard is in it, and what had it last
+    last: Widget
     right: Widget
     bottom: Widget
     corner: Widget
@@ -553,6 +555,11 @@ name_pane(p: *Pane) {
     ui.a11y_label(ui.canvas_widget(p.face), "Frame of ${p.win.title}")
     ui.a11y_label(p.corner, "Corner of ${p.win.title}")
     ui.a11y_label(p.hold, "Content of ${p.win.title}")
+    p.last = NO_WIDGET
+    _k = ui.on_focus_change(p.hold) callback |inside: int| {
+        p.inside = inside != 0
+        if p.inside { p.last = ui.focused_widget() }
+    }
 }
 
 // A strip along an edge that resizes the window as it is dragged.
@@ -607,7 +614,7 @@ wire_frame(p: *Pane) {
     ui.canvas_on_move(p.face) callback |x: float, y: float| {
         hover_at(p, region_at(frame_of(p), x, y))
     }
-    ui.canvas_on_hover(p.face) callback |inside: int| {
+    _h = ui.on_hover(ui.canvas_widget(p.face)) callback |inside: int| {
         if inside == 0 { hover_at(p, "") }
     }
     ui.canvas_on_right_click(p.face) callback |x: float, y: float| {
@@ -705,9 +712,18 @@ focus_pane(p: *Pane) {
 
 // The window in front has the keyboard: a field in another one gives it up.
 // A window of widgets says for itself which of them is typed in.
+// The keyboard goes where the focused window had it last: a window that is all
+// drawing has it itself, and one that never had it, on its frame, so that no
+// key goes on into the window before.
 take_keyboard(d: *Desktop) {
     p = focused_pane(d)
-    if p == null || !p.paints { return }
+    if p == null || (p.inside && !p.paints) { return }
+    if !p.paints {
+        at = if p.last == NO_WIDGET { ui.canvas_widget(p.face) } else { p.last }
+        if p.last == NO_WIDGET { ui.set_focusable(at, 1) }
+        ui.focus(at)
+        return
+    }
     face = ui.canvas_widget(p.canvas)
     ui.set_focusable(face, 1)
     ui.focus(face)
@@ -1025,7 +1041,7 @@ listen_bar(d: *Desktop, bar: string, cid: int) {
     ui.canvas_on_move(cid) callback |x: float, y: float| {
         over(d, bar, bar_area(d, bar, x, y))
     }
-    ui.canvas_on_hover(cid) callback |inside: int| {
+    _h = ui.on_hover(ui.canvas_widget(cid)) callback |inside: int| {
         if inside == 0 { over(d, "", "") }
     }
 }
@@ -1240,6 +1256,19 @@ open_window_menu(p: *Pane, x: int, y: int) {
     items.push(separator())
     items.push(entry("Close\tCtrl+Shift+W", "", || { close_pane(p) }))
     show_menu(d, menu_of(x as float, y as float, items, false), "window")
+}
+
+// A menu of a widget's choices, under it, with the one it has now chosen.
+open_choices(under: Widget, items: Entry[], now: int) {
+    d = the_shell as *Desktop
+    x, y, _w, h = ui.widget_rect(under)
+    lx, ly, _lw, _lh = ui.widget_rect(d.layer)
+    m = menu_of((x - lx) as float, (y - ly + h) as float, items, false)
+    m.shell = false
+    m.chosen = if now >= 0 && now < items.len { now } else { 0 }
+    // (the press that asks for it is the window's too, which closes a menu
+    // that is open: this one opens when that is over)
+    _t = ui.timer_once(1) callback { show_menu(d, m, "choices") }
 }
 
 show_menu(d: *Desktop, m: Menu, what: string) {

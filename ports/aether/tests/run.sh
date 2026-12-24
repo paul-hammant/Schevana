@@ -15,7 +15,7 @@ cd "$(dirname "$0")/../../.." || exit 2
 here=ports/aether
 out=$here/build
 libs="--lib $here/lib --lib vendor/aether-ui"
-scenarios="prism glass frames bars controls menus boards cards rings boids3d rules springies
+scenarios="prism glass frames bars controls menus boards cards tables rings boids3d rules springies
            boids life fireflies clock palettes complete"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
@@ -34,7 +34,7 @@ translator() {
 }
 
 oracle() {
-  ae build $here/tests/trace.ae $libs -o $out/trace >$out/trace.log 2>&1 ||
+  ae build $here/tests/trace.ae $libs --units=auto -o $out/trace >$out/trace.log 2>&1 ||
     { cat $out/trace.log; fail "building trace"; return; }
   each oracle $scenarios || fail oracle
 }

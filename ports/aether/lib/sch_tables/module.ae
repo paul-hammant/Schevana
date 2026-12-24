@@ -1,0 +1,164 @@
+// sch_tables: fields, drop-downs, scroll bars and the rows of tables and trees
+// as the style in use draws them. A style with none of its own has the plain
+// ones, in its colors.
+
+exports (
+    draw_field, field_areas, draw_dropdown, dropdown_size, draw_scrollbar,
+    scrollbar_areas, draw_header, draw_row, draw_divider, draw_tree_row,
+    tree_areas, draw_dim, cell_inset
+)
+
+import sch_frame (Region)
+import sch_look (look)
+import tables_plain
+import tables_adwaita
+import tables_cons
+import tables_genera
+import tables_interlisp
+
+// The box of what takes typing. Flags: field (of one line), search, focused,
+// hover, disabled.
+draw_field(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { tables_adwaita.field(x, y, w, h, flags) }
+        "gnome" -> { tables_adwaita.field(x, y, w, h, flags) }
+        "cons" -> { tables_cons.field(x, y, w, h, flags) }
+        "genera" -> { tables_genera.field(x, y, w, h, flags) }
+        "cadr" -> { tables_genera.field(x, y, w, h, flags) }
+        _ -> { tables_plain.draw_field(x, y, w, h, flags) }
+    }
+}
+
+// Where its text goes, edit, and its scroll bar, bar.
+field_areas(x: float, y: float, w: float, h: float, flags: string[]) -> Region[] {
+    return match look() {
+        "adwaita" -> tables_adwaita.text_box_areas(x, y, w, h, flags)
+        "gnome" -> tables_adwaita.text_box_areas(x, y, w, h, flags)
+        "cons" -> tables_cons.text_box_areas(x, y, w, h, flags)
+        "genera" -> tables_genera.text_box_areas(x, y, w, h, flags)
+        "cadr" -> tables_genera.text_box_areas(x, y, w, h, flags)
+        _ -> tables_plain.text_box_areas(x, y, w, h, flags)
+    }
+}
+
+// A choice of several. Flags: open, set (it isn't the first), placeholder.
+draw_dropdown(x: float, y: float, w: float, h: float, flags: string[], label: string) {
+    match look() {
+        "adwaita" -> { tables_adwaita.dropdown(x, y, w, h, flags, label) }
+        "gnome" -> { tables_adwaita.dropdown(x, y, w, h, flags, label) }
+        "cons" -> { tables_cons.dropdown(x, y, w, h, flags, label) }
+        "genera" -> { tables_genera.dropdown(x, y, w, h, flags, label) }
+        "cadr" -> { tables_genera.dropdown(x, y, w, h, flags, label) }
+        _ -> { tables_plain.draw_dropdown(x, y, w, h, flags, label) }
+    }
+}
+
+dropdown_size(labels: string[]) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "adwaita" -> { a, b = tables_adwaita.dropdown_size(labels) }
+        "gnome" -> { a, b = tables_adwaita.dropdown_size(labels) }
+        "cons" -> { a, b = tables_cons.dropdown_size(labels) }
+        "genera" -> { a, b = tables_genera.dropdown_size(labels) }
+        "cadr" -> { a, b = tables_genera.dropdown_size(labels) }
+        _ -> { a, b = tables_plain.dropdown_size(labels) }
+    }
+    return (a, b)
+}
+
+// A scroll bar, its thumb from start on and size long, each a share of 1.
+draw_scrollbar(x: float, y: float, w: float, h: float, flags: string[], start: float, size: float) {
+    match look() {
+        "interlisp" -> { tables_interlisp.interlisp_scrollbar(x, y, w, h, flags, start, size) }
+        "adwaita" -> { tables_adwaita.scrollbar(x, y, w, h, flags, start, size) }
+        "gnome" -> { tables_adwaita.scrollbar(x, y, w, h, flags, start, size) }
+        "cons" -> { tables_cons.scrollbar(x, y, w, h, flags, start, size) }
+        "genera" -> { tables_genera.scrollbar(x, y, w, h, flags, start, size) }
+        "cadr" -> { tables_genera.cadr_scrollbar(x, y, w, h, flags, start, size) }
+        _ -> { tables_plain.draw_scrollbar(x, y, w, h, flags, start, size) }
+    }
+}
+
+// Its thumb, and Genera's track and its ends, up and down.
+scrollbar_areas(x: float, y: float, w: float, h: float, start: float, size: float) -> Region[] {
+    return match look() {
+        "adwaita" -> tables_adwaita.scrollbar_areas(x, y, w, h, start, size)
+        "gnome" -> tables_adwaita.scrollbar_areas(x, y, w, h, start, size)
+        "cons" -> tables_cons.scrollbar_areas(x, y, w, h, start, size)
+        "genera" -> tables_genera.scrollbar_areas(x, y, w, h, start, size)
+        "cadr" -> tables_genera.cadr_scrollbar_areas(x, y, w, h, start, size)
+        _ -> tables_plain.scrollbar_areas(x, y, w, h, start, size)
+    }
+}
+
+// A column's heading; dir is up or down where the table is sorted by it.
+// The flag right: its cells are at their right.
+draw_header(x: float, y: float, w: float, h: float, flags: string[], label: string, dir: string) {
+    match look() {
+        "adwaita" -> { tables_adwaita.table_header(x, y, w, h, flags, label, dir) }
+        "gnome" -> { tables_adwaita.table_header(x, y, w, h, flags, label, dir) }
+        "cons" -> { tables_cons.table_header(x, y, w, h, flags, label, dir) }
+        "genera" -> { tables_genera.table_header(x, y, w, h, flags, label, dir) }
+        "cadr" -> { tables_genera.table_header(x, y, w, h, flags, label, dir) }
+        _ -> { tables_plain.draw_table_header(x, y, w, h, flags, label, dir) }
+    }
+}
+
+// A row, under its cells. Flags: hover, selected.
+draw_row(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { tables_adwaita.table_row(x, y, w, h, flags) }
+        "gnome" -> { tables_adwaita.table_row(x, y, w, h, flags) }
+        "cons" -> { tables_cons.table_row(x, y, w, h, flags) }
+        "genera" -> { tables_genera.table_row(x, y, w, h, flags) }
+        "cadr" -> { tables_genera.table_row(x, y, w, h, flags) }
+        _ -> { tables_plain.draw_table_row(x, y, w, h, flags) }
+    }
+}
+
+// The line between two headings.
+draw_divider(x: float, y: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { tables_adwaita.table_divider(x, y, h, flags) }
+        "gnome" -> { tables_adwaita.table_divider(x, y, h, flags) }
+        _ -> { tables_plain.draw_table_divider(x, y, h, flags) }
+    }
+}
+
+// A row of a tree, w0 of it the first column. Flags: kids, expanded.
+draw_tree_row(x: float, y: float, w: float, h: float, flags: string[],
+              w0: float, depth: int) {
+    match look() {
+        "adwaita" -> { tables_adwaita.ui_draw_tree_row(x, y, w, h, flags, w0, depth) }
+        "gnome" -> { tables_adwaita.ui_draw_tree_row(x, y, w, h, flags, w0, depth) }
+        "cons" -> { tables_cons.tree_row(x, y, w, h, flags, w0, depth) }
+        "genera" -> { tables_genera.tree_row(x, y, w, h, flags, w0, depth) }
+        "cadr" -> { tables_genera.tree_row(x, y, w, h, flags, w0, depth) }
+        _ -> { tables_plain.draw_tree_row(x, y, w, h, flags, w0, depth) }
+    }
+}
+
+// In a tree's first column: the twisty, and the cell after it.
+tree_areas(x: float, y: float, w: float, h: float, depth: int) -> Region[] {
+    return tables_plain.tree_areas(x, y, w, h, depth)
+}
+
+// Over what a search leaves out: the flag dim.
+draw_dim(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "genera" -> { tables_genera.dim(x, y, w, h, flags) }
+        "cadr" -> { tables_genera.dim(x, y, w, h, flags) }
+        _ -> { tables_plain.draw_dim(x, y, w, h, flags) }
+    }
+}
+
+// How far a cell's text is from its edge.
+cell_inset() -> float {
+    return match look() {
+        "adwaita" -> tables_adwaita.table_cell_inset()
+        "gnome" -> tables_adwaita.table_cell_inset()
+        "cons" -> tables_cons.table_cell_inset()
+        _ -> tables_plain.table_cell_inset()
+    }
+}

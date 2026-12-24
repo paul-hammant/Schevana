@@ -520,7 +520,11 @@
           (list (make 300 200 (list (deed "One") (cons "Not now" #f)
                                     (deed "Three and more words"))
                       0 "" #f 'launcher)
-                #f '()))))
+                #f '())
+          ;; a widget's own, its choice marked
+          (list (make 400 90 (list (deed "Any") (deed "bug  ✓") (deed "chore"))
+                      1 "" #f 'choices)
+                1 '()))))
 
 (define (say-menus name areas draw)
   ((eval 'set-style!) name)
@@ -533,18 +537,73 @@
              (append (if (eq? ((eval 'core-theme) 'menu-hover) 'outline)
                          '(outline) '())
                      (caddr c)))))
-   (menu-cases) '(0 1 2 3 4)))
+   (menu-cases) '(0 1 2 3 4 5)))
 
-;; A board's parts in a style: each by the name Schevana has for it, or the
-;; kit's where the style has none of its own.
-(define (say-boards name own)
+;; Calls say while the kit's parts are a style's: ((part . the style's) ...).
+(define (with-parts own say)
+  (let ([was (map (lambda (o) (eval (car o))) own)])
+    (for-each (lambda (o) (eval `(set! ,(car o) ,(cdr o)))) own)
+    (say)
+    (for-each (lambda (o w) (eval `(set! ,(car o) ',w))) own was)))
+
+;; Prints what a procedure returns, as numbers.
+(define (say-numbers what p . args)
+  (call-with-values (lambda () (apply p args))
+    (lambda vs (apply say what (map inexact vs)))))
+
+;; The fields, the scroll bars and a table's parts in the style that is on.
+(define (say-tables name)
+  ((eval 'set-style!) name)
+  (say "tables" name)
+  (let ([areas (lambda (p . args)
+                 (for-each (lambda (a)
+                             (apply say (car a)
+                                    (map inexact (list-head (cdr a) 4))))
+                           (apply (eval p) args)))])
+    (for-each
+     (lambda (flags)
+       (areas 'ui-text-box-areas 10 20 180 28 flags)
+       ((eval 'ui-draw-field) 10 20 180 28 flags))
+     '((field) (field focused) (field hover) (field disabled) (field search)
+       (lines)))
+    (say-numbers "dropdown" (eval 'ui-dropdown-size) '("Kind" "feature"))
+    (for-each
+     (lambda (flags)
+       ((eval 'ui-draw-dropdown) 10 20 120 28 flags "feature"))
+     '(() (hover) (open) (set) (placeholder) (disabled) (focused)
+       (hover placeholder) (pressed set)))
+    (for-each
+     (lambda (flags start size)
+       (areas 'ui-scrollbar-areas 200 20 (eval '(ui-scrollbar-width)) 300
+              start size)
+       ((eval 'ui-draw-scrollbar) 200 20 (eval '(ui-scrollbar-width)) 300
+                                  flags start size))
+     '(() (hover) (pressed)) '(0 1/4 9/10) '(1/2 1/4 1/10))
+    (say-numbers "inset" (eval 'ui-table-cell-inset))
+    (for-each
+     (lambda (flags label dir)
+       ((eval 'ui-draw-table-header) 10 20 90 24 flags label dir))
+     '(() (hover) (right) (right) ()) '("Title" "Title" "Size" "Size" "")
+     '(#f up down #f #f))
+    (for-each
+     (lambda (flags) ((eval 'ui-draw-table-row) 10 40 300 28 flags))
+     '(() (hover) (selected) (hover selected)))
+    (for-each
+     (lambda (flags) ((eval 'ui-draw-table-divider) 100 20 24 flags))
+     '(() (hover) (pressed)))
+    (areas 'ui-tree-areas 10 40 200 28 2)
+    (for-each
+     (lambda (flags depth)
+       ((eval 'ui-draw-tree-row) 10 40 300 28 flags 200 depth))
+     '(() (kids) (kids expanded) (kids hover) (kids selected dim) (dim))
+     '(0 1 1 2 0 9))
+    ((eval 'ui-draw-dim) 10 40 300 28 '(dim))))
+
+;; A board's parts in the style that is on.
+(define (say-boards name)
   ((eval 'set-style!) name)
   (say "boards" name)
-  (let ([part (lambda (n)
-                (eval (let ([o (assq n own)]) (if o (cdr o) n))))]
-        [sizes (lambda (what p . args)
-                 (call-with-values (lambda () (apply p args))
-                   (lambda vs (apply say what (map inexact vs)))))])
+  (let ([part eval] [sizes say-numbers])
     (sizes "chip" (part 'ui-chip-size) "desktop" #f)
     (sizes "avatar" (part 'ui-avatar-size) '() "Pavel Uvarov")
     (sizes "radius" (part 'ui-card-radius))
@@ -905,9 +964,6 @@
                                     "schevana/styles/adwaita/controls.sls"
                                     "schevana/styles/adwaita/popups.sls"
                                     "schevana/styles/gnome.sls"))
-          (say-menus 'gnome (eval 'gnome-menu-areas) (eval 'gnome-draw-menu))
-          (say-toasts 'gnome (eval 'gnome-toast-boxes)
-                      (eval 'gnome-draw-toasts))
           (for-each
            eval
            '((define (ui-draw-panel x y w h flags)
@@ -916,6 +972,9 @@
                (adwaita-highlight x y w h flags))
              (define (ui-draw-separator x y w h flags)
                (adwaita-separator x y w h flags))))
+          (say-menus 'gnome (eval 'gnome-menu-areas) (eval 'gnome-draw-menu))
+          (say-toasts 'gnome (eval 'gnome-toast-boxes)
+                      (eval 'gnome-draw-toasts))
           (plain 'adwaita)
           (for-each take-library! '("schevana/styles/cons/cells.sls"
                                     "schevana/styles/cons/widgets.sls"
@@ -962,20 +1021,15 @@
              (eval x)))
          (library-forms "schevana/kits/ui.sls"))
         (frame-words!)
-        (for-each say-boards '(spine curses halo interlisp) '(() () () ()))
+        (for-each say-boards '(spine curses halo interlisp))
         (for-each take-library! '("schevana/styles/adwaita/colors.sls"
                                   "schevana/styles/adwaita/text.sls"
                                   "schevana/styles/adwaita/controls.sls"
                                   "schevana/styles/adwaita/fields.sls"
                                   "schevana/styles/adwaita/popups.sls"))
         ;; a part the kit calls is the style's, once the style is on
-        (let ([in-style
-               (lambda (name own)
-                 (let ([was (map (lambda (o) (eval (car o))) own)])
-                   (for-each (lambda (o) (eval `(set! ,(car o) ,(cdr o)))) own)
-                   (say-boards name '())
-                   (for-each (lambda (o w) (eval `(set! ,(car o) ',w)))
-                             own was)))]
+        (let ([in-style (lambda (name own)
+                          (with-parts own (lambda () (say-boards name))))]
               [gnome '((ui-draw-surface . adwaita-surface)
                        (ui-draw-chip . adwaita-chip)
                        (ui-chip-size . adwaita-chip-size)
@@ -1018,6 +1072,90 @@
                  (ui-draw-mark . genera-mark) (ui-draw-due . genera-due)
                  (ui-draw-board-slot . genera-board-slot))))
            '(genera cadr) '(genera-progress cadr-progress)))))
+    (tables .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana styles adwaita)
+                                   (schevana styles gnome)
+                                   (schevana styles cons)
+                                   (schevana styles curses)
+                                   (schevana styles mac)
+                                   (schevana styles interlisp)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)))
+        (eval '(import (only (schevana base) clamp plist-ref string-suffix?)))
+        (take-library! "schevana/kits/px.sls")
+        (for-each   ; its procedures: its tables need more of the kit
+         (lambda (x)
+           (when (and (pair? x) (memq (car x) '(define define-part))
+                      (pair? (cadr x)))
+             (eval x)))
+         (library-forms "schevana/kits/ui.sls"))
+        (frame-words!)
+        (for-each
+         eval
+         '((define (ui-small-glyph-size)
+             (if (theme 'adwaita?)
+                 12
+                 (exact (round (* 4/5 (font-line-height 'ui-small))))))
+           (define (text-widest texts font)
+             (fold-left (lambda (w t) (max w (text-width t font))) 0 texts))
+           ;; a face is its role here, so its slant is not told
+           (define (genera-italic-of f) f)))
+        (for-each say-tables '(spine curses mac))
+        (take-library! "schevana/styles/interlisp.sls")
+        (with-parts '((ui-draw-scrollbar . interlisp-scrollbar))
+          (lambda () (say-tables 'interlisp)))
+        (for-each take-library! '("schevana/styles/adwaita/colors.sls"
+                                  "schevana/styles/adwaita/text.sls"
+                                  "schevana/styles/adwaita/controls.sls"
+                                  "schevana/styles/adwaita/fields.sls"
+                                  "schevana/styles/adwaita/popups.sls"))
+        (with-parts '((ui-draw-field . adwaita-field)
+                      (ui-text-box-areas . adwaita-text-box-areas)
+                      (ui-draw-dropdown . adwaita-dropdown)
+                      (ui-dropdown-size . adwaita-dropdown-size)
+                      (ui-draw-scrollbar . adwaita-scrollbar)
+                      (ui-scrollbar-areas . adwaita-scrollbar-areas)
+                      (ui-draw-table-header . adwaita-table-header)
+                      (ui-draw-table-row . adwaita-table-row)
+                      (ui-draw-table-divider . adwaita-table-divider)
+                      (ui-table-cell-inset . adwaita-table-cell-inset))
+          (lambda () (for-each say-tables '(adwaita gnome))))
+        (for-each take-library! '("schevana/styles/cons/cells.sls"
+                                  "schevana/styles/cons/widgets.sls"
+                                  "schevana/styles/cons/popups.sls"
+                                  "schevana/styles/cons/board.sls"))
+        (with-parts '((ui-draw-field . cons-field)
+                      (ui-text-box-areas . cons-text-box-areas)
+                      (ui-draw-dropdown . cons-dropdown)
+                      (ui-dropdown-size . cons-dropdown-size)
+                      (ui-draw-scrollbar . cons-scrollbar)
+                      (ui-scrollbar-areas . cons-scrollbar-areas)
+                      (ui-draw-table-header . cons-table-header)
+                      (ui-draw-table-row . cons-table-row)
+                      (ui-draw-tree-row . cons-tree-row)
+                      (ui-table-cell-inset . cons-table-cell-inset))
+          (lambda () (say-tables 'cons)))
+        (for-each take-library! '("schevana/styles/genera.sls"
+                                  "schevana/styles/cadr.sls"))
+        (eval '(define (genera-italic-of f) f))
+        (for-each
+         (lambda (name bar bar-areas)
+           (with-parts `((ui-draw-field . genera-field)
+                         (ui-text-box-areas . genera-text-box-areas)
+                         (ui-draw-dropdown . genera-dropdown)
+                         (ui-dropdown-size . genera-dropdown-size)
+                         (ui-draw-scrollbar . ,bar)
+                         (ui-scrollbar-areas . ,bar-areas)
+                         (ui-draw-table-header . genera-table-header)
+                         (ui-draw-table-row . genera-table-row)
+                         (ui-draw-tree-row . genera-tree-row)
+                         (ui-draw-dim . genera-dim)
+                         (ui-draw-focus . genera-focus))
+             (lambda () (say-tables name))))
+         '(genera cadr) '(genera-scrollbar cadr-scrollbar)
+         '(genera-scrollbar-areas cadr-scrollbar-areas))))
     (cards .
      ,(lambda ()
         (frame-world!)
@@ -1034,6 +1172,8 @@
                                   (pair? (cadr x)))
                              (member (list-head x (min 2 (length x)))
                                      '((define tasks-priorities)
+                                       (define tasks-statuses)
+                                       (define tasks-kinds)
                                        (define ui-month-names)))))
                 (eval x)))
             (library-forms path)))
@@ -1051,7 +1191,7 @@
              (say "glyph" name)
              ((eval 'ui-draw-glyph) 10 20 16 12 '(hover) name))
            '(check cross plus minus chevron-down chevron-up chevron-left
-             chevron-right))
+             chevron-right up down left right search))
           (for-each
            (lambda (t w flags)
              (let-values ([(cw ch) ((eval 'tasks-card-size) w t)])
@@ -1075,7 +1215,51 @@
                   '(2026 12 25) (checks 0 12))
             (task 6 "Waits" 'done 'chore 'normal #f '() '(2026 12 1) '()))
            '(200 180 150 220 160 200)
-           '(() (selected blocked) (hover) (floating) (blocked) ())))))
+           '(() (selected blocked) (hover) (floating) (blocked) ()))
+          (let* ([waiting
+                  (lambda (id title status kind priority who due waits)
+                    ((eval 'make-task) id title "" status kind priority who
+                                       '("ui" "core") due '() waits 0 0))]
+                 [ts (list
+                      (waiting 1 "Plan" 'todo 'chore 'low #f #f '(4 2))
+                      (waiting 2 "build a house" 'todo 'bug 'high "Bo"
+                               '(2026 12 30) '(5))
+                      (waiting 3 "Paint" 'doing 'feature 'urgent "ada"
+                               '(2026 12 1) '(2 4))
+                      (waiting 4 "Buy bricks of many colors and sizes" 'review
+                               'chore 'normal "Claude" '(2026 12 24) '())
+                      (waiting 5 "Dig" 'done 'chore 'high "bo" #f '()))])
+            ;; which task is under which
+            (call-with-values (lambda () ((eval 'tasks-forest) ts))
+              (lambda (roots homes order)
+                (apply say "roots" roots)
+                (for-each (lambda (id)
+                            (say "home" id (or (hashtable-ref homes id #f) 0)))
+                          order)))
+            (for-each
+             (lambda (key)
+               (for-each
+                (lambda (dir)
+                  (apply say "sorted" key dir
+                         (map (eval 'task-id)
+                              ((eval 'tasks-sorted) ts key dir))))
+                '(up down)))
+             '(id title status priority kind assignee due))
+            (for-each
+             (lambda (t flags)
+               (for-each
+                (lambda (key)
+                  ((eval 'tasks-draw-cell) 10 20 160 29 flags t key
+                                           '(2026 12 24)))
+                '(id title status priority kind assignee due)))
+             ts '(() (blocked) (hover dim) (selected dim) ()))
+            (eval '(define (tasks-id-width) 60))
+            (for-each
+             (lambda (t w where flags)
+               ((eval 'tasks-draw-node) 10 20 w 29 flags t where))
+             ts '(300 300 260 300 180)
+             '(#f "TASK-2" "TASK-3" "TASK-4" "TASK-5")
+             '(() (blocked) () (dim) ()))))))
     (boids3d .
      ,(lambda ()
         (words-of-32!)

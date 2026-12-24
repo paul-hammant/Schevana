@@ -8,6 +8,7 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
 - A `zstack`'s child couldn't come to the front, which a window manager
   needs. `zstack_raise(stack, child)`, in all five back ends, with a demo and
   a spec.
+- On GTK 4, a text field couldn't be lower than the theme's 34 pixels.
 - On GTK 4, the colors set on a text area or a picker stopped at its outer
   widget and left white boxes on a dark window.
 
@@ -19,13 +20,15 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
   the delivery of `std.worker`'s jobs included. An app whose frames take
   longer than the display's never lays itself out, and its finished jobs pile
   up. `sch_desktop` rests as long as each frame took.
-- `GET /widgets` doesn't say which canvas a widget is, so a spec that clicks
-  or drags on one (`/canvas/{id}/click`, `/move`, `/release`) has to find its
-  number another way: `spec_desktop.ae` asks which canvas answers a scroll.
-  The pointer's real motion is ignored while the driver is on.
+- The pointer's real motion is ignored while the driver is on, so what follows
+  it (hover, a drag) can be driven only through the canvas's own routes.
 - `window_on_key` on GTK hears a key after the widget that has the keyboard,
   so a text area keeps Ctrl+Tab for itself, and `shortcut` doesn't get it
   either. The driver without `real=1` calls the handler and hides it.
+
+- `canvas_on_hover` is made of `canvas_on_move`, so a canvas that asks for both
+  has only the one asked for last, and it takes a pointer that rests for 80 ms
+  to have left. `on_hover` on the canvas's widget does neither.
 
 ## Open in Aether
 

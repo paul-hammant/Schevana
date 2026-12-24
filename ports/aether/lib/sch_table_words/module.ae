@@ -1,0 +1,37 @@
+// sch_table_words: what the translated fields and tables (tables_*) are
+// written on.
+
+exports (is_sorted, italic_of, small_glyph_size, scrollbar_width, clamped, widest)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (theme)
+import sch_bitmap (bitmap_face)
+
+// Which way a column is sorted, up or down, or neither for "".
+is_sorted(dir: string) -> bool { return dir != "" }
+
+small_glyph_size() -> float { return theme("small-glyph-size") }
+scrollbar_width() -> int { return theme("scrollbar-width") as int }
+
+clamped(v: float, lo: float, hi: float) -> float { return fmax(lo, fmin(hi, v)) }
+
+widest(texts: string[], f: Font) -> float {
+    out = 0.0
+    for t in texts { out = fmax(out, text_width(t, f)) }
+    return out
+}
+
+// The slanted face of a bitmap font, where it has one: the bold's is bold.
+italic_of(f: Font) -> Font {
+    bold = string.ends_with(f.family, " Bold") == 1
+    base = if bold { string.substring(f.family, 0, string.length(f.family) - 5) } else {
+        f.family }
+    both = "${base} Bold Italic"
+    slanted = "${base} Italic"
+    family = if bold && bitmap_face(both) != null { both }
+             else if bitmap_face(slanted) != null { slanted }
+             else { f.family }
+    return Font { family: family, size: f.size, flags: f.flags }
+}

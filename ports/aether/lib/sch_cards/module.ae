@@ -1,7 +1,8 @@
 // sch_cards: a task's card, w wide: how high it is, and its drawing with the
 // parts of the style in use.
 
-exports (card_height, draw_task_card, title_lines, status_ink, face_size)
+exports (card_height, draw_task_card, title_lines, status_ink, face_size,
+         mark_size, priority_mark, kind_mark, due_state)
 
 import std.string
 import sch_core (*)
@@ -31,6 +32,12 @@ card_height(t: *Task, w: float) -> float {
         h = h + 6.0 + font_line_height(font("ui-small")) + 3.0
     }
     return round_even(h)
+}
+
+// past, today, or "" for a date that needs no notice.
+due_state(t: *Task, now: int) -> string {
+    return if sch_tasks.is_overdue(t, now) { "past" }
+           else if t.due == now && t.status != "done" { "today" } else { "" }
 }
 
 status_ink(s: string) -> Ink {
@@ -132,10 +139,8 @@ draw_task_card(x: float, y: float, w: float, h: float, flags: string[], t: *Task
     lx = right - bar_w - 6.0 - text_width(label, small)
     check_x = lx - sh - 2.0
     if t.due != NO_DATE {
-        late = if sch_tasks.is_overdue(t, now) { "past" }
-               else if t.due == now && t.status != "done" { "today" } else { "" }
         draw_due(x + p, fy, (if n > 0 { check_x - 6.0 } else { right }) - x - p,
-                 sch_tasks.due_label(t, now), late, small)
+                 sch_tasks.due_label(t, now), due_state(t, now), small)
     }
     if n > 0 {
         flag_glyph(check_x, fy, sh, sh, strings(["quiet"]), "check")

@@ -7,7 +7,9 @@ import std.string
 import ui
 import ui (Widget, vstack, hstack, scrollview, weight, spacer)
 import sch_core (*)
-import sch_draw (ink, font)
+import sch_draw (ink, font, font_line_height, draw_text)
+import sch_table (*)
+import sch_tables (cell_inset)
 import sch_desktop (*)
 import sch_kit (*)
 
@@ -54,28 +56,24 @@ build(p: *Pane) {
                     _s = ui.ui_set_s(did, "Grid ${on}")
                 }
             }
-            bar = ui.progressbar(0.4)
+            bar = meter(0.4)
             s = slide("Amount", 0.0, 1.0, 0.4) callback |v: float| {
-                ui.set_progress(bar, v)
+                meter_set(bar, v)
                 _s = ui.ui_set_s(did, "Amount ${fixed(v, 2)}")
             }
             slide_shows(s, "to 1")
             heading("Fields")
             hstack(8) {
-                name = ui.textfield("A name") callback |t: string| {
+                name = field("A name", "plain") callback |t: string| {
                     _s = ui.ui_set_s(did, "Typed ${letters(t)} letters: ${t}")
                 }
-                _e = entry(name)
-                secret = ui.securefield("A secret") callback |t: string| {
+                field_width(name, 140)
+                secret = field("A secret", "secret") callback |t: string| {
                     _s = ui.ui_set_s(did, "A secret of ${letters(t)} letters")
                 }
-                _f = entry(secret)
-                pick = ui.picker() callback |i: int| {
+                field_width(secret, 140)
+                _c = choice("A number", "", strings(["One", "Two", "Three"]), 0) callback |i: int| {
                     _s = ui.ui_set_s(did, "Choice ${i + 1}")
-                }
-                _c = choices(pick)
-                for c in ["One", "Two", "Three"] {
-                    ui.picker_add(pick as int, pick, c)
                 }
             }
             heading("Marks")
@@ -86,15 +84,43 @@ build(p: *Pane) {
                 }
             }
             heading("A table")
-            for r in ["Genera|1982", "Interlisp|1967", "CADR|1978"] {
-                hstack(8) {
-                    a = says(cell_of(r, 0))
-                    ui.style_width(a, 160)
-                    _b = faintly(cell_of(r, 1))
-                }
-            }
+            machines(did)
         }
     }
+}
+
+// Three machines and their years: a press on a heading sorts them.
+machines(_ctx: ptr, did: @keep ptr) {
+    all = strings(["Genera|1982", "Interlisp|1967", "CADR|1978"])
+    columns = make([]Column, 0)
+    columns.push(column("name", "Machine", 180.0))
+    columns.push(column("year", "Year", 0.0))
+    t = table(_ctx, false)
+    ui.style_height(table_canvas(t), 130)
+    say_table(t, "Machines")
+    on_cell(t) callback |x: float, y: float, _w: float, h: float, id: int, k: string| {
+        f = font("ui")
+        _e = draw_text(x + cell_inset(), y + (h - font_line_height(f)) / 2.0,
+                       cell_of(all[id - 1], if k == "name" { 0 } else { 1 }),
+                       ink(if k == "name" { "text" } else { "text-dim" }), f)
+    }
+    on_row(t) callback |id: int| {
+        _s = ui.ui_set_s(did, cell_of(all[id - 1], 0))
+        list_machines(t, columns, t.sort_by, id)
+    }
+    on_sort(t) callback |k: string| { list_machines(t, columns, k, t.selected) }
+    list_machines(t, columns, "", 0)
+}
+
+list_machines(t: *Table, columns: Column[], by: string, chosen_: int) {
+    order = match by {
+        "name" -> ints([3, 1, 2])
+        "year" -> ints([2, 3, 1])
+        _ -> ints([1, 2, 3])
+    }
+    rows = make([]Row, 0)
+    for id in order { rows.push(row(id, 0, false, false)) }
+    show_rows(t, columns, rows, chosen_, by, if by == "" { "" } else { "up" })
 }
 
 cell_of(r: string, i: int) -> string {
