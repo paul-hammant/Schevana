@@ -1,19 +1,23 @@
 # Pipeline
 
-What a window draws, as the list it is: every shape is a record, colored by its kind on a tape. Dragging along the tape plays the picture up to there.
+What a window draws, as the list it is. Every shape is a record with a mark on the tape, as tall as what it may cover is big. Play, or a drag along the tape, draws the picture up to there; a press on the picture says what may touch that point.
 
 The original is [schevana/apps/pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
 
-![The Clock's face, all 69 of its records drawn](pipeline.png)
+![What touches the hub of the Clock: five shapes, the hour hand on top](pipeline.png)
 
-*The Clock's face, all 69 of its records drawn*
+*What touches the hub of the Clock: five shapes, the hour hand on top*
+
+![Heat, over Fireflies: its grass is fifty shapes deep](pipeline_heat.png)
+
+*Heat, over Fireflies: its grass is fifty shapes deep*
 
 | | |
 |---|---|
 | Original | `schevana/apps/pipeline.sls` |
-| Port | [`app_pipeline.ae`](app_pipeline.ae), by hand |
-| Stands on | `sch_draw`'s recorder, which the oracle is built on too |
-| Checked by | looked at |
+| Port | [`app_pipeline.ae`](app_pipeline.ae), by hand; a record is read back by [`sch_records`](../lib/sch_records/module.ae) |
+| Stands on | `sch_draw`'s recorder, which the oracle is built on too, `sch_records`, `sch_table` |
+| Checked by | unit `spec_records`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -40,17 +44,23 @@ The port's:
 **`pipeline/app_pipeline.ae`**
 
 ```aether
-play_to(t: *Tape, x: float) {
-    n = t.records.len
-    if n == 0 { return }
-    k = imax(1, imin(n, ((x / LONG) * n) as int + 1))
-    if k != t.upto {
-        t.upto = k
+play_or_stop(t: *Tape) {
+    if t.records.len == 0 { return }
+    t.playing = !t.playing
+    if t.playing && t.upto < 0 { t.upto = 0 }
+    show(t)
+}
+...
+play_on(t: *Tape) {
+    draw_upto(t, t.upto + imax(1, t.records.len / STEPS))
+    if t.upto < 0 {
+        t.playing = false
         show(t)
-        if k <= 400 { _s = ui.textarea_scroll_to(t.list, k - 1) }
     }
 }
 ```
+
+(`...` stands for lines left out.)
 
 ## Running it
 
@@ -62,13 +72,15 @@ play_to(t: *Tape, x: float) {
 build/schevana Clock Pipeline
 ```
 
+Space plays or stops, the arrows go shape by shape, Home and End to either end, and Escape asks nothing.
+
 Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-The recorder is what prints every line that the oracle compares, so it is well worn; the app around it was only looked at. There is no GPU tape, no heat map, and nothing plays by itself.
+`spec_records` has what each kind of shape may cover, what lies over a point and how deep. The desktop spec asks of a point and plays a picture to its end. A shape may touch less than the box around it, and a text's width is a guess. It has one window at a time and no screen's river, no costs by drawer, and no GPU to look into.
 
-## The picture
+## The pictures
 
 ```bash
 ./build.sh --driver

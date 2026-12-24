@@ -228,6 +228,31 @@ main() {
         }
     }
 
+    spec.describe(fw, "Pipeline") {
+        spec.it("says what may touch a point of a window's picture") callback {
+            launch(["p", "i", "p", "e"])
+            uidriver.focus_widget(named("Clock"))
+            press("space")
+            settle()
+            spec.assert_true(!shown_like("may touch that point"), "nothing is asked yet")
+            uidriver.post_ok("/canvas/${f(named("Picture"), "canvas")}/click?x=134&y=140", "its middle")
+            settle()
+            spec.assert_true(shown_like("may touch that point"), "it is answered")
+        }
+        spec.it("plays the picture, and stops where it is told") callback {
+            press("Escape")
+            press("Home")
+            settle()
+            spec.assert_true(shown_like("0 of "), "from nothing")
+            press("Right")
+            settle()
+            spec.assert_true(shown_like("1 of "), "shape by shape")
+            press("space")
+            sleep(4500)
+            spec.assert_true(shown_like(" drawn · "), "to the end")
+        }
+    }
+
     spec.describe(fw, "a notice") {
         spec.it("comes up over the windows, and goes by itself") callback {
             launch(["w", "i", "d", "g"])

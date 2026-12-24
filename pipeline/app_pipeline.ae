@@ -1,40 +1,83 @@
 // app_pipeline: the Pipeline: what a window draws, as the list it is. Every
-// shape is a record; the tape shows them by kind in the order they are
-// drawn, and dragging along it plays the picture up to there.
+// shape is a record. The tape has a mark for each, in the order they are
+// drawn; dragging along it, or Play, draws the picture up to there. A press
+// on the picture lists what may touch that point, and Heat shows how many
+// shapes lie over each part of it.
 
 exports (open)
 
 import std.heap
+import std.math
 import std.string
 import ui
-import ui (Widget, vstack, hstack, scrollview, weight, width, spacer)
+import ui (Widget, vstack, hstack, weight, width, spacer)
 import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
+import sch_records (*)
+import sch_table (*)
+import sch_table
+import sch_tables
 
-struct Tape { pane: *Pane, of: int, records: string[], upto: int,
-              preview: int, tape: int, list: Widget, says: Widget,
-              seen: string, tall: int }
+struct Tape {
+    side: Widget
+    pane: *Pane
+    of: int             // the window that is shown
+    records: string[]
+    shapes: Shape[]
+    upto: int           // how many are drawn, or -1 for all
+    chosen: int         // the record that is selected, or -1
+    hit: int[]          // those that the list is of, or none for all
+    asked: bool         // whether a point was asked of
+    heat: bool
+    playing: bool
+    preview: int
+    tape: int
+    tape_w: float
+    list: ptr
+    says: Widget
+    play: Widget
+}
 
 const PREVIEW: int = 400
-const LONG: int = 720
+const HIGH: int = 300
+const TAPE_H: float = 44.0
+// How long Play takes, in ticks of STEP_MS.
+const STEPS: int = 120
+const STEP_MS: int = 33
+// The heat's cells, across the picture and down.
+const ACROSS: int = 50
+const DOWN: int = 38
 
 open(p: *Pane) {
     t = heap.new(Tape)
     t.pane = p
     t.upto = -1
-    t.seen = ""
+    t.chosen = -1
     t.records = make([]string, 0)
+    t.shapes = make([]Shape, 0)
+    t.hit = make([]int, 0)
     for q in panes(shell()) {
         if drawn_pane(q as *Pane) { t.of = pane_id(q as *Pane) }
     }
     build(t)
     content(p) {
-        on_look() callback {
-            ui.clear_children(body(p) as Widget)
-            build(t)
+        each(STEP_MS) callback { if t.playing { play_on(t) } }
+        on_look() callback { rebuild(t) }
+        on_keys() callback |k: string| {
+            n = t.records.len
+            now = if t.upto < 0 { n } else { t.upto }
+            match k {
+                " " -> { play_or_stop(t) }
+                "right" -> { draw_upto(t, now + 1) }
+                "left" -> { draw_upto(t, now - 1) }
+                "home" -> { draw_upto(t, 0) }
+                "end" -> { draw_upto(t, n) }
+                "escape" -> { ask_none(t) }
+                _ -> { }
+            }
         }
     }
 }
@@ -46,11 +89,6 @@ kinds() -> string[] {
     return strings(["box", "border", "disc", "ring", "line", "polyline",
                     "polygon", "text", "picture"])
 }
-kind_of(record: string) -> string {
-    i = 0
-    while i < string.length(record) && record[i] != 32 { i = i + 1 }
-    return string.substring(record, 0, i)
-}
 kind_ink(kind: string) -> Ink {
     colors = ["accent", "accent-2", "yellow", "orange", "teal", "green",
               "magenta", "text", "red"]
@@ -58,6 +96,12 @@ kind_ink(kind: string) -> Ink {
     for (i = 0; i < all.len; i++) { if all[i] == kind { return ink(colors[i]) } }
     return ink("text-dim")
 }
+
+rebuild(t: *Tape) {
+    ui.clear_children(body(t.pane) as Widget)
+    build(t)
+}
+rebuild_soon(t: *Tape) { _l = ui.timer_once(1) callback { rebuild(t) } }
 
 build(t: *Tape) {
     panel(body(t.pane)) {
@@ -70,42 +114,99 @@ build(t: *Tape) {
                     b = press(pane_title(p)) callback {
                         t.of = id
                         t.upto = -1
-                        _l = ui.timer_once(1) callback { rebuild(t) }
+                        ask_nothing(t)
+                        rebuild_soon(t)
                     }
                     _c = chosen(b, id == t.of)
                 }
             }
             spacer()
-            press("Take it again") callback {
-                _l = ui.timer_once(1) callback { rebuild(t) }
-            }
+            press("Take it again") callback { rebuild_soon(t) }
         }
-        t.says = says("")
-        t.tape = ui.canvas_create(LONG, 40)
-        ui.canvas_size(t.tape, LONG, 40)
+        hstack(6) {
+            t.play = press("Play") callback { play_or_stop(t) }
+            switch_row("Heat", t.heat) callback |on: bool| {
+                t.heat = on
+                show(t)
+            }
+            press("Clear") callback { ask_none(t) }
+            t.says = says("")
+        }
+        t.tape = ui.canvas_create(200, TAPE_H as int)
+        ui.style_height(ui.canvas_widget(t.tape), TAPE_H as int)
+        ui.a11y_label(ui.canvas_widget(t.tape), "Tape")
         hstack(12) {
             weight(1)
-            vstack(4) {
-                t.preview = ui.canvas_create(PREVIEW, 300)
-                ui.canvas_size(t.preview, PREVIEW, 300)
-            }
-            t.list = ui.textarea("") callback |_s: string| { }
+            t.preview = ui.canvas_create(PREVIEW, HIGH)
+            ui.canvas_size(t.preview, PREVIEW, HIGH)
+            ui.a11y_label(ui.canvas_widget(t.preview), "Picture")
+            t.side = vstack(0)
         }
     }
-    ui.style_weight(t.list, 1)
-    _r = ui.textarea_read_only(t.list, true)
-    _w = ui.textarea_wrap(t.list, false)
-    _f = ui.textarea_font(t.list, "monospace", 8.0)
-    _g = tint(ground(t.list, ink("bg-0"), 0.0), ink("text-dim"))
+    ui.style_weight(t.side, 1)
+    build_list(t, t.side as int)
+    ui.canvas_on_resize(t.tape) callback |w: float, _h: float| {
+        t.tape_w = w
+        paint_tape(t)
+    }
     ui.canvas_on_click(t.tape) callback |x: float, _y: float| { play_to(t, x) }
-    ui.canvas_on_move(t.tape) callback |x: float, _y: float| { play_to(t, x) }
+    _d = ui.on_drag(ui.canvas_widget(t.tape)) callback |phase: int, x: float, _y: float| {
+        if phase == 1 { play_to(t, x) }
+    }
+    ui.canvas_on_click(t.preview) callback |x: float, y: float| { ask_at(t, x, y) }
     take(t)
 }
 
-rebuild(t: *Tape) {
-    ui.clear_children(body(t.pane) as Widget)
-    build(t)
+build_list(t: *Tape, _ctx: ptr) {
+    l = table(_ctx, false)
+    t.list = l as ptr
+    ui.style_weight(table_canvas(l), 1)
+    say_table(l, "Records")
+    on_cell(l) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
+        if id <= t.shapes.len { cell(t, id, k, x, y, w, h) }
+    }
+    on_row(l) callback |id: int| {
+        t.chosen = if t.chosen == id - 1 { -1 } else { id - 1 }
+        show(t)
+    }
+    on_fit(l) callback { fill_list(t) }
 }
+
+cell(t: *Tape, id: int, key: string, x: float, y: float, w: float, h: float) {
+    f = font("ui-small")
+    in_ = sch_tables.cell_inset()
+    s = t.shapes[id - 1]
+    if key == "kind" {
+        fill_box(x + in_, y + h / 2.0 - 4.0, 8.0, 8.0, kind_ink(s.kind), 2.0)
+    }
+    says_ = match key {
+        "n" -> "${id}"
+        "kind" -> s.kind
+        _ -> told(s)
+    }
+    left = in_ + if key == "kind" { 14.0 } else { 0.0 }
+    drawn = t.upto < 0 || id <= t.upto
+    _e = draw_text(x + left, y + (h - font_line_height(f)) / 2.0, text_fit(says_, w - left - in_, f),
+                   ink(if drawn { "text" } else { "text-faint" }), f)
+}
+
+fill_list(t: *Tape) {
+    if t.list == null { return }
+    l = t.list as *Table
+    rows = make([]Row, 0)
+    if t.asked {
+        for i in t.hit { rows.push(sch_table.row(i + 1, 0, false, false)) }
+    } else {
+        for (i = 0; i < t.shapes.len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
+    }
+    columns = make([]Column, 0)
+    columns.push(column("n", "#", 44.0))
+    columns.push(column("kind", "Kind", 84.0))
+    columns.push(column("what", "What", fmax(60.0, l.w - 128.0)))
+    show_rows(l, columns, rows, t.chosen + 1, "", "")
+}
+
+// ---- the window's records
 
 take(t: *Tape) {
     p = find_pane(shell(), t.of)
@@ -114,47 +215,166 @@ take(t: *Tape) {
         return
     }
     t.records = records_of(p)
-    text = ""
-    for (i = 0; i < imin(400, t.records.len); i++) {
-        text = "${text}${i + 1}  ${t.records[i]}\n"
-    }
-    ui.textarea_set_text(t.list, text)
+    t.shapes = shapes_of(t.records)
     show(t)
 }
 
-show(t: *Tape) {
+// ---- how far it is drawn
+
+draw_upto(t: *Tape, k: int) {
     n = t.records.len
-    upto = if t.upto < 0 { n } else { imin(n, t.upto) }
-    counts = ""
-    for k in kinds() {
-        c = 0
-        for r in t.records { if kind_of(r) == k { c = c + 1 } }
-        if c > 0 { counts = "${counts}   ${c} ${k}" }
-    }
-    label_set(t.says, "${upto} of ${n} records drawn ·${counts}")
-    _c = painting(t.tape)
-    fill_box(0.0, 0.0, LONG as float, 40.0, ink("bg-0"), 4.0)
-    if n > 0 {
-        step = (LONG as float) / n
-        for (i = 0; i < n; i++) {
-            c = kind_ink(kind_of(t.records[i]))
-            fill_box(step * i, 6.0, fmax(1.0, step - 0.5), 28.0,
-                     faint(c, if i < upto { 1.0 } else { 0.25 }))
-        }
-        fill_box(step * upto - 1.0, 2.0, 2.0, 36.0, ink("text"))
-    }
-    ui.canvas_redraw(t.tape)
-    p = find_pane(shell(), t.of)
-    if p != null { paint_first(p, t.preview, PREVIEW as float, upto) }
+    t.upto = imax(0, imin(n, k))
+    if t.upto == n { t.upto = -1 }
+    show(t)
 }
 
 play_to(t: *Tape, x: float) {
-    n = t.records.len
-    if n == 0 { return }
-    k = imax(1, imin(n, ((x / LONG) * n) as int + 1))
-    if k != t.upto {
-        t.upto = k
+    if t.records.len == 0 || t.tape_w <= 0.0 { return }
+    t.playing = false
+    draw_upto(t, ((x / t.tape_w) * t.records.len) as int + 1)
+}
+
+play_or_stop(t: *Tape) {
+    if t.records.len == 0 { return }
+    t.playing = !t.playing
+    if t.playing && t.upto < 0 { t.upto = 0 }
+    show(t)
+}
+
+play_on(t: *Tape) {
+    draw_upto(t, t.upto + imax(1, t.records.len / STEPS))
+    if t.upto < 0 {
+        t.playing = false
         show(t)
-        if k <= 400 { _s = ui.textarea_scroll_to(t.list, k - 1) }
     }
+}
+
+// ---- what is asked of the picture
+
+// How much larger or smaller the window is in the preview: all of it shows.
+preview_scale(t: *Tape) -> float {
+    p = find_pane(shell(), t.of)
+    if p == null { return 1.0 }
+    w, h = pane_size(p)
+    return fmin(PREVIEW as float / fmax(w, 1.0), HIGH as float / fmax(h, 1.0))
+}
+
+ask_at(t: *Tape, x: float, y: float) {
+    k = preview_scale(t)
+    all = touching(t.shapes, x / k, y / k)
+    t.hit = make([]int, 0)
+    for i in all { if t.upto < 0 || i < t.upto { t.hit.push(i) } }
+    t.asked = true
+    t.chosen = if t.hit.len > 0 { t.hit[0] } else { -1 }
+    show(t)
+}
+ask_nothing(t: *Tape) {
+    t.asked = false
+    t.hit = make([]int, 0)
+    t.chosen = -1
+}
+ask_none(t: *Tape) {
+    ask_nothing(t)
+    show(t)
+}
+
+// ---- what is shown of it
+
+show(t: *Tape) {
+    label_set(t.says, summary(t))
+    fill_list(t)
+    paint_tape(t)
+    paint_preview(t)
+}
+
+summary(t: *Tape) -> string {
+    n = t.records.len
+    if t.playing { return "playing: ${imax(t.upto, 0)} of ${n}" }
+    if t.asked { return "${t.hit.len} of ${n} may touch that point" }
+    out = "${if t.upto < 0 { n } else { t.upto }} of ${n} drawn"
+    for k in kinds() {
+        c = 0
+        for s in t.shapes { if s.kind == k { c = c + 1 } }
+        if c > 0 { out = "${out} · ${c} ${k}" }
+    }
+    return out
+}
+
+// A mark for each record, as tall as what it may cover is big.
+paint_tape(t: *Tape) {
+    if t.tape_w <= 0.0 { return }
+    _c = painting(t.tape)
+    fill_box(0.0, 0.0, t.tape_w, TAPE_H, ink("bg-0"), 4.0)
+    n = t.shapes.len
+    if n > 0 {
+        step = t.tape_w / n
+        most = 1.0
+        for s in t.shapes { most = fmax(most, area_of(s)) }
+        for (i = 0; i < n; i++) {
+            s = t.shapes[i]
+            high = 6.0 + (TAPE_H - 14.0) * math_root(area_of(s) / most)
+            bright = t.upto < 0 || i < t.upto
+            if t.asked { bright = has_int(t.hit, i) }
+            fill_box(step * i, TAPE_H - 4.0 - high, fmax(1.0, step - 0.5), high,
+                     faint(kind_ink(s.kind), if bright { 1.0 } else { 0.2 }))
+        }
+        if t.chosen >= 0 {
+            stroke_box(step * t.chosen - 1.0, 1.0, fmax(3.0, step + 1.0), TAPE_H - 2.0, ink("text"))
+        }
+        if t.upto >= 0 { fill_box(step * t.upto - 1.0, 0.0, 2.0, TAPE_H, ink("text")) }
+    }
+    ui.canvas_redraw(t.tape)
+}
+
+has_int(xs: int[], x: int) -> bool {
+    for y in xs { if y == x { return true } }
+    return false
+}
+
+// The fourth root: a small shape's mark is still to be seen beside a big one's.
+math_root(v: float) -> float { return math.sqrt(math.sqrt(v)) }
+
+paint_preview(t: *Tape) {
+    p = find_pane(shell(), t.of)
+    if p == null { return }
+    upto = if t.upto < 0 { t.records.len } else { t.upto }
+    if t.heat {
+        paint_heat(t, p, upto)
+    } else {
+        w, _h = pane_size(p)
+        paint_first(p, t.preview, preview_scale(t) * w, upto)
+    }
+    if t.chosen >= 0 && t.chosen < t.shapes.len {
+        k = preview_scale(t)
+        s = t.shapes[t.chosen]
+        paint_on(t.preview)
+        stroke_box(k * s.x - 2.0, k * s.y - 2.0, k * s.w + 4.0, k * s.h + 4.0, ink("bg-0"), 3.0)
+        stroke_box(k * s.x - 1.0, k * s.y - 1.0, k * s.w + 2.0, k * s.h + 2.0, ink("yellow"), 1.5)
+        ui.canvas_redraw(t.preview)
+    }
+}
+
+paint_heat(t: *Tape, p: *Pane, upto: int) {
+    w, h = pane_size(p)
+    k = preview_scale(t)
+    counts = heat(t.shapes, upto, w, h, ACROSS, DOWN)
+    most = imax(1, most_in(counts))
+    _c = painting(t.preview)
+    fill_box(0.0, 0.0, k * w, k * h, ink("bg-0"))
+    cw = k * w / ACROSS
+    ch = k * h / DOWN
+    for (row = 0; row < DOWN; row++) {
+        for (col = 0; col < ACROSS; col++) {
+            c = counts[row * ACROSS + col]
+            if c > 0 {
+                // on whole pixels, so that no two of them overlap
+                x0 = math.floor(cw * col)
+                y0 = math.floor(ch * row)
+                fill_box(x0, y0, math.floor(cw * (col + 1)) - x0, math.floor(ch * (row + 1)) - y0,
+                         faint(ink("red"), 0.12 + 0.88 * c / most))
+            }
+        }
+    }
+    _e = draw_text(8.0, 6.0, "at most ${most} shapes deep", ink("text"), font("ui-small"))
+    ui.canvas_redraw(t.preview)
 }

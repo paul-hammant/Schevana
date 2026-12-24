@@ -57,9 +57,7 @@ class Desktop:
         time.sleep(0.4)
 
     def click(self, name, x, y):
-        canvas = self.find(name)["canvas"]
-        self.post("/canvas/%d/click?x=%d&y=%d" % (canvas, x, y))
-        self.post("/canvas/%d/release?x=%d&y=%d" % (canvas, x, y))
+        self.post("/canvas/%d/click?x=%d&y=%d" % (self.find(name)["canvas"], x, y))
 
     def press_in(self, window, key):
         """A key for a window, once it is in front."""
@@ -125,7 +123,10 @@ SHOTS = [
      lambda d: (d.press_in("Life", "h"), d.wait(3))),
     ("monitor/monitor.png", "spine", ["Rings", "Clock", "Monitor"], "Monitor",
      lambda d: (d.press("Flags"), d.press("Ticks"), d.wait(6))),
-    ("pipeline/pipeline.png", "spine", ["Clock", "Pipeline"], "Pipeline", lambda d: d.wait(1)),
+    ("pipeline/pipeline.png", "spine", ["Clock", "Pipeline"], "Pipeline",
+     lambda d: (d.click("Picture", 134, 150), d.wait(1))),
+    ("pipeline/pipeline_heat.png", "spine", ["Fireflies", "Pipeline"], "Pipeline",
+     lambda d: (d.press("Heat"), d.wait(1))),
     ("prism_relay/prism_relay.png", "spine", ["Prism Relay"], "Prism Relay", lambda d: d.wait(1)),
     ("repl/repl.png", "spine", ["REPL"], "REPL — /",
      lambda d: d.run("(define (square x) (* x x))", "(map square '(1 2 3 4))",

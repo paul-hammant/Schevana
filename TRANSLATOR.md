@@ -102,6 +102,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_write` | a text to type in: the toolkit's, or `sch_textbox`, a drawn one with any font | yes |
 | `sch_dialog`, `sch_month` | a question over a window, a calendar, and the month it shows | yes |
 | `sch_popups` | dialogs, calendars, tooltips, banners and radio buttons in the style in use | |
+| `sch_records` | a recorded shape read back: what it covers, what lies over a point, how deep | yes |
 | `sch_profile` | whose time each tick was, and which came late: what Monitor tells | yes |
 | `sch_charts` | stacked bars, lines, a sparkline and a legend, in the style's colors or patterns | |
 | `sch_label` | text to read, the toolkit's or drawn in a style's bitmap font | |

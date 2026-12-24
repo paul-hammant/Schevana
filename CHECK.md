@@ -15,7 +15,7 @@ From the bottom of the pyramid up:
 - **unit**: what is written by hand and needs no window: the window manager, the
   board and where a dragged card lands, the Scheme and its environments, the
   profiler, the crew of threads, a month, notices, scroll bars, undo, the clock's
-  words, and the file that keeps the look.
+  words, recorded shapes, and the file that keeps the look.
 - **oracle**: [`tests/oracle.ss`](tests/oracle.ss) runs Schevana's own libraries
   in Chez and prints what they compute and draw; [`tests/trace.ae`](tests/trace.ae)
   does the same with the ports; [`tests/compare.ss`](tests/compare.ss) holds the
@@ -75,7 +75,8 @@ Only Linux with GTK 4 has been run.
   What a control in it does, the toolkit's own work and the wait are one band,
   as nothing here can tell them apart. Late is past one and a half sixtieths
   of a second on any screen. It has no processes to list yet.
-- Pipeline shows the drawing's records; there is no GPU tape to show.
+- Pipeline has a window's records, not the whole screen's, and no GPU to look
+  into: no costs by drawer, no refreshes, no memory.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.
 

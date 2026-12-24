@@ -5,6 +5,7 @@
 // which one a point is on, and what the REPL says.
 
 exports (
+    shown_like,
     CLOSE, MINIMIZE, MAXIMIZE, TITLE,
     f, settle, named, pane, windows_open, box, on_spine, at_control, shown,
     named_like, search_field, canvas_named, write_there, tasks_shown, menus_open,
@@ -66,6 +67,11 @@ at_control(label: string, dx: int, dy: int) {
     id = named(label)
     uidriver.post_ok("/widget/${id}/drag?x=16&y=14&dx=${dx}&dy=${dy}", "press ${label}")
     settle()
+}
+
+// Whether a text has this in it somewhere.
+shown_like(part: string) -> bool {
+    return string.contains(uidriver.get_body("/widgets"), part) == 1
 }
 
 // Whether a text says just this somewhere.
