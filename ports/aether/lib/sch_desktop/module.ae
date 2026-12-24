@@ -33,7 +33,7 @@ exports (
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
-    pane_box, say_status, surface_id, typing,
+    pane_box, surface_id, typing,
     records_of, paint_first, pane_id
 )
 
@@ -54,6 +54,8 @@ import sch_look (look, look_text)
 import sch_style (*)
 import sch_menu (*)
 import sch_menus (*)
+import sch_toasts
+import sch_toasts (ToastBox)
 import sch_bars (Shown, BarView, see_bars)
 import sch_complete
 
@@ -84,7 +86,8 @@ struct Desktop {
     status: string[]    // but the clock, which is shown with it
     clock: string
     short_clock: string
-    note: string
+    toasts: Widget      // what the notices are drawn on, over everything
+    toasts_cid: int
     busy: float
     over_bar: string    // the bar under the pointer, and which of its areas
     over_area: string
@@ -148,6 +151,7 @@ new_desktop() -> ptr {
     d.begin_x = make([]int, 0)
     d.begin_y = make([]int, 0)
     d.launcher = NO_WIDGET
+    d.toasts = NO_WIDGET
     d.second = -1
     the_shell = d as ptr
     return d as ptr
@@ -687,7 +691,7 @@ show(d: *Desktop) {
             hide_pane(p)
         }
     }
-    if d.launcher != NO_WIDGET { _l = ui.zstack_raise(d.launcher) }
+    raise_over(d)
     paint_all(d)
 }
 
@@ -950,6 +954,7 @@ look_changed(d: *Desktop) {
         repaint(p)
     }
     close_launcher(d)
+    show_toasts(d)
     paint_all(d)
 }
 
@@ -1050,8 +1055,7 @@ show_bars(d: *Desktop, h: int) {
                              away: !sch_wm.is_visible(w) })
     }
     said = make([]string, 0)
-    if d.note != "" { said.push(d.note) } else {
-        for x in d.status { said.push(x) } }
+    for x in d.status { said.push(x) }
     focus = if focused_pane(d) == null { "" } else { "#${d.desk.focus}" }
     see_bars(BarView { windows: windows, focus: focus, bar: d.over_bar,
                        what: d.over_area, w: d.desk.w as float, h: h as float,
@@ -1060,10 +1064,6 @@ show_bars(d: *Desktop, h: int) {
 
 status_line(d: *Desktop) -> string[] {
     out = make([]string, 0)
-    if d.note != "" {
-        out.push(d.note)
-        return out
-    }
     for x in d.status { out.push(x) }
     out.push(d.clock)
     return out
@@ -1131,16 +1131,62 @@ paint_bar(d: *Desktop) {
     ui.canvas_redraw(d.bar)
 }
 
-// Shows text in the top bar in place of its status, or the status for "".
-say_status(d: *Desktop, says: string) {
-    d.note = says
-    paint_top(d)
+// ---- toasts: notices over everything, which go by themselves
+
+// Shows a notice for a while, marked with a color of the theme by its key.
+note(d: *Desktop, says: string, color: string) {
+    sch_toasts.notify(now_ms(), says, color)
+    show_toasts(d)
+    _t = ui.timer_once(sch_toasts.TOAST_MS + 10) callback {
+        if sch_toasts.expire(now_ms()) { show_toasts(d) }
+    }
 }
 
-// A line that comes up in the corner and goes by itself.
-note(d: *Desktop, says: string) {
-    say_status(d, says)
-    _t = ui.timer_once(4000) callback { say_status(d, "") }
+now_ms() -> long { return os.now_monotonic_ns() / 1000000 }
+
+show_toasts(d: *Desktop) {
+    set_room(d)
+    boxes = toast_boxes()
+    if d.toasts != NO_WIDGET {
+        ui.detach(d.toasts)
+        d.toasts = NO_WIDGET
+    }
+    if boxes.len == 0 { return }
+    left = boxes[0].x
+    right = 0.0
+    low = 0.0
+    heard = ""
+    for b in boxes {
+        left = fmin(left, b.x)
+        right = fmax(right, b.x + b.w)
+        low = fmax(low, b.y + b.h)
+        heard = if heard == "" { b.says } else { "${heard}. ${b.says}" }
+    }
+    // room for their shadows
+    x = left as int - REACH
+    d.toasts_cid = ui.canvas_create(d.layer as int, right as int + REACH - x,
+                                    low as int + REACH)
+    d.toasts = ui.canvas_widget(d.toasts_cid)
+    _c = ui.click_through(d.toasts, 1)
+    _p = ui.zstack_place(d.toasts, x, 0)
+    ui.a11y_role(d.toasts, "status")
+    ui.a11y_label(d.toasts, heard)
+    _q = painting(d.toasts_cid)
+    push_shift(0.0 - x, 0.0)
+    draw_toasts(boxes)
+    pop_frame()
+    ui.canvas_redraw(d.toasts_cid)
+}
+
+// What lies over the windows: a menu, and the notices over that.
+raise_over(d: *Desktop) {
+    if d.launcher != NO_WIDGET { _l = ui.zstack_raise(d.launcher) }
+    if d.toasts != NO_WIDGET { _t = ui.zstack_raise(d.toasts) }
+}
+
+// Menus and toasts lie in the layer that the windows lie in.
+set_room(d: *Desktop) {
+    menu_room(d.desk.w as float, d.desk.h as float, 0.0, d.desk.h as float)
 }
 
 // ---- the menus: the apps, by name, and typing to find one; and a window's
@@ -1220,13 +1266,13 @@ show_menu(d: *Desktop, m: Menu, what: string) {
         _p = point_menu(d, x, y)
     }
     paint_menu(d)
+    raise_over(d)
     ui.focus(d.launcher)
     paint_bars(d)
 }
 
 menu_laid(d: *Desktop) -> Region[] {
-    // the windows' room is the menu's whole screen
-    menu_room(d.desk.w as float, d.desk.h as float, 0.0, d.desk.h as float)
+    set_room(d)
     return menu_areas(d.menu)
 }
 

@@ -17,7 +17,7 @@ exports (
     priority, assignee, tagged, check, checked, about, due_in, waits_for,
     stops_waiting, place, remove, find_task, column, statuses, kinds,
     priorities, status_title, title_of, matches, any_filter, blockers, blocks,
-    open_blockers, cycle_of, names, tags, tag_of, words_of, due_label,
+    open_blockers, done_note, cycle_of, names, tags, tag_of, words_of, due_label,
     is_overdue, checks_done, label_of, set_status, toggle_check, board_order,
     today, neighbor, rank
 )
@@ -326,6 +326,21 @@ open_blockers(b: *Board, t: *Task) -> int {
     n = 0
     for p in blockers(b, t) { if (p as *Task).status != "done" { n = n + 1 } }
     return n
+}
+
+// What to say of t, just marked done, while it still waits for others: that
+// is allowed, as the one who marks it may know better. "" where it doesn't.
+done_note(b: *Board, t: *Task) -> string {
+    if t.status != "done" { return "" }
+    waits = ""
+    for p in blockers(b, t) {
+        q = p as *Task
+        if q.status != "done" {
+            waits = if waits == "" { label_of(q) } else { "${waits}, ${label_of(q)}" }
+        }
+    }
+    return if waits == "" { "" } else {
+        "${label_of(t)} is done, though it waits for ${waits}" }
 }
 
 // The tasks that wait for t.

@@ -379,6 +379,26 @@ main() {
         }
     }
 
+    spec.describe(fw, "a notice") {
+        spec.it("comes up over the windows, and goes by itself") callback {
+            press("F1")
+            settle()
+            for k in ["w", "i", "d", "g"] { press(k) }
+            press("Return")
+            settle()
+            uidriver.focus_widget(named("Toast"))
+            press("space")
+            settle()
+            uidriver.focus_widget(named("Error"))
+            press("space")
+            settle()
+            spec.assert_true(named("A toast. Something went wrong") != 0, "both show")
+            sleep(5500)
+            spec.assert_eq(named("Something went wrong"), 0, "and are gone")
+            spec.assert_eq(named("A toast. Something went wrong"), 0, "both")
+        }
+    }
+
     spec.describe(fw, "a picture that moves") {
         spec.it("goes on, for as long as it is open") callback {
             sleep(4000)

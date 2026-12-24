@@ -751,6 +751,8 @@
                                   adwaita-dash-checked
                                   adwaita-dash-text
                                   adwaita-shell-bg adwaita-shell-text
+                                  adwaita-shell-card adwaita-toast
+                                  adwaita-popover adwaita-tooltip
                                   adwaita-shell-dim adwaita-shell-border
                                   adwaita-shell-hover
                                   adwaita-shell-pressed
@@ -1020,6 +1022,25 @@
       (genera-separator-rule bool) (genera-hover-nudge int)
       (text-caret symbol))
      "theme")))
+;; A toast's box is a record here: its place, its text and its color.
+(define toast-words
+  '((toasts () plain (slice toast))
+    (toast-text (toast) plain string) (toast-color (toast) plain symbol)
+    (toast-box (float float float float string symbol) plain banner)
+    (toast-x (banner) plain float) (toast-y (banner) plain float)
+    (toast-w (banner) plain float) (toast-h (banner) plain float)
+    (toast-says (banner) plain string) (toast-ink (banner) plain ink)))
+(define toast-forms
+  '((*toasts* (toasts))
+    ((vector-ref t 1) (toast-text t))
+    ((vector-ref t 2) (toast-color t))
+    ((vector (- (+ dx dw) tw 12) y tw h text (vector-ref t 2))
+     (toast-box (- (+ dx dw) tw 12) y tw h text (toast-color t)))
+    ((vector-ref b 0) (toast-x b)) ((vector-ref b 1) (toast-y b))
+    ((vector-ref b 2) (toast-w b)) ((vector-ref b 3) (toast-h b))
+    ((vector-ref b 4) (toast-says b)) ((vector-ref b 5) (toast-ink b))
+    ((vector-ref (cadr bs) 1) (toast-y (cadr bs)))))
+
 (define menu-forms
   '(((pair? e) (entry? e))
     ((pair? (car es)) (entry? (car es)))
@@ -1065,37 +1086,59 @@
      (or (not (string=? (menu-hint) ""))
          (not (string=? (menu-filter m) ""))))))
 
-(define (menu-port! name files strip areas draw . more)
+;; Menus and toasts, which stand on the same panels. The menu's and the
+;; toasts' procedures are the style's, or the desktop's where it has none.
+(define (menu-port! name files strip menu toasts . more)
   (define (given key)
     (let ([e (assq key more)]) (if e (cdr e) '())))
   (apply port! name (cons 'from files)
-         (list 'says (format "Menus, as ~a draws them."
+         (list 'says (format "Menus and toasts, as ~a draws them."
                              (if (string=? strip "") "no style of its own"
                                  strip)))
          (list 'strip strip)
-         '(imports sch_core sch_draw sch_frame sch_menu)
+         '(imports sch_core sch_draw sch_frame sch_menu sch_toasts)
          (cons 'extern (append (given 'extern-too)
                                '((menu-hint () plain string))
-                               menu-words control-words frame-words))
-         (cons 'replace (append (given 'replace) menu-forms))
-         (list 'roots (list areas 'menu)
-               (list draw 'menu '(slice region) 'symbol '(slice symbol)))
-         (remp (lambda (c) (memq (car c) '(extern-too replace))) more)))
+                               menu-words toast-words control-words
+                               frame-words))
+         (cons 'replace (append (given 'replace) toast-forms menu-forms))
+         (cons 'also
+               (append (given 'also)
+                       '((define (menu-panel a)
+                           (ui-draw-panel (cadr a) (caddr a) (cadddr a)
+                                          (list-ref a 4) '(menu))))))
+         (list 'roots (list (car menu) 'menu)
+               (list (cadr menu) 'menu '(slice region) 'symbol
+                     '(slice symbol))
+               (list (car toasts))
+               (list (cadr toasts) '(slice banner)))
+         (remp (lambda (c) (memq (car c) '(extern-too replace also))) more)))
 
-(menu-port! 'menus_plain '("schevana/desktop/menu.sls" "schevana/kits/ui.sls")
-            "" 'menu-areas 'draw-menu
-            '(also (define (menu-panel a)
-                     (ui-draw-panel (cadr a) (caddr a) (cadddr a)
-                                    (list-ref a 4) '(menu)))))
+(define desktop-menu '(menu-areas draw-menu))
+(define desktop-toasts '(toast-boxes draw-toasts))
+
+(menu-port! 'menus_plain
+            '("schevana/desktop/menu.sls" "schevana/desktop/toasts.sls"
+              "schevana/kits/ui.sls")
+            "" desktop-menu desktop-toasts)
+(menu-port! 'menus_adwaita
+            '("schevana/desktop/menu.sls" "schevana/desktop/toasts.sls"
+              "schevana/styles/adwaita/popups.sls")
+            "adwaita-" desktop-menu desktop-toasts
+            '(also (define (ui-draw-panel x y w h flags)
+                     (adwaita-panel x y w h flags))
+                   (define (ui-draw-highlight x y w h flags)
+                     (adwaita-highlight x y w h flags))
+                   (define (ui-draw-separator x y w h flags)
+                     (adwaita-separator x y w h flags))))
 (menu-port! 'menus_genera
-            '("schevana/desktop/menu.sls" "schevana/styles/genera.sls"
-              "schevana/kits/px.sls")
-            "" 'menu-areas 'draw-menu
+            '("schevana/desktop/menu.sls" "schevana/desktop/toasts.sls"
+              "schevana/styles/genera.sls" "schevana/kits/px.sls")
+            "" desktop-menu desktop-toasts
             '(types (genera-box ink (slice ink)))
             '(replace ((and (pair? rule) (eq? (car rule) 'mac)) #f))
-            '(also (define (menu-panel a)
-                     (genera-panel (cadr a) (caddr a) (cadddr a)
-                                   (list-ref a 4) '(menu)))
+            '(also (define (ui-draw-panel x y w h flags)
+                     (genera-panel x y w h flags))
                    (define (ui-draw-highlight x y w h flags)
                      (genera-highlight x y w h flags))
                    (define (ui-draw-separator x y w h flags)
@@ -1105,34 +1148,49 @@
               "schevana/styles/cons/widgets.sls"
               "schevana/styles/cons/popups.sls"
               "schevana/styles/cons/desktop.sls")
-            "cons-" 'cons-menu-areas 'cons-draw-menu
+            "cons-" '(cons-menu-areas cons-draw-menu)
+            '(cons-toast-boxes cons-draw-toasts)
             '(as (cons-menu-filter! "filter_field"))
             '(replace
+              ((vector (- (+ dx dw) tw (* 2 (cons-space))) y tw h
+                       text
+                       (vector-ref t 2))
+               (toast-box (- (+ dx dw) tw (* 2 (cons-space))) y tw h text
+                          (toast-color t)))
               ((ui-draw-field x y w h '(focused))
                (cons-ring! x y w h 'accent 2))
               ;; the field's text is a quote's room in
               ((car (ui-text-box-areas x y w h '()))
                (list 'edit (+ x (cons-mark-room)) y
                      (max 0 (- w (* 2 (cons-mark-room)))) h)))
-            '(also (define (menu-panel a)
-                     (cons-panel (cadr a) (caddr a) (cadddr a)
-                                 (list-ref a 4) '(menu))))
+            '(also (define (ui-draw-panel x y w h flags)
+                     (cons-panel x y w h flags)))
             '(types (cons-pair-h! cdr-tint (opt ink))
-                    (cons-nil! cross (opt ink))))
+                    (cons-nil! cross (opt ink))
+                    (cons-nil-h! cross (opt ink))))
 (menu-port! 'menus_gnome
             '("schevana/styles/gnome.sls" "schevana/styles/adwaita/controls.sls"
               "schevana/styles/adwaita/colors.sls")
-            "gnome-" 'gnome-menu-areas 'gnome-draw-menu
+            "gnome-" '(gnome-menu-areas gnome-draw-menu)
+            '(gnome-toast-boxes gnome-draw-toasts)
             '(as (gnome-menu-filter "filter_field")
                  (gnome-menu-icon-size "shell_icon_size")
                  (gnome-menu-label-width "shell_label_width"))
-            '(replace ((gnome-shell-menu? m) (menu-shell? m))
+            '(replace ((vector (+ dx (floor (/ (- dw bw) 2))) y bw h
+                               (text-fit (vector-ref t 1) (- bw 24) 'ui)
+                               (vector-ref t 2))
+                       (toast-box (+ dx (floor (/ (- dw bw) 2))) y bw h
+                                  (text-fit (toast-text t) (- bw 24) 'ui)
+                                  (toast-color t)))
+                      ((gnome-shell-menu? m) (menu-shell? m))
                       ;; every menu here is the Shell's
                       ((ui-draw-panel x y w h '(menu))
                        (gnome-shell-panel x y w h))))
 (menu-port! 'menus_interlisp '("schevana/styles/interlisp.sls"
+                               "schevana/desktop/toasts.sls"
                                "schevana/kits/ui.sls")
-            "interlisp-" 'interlisp-menu-areas 'interlisp-draw-menu
+            "interlisp-" '(interlisp-menu-areas interlisp-draw-menu)
+            desktop-toasts
             '(replace
               ((or (eq? tag 'launcher)
                    (and (pair? tag) (eq? (car tag) 'window)))
@@ -1141,6 +1199,5 @@
               ((list i (+ x 1) ey (- w 2) ih)
                (list (entry-name (car es) i) (+ x 1) ey (- w 2) ih))
               ((filter pair? es) (filter entry? es)))
-            '(also (define (menu-panel a)
-                     (interlisp-panel (cadr a) (caddr a) (cadddr a)
-                                      (list-ref a 4) '(menu)))))
+            '(also (define (ui-draw-panel x y w h flags)
+                     (interlisp-panel x y w h flags))))

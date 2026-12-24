@@ -3,7 +3,7 @@
 //   scheme --script tools/aether.ss --all
 // From schevana/styles/cons/cells.sls, schevana/kits/ui.sls, schevana/styles/cons/widgets.sls, schevana/styles/cons/popups.sls, schevana/styles/cons/desktop.sls.
 //
-// Menus, as cons- draws them.
+// Menus and toasts, as cons- draws them.
 
 import std.math
 import std.string
@@ -12,6 +12,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_frame (*)
 import sch_menu (*)
+import sch_toasts (*)
 
 // A cell is a square that the title's line fits in, an even number of
 // pixels wide so that the glyphs center: 20 at the default fonts. The
@@ -23,6 +24,171 @@ line() -> int {
 
 cell() -> int {
     return 2 * ((line() + 6) / 2)
+}
+
+arrow() -> float {
+    return 2 * round_even(0.35 * cell())
+}
+
+// The spacing, from the cell c (20 at the default fonts), each length
+// even so that it lands on whole device pixels at 150 % too:
+//   g = 0.3 c (6): between two neighbors, and from the edge of the cell
+//       or box a thing sits in (a card in its column, a + in a heading,
+//       text in a cell);
+//   a = 0.7 c (14): between two things a pointer links (cards, chips,
+//       tabs, menu entries, toasts), as in the title bar;
+//   the pad, 2 g: a window's or a dialog's own margin.
+// A scroll bar is a thumb g wide, with g between it and the edge it lies
+// against; what scrolls keeps g clear of it (scrollbar-margin), and the
+// thumb keeps g from the ends of its view. Things touch only where the
+// diagram says so: a pointer meets its cell, and a cdr shares its car's
+// edge.
+space() -> float {
+    return 2 * round_even(0.15 * cell())
+}
+
+// Toasts are a list at the top right: each toast is a pair whose car
+// holds the text and whose cdr's dot, in the notification's color,
+// points down to the next.
+toast_boxes() -> ToastBox[] {
+    c = cell()
+    a = arrow()
+    h = fmax(cell() as float, round_even(font_line_height(font("ui")) + 10))
+    dx, dy, dw, _got = desktop_rect()
+    ts = toasts()
+    y = dy + 2 * space()
+    items = make([]ToastBox, 0)
+    let acc: ToastBox[] = items
+    while true {
+        if ts.len == 0 {
+            items2 = make([]ToastBox, 0)
+            for (k = acc.len - 1; k >= 0; k--) { items2.push(acc[k]) }
+            return items2
+        }
+        t = ts[0]
+        text = text_fit(toast_text(t), screen_w() - 120, font("ui"))
+        tw = 4 * space() + c + math.ceil(text_width(text, font("ui")))
+        ts = ts[1..]
+        items3 = make([]ToastBox, 0)
+        items3.push(toast_box(dx + dw - tw - 2 * space(), y, tw, h, text, toast_color(t)))
+        for one in acc { items3.push(one) }
+        acc = items3
+        y = y + h + a
+    }
+}
+
+// nil: the slash across the cdr whose inside starts at x, crossed out in
+// the color cross when one is given. It is clipped to the inside, so that
+// the box's lines stay clean.
+nil(x: float, y: float, c: int, ink_: string, lw: int, cross: Ink?) {
+    w = c - lw
+    h = c - lw - lw
+    y2 = y + lw
+    push_clip(x, y2, w as float, h as float)
+    let it: Ink = rgb(0)
+    let got: Ink? = cross
+    if got != none {
+        it = got!
+    } else {
+        it = ink(ink_)
+    }
+    draw_line(x, y2 + h, x + w, y2, it, lw as float)
+    if cross != none {
+        draw_line(x, y2, x + w, y2 + h, cross!, lw as float)
+    }
+    pop_frame()
+}
+
+// nil in a cdr cw wide and h high: the slash across a square of the
+// cdr's width, in its middle.
+nil_h(x: float, y: float, cw: int, h: float, ink_: string, lw: int,
+        cross: Ink?) {
+    nil(x, y + quotient(h - cw, 2.0), cw, ink_, lw, cross)
+}
+
+// The dot's center in a cdr whose inside starts at x and is cw wide, and
+// in one at y that is h high: on a whole pixel for a 2-pixel stroke, and
+// between two for a 1-pixel one, so that the lines from it stay crisp.
+dot_x(x: float, cw: int, lw: int) -> float {
+    return x + (cw - lw) as float / 2
+}
+
+dot_y(y: float, h: float, lw: int) -> float {
+    return y + quotient(h - lw, 2.0) + lw as float / 2
+}
+
+// A box's lines, lw thick inside it, and every fill below lie on whole
+// device pixels (fill-box), so a cell is crisp wherever it lies, at any
+// scale.
+// A line n thick, but at least a device pixel, in Settings' half-size
+// miniature too.
+thin(n: int) -> float {
+    return fmax(n as float, 1 / draw_scale())
+}
+
+// The dot at (dx, my) and an arrow from it down to y1.
+down(dx: float, my: float, y1_: float, c: int, ink_: string, lw: int) {
+    head = c / 3
+    half = c / 6
+    lx = dx - lw as float / 2
+    fill_circle(dx, my, c as float / 10 + lw as float / 2, ink(ink_))
+    fill_box(lx, math.floor(my), thin(lw), y1_ - head - math.floor(my) - -1, ink(ink_))
+    items = make([]Pt, 0)
+    items.push(Pt { x: dx, y: y1_ })
+    items.push(Pt { x: dx - half, y: y1_ - head })
+    items.push(Pt { x: dx + half, y: y1_ - head })
+    fill_polygon(items, ink(ink_))
+}
+
+ring(x: float, y: float, w: float, h: float, color: string, lw: int[]) {
+    n = thin(if lw.len > 0 { lw[0] } else { 1 })
+    fill_box(x, y, w, n, ink(color))
+    fill_box(x, y + h + -n, w, n, ink(color))
+    fill_box(x, y + n, n, h - n - n, ink(color))
+    fill_box(x + w + -n, y + n, n, h - n - n, ink(color))
+}
+
+// A pair at x of any height: a car w wide and a cdr cw wide, h high,
+// each filled with its tint when it has one. The divider lies inside the
+// car, so that a cell's car is square inside.
+pair_h(x: float, y: float, w: float, h: float, cw: int, ink_: string, lw: int,
+        car_tint: Ink?, cdr_tint: Ink?) {
+    if car_tint != none {
+        fill_box(x, y, w, h, car_tint!)
+    }
+    if cdr_tint != none {
+        fill_box(x + w, y, cw as float, h, cdr_tint!)
+    }
+    items = make([]int, 0)
+    items.push(lw)
+    ring(x, y, w + cw, h, ink_, items)
+    fill_box(x + w + -lw, y, thin(lw), h, ink(ink_))
+}
+
+draw_toasts(boxes: ToastBox[]) {
+    c = cell()
+    lh = font_line_height(font("ui"))
+    bs = boxes
+    while !(bs.len == 0) {
+        b = bs[0]
+        x = toast_x(b)
+        y = toast_y(b)
+        tw = toast_w(b)
+        h = toast_h(b)
+        cw = tw - c
+        fill_box(x, y, tw, h, ink("window-bg"))
+        pair_h(x, y, cw, h, c, "cons-ink", 1, none, none)
+        draw_text(x + 2 * space(), y + (h - lh) / 2, toast_says(b), ink("text"), font("ui"))
+        if bs[1..].len == 0 {
+            nil_h(x + cw, y, c, h, "cons-ink", 1, none)
+        } else {
+            dx = dot_x(x + cw, c, 1)
+            my = dot_y(y, h, 1)
+            down(dx, my, toast_y(bs[1]), c, "cons-ink", 1)
+            fill_circle(dx, my, c as float / 10 + 0.5, toast_ink(b))
+        }
+        bs = bs[1..]
+    }
 }
 
 // Returns the room that the icons of m's entries take before their
@@ -102,104 +268,6 @@ menu_areas(m: Menu) -> Region[] {
     return items
 }
 
-// A box's lines, lw thick inside it, and every fill below lie on whole
-// device pixels (fill-box), so a cell is crisp wherever it lies, at any
-// scale.
-// A line n thick, but at least a device pixel, in Settings' half-size
-// miniature too.
-thin(n: int) -> float {
-    return fmax(n as float, 1 / draw_scale())
-}
-
-// The dot at (dx, my) and an arrow from it down to y1.
-down(dx: float, my: float, y1_: float, c: int, ink_: string, lw: int) {
-    head = c / 3
-    half = c / 6
-    lx = dx - lw as float / 2
-    fill_circle(dx, my, c as float / 10 + lw as float / 2, ink(ink_))
-    fill_box(lx, math.floor(my), thin(lw), y1_ - head - math.floor(my) - -1, ink(ink_))
-    items = make([]Pt, 0)
-    items.push(Pt { x: dx, y: y1_ })
-    items.push(Pt { x: dx - half, y: y1_ - head })
-    items.push(Pt { x: dx + half, y: y1_ - head })
-    fill_polygon(items, ink(ink_))
-}
-
-// The dot's center in a cdr whose inside starts at x and is cw wide, and
-// in one at y that is h high: on a whole pixel for a 2-pixel stroke, and
-// between two for a 1-pixel one, so that the lines from it stay crisp.
-dot_x(x: float, cw: int, lw: int) -> float {
-    return x + (cw - lw) as float / 2
-}
-
-dot_y(y: float, h: int, lw: int) -> float {
-    return y + (h - lw) / 2 + lw as float / 2
-}
-
-// nil: the slash across the cdr whose inside starts at x, crossed out in
-// the color cross when one is given. It is clipped to the inside, so that
-// the box's lines stay clean.
-nil(x: float, y: float, c: int, ink_: string, lw: int, cross: Ink?) {
-    w = c - lw
-    h = c - lw - lw
-    y2 = y + lw
-    push_clip(x, y2, w as float, h as float)
-    let it: Ink = rgb(0)
-    let got: Ink? = cross
-    if got != none {
-        it = got!
-    } else {
-        it = ink(ink_)
-    }
-    draw_line(x, y2 + h, x + w, y2, it, lw as float)
-    if cross != none {
-        draw_line(x, y2, x + w, y2 + h, cross!, lw as float)
-    }
-    pop_frame()
-}
-
-ring(x: float, y: float, w: float, h: float, color: string, lw: int[]) {
-    n = thin(if lw.len > 0 { lw[0] } else { 1 })
-    fill_box(x, y, w, n, ink(color))
-    fill_box(x, y + h + -n, w, n, ink(color))
-    fill_box(x, y + n, n, h - n - n, ink(color))
-    fill_box(x + w + -n, y + n, n, h - n - n, ink(color))
-}
-
-// A pair at x of any height: a car w wide and a cdr cw wide, h high,
-// each filled with its tint when it has one. The divider lies inside the
-// car, so that a cell's car is square inside.
-pair_h(x: float, y: float, w: float, h: int, cw: int, ink_: string, lw: int,
-        car_tint: Ink?, cdr_tint: Ink?) {
-    if car_tint != none {
-        fill_box(x, y, w, h as float, car_tint!)
-    }
-    if cdr_tint != none {
-        fill_box(x + w, y, cw as float, h as float, cdr_tint!)
-    }
-    items = make([]int, 0)
-    items.push(lw)
-    ring(x, y, w + cw, h as float, ink_, items)
-    fill_box(x + w + -lw, y, thin(lw), h as float, ink(ink_))
-}
-
-// The spacing, from the cell c (20 at the default fonts), each length
-// even so that it lands on whole device pixels at 150 % too:
-//   g = 0.3 c (6): between two neighbors, and from the edge of the cell
-//       or box a thing sits in (a card in its column, a + in a heading,
-//       text in a cell);
-//   a = 0.7 c (14): between two things a pointer links (cards, chips,
-//       tabs, menu entries, toasts), as in the title bar;
-//   the pad, 2 g: a window's or a dialog's own margin.
-// A scroll bar is a thumb g wide, with g between it and the edge it lies
-// against; what scrolls keeps g clear of it (scrollbar-margin), and the
-// thumb keeps g from the ends of its view. Things touch only where the
-// diagram says so: a pointer meets its cell, and a cdr shares its car's
-// edge.
-space() -> float {
-    return 2 * round_even(0.15 * cell())
-}
-
 // A text box holds a literal, and its marks frame the box: the opening
 // mark at its top-left corner and the closing one at its bottom-right,
 // in faint ink, for a field, an area of lines (clear of its scroll bar)
@@ -250,8 +318,12 @@ panel(x: float, y: float, w: float, h: float, flags: string[]) {
     ring(x, y, w, h, if has_text("dialog", flags) { "window-border-focus" } else if has_text("tooltip", flags) { "text-faint" } else { "cons-ink" }, [])
 }
 
+ui_draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {
+    panel(x, y, w, h, flags)
+}
+
 menu_panel(a: Region) {
-    panel(a.x, a.y, a.w, a.h, strings(["menu"]))
+    ui_draw_panel(a.x, a.y, a.w, a.h, strings(["menu"]))
 }
 
 // The entry under the mouse, or the one the keys chose, fills with ink,
@@ -303,7 +375,7 @@ draw_menu(m: Menu, areas: Region[], on: string, flags: string[]) {
             }
             px = x + pad
             pw = w - pad - pad - c
-            pair_h(px, y, pw, c, c, "cons-ink", 1, tint, none)
+            pair_h(px, y, pw, c as float, c, "cons-ink", 1, tint, none)
             e = entry_at(m, i)
             label = entry_label(e)
             icon = has_icon(e)
@@ -325,7 +397,7 @@ draw_menu(m: Menu, areas: Region[], on: string, flags: string[]) {
                 draw_text(px + pw - tx - (kw - 12), y + (c - lh) / 2, key!, if tint != none { ink_ } else { ink("text-faint") }, font2)
             }
             if next != none {
-                down(dot_x(px + pw, c, 1), dot_y(y, c, 1), next!.y, c, "cons-ink", 1)
+                down(dot_x(px + pw, c, 1), dot_y(y, c as float, 1), next!.y, c, "cons-ink", 1)
             } else {
                 nil(px + pw, y, c, "cons-ink", 1, none)
             }

@@ -178,6 +178,15 @@ add(v: *View, status: string) {
     select(v, t.id)
 }
 
+// Sets a task's status, and says so if it is done too soon.
+change_status(v: *View, id: int, s: string) {
+    was = sch_tasks.find_task(v.board, id).status
+    sch_tasks.set_status(v.board, id, s)
+    v.stale = true
+    says_ = sch_tasks.done_note(v.board, sch_tasks.find_task(v.board, id))
+    if s != was && says_ != "" { note(v.pane.shell, says_, "accent") }
+}
+
 // ---- the board: a column for each status, a card for each task
 
 status_ink(s: string) -> Ink {
@@ -405,8 +414,7 @@ show_details(v: *View, t: *Task) {
     _e = entry(v.title)
     ui.set_text(v.title, t.title)
     pick_row(side, "Status", sch_tasks.statuses(), t.status) callback |s: string| {
-        sch_tasks.set_status(v.board, id, s)
-        v.stale = true
+        change_status(v, id, s)
     }
     pick_row(side, "Kind", sch_tasks.kinds(), t.kind) callback |s: string| {
         t.kind = s
@@ -491,8 +499,7 @@ across(v: *View, t: *Task, by: int) {
     at = sch_tasks.rank(all, t.status) + by
     if at < 0 || at >= all.len { return }
     if (ui.modifiers() & 1) != 0 {
-        sch_tasks.set_status(v.board, t.id, all[at])
-        v.stale = true
+        change_status(v, t.id, all[at])
         return
     }
     col = filtered(v, all[at])

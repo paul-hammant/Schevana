@@ -1,0 +1,37 @@
+// spec_toasts: which notices show, and for how long. Times are in ms.
+import std.spec
+import sch_toasts (*)
+
+showing_now() -> string {
+    out = ""
+    for t in toasts() { out = "${out}${toast_text(t)}/${toast_color(t)} " }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "notices") {
+        spec.it("show in the order they came, each in its color") callback {
+            clear_toasts()
+            notify(0, "one", "accent")
+            notify(10, "two", "red")
+            spec.assert_str_eq(showing_now(), "one/accent two/red ", "both")
+        }
+        spec.it("go one by one, each when its five seconds are over") callback {
+            clear_toasts()
+            notify(0, "one", "accent")
+            notify(1000, "two", "red")
+            spec.assert_true(!expire(5000), "none is gone at the fifth second")
+            spec.assert_true(expire(5001), "one is, just after")
+            spec.assert_str_eq(showing_now(), "two/red ", "the other stays")
+            spec.assert_true(expire(6001), "and goes in its turn")
+            spec.assert_str_eq(showing_now(), "", "none")
+        }
+        spec.it("are five at most: the oldest makes room") callback {
+            clear_toasts()
+            for n in ["a", "b", "c", "d", "e", "f"] { notify(0, n, "red") }
+            spec.assert_str_eq(showing_now(), "b/red c/red d/red e/red f/red ", "five")
+        }
+    }
+    return spec.run_summary(fw)
+}

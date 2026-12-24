@@ -20,6 +20,7 @@ import sch_style (*)
 import sch_controls (*)
 import sch_menu (*)
 import sch_menus (*)
+import sch_toasts
 import sch_bars (Shown, BarView, see_bars)
 import flock_rules (*)
 import life
@@ -215,13 +216,26 @@ menus() {
     menu_room(1200.0, 800.0, 28.0, 734.0)
     typed = menu_of(6.0, 4.0, apps, true)
     typed.typed = "clo"
-    for s in ["spine", "curses", "interlisp", "gnome", "cons", "genera", "cadr"] {
+    sch_toasts.notify(0, "Saved shot.png", "accent")
+    sch_toasts.notify(0, "Sources reloaded", "green")
+    long_ = ""
+    for (i = 0; i < 30; i++) { long_ = "${long_}Went wrong. " }
+    sch_toasts.notify(0, long_, "red")
+    for s in ["slab", "spine", "windows", "mac", "lambda", "fold", "draft",
+              "halo", "reticle", "curses", "open-look", "interlisp", "gnome",
+              "adwaita", "cons", "genera", "cadr"] {
         _u = use_style(s)
         say_menu(s, 0, menu_of(6.0, 4.0, apps, true), "#0", false)
         say_menu(s, 1, typed, "#0", false)
         say_menu(s, 2, menu_of(1100.0, 700.0, window, false), "#1", false)
         say_menu(s, 3, menu_of(300.0, 200.0, window, false), "#3", true)
         say_menu(s, 4, menu_of(300.0, 200.0, some_, false), "", false)
+        println("toasts ${s} ")
+        boxes = toast_boxes()
+        record_drawing()
+        for b in boxes { println("toast ${n2(b.x)} ${n2(b.y)} ${n2(b.w)} ${n2(b.h)} ") }
+        draw_toasts(boxes)
+        print_drawing()
     }
 }
 

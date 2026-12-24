@@ -535,6 +535,17 @@
                      (caddr c)))))
    (menu-cases) '(0 1 2 3 4)))
 
+;; Three notices, one too long for the screen, as a style shows them.
+(define (say-toasts name boxes draw)
+  ((eval 'set-style!) name)
+  (say "toasts" name)
+  (let ([bs (boxes)])
+    (for-each
+     (lambda (b)
+       (apply say "toast" (map inexact (list-head (vector->list b) 4))))
+     bs)
+    (draw bs)))
+
 (define (say-frames name)
   (invoke-library (list 'schevana 'styles name))
   ((eval 'set-style!) name)
@@ -776,12 +787,28 @@
                                    (schevana styles curses)
                                    (schevana styles interlisp)
                                    (schevana styles genera)
-                                   (schevana styles cadr)))
+                                   (schevana styles cadr)
+                                   (schevana styles slab)
+                                   (schevana styles spine)
+                                   (schevana styles windows)
+                                   (schevana styles mac)
+                                   (schevana styles lambda)
+                                   (schevana styles fold)
+                                   (schevana styles draft)
+                                   (schevana styles halo)
+                                   (schevana styles reticle)
+                                   (schevana styles open-look)))
         (eval '(import (only (schevana base) clamp string-suffix?)
                        (schevana kits menu)))
         (for-each
          eval
-         '((define (screen-w) 1200)
+         '((define *toasts*
+             (list (vector 0 "Saved shot.png" 'accent)
+                   (vector 0 "Sources reloaded" 'green)
+                   (vector 0 (apply string-append
+                                    (make-list 30 "Went wrong. "))
+                           'red)))
+           (define (screen-w) 1200)
            (define (screen-h) 800)
            (define (desktop-rect) (values 0 28 1200 734))
            (define (draw-shadow x y w h r size)
@@ -795,7 +822,8 @@
                          (pair? (cadr x)))
                 (eval x)))
             (library-forms path)))
-         '("schevana/kits/ui.sls" "schevana/desktop/menu.sls"))
+         '("schevana/kits/ui.sls" "schevana/desktop/menu.sls"
+           "schevana/desktop/toasts.sls"))
         (frame-words!)
         ;; what measures text, by the stand-in sizes
         (for-each (lambda (x)
@@ -810,19 +838,37 @@
         ;; a block caret is a box of ink here, not the cell inverted
         (eval '(define (px-invert x y w h) (fill-box x y w h 'text)))
         (let ([plain (lambda (s)
-                       (say-menus s (eval 'menu-areas) (eval 'draw-menu)))])
-          (plain 'spine)
-          (plain 'curses)
-          (for-each take-library! '("schevana/styles/interlisp.sls"))
+                       (say-menus s (eval 'menu-areas) (eval 'draw-menu))
+                       (say-toasts s (eval 'toast-boxes)
+                                   (eval 'draw-toasts)))])
+          (for-each plain '(slab spine windows mac lambda fold draft halo
+                            reticle curses open-look))
+          (take-library! "schevana/styles/interlisp.sls")
+          (eval '(define (ui-draw-panel x y w h flags)
+                   (interlisp-panel x y w h flags)))
           (say-menus 'interlisp (eval 'interlisp-menu-areas)
                      (eval 'interlisp-draw-menu))
+          (say-toasts 'interlisp (eval 'toast-boxes) (eval 'draw-toasts))
           (for-each take-library! '("schevana/styles/adwaita/colors.sls"
                                     "schevana/styles/adwaita/text.sls"
                                     "schevana/styles/adwaita/controls.sls"
+                                    "schevana/styles/adwaita/popups.sls"
                                     "schevana/styles/gnome.sls"))
           (say-menus 'gnome (eval 'gnome-menu-areas) (eval 'gnome-draw-menu))
+          (say-toasts 'gnome (eval 'gnome-toast-boxes)
+                      (eval 'gnome-draw-toasts))
+          (for-each
+           eval
+           '((define (ui-draw-panel x y w h flags)
+               (adwaita-panel x y w h flags))
+             (define (ui-draw-highlight x y w h flags)
+               (adwaita-highlight x y w h flags))
+             (define (ui-draw-separator x y w h flags)
+               (adwaita-separator x y w h flags))))
+          (plain 'adwaita)
           (for-each take-library! '("schevana/styles/cons/cells.sls"
                                     "schevana/styles/cons/widgets.sls"
+                                    "schevana/styles/cons/popups.sls"
                                     "schevana/styles/cons/desktop.sls"))
           (for-each
            eval
@@ -833,7 +879,8 @@
                (let ([m (cons-mark-room)])
                  (list (list 'edit (+ x m) y (max 0 (- w m m)) h))))))
           (say-menus 'cons (eval 'cons-menu-areas) (eval 'cons-draw-menu))
-          (for-each take-library! '("schevana/styles/genera.sls"))
+          (say-toasts 'cons (eval 'cons-toast-boxes) (eval 'cons-draw-toasts))
+          (take-library! "schevana/styles/genera.sls")
           (for-each
            eval
            '((define (ui-draw-panel x y w h flags)

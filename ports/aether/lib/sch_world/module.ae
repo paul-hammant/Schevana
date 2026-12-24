@@ -168,8 +168,10 @@ windows(e: *Env) {
         next_pane(shell())
         return nothing()
     }
-    give(e, "notify", 1, 1) callback |args: ptr[]| {
-        note(shell(), display_val(at(args, 0)))
+    give(e, "notify", 1, 2) callback |args: ptr[]| {
+        color = if args.len > 1 { at(args, 1).text } else { "accent" }
+        if !sch_theme.is_color(color) { return fail("unknown theme key ${color}") }
+        note(shell(), display_val(at(args, 0)), color)
         return nothing()
     }
 }

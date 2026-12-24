@@ -3,7 +3,7 @@
 //   scheme --script tools/aether.ss --all
 // From schevana/styles/gnome.sls, schevana/styles/adwaita/controls.sls, schevana/styles/adwaita/colors.sls.
 //
-// Menus, as gnome- draws them.
+// Menus and toasts, as gnome- draws them.
 
 import std.math
 import std.string
@@ -12,12 +12,62 @@ import sch_core (*)
 import sch_draw (*)
 import sch_frame (*)
 import sch_menu (*)
+import sch_toasts (*)
 
 // GNOME gives its sizes for a text of 11 pt, 14⅔ pixels; ours is 15, a
 // whole number of pixels that Settings can show, so an em of GNOME's is
 // our text size less a 45th.
 adwaita_em() -> float {
     return theme("ui-font-size") * 0.9777777777777777
+}
+
+// The world's notices belong to the desktop, not to a window, as the
+// Shell's do, so they are its banners (shell widgets/_notifications.scss,
+// _message-list.scss): at the top in the middle, under the bar, 34 em
+// wide and at least 64 high (3-12), 8 apart. Returns (#(x y w h text
+// color) ...).
+toast_boxes() -> ToastBox[] {
+    bw = fmin(round_even(34 * adwaita_em()), screen_w() - 24)
+    h = fmax(64.0, round_even(42 + font_line_height(font("ui"))))
+    dx, dy, dw, _got = desktop_rect()
+    ts = toasts()
+    y = dy + 6
+    items = make([]ToastBox, 0)
+    let acc: ToastBox[] = items
+    while true {
+        if ts.len == 0 {
+            items2 = make([]ToastBox, 0)
+            for (k = acc.len - 1; k >= 0; k--) { items2.push(acc[k]) }
+            return items2
+        }
+        t = ts[0]
+        ts = ts[1..]
+        items3 = make([]ToastBox, 0)
+        items3.push(toast_box(dx + math.floor((dw - bw) / 2), y, bw, h, text_fit(toast_text(t), bw - 24, font("ui")), toast_color(t)))
+        for one in acc { items3.push(one) }
+        acc = items3
+        y = y + h + 8
+    }
+}
+
+// A banner: a card 16 round, #54545a in the Shell's dark style, over its
+// shadow (shell widgets/_notifications.scss:7-12, _message-list.scss:
+// 88-94). 6 inside it is its header, 24 high, with the source dimmed:
+// its icon 16 across, here a dot of the notice's color, and Schevana in
+// bold (108-133). Under the header is the notice.
+draw_toasts(boxes: ToastBox[]) {
+    lh = font_line_height(font("ui"))
+    for b in boxes {
+        x = toast_x(b)
+        y = toast_y(b)
+        w = toast_w(b)
+        h = toast_h(b)
+        soft_shadow(x, y, w, h, 16.0, 8.0)
+        fill_box(x, y, w, h, ink("adwaita-shell-card"), 16.0)
+        fill_circle(x + 12 + 8, y + 6 + 12, 7.0, toast_ink(b))
+        draw_text(x + 12 + 16 + 6, y + 6 + (24 - lh) / 2, "Schevana", ink("adwaita-shell-dim"), font("ui-bold"))
+        draw_text(x + 12, y + 6 + 24 + 6, toast_says(b), ink("adwaita-shell-text"), font("ui"))
+    }
 }
 
 // An item's icon (shell widgets/_popovers.scss:70-72) is 16 pixels in

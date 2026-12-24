@@ -1614,7 +1614,7 @@
        [(char) "int"] [(symbol) "string"] [(text) "byte[]"] [(ink) "Ink"]
        [(pt) "Pt"] [(font) "Font"] [(plist) "Plist"] [(win) "Frame"]
        [(region) "Region"] [(mark) "Mark"] [(menu) "Menu"]
-       [(entry) "Entry"]
+       [(entry) "Entry"] [(toast) "Toast"] [(banner) "ToastBox"]
        [else (symbol->string t)])]
     [else
      (case (car t)

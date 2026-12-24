@@ -1,0 +1,70 @@
+// sch_toasts: the notices that are showing, as data, and what the styles'
+// drawing of them (menus_*) asks. sch_desktop shows them, over everything.
+
+exports (
+    Toast, ToastBox, notify, expire, clear_toasts, toasts, toast_text,
+    toast_color, toast_box, toast_x, toast_y, toast_w, toast_h, toast_says,
+    toast_ink, TOAST_MS, MOST_TOASTS
+)
+
+import sch_draw (*)
+
+const TOAST_MS: int = 5000
+const MOST_TOASTS: int = 5
+
+struct Toast { until: long, text: string, color: string }
+
+struct ToastBox {
+    x: float
+    y: float
+    w: float
+    h: float
+    says: string
+    color: string
+}
+
+var showing: Toast[]? = none
+
+// The ones that show, the oldest first.
+toasts() -> Toast[] {
+    out = make([]Toast, 0)
+    if showing != none { for t in showing! { out.push(t) } }
+    return out
+}
+
+clear_toasts() { showing = none }
+
+// Shows a notice for five seconds from now, in ms; the oldest goes when there
+// are more than five. Its color is a key of the theme.
+notify(now: long, text: string, color: string) {
+    was = toasts()
+    out = make([]Toast, 0)
+    from = if was.len >= MOST_TOASTS { was.len - MOST_TOASTS + 1 } else { 0 }
+    for (i = from; i < was.len; i++) { out.push(was[i]) }
+    out.push(Toast { until: now + TOAST_MS, text: text, color: color })
+    showing = out
+}
+
+// Lets go of those whose time has passed, and returns whether any had.
+expire(now: long) -> bool {
+    was = toasts()
+    out = make([]Toast, 0)
+    for t in was { if t.until >= now { out.push(t) } }
+    gone = out.len < was.len
+    if gone { showing = out }
+    return gone
+}
+
+toast_text(t: Toast) -> string { return t.text }
+toast_color(t: Toast) -> string { return t.color }
+
+toast_box(x: float, y: float, w: float, h: float, says: string,
+          color: string) -> ToastBox {
+    return ToastBox { x: x, y: y, w: w, h: h, says: says, color: color }
+}
+toast_x(b: ToastBox) -> float { return b.x }
+toast_y(b: ToastBox) -> float { return b.y }
+toast_w(b: ToastBox) -> float { return b.w }
+toast_h(b: ToastBox) -> float { return b.h }
+toast_says(b: ToastBox) -> string { return b.says }
+toast_ink(b: ToastBox) -> Ink { return ink(b.color) }
