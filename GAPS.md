@@ -61,6 +61,13 @@ taken out: the history of this file has it.
 - The guide to closures says that they capture by value. Closures share a
   local that one of them sets, which is what a program wants of them.
 
+## aether-ui: bugs
+
+- **`focus` on a textarea doesn't let it be typed in (GTK).** The focus goes to
+  the scrolled window around the text, and typing goes nowhere until the text is
+  clicked. Fixed in `vendor/aether-ui` here, in a commit of its own with a spec
+  that fails without it (`textarea_demo`), to be taken upstream.
+
 ## aether-ui: missing
 
 - Canvas text can't be turned. The titles up the windows' sides are drawn from
