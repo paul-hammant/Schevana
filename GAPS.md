@@ -81,7 +81,20 @@ taken out: the history of this file has it.
 - The pointer's real motion is ignored while the driver is on, so what follows
   it (hover, a drag) can be driven only through the canvas's own routes.
 
+- **`gpuview` hands over a view with depth testing on and a depth buffer that
+  nobody has cleared (GTK).** A shader over the whole view then draws nothing,
+  with no error. The guide could say so, or the view could begin with it off;
+  `sch_gpu` turns it off.
+
 ## ae3d
 
-Nothing is known yet, as nothing here uses it. The GPU's shaders are where the
-port will first try it.
+`ae3d.gpu` wrote Rings' six paints out in OpenGL's language the first time, and
+what the GPU draws is what the same functions compute here, to one part in 255.
+
+- **It can't be had by itself.** `ae3d.gpu` and `ae3d.shaderlib` need nothing
+  else of the engine, and any program with a `gpuview` could use them, but they
+  come with a tree of 226 MB. A package of their own, or a place in Aether's
+  `contrib`, would do.
+- A paint that is translated has to be written in `ae3d.shaderlib`'s words, as a
+  quote takes neither a cast (`x as float`) nor `math.sin`. Were those taken, a
+  function that is there already could be `@quotable` as it stands.
