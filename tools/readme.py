@@ -22,7 +22,7 @@ APPS = [
     ("repl", "REPL", "A small Scheme in Aether, a text editor drawn in bitmap fonts, completion",
      ["edit", "complete"], ["lisp", "proc", "vat", "sweep", "undo", "desktop"], "schevana/apps/repl.sls"),
     ("settings", "Settings", "Every style in small, a color editor; the options translated",
-     ["palettes", "hues", "controls"], ["saved", "desktop"], "schevana/apps/settings.sls"),
+     ["palettes", "hues", "controls"], ["looks", "saved", "desktop"], "schevana/apps/settings.sls"),
     ("monitor", "Monitor", "Charts and a profiler of the desktop's own frames",
      ["charts"], ["profile", "proc", "desktop"], "schevana/apps/monitor.sls"),
     ("environments", "Environments", "Sandboxes, namespaces and threads of that Scheme, in a tree",

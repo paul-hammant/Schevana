@@ -78,9 +78,11 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   compute shaders, a step of it and each bird's place on the screen, still run
   on the CPU, on four threads.
   Boids 3D takes up to 2000 birds, not 4096.
-- Settings has no typefaces to choose, no Overrides that hold in every style,
-  no saving a style as a new one, and no Display or Paths tab. Of the
-  behaviors it has the two that the port knows.
+- Settings' Display has the full screen alone: the toolkit has no scale of its
+  own to set, and shows frames as it sees fit. There is no Paths tab, as a
+  compiled program loads no libraries. A style that you save is kept with the
+  rest of the look, not in a file of Scheme. Of the fifteen behaviors it has the
+  six that the port knows.
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band,
   as nothing here can tell them apart. Late is past one and a half sixtieths

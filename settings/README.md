@@ -1,12 +1,16 @@
 # Settings
 
-The look of everything: seventeen styles, eighteen palettes, each style's own options, every color, and the sizes of the text. A change shows at once and is kept for the style it was made in.
+The look of everything: seventeen styles, eighteen palettes, each style's own options, every color, and the text's typefaces and sizes. A change shows at once and is kept for the style it was made in; pinned, it holds in every style that leaves it to you. Your changes can be saved as a style of their own.
 
 The original is [schevana/apps/settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/LOOKS.md)).
 
 ![The styles, each in small as its own code draws it](settings.png)
 
 *The styles, each in small as its own code draws it*
+
+![Spine's options, with two that hold in every style](settings_options.png)
+
+*Spine's options, with two that hold in every style*
 
 ![A color of Genera's, by hue, saturation and lightness](settings_colors.png)
 
@@ -17,7 +21,7 @@ The original is [schevana/apps/settings.sls](https://github.com/paul-hammant/Sch
 | Original | `schevana/apps/settings.sls` |
 | Port | [`app_settings.ae`](app_settings.ae), by hand; the options are translated into [`sch_options`](../lib/sch_options/module.ae) |
 | Stands on | `sch_preview`, `sch_options`, `sch_hues`, `sch_saved`, `sch_table` |
-| Checked by | oracle `palettes`, `hues`, `controls`; unit `spec_saved`; desktop |
+| Checked by | oracle `palettes`, `hues`, `controls`; unit `spec_looks`, `spec_saved`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -60,7 +64,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-The palettes, the controls and the color arithmetic are held to Schevana's. `spec_saved` keeps the look through a damaged file and a newer one. The desktop spec changes the style in use and takes it back. There are no typefaces to choose, no Overrides, no saving a style as a new one, and no Display or Paths tab.
+The palettes, the controls and the color arithmetic are held to Schevana's. `spec_saved` keeps the look through a damaged file and a newer one. `spec_looks` holds each setting to the first of the layers that has it, and a saved style to what it was made from. The desktop spec changes the style in use and takes it back, pins a setting, and saves a style. The Display tab has the full screen alone, and there is no Paths tab: a compiled program loads no libraries.
 
 ## The pictures
 
