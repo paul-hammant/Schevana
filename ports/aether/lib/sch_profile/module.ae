@@ -259,8 +259,12 @@ most_first(cs: Consumer[]) -> Consumer[] {
 }
 
 measured(p: *Profile, subject: int, phase: int, seconds: int) -> Consumer {
-    first = since(p, seconds)
     last = newest(p)
+    if last < oldest(p) {
+        return Consumer { subject: subject, phase: phase, rate: 0.0, average: 0.0, longest: 0.0,
+                          calls: 0.0 }
+    }
+    first = since(p, seconds)
     let sum: long = 0
     let longest: long = 0
     ran = 0

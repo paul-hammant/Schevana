@@ -92,7 +92,12 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
     }
     _h = ui.on_hover(ui.canvas_widget(t.cid)) callback |inside: int| {
         t.over = inside != 0
-        paint(t)
+        // The pointer leaves a table that is being taken away too, when what
+        // its rows tell of may be gone: it is painted if it is still there.
+        _t = ui.timer_once(1) callback {
+            _x, _y, w, _h2 = ui.widget_rect(ui.canvas_widget(t.cid))
+            if w > 0 { paint(t) }
+        }
     }
     ui.canvas_on_move(t.cid) callback |x: float, y: float| { move(t, x, y) }
     ui.canvas_on_click(t.cid) callback |x: float, y: float| { press(t, x, y) }

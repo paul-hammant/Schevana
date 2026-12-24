@@ -1266,6 +1266,12 @@ raise_over(d: *Desktop) {
 
 // ---- what lies over the windows and has every press: a dialog, a calendar
 
+// While this has the keyboard no key goes further: an arrow would go on to the
+// toolkit, which takes it to the next widget that way, maybe another window's.
+keeps_keys(d: *Desktop, cid: int) {
+    ui.canvas_on_key(cid) callback |key: string| { desktop_key(d, key, ui.modifiers()) }
+}
+
 // A canvas over them all, whose keys go to key, by Schevana's names.
 open_over(label: string, key: @keep fn) -> int {
     d = the_shell as *Desktop
@@ -1277,6 +1283,7 @@ open_over(label: string, key: @keep fn) -> int {
     ui.a11y_role(d.over, "dialog")
     ui.a11y_label(d.over, label)
     ui.set_focusable(d.over, 1)
+    keeps_keys(d, cid)
     ui.focus(d.over)
     return cid
 }
@@ -1419,6 +1426,7 @@ show_menu(d: *Desktop, m: Menu, what: string) {
     d.launcher = ui.canvas_widget(cid)
     ui.a11y_role(d.launcher, "menu")
     ui.set_focusable(d.launcher, 1)
+    keeps_keys(d, cid)
     ui.canvas_on_click(cid) callback |x: float, y: float| {
         d.menu_held = true
         _p = point_menu(d, x, y)
