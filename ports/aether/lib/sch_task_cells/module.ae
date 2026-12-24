@@ -3,6 +3,7 @@
 exports (list_columns, tree_columns, draw_cell, draw_node, id_width,
          titles, named)
 
+import std.math
 import std.string
 import sch_core (*)
 import sch_draw (*)
@@ -58,7 +59,13 @@ shown(x: string) -> string {
 
 fitted(b: *Board, w: float, keys: string[], drops: string[]) -> Column[] {
     all = make([]Column, 0)
-    for k in keys { all.push(made(b, k)) }
+    for k in keys {
+        c = made(b, k)
+        // whole pixels: its longest word just fits, and must not be cut for
+        // what adding up its place loses
+        c.w = math.ceil(c.w)
+        all.push(c)
+    }
     return fit_columns(w, all, drops, 13.0 * font_line_height(font("ui")))
 }
 
