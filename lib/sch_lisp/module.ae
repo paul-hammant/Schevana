@@ -27,7 +27,7 @@ exports (
     child_named, drop,
     children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn, turn_on, turn_apart,
     take_turn, sweep_all, made_count, eval_val, run_built_in,
-    pin, unpin
+    pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
 )
 
 import std.heap
@@ -65,6 +65,8 @@ struct Val {
     most: int
     outside: bool       // it is for the program's first thread to run
     seen: int           // by the last sweep that reached it
+    twin: *Val          // its copy, made by the copying of that number
+    twin_of: int
 }
 
 struct Env {
@@ -79,6 +81,8 @@ struct Env {
     targets: string[]
     id: int
     seen: int
+    twin: *Env          // as a value's
+    twin_of: int
 }
 
 struct Result { value: *Val, printed: string, error: string }
@@ -245,6 +249,7 @@ struct Turn {
     error: string
     trace: string[]         // the procedures that were running when it went wrong
     trace_vars: string[]
+    trace_envs: ptr[]       // the variables themselves, or null for a built-in's
     printed: string
     fuel: long
     limit: long             // how many steps a form may take; 0 for no end
@@ -286,6 +291,8 @@ struct Heap {
     envs: ptr[]             // those of calls
     homes: ptr[]            // the tree's, which stay
     turns: ptr[]            // who is in the middle of something
+    held: ptr[]             // values that somebody outside has (hold)
+    frames: ptr[]           // the variables of what went wrong last
     sweeps: int
     live: int               // what the last sweep that could free it all left
     sweep_at: int
@@ -303,6 +310,8 @@ new_heap() -> *Heap {
     h.envs = make([]ptr, 0)
     h.homes = make([]ptr, 0)
     h.turns = make([]ptr, 0)
+    h.held = make([]ptr, 0)
+    h.frames = make([]ptr, 0)
     h.sweep_at = SWEEP_AT
     h.most = MOST
     h.nil_ = lasting_val(NIL)
@@ -319,6 +328,7 @@ turn_on(h: @keep *Heap) -> *Turn {
     t.error = ""
     t.trace = make([]string, 0)
     t.trace_vars = make([]string, 0)
+    t.trace_envs = make([]ptr, 0)
     t.printed = ""
     t.limit = 2000000
     t.heap = h
@@ -406,6 +416,8 @@ sweep(t: *Turn) {
         if w.at_env != null { envs.push(w.at_env as ptr) }
         if w.at_inside != null { envs.push(w.at_inside as ptr) }
     }
+    for one in h.held { vals.push(one) }
+    for one in h.frames { if one != null { envs.push(one) } }
     // (what is pinned is the oldest, and as none of it goes, stays so)
     pin_vals = 0
     pin_envs = 0
@@ -461,6 +473,34 @@ sweep(t: *Turn) {
 sweep_all() {
     t = turn()
     if t.heap.keeps { sweep(t) }
+}
+
+// v stays, whoever sweeps, until it is let go as often as it was held.
+hold(v: @keep *Val) {
+    h = turn().heap
+    h.held.push(v as ptr)
+}
+let_go(v: *Val) {
+    h = turn().heap
+    left = make([]ptr, 0)
+    found = false
+    for o in h.held {
+        if !found && o == v as ptr { found = true } else { left.push(o) }
+    }
+    h.held = left
+}
+
+// Keeps the variables of the procedures that were running when t went wrong,
+// until the next that does; what trace_of names, the innermost first.
+keep_frames(t: *Turn) {
+    kept = make([]ptr, 0)
+    for n in t.trace_envs { kept.push(n) }
+    t.heap.frames = kept
+}
+kept_frames(h: *Heap) -> ptr[] {
+    out = make([]ptr, 0)
+    for n in h.frames { out.push(n) }
+    return out
 }
 
 // How many of the values and environments that were made there are.
@@ -553,7 +593,8 @@ lookup(e: *Env, name: string) -> *Val {
         if v != null { return v }
         if at.sealed {
             target = shared_from(at, name)
-            return if target != "" { lookup(at.parent, target) } else {
+            // (what a thread was shared is a copy, among its own)
+            return if target != "" && at.kind != "thread" { lookup(at.parent, target) } else {
                 own_value(scheme_alone(), name) }
         }
         at = at.parent
@@ -708,6 +749,100 @@ give(e: *Env, name: string, least: int, most: int, run: @keep fn) {
     v.least = least
     v.most = most
     define(e, name, v)
+}
+
+// ---- from one heap to another
+
+struct Copying { of: int, into: *Env, procedures: bool, wrong: string }
+var copyings: int = 0
+
+// A copy of v for t, whose heap is another's, and "", or null and why there is
+// none: only data goes, and with `procedures` also those. One of those takes
+// along the variables that it closed over, and finds the names it uses
+// otherwise from `into` on. Nobody may be at work in either heap.
+copy_to(t: *Turn, into: @keep *Env, v: *Val, procedures: bool) -> (*Val, string) {
+    before = turn()
+    take_turn(t)
+    copyings = copyings + 1
+    c = heap.new(Copying)
+    c.of = copyings
+    c.into = into
+    c.procedures = procedures
+    c.wrong = ""
+    out = copied(c, v)
+    take_turn(before)
+    if c.wrong != "" { return (null, c.wrong) }
+    return (out, "")
+}
+
+copied(c: *Copying, v: *Val) -> *Val {
+    if v == null { return null }
+    if v.twin_of == c.of { return v.twin }
+    if v.kind == PAIR { return copied_list(c, v) }
+    let out: *Val = null
+    if v.kind == NIL {
+        out = nil()
+    } else if v.kind == NOTHING {
+        out = nothing()
+    } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT {
+        if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_alone(), v.text) }
+        if v.kind == LAMBDA && c.procedures { out = new_val(LAMBDA) }
+        if out == null {
+            c.wrong = if c.procedures { "${show_val(v)} is the world's alone" } else {
+                "${show_val(v)}: only data goes, and no procedure" }
+            return null
+        }
+    } else {
+        out = new_val(v.kind)
+        out.number = v.number
+        out.exact = v.exact
+    }
+    v.twin = out
+    v.twin_of = c.of
+    if v.kind == LAMBDA {
+        // (its own copy is known by now, as it may be among its variables)
+        out.head = copied(c, v.head)
+        out.tail = copied(c, v.tail)
+        out.env = copied_env(c, v.env)
+    }
+    if v.kind != NIL && v.kind != NOTHING && v.kind != PRIMITIVE { out.text = v.text }
+    return out
+}
+
+// Along the list, which may be longer than the stack is deep.
+copied_list(c: *Copying, v: *Val) -> *Val {
+    first = new_val(PAIR)
+    to = first
+    at = v
+    while true {
+        at.twin = to
+        at.twin_of = c.of
+        to.head = copied(c, at.head)
+        if c.wrong != "" { return null }
+        next = at.tail
+        if next.kind != PAIR || next.twin_of == c.of {
+            to.tail = copied(c, next)
+            return first
+        }
+        to.tail = new_val(PAIR)
+        to = to.tail
+        at = next
+    }
+}
+
+copied_env(c: *Copying, e: *Env) -> *Env {
+    // one of the tree's stands for all that the copy's own place has
+    if e == null || e.name != "" || e.parent == null { return c.into }
+    if e.twin_of == c.of { return e.twin }
+    out = new_env("", null)
+    e.twin = out
+    e.twin_of = c.of
+    out.parent = copied_env(c, e.parent)
+    for (i = 0; i < e.names.len; i++) {
+        out.names.push(e.names[i])
+        out.values.push(copied(c, e.values[i] as *Val) as ptr)
+    }
+    return out
 }
 
 // ---- reading
@@ -873,6 +1008,7 @@ begin_turn() -> *Turn {
     t.entered_env = null
     t.trace = make([]string, 0)
     t.trace_vars = make([]string, 0)
+    t.trace_envs = make([]ptr, 0)
     t.printed = ""
     t.fuel = t.limit
     return t
@@ -997,7 +1133,7 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
     while true {
         v = eval_once(x, e)
         if v == null {
-            if running != null { note_trace(running, vars_of(inside_)) }
+            if running != null { note_trace(running, vars_of(inside_), inside_) }
             return null
         }
         if !is_later(v) { return v }
@@ -1073,7 +1209,7 @@ apply_val(f: *Val, args: ptr[]) -> *Val {
         t.entered = null
         inside_ = t.entered_env
         v = settled(v)
-        if v == null { note_trace(f, vars_of(inside_)) }
+        if v == null { note_trace(f, vars_of(inside_), inside_) }
     }
     return v
 }
@@ -1100,7 +1236,7 @@ enter(f: *Val, args: ptr[]) -> *Val {
         t0 = turn()
         v = if f.outside && t0.asks { asked(t0, f, args) } else { run_built_in(f, args) }
         if v == null && !failed() { return nothing() }
-        if v == null { note_trace(f, args_text(args)) }
+        if v == null { note_trace(f, args_text(args), null) }
         return v
     }
     if f.kind != LAMBDA {
@@ -1126,18 +1262,19 @@ enter(f: *Val, args: ptr[]) -> *Val {
         define(e, at.text, list_of(rest))
     }
     out = eval_body(f.tail, e)
-    if out == null { note_trace(f, vars_of(e)) }
+    if out == null { note_trace(f, vars_of(e), e) }
     t = turn()
     t.entered = f
     t.entered_env = e
     return out
 }
 
-note_trace(f: *Val, vars: string) {
+note_trace(f: *Val, vars: string, e: @keep *Env) {
     t = turn()
     if t.trace.len >= 40 { return }
     t.trace.push(show_val(f))
     t.trace_vars.push(vars)
+    t.trace_envs.push(e as ptr)
 }
 
 // A value as far as a line of a trace has room for it.

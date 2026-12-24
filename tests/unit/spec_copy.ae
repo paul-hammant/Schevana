@@ -1,0 +1,121 @@
+// spec_copy: values that go from one heap to another, as copies, and the
+// frames of what went wrong.
+import std.heap
+import std.spec
+import sch_lisp (*)
+
+struct Two { here: *Env, mine: *Turn, there: *Env, its: *Turn }
+
+// A world that frees what it can, and an environment apart from it.
+two() -> *Two {
+    w = heap.new(Two)
+    w.mine = new_turn()
+    take_turn(w.mine)
+    w.mine.heap.keeps = true
+    w.here = new_env("/", null)
+    builtins(w.here)
+    w.there = fork(w.here, "thread", "a")
+    w.its = turn_apart(w.there)
+    return w
+}
+
+// What a text gives here, there as the name x; "" or why it can't be.
+sent(w: *Two, text: string, procedures: bool) -> string {
+    take_turn(w.mine)
+    v = eval_text(w.here, text).value
+    c, err = copy_to(w.its, w.there, v, procedures)
+    take_turn(w.its)
+    if c != null { define(w.there, "x", c) }
+    return err
+}
+says(w: *Two, text: string) -> string {
+    take_turn(w.its)
+    r = eval_text(w.there, text)
+    out = if r.error != "" { r.error } else { show_val(r.value) }
+    sweep_all()
+    take_turn(w.mine)
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a copy") {
+        spec.it("is what the value was, and nothing of it") callback {
+            w = two()
+            spec.assert_str_eq(sent(w, "(define l (list 1 2.5 \"a\\\"b\" 'c #t '() '(d . e))) l", false), "", "data goes")
+            take_turn(w.mine)
+            _r = eval_text(w.here, "(set! l '())")
+            sweep_all()
+            spec.assert_str_eq(says(w, "x"), "(1 2.5 \"a\\\"b\" c #t () (d . e))", "all of it, when the first is gone")
+            spec.assert_str_eq(says(w, "(eq? '() (car (cdr (cdr (cdr (cdr (cdr x)))))))"), "#t", "with their own nothing")
+        }
+        spec.it("may be of a very long list") callback {
+            w = two()
+            spec.assert_str_eq(sent(w, "(let loop ([i 0] [l '()]) (if (< i 100000) (loop (+ i 1) (cons i l)) l))", false), "", "it goes")
+            spec.assert_str_eq(says(w, "(length x)"), "100000", "all of it")
+        }
+        spec.it("of data has no procedure in it") callback {
+            w = two()
+            for t in ["car", "(lambda (x) x)", "(list 1 (list car))"] {
+                spec.assert_contains(sent(w, t, false), "no procedure", t)
+            }
+        }
+        spec.it("of a procedure takes along what it closed over, and finds the rest there") callback {
+            w = two()
+            spec.assert_str_eq(sent(w, "(define k 100) (define (from n) (lambda (y) (set! n (+ n y)) (list n k))) (from 5)", true), "", "it goes")
+            _d = says(w, "(define k 7)")
+            spec.assert_str_eq(says(w, "(x 1)"), "(6 7)", "its variable, and the name that is there")
+            spec.assert_str_eq(says(w, "(x 1)"), "(7 7)", "which it changes")
+            spec.assert_str_eq(sent(w, "(let loop ([i 3]) (if (= i 0) loop (loop (- i 1))))", true), "", "one that knows itself")
+            spec.assert_str_eq(says(w, "(procedure? (x 2))"), "#t", "still does")
+            spec.assert_str_eq(sent(w, "map", true), "", "Scheme's own")
+            spec.assert_str_eq(says(w, "(x car '((1) (2)))"), "(1 2)", "is the one there")
+        }
+        spec.it("of what touches the desktop there is none") callback {
+            w = two()
+            give(w.here, "knock", 0, 0) callback |_a: ptr[]| { return nothing() }
+            own_value(w.here, "knock").outside = true
+            spec.assert_contains(sent(w, "knock", true), "knock", "it is named")
+            spec.assert_contains(sent(w, "(list (lambda () knock) knock)", true), "knock", "inside a list")
+        }
+    }
+    spec.describe(fw, "a value that is held") {
+        spec.it("stays until it is let go") callback {
+            w = two()
+            take_turn(w.mine)
+            v = eval_text(w.here, "(list 1 2 3)").value
+            hold(v)
+            hold(v)
+            sweep_all()
+            let_go(v)
+            sweep_all()
+            spec.assert_str_eq(show_val(v), "(1 2 3)", "held once more")
+            before = made_count()
+            let_go(v)
+            sweep_all()
+            spec.assert_true(made_count() < before, "and gone")
+        }
+    }
+    spec.describe(fw, "the frames of what went wrong") {
+        spec.it("can be evaluated in, for as long as they are kept") callback {
+            w = two()
+            take_turn(w.mine)
+            r = eval_text(w.here, "(define g 1) (define (inner x) (let ([y (* x 2)]) (+ g (car y)))) (define (outer a) (+ 1 (inner (+ a 1)))) (outer 4)")
+            spec.assert_contains(r.error, "car", "it went wrong")
+            keep_frames(turn())
+            kept = kept_frames(turn().heap)
+            spec.assert_eq(kept.len, trace_of().len, "a frame for each that ran")
+            sweep_all()
+            _more = eval_text(w.here, "(let loop ([i 0]) (if (< i 50000) (loop (+ i 1)) i))")
+            sweep_all()
+            seen = ""
+            for e in kept {
+                if e == null { continue }
+                got = eval_text(e as *Env, "(if (< 0 1) (list g x) 0)")
+                if got.error == "" { seen = "${seen}${show_val(got.value)}" }
+            }
+            spec.assert_contains(seen, "(1 5)", "inner's x, and the world's g")
+        }
+    }
+    return spec.run_summary(fw)
+}
