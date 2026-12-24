@@ -77,6 +77,43 @@ main() {
             spec.assert_eq(clock.state, MINIMIZED, "then away")
             spec.assert_eq(d.focus, repl.id, "and the other has it")
         }
+        spec.it("shades one up to its title, and back") callback {
+            d, clock, repl = schevana_desk()
+            set_frame(d, 1, 24, 1, 1)
+            was = box(clock)
+            toggle_shade(d, clock)
+            spec.assert_eq(clock.h, 25, "its frame's top and bottom")
+            spec.assert_true(is_shaded(clock), "it is shaded")
+            move_win(d, clock, 500, 60)
+            resize_win(d, clock, 400, 400)
+            spec.assert_eq(clock.h, 25, "it isn't sized while it is")
+            move_win(d, clock, 930, 60)
+            toggle_shade(d, clock)
+            spec.assert_str_eq(box(clock), was, "as it was")
+            toggle_shade(d, repl)
+            toggle_maximize(d, repl.id)
+            spec.assert_true(!is_shaded(repl), "a maximized one isn't shaded")
+            toggle_shade(d, repl)
+            spec.assert_true(!is_shaded(repl), "and can't be")
+            toggle_maximize(d, repl.id)
+            spec.assert_true(repl.h > 100, "and goes back whole")
+        }
+        spec.it("keeps a shaded one shaded in another frame, and no title shades none") callback {
+            d, clock, _repl = schevana_desk()
+            set_frame(d, 1, 24, 1, 1)
+            whole = clock.h
+            toggle_shade(d, clock)
+            set_frame(d, 2, 30, 2, 2)
+            spec.assert_eq(clock.h, 32, "the new one's")
+            toggle_shade(d, clock)
+            spec.assert_eq(clock.h, whole + 7, "what it holds has kept its size")
+            toggle_shade(d, clock)
+            tile(d)
+            spec.assert_true(!is_shaded(clock), "tiled, it is whole")
+            set_frame(d, 28, 0, 0, 0)
+            toggle_shade(d, clock)
+            spec.assert_true(!is_shaded(clock), "a spine has nothing to show of it")
+        }
         spec.it("keeps a maximized window maximized through the taskbar") callback {
             d, clock, _repl = schevana_desk()
             toggle_maximize(d, clock.id)

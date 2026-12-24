@@ -11,7 +11,7 @@ exports (
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
-    set_frame, is_under
+    set_frame, is_under, is_shaded, shade, unshade, toggle_shade
 )
 
 import std.heap
@@ -43,6 +43,7 @@ struct Win {
     old_w: int
     old_h: int
     owner: int
+    whole_h: int        // its height while it is shaded, or 0
 }
 
 // The desktop's room, under the top bar and over the taskbar, and its
@@ -98,8 +99,11 @@ focused(d: *Desk) -> *Win { return find_win(d, d.focus) }
 set_frame(d: *Desk, left: int, top: int, right: int, bottom: int) {
     dw = left + right - d.left - d.right
     dh = top + bottom - d.top - d.bottom
+    shaded = make([]ptr, 0)
     for p in d.wins {
         w = p as *Win
+        if is_shaded(w) { shaded.push(p) }
+        unshade(w)
         if w.state != MAXIMIZED {
             w.w = w.w + dw
             w.h = w.h + dh
@@ -111,6 +115,27 @@ set_frame(d: *Desk, left: int, top: int, right: int, bottom: int) {
     d.top = top
     d.right = right
     d.bottom = bottom
+    for p in shaded { shade(d, p as *Win) }
+}
+
+// A shaded window shows only the top and bottom of its frame.
+is_shaded(w: *Win) -> bool { return w.whole_h > 0 }
+
+shade(d: *Desk, w: *Win) {
+    // (with no title along the top there would be nothing left of it)
+    if is_shaded(w) || w.state != NORMAL || d.top + d.bottom == 0 { return }
+    w.whole_h = w.h
+    w.h = d.top + d.bottom
+}
+
+unshade(w: *Win) {
+    if !is_shaded(w) { return }
+    w.h = w.whole_h
+    w.whole_h = 0
+}
+
+toggle_shade(d: *Desk, w: *Win) {
+    if is_shaded(w) { unshade(w) } else { shade(d, w) }
 }
 
 // Whether a window over w covers any of it.
@@ -274,6 +299,7 @@ toggle_maximize(d: *Desk, id: int) {
         restore(d, w)
         return
     }
+    unshade(w)
     keep_box(w)
     w.state = MAXIMIZED
     fill_desk(d, w)
@@ -292,7 +318,7 @@ move_win(d: *Desk, w: *Win, x: int, y: int) {
 }
 
 resize_win(d: *Desk, w: *Win, width: int, height: int) {
-    if w.state == MAXIMIZED { return }
+    if w.state == MAXIMIZED || is_shaded(w) { return }
     w.w = imax(w.min_w + d.left + d.right, width)
     w.h = imax(w.min_h, height)
 }
@@ -313,6 +339,7 @@ tile(d: *Desk) {
     for p in d.wins {
         w = p as *Win
         if is_visible(w) {
+            unshade(w)
             w.state = NORMAL
             w.x = d.x + gap + (cw * (i % cols)) as int
             w.y = d.y + gap + (ch * (i / cols)) as int
@@ -329,6 +356,7 @@ cascade(d: *Desk) {
     for p in d.wins {
         w = p as *Win
         if w.state == MAXIMIZED { restore(d, w) }
+        unshade(w)
         place(d, w)
     }
 }

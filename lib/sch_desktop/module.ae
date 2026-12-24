@@ -556,7 +556,8 @@ frame_of(p: *Pane) -> Frame {
     return Frame { app: w.app, title: w.title, w: w.w as float, h: w.h as float,
                    maximized: w.state == sch_wm.MAXIMIZED,
                    covered: sch_wm.is_under(p.shell.desk, w),
-                   pop_up: w.owner != 0, icon: w.owner == 0 }
+                   pop_up: w.owner != 0, icon: w.owner == 0,
+                   shaded: sch_wm.is_shaded(w) }
 }
 
 // How much of a new window is its frame, by the style in use.
@@ -676,7 +677,19 @@ wire_frame(p: *Pane) {
         open_window_menu(p, p.win.x + x as int, p.win.y + y as int)
     }
     ui.canvas_on_double_click(p.face) callback |x: float, y: float| {
-        if region_at(frame_of(p), x, y) == "title" { maximize_pane(p) }
+        if region_at(frame_of(p), x, y) == "title" {
+            match look_text("title-double-click") {
+                "shade" -> { shade_pane(p) }
+                "minimize" -> { minimize_pane(p) }
+                "maximize" -> { maximize_pane(p) }
+                _ -> { }
+            }
+        }
+    }
+    ui.canvas_on_scroll(p.face) callback |_dx: float, dy: float| {
+        // on a title that the wheel shades, up rolls the window up
+        if look_text("title-wheel") == "shade" && p.hover == "title" &&
+                (dy < 0.0) != sch_wm.is_shaded(p.win) { shade_pane(p) }
     }
 }
 
@@ -715,10 +728,15 @@ settle(p: *Pane) {
     ui.canvas_size(p.back, w + 2 * REACH, h + 2 * REACH)
     ui.canvas_size(p.face, w, h)
     ui.canvas_size(p.over, w, h)
-    _c = ui.zstack_place(p.hold, l as int, t as int)
-    _sw = ui.set_width(p.hold, cw)
-    _sh = ui.set_height(p.hold, ch)
-    if p.canvas != 0 { ui.canvas_size(p.canvas, cw, ch) }
+    // what a shaded one holds keeps its size, out of sight
+    shaded = sch_wm.is_shaded(p.win)
+    for part in [p.hold, p.right, p.bottom, p.corner] { ui.set_hidden(part, if shaded { 1 } else { 0 }) }
+    if !shaded {
+        _c = ui.zstack_place(p.hold, l as int, t as int)
+        _sw = ui.set_width(p.hold, cw)
+        _sh = ui.set_height(p.hold, ch)
+        if p.canvas != 0 { ui.canvas_size(p.canvas, cw, ch) }
+    }
     put_pane(p)
     place_edge(p.right, w - EDGE, title_height(), EDGE,
                imax(1, h - title_height() - 14))
@@ -823,6 +841,17 @@ minimize_pane(p: *Pane) {
 
 maximize_pane(p: *Pane) {
     sch_wm.toggle_maximize(p.shell.desk, p.win.id)
+    settle(p)
+}
+
+// Whether the style in use shades windows.
+shades() -> bool {
+    return look_text("title-double-click") == "shade" || look_text("title-wheel") == "shade"
+}
+
+// Up to its title, or back.
+shade_pane(p: *Pane) {
+    sch_wm.toggle_shade(p.shell.desk, p.win)
     settle(p)
 }
 
@@ -1398,6 +1427,11 @@ open_window_menu(p: *Pane, x: int, y: int) {
         big = p.win.state == sch_wm.MAXIMIZED
         items.push(entry(if big { "Restore\tCtrl+Shift+M" } else {
             "Maximize\tCtrl+Shift+M" }, "", || { maximize_pane(p) }))
+        if !big && shades() {
+            items.push(entry(if sch_wm.is_shaded(p.win) { "Unshade" } else { "Shade" }, "", || {
+                shade_pane(p)
+            }))
+        }
         items.push(entry("Minimize\tCtrl+Shift+N", "", || { minimize_pane(p) }))
     }
     items.push(separator())
