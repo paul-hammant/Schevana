@@ -1,10 +1,14 @@
 // sch_saved: the look that was chosen, kept from one run to the next: the
-// style, and what was changed by hand in each. The file is plain lines, and
+// style, what was changed by hand in each, what overrides them all, and the
+// styles that were saved. The file is plain lines, and
 // std.recoverable keeps the one before it, so that neither a crash nor a file
 // that was cut short loses it.
 //
-//   schevana-look 2
-//   style mac
+//   schevana-look 3
+//   made my-mac mac My Mac
+//   set my-mac shadow 4
+//   style my-mac
+//   override menu-hover outline
 //   change mac palette nord
 //   change mac color:accent ff9e64
 //   change genera genera-border 3
@@ -22,7 +26,7 @@ import sch_look
 import sch_style (use_style, color_from_hex)
 
 const FIRST: string = "schevana-look "
-const VERSION: int = 2
+const VERSION: int = 3
 
 look_path() -> string {
     named = os.getenv("SCHEVANA_LOOK")
@@ -33,7 +37,14 @@ look_path() -> string {
 
 // The look in use, as the file has it.
 look_as_text() -> string {
-    out = "${FIRST}${VERSION}\nstyle ${sch_look.look()}\n"
+    out = "${FIRST}${VERSION}\n"
+    // each after the one that it is made from
+    for s in sch_look.made_styles() {
+        out = "${out}made ${s} ${sch_look.made_parent(s)} ${sch_look.look_title(s)}\n"
+        for k in sch_look.made_keys(s) { out = "${out}set ${s} ${k} ${sch_look.made_setting(s, k)}\n" }
+    }
+    out = "${out}style ${sch_look.look_chosen()}\n"
+    for k in sch_look.overrides() { out = "${out}override ${k} ${sch_look.override_of(k)}\n" }
     for s in sch_look.changed_styles() {
         for k in sch_look.changes_of(s) {
             out = "${out}change ${s} ${k} ${sch_look.change_in(s, k)}\n"
@@ -70,6 +81,9 @@ is_line(w: string[]) -> bool {
     match w[0] {
         "style" -> { return w.len == 2 }
         "change" -> { return w.len == 4 && is_value(w[2], w[3]) }
+        "set" -> { return w.len == 4 && is_value(w[2], w[3]) }
+        "override" -> { return w.len == 3 && is_value(w[1], w[2]) }
+        "made" -> { return w.len >= 4 }
         // a file of the first version's
         "palette" -> { return w.len == 2 }
         "color" -> { return w.len == 3 && is_value("color:", w[2]) }
@@ -107,11 +121,23 @@ look_check(text: string) -> int {
 // Puts a look that was kept in use, over whatever was changed so far.
 take_look(text: string) {
     for s in sch_look.changed_styles() { sch_look.forget_changes(s) }
-    name = sch_look.look()
+    for k in sch_look.overrides() { sch_look.set_override(k, "") }
+    name = sch_look.look_chosen()
     for l in lines_of(text) {
         w = words(l)
         if w.len == 2 && w[0] == "style" { name = w[1] }
+        if w.len >= 4 && w[0] == "made" {
+            title = w[3]
+            for (i = 4; i < w.len; i++) { title = "${title} ${w[i]}" }
+            _m = sch_look.make_style(w[1], title, w[2])
+            continue
+        }
+        if w.len == 4 && w[0] == "set" { sch_look.set_made(w[1], w[2], w[3]) }
         if w.len == 4 && w[0] == "change" { sch_look.set_change_in(w[1], w[2], w[3]) }
+        if w.len == 3 && w[0] == "override" {
+            sch_look.set_override(w[1], w[2])
+            continue
+        }
         // the first version's are all of the style before them
         if w.len == 2 && w[0] == "palette" { sch_look.set_change_in(name, "palette", w[1]) }
         if w.len == 3 {
@@ -122,7 +148,7 @@ take_look(text: string) {
             }, w[2])
         }
     }
-    if !use_style(name) { _s = use_style(sch_look.look()) }
+    if !use_style(name) { _s = use_style(sch_look.look_chosen()) }
 }
 
 var last: string = ""

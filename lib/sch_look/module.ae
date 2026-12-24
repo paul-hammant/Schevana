@@ -1,18 +1,28 @@
-// sch_look: the style in use and what it sets. A style gives some settings,
-// its parent others (the CADR's is Genera), and what neither gives has a
-// default here. It draws nothing, so that whatever draws may ask it.
+// sch_look: the style in use and what it sets. A setting is what the first of
+// these has for it: your overrides, which hold in every style that honors
+// them; your changes to the style; the style, then the one it is made from (the
+// CADR's is Genera); and the defaults here. It draws nothing, so that whatever
+// draws may ask it.
+//
+// A style that you saved is made from another, and is drawn as that one is:
+// look() is the one of Schevana's whose drawing it has, and look_chosen() the
+// one that was chosen.
 
 exports (
     look, set_look, look_text, look_number, look_yes, look_names, look_title,
     look_version, look_alias, look_family, ui_family, change_of, change_in, set_change, drop_change,
-    forget_changes, changes_of, set_change_in, changed_styles
+    forget_changes, changes_of, set_change_in, changed_styles,
+    look_chosen, overrides, override_of, set_override, honors, look_source,
+    made_styles, make_style, made_parent, made_keys, made_setting, set_made, unmake_style
 )
 
 import std.string
 import sch_core (*)
 import sch_looks
+import sch_options
 
-var style: string = "spine"
+var style: string = "spine"      // the one chosen
+var drawn: string = "spine"      // and the one whose drawing it has
 var version: int = 0
 // What was changed by hand, each for one style: its key and its value, as
 // text. A color's key is "color:accent".
@@ -20,16 +30,120 @@ var ch_styles: string[] = []
 var ch_keys: string[] = []
 var ch_values: string[] = []
 
-look() -> string { return style }
+look() -> string { return drawn }
+look_chosen() -> string { return style }
 look_version() -> int { return version }
-look_names() -> string[] { return sch_looks.style_names() }
-look_title(name: string) -> string { return sch_looks.style_title(name) }
+
+look_names() -> string[] {
+    out = make([]string, 0)
+    for n in sch_looks.style_names() { out.push(n) }
+    for n in made_names { out.push(n) }
+    return out
+}
+look_title(name: string) -> string {
+    i = made_place(name)
+    return if i >= 0 { made_titles[i] } else { sch_looks.style_title(name) }
+}
 
 // Chooses the style named; false if there is none.
 set_look(name: string) -> bool {
-    if sch_looks.style_title(name) == "" { return false }
+    if look_title(name) == "" { return false }
     style = name
+    drawn = name
+    while made_place(drawn) >= 0 { drawn = made_parents[made_place(drawn)] }
     version = version + 1
+    return true
+}
+
+// ---- the styles that were saved
+
+var made_names: string[] = []
+var made_titles: string[] = []
+var made_parents: string[] = []
+
+made_styles() -> string[] {
+    out = make([]string, 0)
+    for n in made_names { out.push(n) }
+    return out
+}
+made_place(name: string) -> int {
+    for (i = 0; i < made_names.len; i++) { if made_names[i] == name { return i } }
+    return -1
+}
+made_parent(name: string) -> string {
+    i = made_place(name)
+    return if i < 0 { "" } else { made_parents[i] }
+}
+
+// False if there is one of that name, or none for it to be made from.
+make_style(name: string, title: string, parent: string) -> bool {
+    if name == "" || title == "" || look_title(name) != "" || look_title(parent) == "" { return false }
+    made_names.push(name)
+    made_titles.push(title)
+    made_parents.push(parent)
+    version = version + 1
+    return true
+}
+
+// Its settings are kept with the changes, under a name that no style has.
+const OWN: string = "+"
+made_keys(name: string) -> string[] { return changes_of("${OWN}${name}") }
+made_setting(name: string, key: string) -> string { return change_in("${OWN}${name}", key) }
+set_made(name: string, key: string, value: string) { set_change_in("${OWN}${name}", key, value) }
+
+// False if it is none of yours, or another is made from it.
+unmake_style(name: string) -> bool {
+    at = made_place(name)
+    if at < 0 { return false }
+    for p in made_parents { if p == name { return false } }
+    names = make([]string, 0)
+    titles = make([]string, 0)
+    parents = make([]string, 0)
+    for (i = 0; i < made_names.len; i++) {
+        if i == at { continue }
+        names.push(made_names[i])
+        titles.push(made_titles[i])
+        parents.push(made_parents[i])
+    }
+    parent = made_parents[at]
+    made_names = names
+    made_titles = titles
+    made_parents = parents
+    forget_changes("${OWN}${name}")
+    forget_changes(name)
+    if style == name { _s = set_look(parent) }
+    return true
+}
+
+// What a style itself sets key to, or "".
+setting_of(name: string, key: string) -> string {
+    if made_place(name) >= 0 {
+        return if key == "parent" { made_parent(name) } else { made_setting(name, key) }
+    }
+    return sch_looks.style_setting(name, key)
+}
+
+// ---- your overrides, kept with the changes too
+
+const EVERY: string = "*"
+overrides() -> string[] { return changes_of(EVERY) }
+override_of(key: string) -> string { return change_in(EVERY, key) }
+// "" takes it back.
+set_override(key: string, value: string) {
+    if value == "" { keep_changes(EVERY, key) } else { set_change_in(EVERY, key, value) }
+}
+
+has_word(words: string, one: string) -> bool {
+    return string.contains(" ${words} ", " ${one} ") == 1
+}
+
+// Whether a setting is for you to say in the style in use: not one that others
+// leave to you and this one sets itself, nor another style's own option.
+honors(key: string) -> bool {
+    if has_word(sch_options.option_keys(drawn), key) { return true }
+    for n in sch_looks.style_names() {
+        if has_word(sch_options.option_keys(n), key) { return false }
+    }
     return true
 }
 
@@ -70,7 +184,11 @@ changes_of(name: string) -> string[] {
 }
 changed_styles() -> string[] {
     out = make([]string, 0)
-    for s in ch_styles { if !has_text(s, out) { out.push(s) } }
+    for s in ch_styles {
+        // (not the overrides, nor what a saved style is)
+        if s == EVERY || string.starts_with(s, OWN) == 1 { continue }
+        if !has_text(s, out) { out.push(s) }
+    }
     return out
 }
 
@@ -101,7 +219,7 @@ look_family() -> string[] {
     s = style
     while s != "" {
         out.push(s)
-        s = sch_looks.style_setting(s, "parent")
+        s = setting_of(s, "parent")
     }
     return out
 }
@@ -115,6 +233,10 @@ default_text(key: string) -> string {
         "palette" -> "tokyo-night"
         "title-height" -> "30"
         "title-double-click" -> "maximize"
+        "title-wheel" -> "none"
+        "mouse-doc" -> "no"
+        "ui-font" -> "sans-serif"
+        "mono-font" -> "monospace"
         "shadow" -> "14"
         "scrollbar-side" -> "right"
         "adwaita-header" -> "flat"
@@ -167,13 +289,24 @@ default_text(key: string) -> string {
 // What key is in the style, as text, with what was changed over it: "" if
 // nothing sets it.
 look_text(key: string) -> string {
+    all = override_of(key)
+    if all != "" && honors(key) { return all }
     mine = change_of(key)
     if mine != "" { return mine }
     for s in look_family() {
-        v = sch_looks.style_setting(s, key)
+        v = setting_of(s, key)
         if v != "" { return v }
     }
     return default_text(key)
+}
+
+// Who gives key its value: override, change, style or default, and whose
+// change or which style.
+look_source(key: string) -> (string, string) {
+    if override_of(key) != "" && honors(key) { return ("override", "") }
+    if change_of(key) != "" { return ("change", style) }
+    for s in look_family() { if setting_of(s, key) != "" { return ("style", s) } }
+    return ("default", "")
 }
 
 // The setting that the style gives key the value of, or "".

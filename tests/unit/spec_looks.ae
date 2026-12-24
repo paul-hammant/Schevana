@@ -1,0 +1,167 @@
+// spec_looks: what a setting is: your override, your change to the style, the
+// style's own, or the default; and styles that are saved from changes.
+import std.spec
+import sch_look (*)
+import sch_style (*)
+import sch_theme
+import sch_options
+import std.string
+
+begins() {
+    for k in overrides() { drop_override(k) }
+    for s in changed_styles() { forget_changes(s) }
+    _s = use_style("spine")
+    // (a style that others are made from can't go before them)
+    names = made_styles()
+    for (i = names.len - 1; i >= 0; i--) { _r = remove_style(names[i]) }
+}
+source(key: string) -> string {
+    kind, who = look_source(key)
+    return "${kind} ${who}"
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "an override") {
+        spec.it("holds in every style, over what was changed in it") callback {
+            begins()
+            _s = use_style("mac")
+            change("shadow", "3")
+            override("shadow", "20")
+            spec.assert_eq(look_number("shadow") as int, 20, "over the Mac's")
+            _s = use_style("windows")
+            spec.assert_eq(look_number("shadow") as int, 20, "in another")
+            override("shadow", "")
+            _s = use_style("mac")
+            spec.assert_eq(look_number("shadow") as int, 3, "and the change is still there")
+        }
+        spec.it("is passed by where the style sets the thing itself") callback {
+            begins()
+            override("title-height", "40")
+            _s = use_style("mac")
+            spec.assert_eq(look_number("title-height") as int, 40, "the Mac's title")
+            _s = use_style("genera")
+            spec.assert_true(look_number("title-height") as int != 40, "Genera has its own")
+            spec.assert_true(!honors("title-height"), "and says so")
+            spec.assert_true(honors("menu-hover"), "a behavior is every style's")
+            spec.assert_true(!honors("adwaita-header"), "another style's own option is not")
+        }
+        spec.it("may be a color, the palette or the size of the text") callback {
+            begins()
+            override("color:accent", "ff9e64")
+            override("palette", "nord")
+            override("ui-font-size", "17")
+            for s in ["mac", "windows"] {
+                _s = use_style(s)
+                spec.assert_eq(sch_theme.theme_color("accent"), 0xff9e64, "the color")
+                spec.assert_str_eq(sch_theme.theme_palette(), "nord", "the palette")
+                spec.assert_eq(sch_theme.theme_font_size("ui") as int, 17, "the size")
+            }
+            begins()
+            spec.assert_true(sch_theme.theme_color("accent") != 0xff9e64, "and none any more")
+        }
+        spec.it("can be of all that Settings offers: none of it is without a value") callback {
+            begins()
+            for s in ["mac", "spine", "adwaita", "genera"] {
+                _s = use_style(s)
+                for k in words_of(sch_options.option_keys(s)) {
+                    if k == "accent" { continue }
+                    spec.assert_true(value_now(k) != "", "${s}: ${k}")
+                }
+            }
+            begins()
+        }
+        spec.it("comes of a pin, and goes back to a change with it") callback {
+            begins()
+            _s = use_style("mac")
+            change("shadow", "5")
+            pin("shadow", true)
+            spec.assert_true(is_pinned("shadow"), "pinned")
+            spec.assert_str_eq(change_of("shadow"), "", "it is no change any more")
+            put("shadow", "7")
+            spec.assert_str_eq(override_of("shadow"), "7", "what is set now is the override")
+            pin("shadow", false)
+            spec.assert_str_eq(change_of("shadow"), "7", "a change again")
+            put("shadow", "9")
+            spec.assert_str_eq(change_of("shadow"), "9", "and so is what is set")
+            begins()
+        }
+    }
+    spec.describe(fw, "where a setting is from") {
+        spec.it("is the first that has it") callback {
+            begins()
+            _s = use_style("cadr")
+            spec.assert_str_eq(source("mouse-doc-text"), "style genera", "the style that it is made from")
+            spec.assert_str_eq(source("genera-mouse-doc-lines"), "style cadr", "its own")
+            spec.assert_str_eq(source("floating-opacity"), "default ", "nobody's")
+            change("wallpaper", "flat")
+            spec.assert_str_eq(source("wallpaper"), "change cadr", "yours")
+            override("wallpaper", "shade")
+            spec.assert_str_eq(source("wallpaper"), "override ", "yours, everywhere")
+            begins()
+        }
+    }
+    spec.describe(fw, "a style that is saved") {
+        spec.it("has the changes, which leave the one that it is made from") callback {
+            begins()
+            _s = use_style("mac")
+            change("shadow", "4")
+            change_color("accent", 0xff9e64)
+            name, err = save_style_as("My Mac")
+            spec.assert_str_eq("${name} ${err}", "my-mac ", "it is made")
+            spec.assert_str_eq(look_chosen(), "my-mac", "and chosen")
+            spec.assert_str_eq(look(), "mac", "drawn as a Mac")
+            spec.assert_str_eq(look_title("my-mac"), "My Mac", "by its title")
+            spec.assert_eq(changes_of("my-mac").len, 0, "with no changes")
+            spec.assert_eq(look_number("shadow") as int, 4, "but as it was")
+            spec.assert_eq(sch_theme.theme_color("accent"), 0xff9e64, "its color too")
+            spec.assert_str_eq(source("shadow"), "style my-mac", "which are its own")
+            _s = use_style("mac")
+            spec.assert_true(look_number("shadow") as int != 4, "the Mac is as it came")
+            spec.assert_true(has(look_names(), "my-mac"), "it is one of the styles")
+        }
+        spec.it("can be changed, and be what another is made from") callback {
+            begins()
+            _s = use_style("mac")
+            change("shadow", "4")
+            _n1, _e1 = save_style_as("One")
+            change("title-height", "33")
+            _n2, _e2 = save_style_as("Two")
+            spec.assert_eq(look_number("shadow") as int, 4, "from the first")
+            spec.assert_eq(look_number("title-height") as int, 33, "its own")
+            spec.assert_str_eq(look(), "mac", "still drawn as a Mac")
+            _s = use_style("one")
+            spec.assert_true(look_number("title-height") as int != 33, "the first hasn't it")
+            spec.assert_true(!remove_style("one"), "it can't go while another is made from it")
+            _s = use_style("two")
+            spec.assert_true(remove_style("two"), "that one can")
+            spec.assert_str_eq(look_chosen(), "one", "which leaves what it was made from")
+            begins()
+            spec.assert_eq(made_styles().len, 0, "none is left")
+        }
+        spec.it("has a name of its title's letters and digits, that no other has") callback {
+            begins()
+            spec.assert_str_eq(name_of_title("My  Genera!"), "my-genera", "words")
+            spec.assert_str_eq(name_of_title("1984"), "style-1984", "no number")
+            spec.assert_str_eq(name_of_title("Λάμδα 2"), "Λάμδα-2", "in any letters")
+            spec.assert_str_eq(name_of_title(" !? "), "", "nothing")
+            _n, err = save_style_as("Mac")
+            spec.assert_true(err != "", "one of Schevana's")
+            _n2, err2 = save_style_as("?")
+            spec.assert_true(err2 != "", "none at all")
+            spec.assert_true(!remove_style("mac"), "and Schevana's don't go")
+        }
+    }
+    return spec.run_summary(fw)
+}
+has(those: string[], one: string) -> bool {
+    for s in those { if s == one { return true } }
+    return false
+}
+words_of(s: string) -> string[] {
+    out = make([]string, 0)
+    parts = string.split(s, " ")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) { out.push(string.copy(string.array_get(parts, i))) }
+    return out
+}

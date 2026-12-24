@@ -3,6 +3,8 @@
 // of the six procedures each has, and what stands for those it lacks.
 
 exports (
+    override, drop_override, is_pinned, put, pin, value_now,
+    name_of_title, save_style_as, remove_style,
     use_style, change, change_color, drop_color, drop_colors, reset_style,
     hex_color, color_from_hex, refresh_colors, frame_insets, frame_regions, frame_radius,
     frame_bleed, draw_under, draw_back, draw_over, region_at,
@@ -57,33 +59,133 @@ use_style(name: string) -> bool {
     sch_theme.set_font_size("ui", look_number("ui-font-size"))
     sch_theme.set_font_size("mono", look_number("mono-font-size"))
     sch_theme.clear_colors()
-    for k in changes_of(name) {
-        if string.starts_with(k, COLOR) == 1 {
-            sch_theme.set_color(string.substring(k, string.length(COLOR), string.length(k)),
-                                color_from_hex(change_of(k)))
-        }
+    // the first one that it is made from gives its colors first
+    family = look_family()
+    for (i = family.len - 1; i >= 0; i--) {
+        for k in made_keys(family[i]) { take_color(k, made_setting(family[i], k)) }
     }
+    for k in changes_of(name) { take_color(k, change_of(k)) }
+    for k in overrides() { take_color(k, override_of(k)) }
     refresh_colors()
     return true
 }
 
 const COLOR: string = "color:"
 
+take_color(key: string, value: string) {
+    if string.starts_with(key, COLOR) == 1 {
+        sch_theme.set_color(string.substring(key, string.length(COLOR), string.length(key)),
+                            color_from_hex(value))
+    }
+}
+
 // Changes a setting of the style in use, by hand; "" takes the change back.
 change(key: string, value: string) {
     if value == "" { drop_change(key) } else { set_change(key, value) }
-    _u = use_style(look())
+    _u = use_style(look_chosen())
 }
 change_color(key: string, color: int) { change("${COLOR}${key}", hex_color(color)) }
 drop_color(key: string) { change("${COLOR}${key}", "") }
 drop_colors() {
-    for k in changes_of(look()) { if string.starts_with(k, COLOR) == 1 { drop_change(k) } }
-    _u = use_style(look())
+    for k in changes_of(look_chosen()) { if string.starts_with(k, COLOR) == 1 { drop_change(k) } }
+    _u = use_style(look_chosen())
 }
 // The style in use as it came.
 reset_style() {
-    forget_changes(look())
-    _u = use_style(look())
+    forget_changes(look_chosen())
+    _u = use_style(look_chosen())
+}
+
+// ---- overrides: what holds in every style
+
+override(key: string, value: string) {
+    set_override(key, value)
+    _u = use_style(look_chosen())
+}
+drop_override(key: string) { override(key, "") }
+is_pinned(key: string) -> bool { return override_of(key) != "" }
+
+// Makes a change: to the override while key is pinned, else to the style.
+put(key: string, value: string) {
+    if is_pinned(key) { override(key, value) } else { change(key, value) }
+}
+
+// What key is now, a color's too, as a change of it is written.
+value_now(key: string) -> string {
+    if string.starts_with(key, COLOR) == 1 {
+        return hex_color(sch_theme.theme_color(string.substring(key, string.length(COLOR), string.length(key))))
+    }
+    return look_text(key)
+}
+
+// Pinned, what key is now holds in every style that honors it; unpinned, it is
+// a change to the style in use.
+pin(key: string, on: bool) {
+    now = value_now(key)
+    if on {
+        drop_change(key)
+        override(key, now)
+    } else {
+        override(key, "")
+        if value_now(key) != now { change(key, now) }
+    }
+}
+
+// ---- styles made of changes
+
+// A name from a title: "My Genera" is my-genera, and "1984" style-1984; "" of
+// one with no letter or digit.
+name_of_title(title: string) -> string {
+    out = ""
+    digits = true
+    for c in letters_of(string.to_lower(title)) {
+        digit = c >= 48 && c <= 57
+        if digit || c >= 97 && c <= 122 || c > 127 {
+            out = "${out}${letter(c)}"
+            if !digit { digits = false }
+        } else if out != "" && string.ends_with(out, "-") != 1 {
+            out = "${out}-"
+        }
+    }
+    if string.ends_with(out, "-") == 1 { out = string.substring(out, 0, string.length(out) - 1) }
+    if out == "" { return "" }
+    return if digits { "style-${out}" } else { out }
+}
+
+// A title's words with a space between, as the look's file has it.
+one_spaced(title: string) -> string {
+    out = ""
+    parts = string.split(title, " ")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        w = string.array_get(parts, i)
+        if w != "" { out = if out == "" { string.copy(w) } else { "${out} ${w}" } }
+    }
+    return out
+}
+
+// Your changes to the style in use as a style of their own, made from it: it is
+// chosen, and the one it is made from is as it came. Overrides stay. Gives its
+// name, or why there is none.
+save_style_as(title: string) -> (string, string) {
+    name = name_of_title(title)
+    parent = look_chosen()
+    if name == "" { return ("", "A style needs a title") }
+    if !make_style(name, one_spaced(title), parent) {
+        return ("", "There is a style named ${name} already")
+    }
+    for k in changes_of(parent) { set_made(name, k, change_in(parent, k)) }
+    forget_changes(parent)
+    _u = use_style(name)
+    return (name, "")
+}
+
+// A style that was saved goes. False if it can't: it is Schevana's, or another
+// is made from it.
+remove_style(name: string) -> bool {
+    if !unmake_style(name) { return false }
+    _u = use_style(look_chosen())
+    return true
 }
 
 // A color as "ff9e64", and one from it, or -1 for what is none.

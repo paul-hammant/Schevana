@@ -50,6 +50,29 @@ main() {
             spec.assert_eq(sch_look.look_number("shadow") as int, 3, "alone")
             begins()
         }
+        spec.it("has the overrides, and the styles that were saved") callback {
+            _s = use_style("mac")
+            change("shadow", "4")
+            _n, _e = save_style_as("My  own Mac")
+            change("title-height", "33")
+            _n2, _e2 = save_style_as("Another")
+            override("menu-hover", "outline")
+            override("color:accent", "ff9e64")
+            text = look_as_text()
+            for t in ["another", "my-own-mac"] { _r = remove_style(t) }
+            for k in sch_look.overrides() { drop_override(k) }
+            begins()
+            spec.assert_eq(look_check(text), recoverable.GOOD, "it is whole")
+            take_look(text)
+            spec.assert_str_eq(look_as_text(), text, "the same again")
+            spec.assert_str_eq(sch_look.look_chosen(), "another", "the style")
+            spec.assert_str_eq(sch_look.look_title("my-own-mac"), "My own Mac", "its title")
+            spec.assert_eq(sch_look.look_number("shadow") as int, 4, "through both")
+            spec.assert_eq(sch_theme.theme_color("accent"), 0xff9e64, "the override")
+            for t in ["another", "my-own-mac"] { _r = remove_style(t) }
+            for k in sch_look.overrides() { drop_override(k) }
+            begins()
+        }
         spec.it("is taken without a style that there is none of") callback {
             take_look("schevana-look 2\nstyle motif\nchange spine palette nord\n")
             spec.assert_str_eq(sch_look.look(), "spine", "the one it had")
@@ -79,7 +102,7 @@ main() {
             spec.assert_eq(look_check("schevana-look 2\nchange mac ui-font-size 900\n"), recoverable.DAMAGED, "no size")
         }
         spec.it("of a later version is left alone") callback {
-            spec.assert_eq(look_check("schevana-look 3\nglow 7\n"), recoverable.NEWER, "newer")
+            spec.assert_eq(look_check("schevana-look 4\nglow 7\n"), recoverable.NEWER, "newer")
         }
         spec.it("is behind the one that was damaged") callback {
             check = |t: string| { return look_check(t) }
