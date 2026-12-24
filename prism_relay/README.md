@@ -11,9 +11,9 @@ The original is [games/prism-relay.sls](https://github.com/paul-hammant/Schevana
 | | |
 |---|---|
 | Original | `games/prism-relay.sls` and `games/prism-relay/` |
-| Port | [`app_prism_relay.ae`](app_prism_relay.ae), by hand; the bench, solver, chambers and glass are translated, [`prism_relay.ae`](prism_relay.ae) |
-| Stands on | `sch_draw`, `sch_crew` |
-| Checked by | oracle `prism`, `glass` |
+| Port | [`app_prism_relay.ae`](app_prism_relay.ae), and [`glass_shader.ae`](glass_shader.ae), by hand; the bench, solver and chambers are translated, [`prism_relay.ae`](prism_relay.ae), and so is the glass, [`prism_glass.ae`](prism_glass.ae) |
+| Stands on | `sch_draw`, `sch_paint` |
+| Checked by | oracle `prism`, `glass`; the GPU held to the CPU; unit `spec_shaders` |
 
 ## In Scheme, and in Aether
 
@@ -57,7 +57,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-The first sixteen chambers, their solutions, their light and the least turns each takes are held to Schevana's, and so is the paint of the glass, pixel by pixel. The swing of a mirror and the flourish at the end were looked at.
+The first sixteen chambers, their solutions, their light and the least turns each takes are held to Schevana's, and so is the paint of the glass, pixel by pixel; the GPU is then held to that paint. The swing of a mirror and the flourish at the end were looked at.
 
 ## The picture
 

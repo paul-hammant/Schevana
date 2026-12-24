@@ -35,8 +35,8 @@ APPS = [
      ["clock"], ["clock", "desktop"], "schevana/apps/clock.sls"),
     ("rings", "Rings", "Six paints, translated once and run by the GPU, or by a crew of threads",
      ["rings"], ["shaders", "crew", "desktop"], "demo/rings.sls"),
-    ("boids3d", "Boids 3D", "Compute shaders and an evening sky, translated",
-     ["boids3d", "rules"], ["crew"], "demo/boids3d.sls"),
+    ("boids3d", "Boids 3D", "A flock's shaders, translated; the GPU paints it and its evening sky",
+     ["boids3d", "rules"], ["shaders", "crew"], "demo/boids3d.sls"),
     ("boids", "Boids", "The flock's step, translated; sliders for its rules",
      ["boids", "rules"], [], "demo/boids.sls"),
     ("life", "Life", "Worklets on rows of the grid, translated",
@@ -49,8 +49,8 @@ APPS = [
      ["controls", "popups", "menus"], ["desktop"], "demo/widgets.sls"),
     ("fireflies", "Fireflies", "A game's rules and its drawing, translated",
      ["fireflies"], [], "games/fireflies.sls"),
-    ("prism_relay", "Prism Relay", "A puzzle's maker, its solver and the glass's paint, translated",
-     ["prism", "glass"], [], "games/prism-relay.sls"),
+    ("prism_relay", "Prism Relay", "A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it",
+     ["prism", "glass"], ["shaders"], "games/prism-relay.sls"),
 ]
 BEGIN, END = "<!-- the apps: tools/readme.py writes these rows -->", "<!-- so far -->"
 

@@ -23,7 +23,8 @@ From the bottom of the pyramid up:
   scenarios.
 - **gpu**: the paints on this machine's GPU, read back and held to the same
   functions run here. A byte may be off by three, as a GPU counts in halves of
-  our digits. Where there is no GPU it says so.
+  our digits, and one pixel in a hundred by more, where a paint changes at once.
+  Where there is no GPU it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
   each with a desktop of its own, side by side. They have a clipboard of their
   own too, never the machine's.
@@ -71,8 +72,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   what it was given. They have no threads of their own yet, a name is shared
   under itself, and the Debug REPL says a frame's
   variables but evaluates nothing in it.
-- Rings' paints run on the GPU; the compute shaders of Boids 3D, its sky and
-  Prism Relay's glass still run on the CPU, on four threads, at half the size.
+- The paints of Rings, Prism Relay and Boids 3D run on the GPU. The flock's own
+  compute shaders, a step of it and each bird's place on the screen, still run
+  on the CPU, on four threads.
   Boids 3D takes up to 2000 birds, not 4096.
 - Settings has no typefaces to choose, no Overrides that hold in every style,
   no saving a style as a new one, and no Display or Paths tab. Of the

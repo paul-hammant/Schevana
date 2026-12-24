@@ -92,7 +92,8 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
 | `sch_complete` | the matcher that ranks `swt` as `set-window-title!` | yes |
 | `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
-| `sch_gpu`, `sch_shade` | a shader over a box of a window, drawn by the GPU, and the words a paint needs besides ae3d's | yes |
+| `sch_gpu`, `sch_shade` | a shader over a box of a window, drawn by the GPU, and the words and lists a paint needs besides ae3d's | yes |
+| `sch_paint` | a window drawn over a paint, on the GPU or, where there is none, here | yes |
 | `sch_crew` | a loop shared out among threads | yes |
 | `sch_tasks` | a task board, and boards written as blocks | yes |
 | `sch_lanes` | where a board's cards lie and a dragged one lands; no UI | yes |

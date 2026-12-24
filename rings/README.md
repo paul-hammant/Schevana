@@ -12,7 +12,7 @@ The original is [demo/rings.sls](https://github.com/paul-hammant/Schevana/blob/u
 |---|---|
 | Original | `demo/rings.sls` |
 | Port | [`app_rings.ae`](app_rings.ae) and [`rings_shader.ae`](rings_shader.ae), by hand; the paints are translated, [`rings.ae`](rings.ae) |
-| Stands on | `sch_gpu`, on ae3d's shaders-as-quotes and aether-ui's `gpuview`; `sch_crew` where there is no GPU |
+| Stands on | `sch_paint` and `sch_gpu`, on ae3d's shaders-as-quotes and aether-ui's `gpuview`; `sch_crew` where there is no GPU |
 | Checked by | oracle `rings`; the GPU held to the CPU; unit `spec_shaders`, `spec_crew`; desktop |
 
 ## In Scheme, and in Aether
@@ -72,7 +72,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-Every paint at four moments, pixel by pixel: 21,600 of them, against Schevana's shader language run on the CPU. Then this machine's GPU is held to the same functions: 2,652 pixels, none off by more than one part in 255 where it was last run, on Mesa's software GPU. No other GPU has been tried. Without one the paints run on threads, at half the size, smoothed.
+Every paint at four moments, pixel by pixel: 21,600 of them, against Schevana's shader language run on the CPU. Then this machine's GPU is held to the same functions: 2,024 pixels, none off by more than one part in 255 where it was last run, on Mesa's software GPU. No other GPU has been tried. Without one the paints run on threads, at half the size, smoothed.
 
 ## The picture
 
