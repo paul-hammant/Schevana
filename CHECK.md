@@ -62,7 +62,6 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   reader hears such a text's name and not what is in it, so the other styles
   keep the toolkit's; labels are drawn in them too, where their name is all
   they say. Medley's outside scroll bar stands inside.
-- GNOME's launcher is the desktop's list of apps, not its grid.
 - The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
   and to define things, with no macros, libraries or live redefinition of the
   system. Its environments are of Schevana's kinds: a sandbox, a private and a
