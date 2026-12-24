@@ -63,6 +63,8 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px);
 // cell). GTK4 and UIKit draw it there; an NSTextField, a STATIC and a TextView
 // put it at the top.
 void aether_ui_text_set_middle_impl(int handle);
+// Where a label's or a button's words sit across it: 0 start, 1 middle, 2 end.
+// A label begins at the start, a button in the middle.
 void aether_ui_text_set_anchor(int handle, int anchor);
 int aether_ui_text_get_wrap(int handle);
 // A label's text wrapped at its width onto at most `lines` lines (the last
@@ -136,6 +138,11 @@ int aether_ui_vslider_create(double min_val, double max_val, double initial, voi
 int aether_ui_textfield_create(const char* placeholder, void* boxed_closure);
 // cb(text) on Return in a textfield or securefield (ui.on_submit).
 void aether_ui_textfield_on_submit_impl(int handle, void* boxed_closure);
+/* A one-line field's keys before the field acts on them: closure(key, mods)
+ * -> int, 1 when it used the key. 1 when the backend hooks the field itself
+ * (GTK4, where a field types before the window hears the key); 0 where the
+ * window's key handlers come first, and on_key with key_claim does it. */
+int aether_ui_textfield_on_key_impl(int handle, void* boxed_closure);
 void aether_ui_textfield_set_text(int handle, const char* text);
 // Select characters [start, end) of a text field (start == end: the caret
 // there; either < 0 or past the text: its end). A field that is not being
@@ -334,6 +341,15 @@ int aether_ui_tabs_selected(int tabs_handle);
 int aether_ui_tabs_count(int tabs_handle);
 void aether_ui_tabs_select(int tabs_handle, int index);
 void aether_ui_tabs_set_on_change(int tabs_handle, void* boxed_closure);
+/* A page taken out (its widgets with it), renamed, or moved to another place.
+ * The page showing stays the one showing; when it is the one removed, the page
+ * now in its place shows, or the last. None of these runs on_change: the
+ * program did it, and asks aether_ui_tabs_selected (-1 with no pages left). An
+ * index out of range changes nothing. The title is borrowed, "" for none. */
+void aether_ui_tabs_remove(int tabs_handle, int index);
+void aether_ui_tabs_move(int tabs_handle, int from, int to);
+void aether_ui_tabs_set_title(int tabs_handle, int index, const char* title);
+const char* aether_ui_tabs_title(int tabs_handle, int index);
 // weight: proportional main-axis sharing among stack children (Flutter
 // Expanded semantics — unweighted children keep natural size, weighted
 // ones split the leftover). on_layout: cb(w, h) fires after the stack's
@@ -603,6 +619,24 @@ int aether_ui_clipboard_write_impl(const char* text);
 /* Read the clipboard's text. Returns a malloc'd string the caller owns,
  * empty when the clipboard holds no text. Never returns NULL. */
 char* aether_ui_clipboard_read_impl(void);
+/* Files on the clipboard, as a file manager's Copy puts them there: paths
+   joined with "\n", as on_file_drop's are. Shared: under a test they go to the
+   driver's buffer, else to the backend's _impl. The read is malloc'd, "" for
+   none; the write is 1 when the clipboard has them. */
+int   aether_ui_clipboard_write_files(const char* joined);
+char* aether_ui_clipboard_read_files(void);
+int   aether_ui_clipboard_write_files_impl(const char* joined);
+char* aether_ui_clipboard_read_files_impl(void);
+/* Show a file, selected, in the system's file manager: 1 when that was asked
+   for, 0 for no such file or no file manager (phones). Headless it is
+   recorded ("reveal:PATH" in GET /opened_urls). */
+int   aether_ui_reveal(const char* path);
+int   aether_ui_reveal_impl(const char* path);
+/* Open a file with an app of the program's choosing: 1 when that was asked
+   for, 0 for no such file or app, or on a phone. Headless it is recorded
+   ("open_with:APP:PATH" in GET /opened_urls). */
+int   aether_ui_open_with(const char* path, const char* app);
+int   aether_ui_open_with_impl(const char* path, const char* app);
 int aether_ui_timer_create_impl(int interval_ms, void* boxed_closure);
 void aether_ui_timer_cancel_impl(int timer_id);
 
@@ -827,6 +861,13 @@ int  aether_ui_window_state_now_impl(int win_handle);
 int  aether_ui_window_on_top_now_impl(int win_handle);
 /* shared (aether_ui_system_extras.c) */
 void aether_ui_window_on_close_impl(int win_handle, void* boxed_closure);
+/* Asked when a person closes the window (its close button, the keys for it,
+   macOS's Quit, the driver's /window/{n}/close): the closure returns an int,
+   0 to keep the window. The app's own window_close and app_quit do not ask. */
+void aether_ui_window_ask_close_impl(int win_handle, void* boxed_closure);
+/* Each backend, before it closes a window for a person: 1 if it may. 0 too
+   while an earlier one is still being answered. */
+int  aether_ui_window_may_close(int win_handle);
 void aether_ui_window_on_resize_impl(int win_handle, void* boxed_closure);
 void aether_ui_window_set_min_size_impl(int win_handle, int w, int h);
 void aether_ui_window_set_state_impl(int win_handle, int state);
@@ -1023,6 +1064,10 @@ int aether_ui_image_create(const char* filepath);
 // widget still exists so the tree is stable). For downloaded/generated/
 // embedded-art bytes that never touch disk.
 int aether_ui_image_from_bytes(const char* data, int length);
+/* `dst` shows the picture `src` shows now, decoding nothing: a grid's icons,
+   of which many cells have the same one. dst keeps its own size and fill mode.
+   0 if either is not a picture's widget or src has none. */
+int aether_ui_image_copy_impl(int dst, int src);
 // The same decoders, to PIXELS rather than a widget: `length` bytes of an
 // encoded image to a malloc'd width*height*4 buffer of straight
 // (non-premultiplied) RGBA8, row-major, which the caller frees. NULL (and
@@ -1101,17 +1146,38 @@ void aether_ui_menu_bar_add_menu(int bar_handle, int menu_handle);
 void aether_ui_menu_bar_attach(int app_handle, int bar_handle);
 /* Per-window menu bar (win_handle: 1=primary, 2..=extras). */
 void aether_ui_menu_bar_attach_window(int win_handle, int bar_handle);
+/* A menu inside a menu: `child` becomes an item of `parent`, under its own
+   label, that opens it. Its items may change before or after. Clearing the
+   parent takes the item off and leaves the child as it was. */
+void aether_ui_menu_add_submenu(int parent_menu, int child_menu);
+/* A check mark on (1) or off (0) the first item titled `label`. Choosing the
+   item does not change it: the app says what is true. */
+void aether_ui_menu_item_set_checked(int menu_handle, const char* label, int checked);
 // Context menu: popup a menu at cursor / widget bounds.
 void aether_ui_menu_popup(int menu_handle, int anchor_widget);
+/* The same with its corner at (x, y) in the widget, px from its top left (as
+   a secondary click's place is given). Android opens it at the widget. */
+void aether_ui_menu_popup_at(int menu_handle, int anchor_widget, double x, double y);
 /* A widget's secondary click (a right click; a long press on touch): the
    closure gets (x, y), widget-local px. The nearest widget under the
    pointer with one, or with context_menu_item items, takes the click.
    Shared state in aether_ui_secondary.h. */
 void aether_ui_on_secondary_click_impl(int handle, void* boxed_closure);
-/* The driver's secondary click: the closure runs, and a menu it pops is
-   recorded (aether_ui_last_popup_menu) instead of shown. 1 if it had one. */
-int aether_ui_secondary_drive(int handle, double x, double y);
+/* The same for the middle button, on its release. */
+void aether_ui_on_middle_click_impl(int handle, void* boxed_closure);
+/* The driver's: the closure runs, and a menu it pops is recorded
+   (aether_ui_last_popup_menu) instead of shown. 1 if it had one. `what` is 0
+   for a secondary click, 1 for a middle one, and 2 for a window's back (x -1)
+   or forward (x 1) button, `handle` then being the window's. */
+int aether_ui_secondary_drive(int what, int handle, double x, double y);
+/* A mouse's back (dir -1) and forward (1) buttons, wherever in the window. */
+void aether_ui_window_on_nav_impl(int win_handle, void* boxed_closure);
+/* Each backend, when one is pressed: 1 if the window has a handler. */
+int  aether_ui_window_nav(int win_handle, int dir);
 extern int aether_ui_last_popup_menu, aether_ui_last_popup_anchor;
+/* Where menu_popup_at was asked to put it; placed is 0 for a menu_popup. */
+extern int aether_ui_last_popup_placed;
+extern double aether_ui_last_popup_x, aether_ui_last_popup_y;
 extern int aether_ui_secondary_from_driver;
 
 // Grid layout (Group 3b) — 2D layout container.
@@ -1448,6 +1514,15 @@ void aether_ui_window_on_key_impl(void* boxed_closure);
  * still the current one, so a widget can tell a plain click from a
  * cmd-click without every click callback growing an argument. */
 int aether_ui_modifiers_impl(void);
+/* Where the files being delivered to on_file_drop were let go: from the top
+ * left of the window's content, in widget_rect's units; -1 at any other time.
+ * Shared: a backend notes the place round its delivery (aeui_drop_note). */
+int aether_ui_drop_x_impl(void);
+int aether_ui_drop_y_impl(void);
+/* How many of the screen's pixels one unit of width() and of a canvas is
+ * across, on the screen the widget is on: 2 on a Retina Mac. Always 1 on
+ * Win32, whose units are pixels. */
+double aether_ui_pixel_scale_impl(int handle);
 /* Of the scroll being delivered to canvas_on_scroll: 1 if its delta is in
  * points (a trackpad), 0 if in wheel steps; and 1 if the user scrolls
  * "naturally", what is under the fingers going with them. */

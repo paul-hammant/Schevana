@@ -629,7 +629,12 @@ static void aeui_window_report(NSWindow* w);
     }
     if (![paths count]) return NO;
     NSString* joined = [paths componentsJoinedByString:@"\n"];
-    return aether_ui_window_file_drop_deliver([joined UTF8String]) ? YES : NO;
+    NSPoint at = [self convertPoint:[sender draggingLocation] fromView:nil];
+    if (![self isFlipped]) at.y = [self bounds].size.height - at.y;
+    aeui_drop_note((int)floor(at.x), (int)floor(at.y));
+    int took = aether_ui_window_file_drop_deliver([joined UTF8String]);
+    aeui_drop_note(-1, -1);
+    return took ? YES : NO;
 }
 @end
 
@@ -874,6 +879,9 @@ static NSLayoutConstraint* aeui_win_cap_h = nil;
 // window closes, its state saved say, never ran on macOS alone.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     (void)sender;
+    // Quit closes every window, so each may say no.
+    for (int id = 1; id <= aether_ui_window_count_impl(); id++)
+        if (aether_ui_window_is_open_impl(id) && !aether_ui_window_may_close(id)) return NSTerminateCancel;
     aether_ui_app_quit_impl();
     return NSTerminateCancel;
 }
@@ -1449,12 +1457,19 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px) {
     return handle;
 }
 
+static void aeui_button_retitle(NSButton* btn);   // below, beside configure_button
+
 void aether_ui_text_set_anchor(int handle, int anchor) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
-    if (!v || ![v isKindOfClass:[NSTextField class]]) return;
     NSTextAlignment a = anchor == 1 ? NSTextAlignmentCenter
                       : anchor == 2 ? NSTextAlignmentRight
                                     : NSTextAlignmentLeft;
+    if ([v isKindOfClass:[NSButton class]]) {
+        [(NSButton*)v setAlignment:a];
+        aeui_button_retitle((NSButton*)v);
+        return;
+    }
+    if (!v || ![v isKindOfClass:[NSTextField class]]) return;
     [(NSTextField*)v setAlignment:a];
     aeui_label_redecorate((NSTextField*)v);
 }
@@ -1494,6 +1509,10 @@ int aether_ui_text_get_truncate(int handle) {
 }
 int aether_ui_text_get_anchor(int handle) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    if ([v isKindOfClass:[NSButton class]]) {
+        NSTextAlignment b = [(NSButton*)v alignment];
+        return b == NSTextAlignmentLeft ? 0 : b == NSTextAlignmentRight ? 2 : 1;
+    }
     if (!v || ![v isKindOfClass:[NSTextField class]]) return 0;
     NSTextAlignment a = [(NSTextField*)v alignment];
     return a == NSTextAlignmentCenter ? 1 : a == NSTextAlignmentRight ? 2 : 0;
@@ -1557,8 +1576,6 @@ void aether_ui_text_set_string(int handle, const char* text) {
         aeui_label_redecorate((NSTextField*)v);
     }
 }
-
-static void aeui_button_retitle(NSButton* btn);   // below, beside configure_button
 
 void aether_ui_button_set_label(int handle, const char* label) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
@@ -2093,15 +2110,15 @@ static void aeui_own_helper(id owner, const char* key, id helper) {
 // its frame — AppKit's default rounded bezel has a fixed intrinsic height and
 // refuses to stretch, leaving wasted space in tall cells (calculator grid).
 // A button's title in its AeCS colour (aether_ui_set_text_color): an
-// attributed title made again from the plain title, the button's font and a
-// centred paragraph, whenever the title, the font or the colour changes
+// attributed title made again from the plain title, the button's font and its
+// alignment, whenever the title, the font or the colour changes
 // (setTitle: drops the attributes). A button never coloured keeps its plain
 // title, so the system's own colour (and its dark-mode switch) stays.
 static void aeui_button_retitle(NSButton* btn) {
     NSColor* c = objc_getAssociatedObject(btn, "aeui_button_fg");
     if (!c) return;
     NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
-    ps.alignment = NSTextAlignmentCenter;
+    ps.alignment = btn.alignment;
     NSMutableDictionary* at = [NSMutableDictionary dictionary];
     if (btn.font) at[NSFontAttributeName] = btn.font;
     at[NSForegroundColorAttributeName] = c;
@@ -2114,6 +2131,53 @@ static void aeui_button_retitle(NSButton* btn) {
     if (only_image) [btn setImagePosition:NSImageOnly];
 }
 
+// A button with a colour behind it has no bezel, and without one AppKit
+// measures the words alone: the button shrank to them, and words at its start
+// touched its edge. This one keeps the bezelled button's size and margins. A
+// flat button, or one that shows only a picture, is as AppKit measures it.
+#define AEUI_BUTTON_PAD 10.0
+@interface AeuiButtonCell : NSButtonCell
+@end
+@interface AeuiButton : NSButton
+@property (nonatomic) BOOL aeuiFaced;   // a ground of its own in the bezel's place
+@end
+@implementation AeuiButton
++ (Class)cellClass { return [AeuiButtonCell class]; }
+- (NSSize)intrinsicContentSize {
+    NSSize sz = [super intrinsicContentSize];
+    if (!self.aeuiFaced || [self isBordered] || [self imagePosition] == NSImageOnly) return sz;
+    static NSButton* model = nil;
+    if (!model) {
+        model = [NSButton buttonWithTitle:@"" target:nil action:nil];
+        [model setBezelStyle:NSBezelStyleRegularSquare];
+    }
+    [model setControlSize:[self controlSize]];
+    [model setFont:[self font]];
+    [model setTitle:[self title] ?: @""];
+    NSSize full = [model intrinsicContentSize];
+    return NSMakeSize(MAX(sz.width, full.width), MAX(sz.height, full.height));
+}
+@end
+@implementation AeuiButtonCell
+- (NSRect)drawTitle:(NSAttributedString*)title withFrame:(NSRect)frame inView:(NSView*)view {
+    if ([view isKindOfClass:[AeuiButton class]] && ((AeuiButton*)view).aeuiFaced
+        && ![self isBordered] && [self alignment] != NSTextAlignmentCenter) {
+        NSRect in = NSInsetRect([view bounds], AEUI_BUTTON_PAD, 0);
+        CGFloat x1 = MIN(NSMaxX(frame), NSMaxX(in));
+        frame.origin.x = MAX(NSMinX(frame), NSMinX(in));
+        frame.size.width = MAX(0, x1 - frame.origin.x);
+    }
+    return [super drawTitle:title withFrame:frame inView:view];
+}
+@end
+
+// The button's bezel gives way to a colour of the app's.
+static void aeui_button_face(NSButton* btn) {
+    if ([btn isKindOfClass:[AeuiButton class]] && [btn isBordered]) ((AeuiButton*)btn).aeuiFaced = YES;
+    [btn setBordered:NO];
+    [btn invalidateIntrinsicContentSize];
+}
+
 static void configure_button(NSButton* btn) {
     [btn setContentHuggingPriority:200
                     forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -2123,7 +2187,7 @@ static void configure_button(NSButton* btn) {
 }
 
 int aether_ui_button_create(const char* label, void* boxed_closure) {
-    NSButton* btn = [NSButton buttonWithTitle:
+    NSButton* btn = [AeuiButton buttonWithTitle:
         [NSString stringWithUTF8String:label ? label : ""]
                                        target:nil action:nil];
     configure_button(btn);
@@ -2138,7 +2202,7 @@ int aether_ui_button_create(const char* label, void* boxed_closure) {
 }
 
 int aether_ui_button_create_plain(const char* label) {
-    NSButton* btn = [NSButton buttonWithTitle:
+    NSButton* btn = [AeuiButton buttonWithTitle:
         [NSString stringWithUTF8String:label ? label : ""]
                                        target:nil action:nil];
     configure_button(btn);
@@ -3203,10 +3267,14 @@ int aether_ui_wrap_create(void) {
 // The dedup also swallows the initial selection AppKit makes when the first
 // item is added, so on_change never fires spuriously at build time.
 // ---------------------------------------------------------------------------
+static void unregister_view_tree(NSView* v);
+
 typedef struct {
     int        widget_handle;   // the NSTabView's registry handle
     int        page_count;
     int        last_index;
+    int        next_ident;      // pages are "page_N", N never used again
+    int        quiet;           // the program is changing the pages: no on_change
     AeClosure* on_change;
 } TabsState;
 
@@ -3268,7 +3336,7 @@ static void aeui_tabs_pin_page(NSTabView* tv, NSView* page) {
     TabsState* ts = tabs_state_for_handle(handle);
     if (!ts) return;
     NSInteger idx = [tabView indexOfTabViewItem:item];
-    if (idx == NSNotFound || (int)idx == ts->last_index) return;  // dedup
+    if (ts->quiet || idx == NSNotFound || (int)idx == ts->last_index) return;  // dedup
     ts->last_index = (int)idx;
     AeClosure* c = ts->on_change;
     if (c && c->fn) ((void(*)(void*, intptr_t))c->fn)(c->env, (intptr_t)idx);
@@ -3294,6 +3362,8 @@ int aether_ui_tabs_create(void* boxed_closure) {
     ts->widget_handle = handle;
     ts->page_count = 0;
     ts->last_index = 0;
+    ts->next_ident = 0;
+    ts->quiet = 0;
     ts->on_change = (AeClosure*)boxed_closure;
     return handle;
 }
@@ -3318,7 +3388,7 @@ int aether_ui_tab_add(int tabs_handle, const char* title) {
     [pageView setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
     [pageView setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationVertical];
 
-    NSString* ident = [NSString stringWithFormat:@"page_%d", ts->page_count];
+    NSString* ident = [NSString stringWithFormat:@"page_%d", ts->next_ident++];
     NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:ident];
     [item setLabel:[NSString stringWithUTF8String:title ? title : ""]];
     [item setView:pageView];
@@ -3335,6 +3405,56 @@ int aether_ui_tabs_selected(int tabs_handle) {
     if (!sel) return -1;
     NSInteger idx = [tv indexOfTabViewItem:sel];
     return idx == NSNotFound ? -1 : (int)idx;
+}
+
+static NSTabView* aeui_tabs_with(int handle, int index) {
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    if (!v || ![v isKindOfClass:[NSTabView class]]) return nil;
+    return index >= 0 && index < [(NSTabView*)v numberOfTabViewItems] ? (NSTabView*)v : nil;
+}
+
+void aether_ui_tabs_remove(int tabs_handle, int index) {
+    NSTabView* tv = aeui_tabs_with(tabs_handle, index);
+    TabsState* ts = tabs_state_for_handle(tabs_handle);
+    if (!tv || !ts) return;
+    NSTabViewItem* item = [tv tabViewItemAtIndex:index];
+    NSInteger n = [tv numberOfTabViewItems];
+    ts->quiet++;
+    if ([tv selectedTabViewItem] == item && n > 1)
+        [tv selectTabViewItemAtIndex:index + 1 < n ? index + 1 : index - 1];
+    NSView* page = [item view];
+    [tv removeTabViewItem:item];
+    unregister_view_tree(page);
+    ts = tabs_state_for_handle(tabs_handle);
+    ts->page_count--;
+    ts->last_index = ts->page_count ? aether_ui_tabs_selected(tabs_handle) : 0;
+    ts->quiet--;
+}
+
+void aether_ui_tabs_move(int tabs_handle, int from, int to) {
+    NSTabView* tv = aeui_tabs_with(tabs_handle, from);
+    TabsState* ts = tabs_state_for_handle(tabs_handle);
+    if (!tv || !ts || from == to || !aeui_tabs_with(tabs_handle, to)) return;
+    NSTabViewItem* showing = [tv selectedTabViewItem];
+    NSTabViewItem* item = [tv tabViewItemAtIndex:from];
+    ts->quiet++;
+    [tv removeTabViewItem:item];
+    [tv insertTabViewItem:item atIndex:to];
+    if (showing) [tv selectTabViewItem:showing];
+    ts = tabs_state_for_handle(tabs_handle);
+    ts->last_index = aether_ui_tabs_selected(tabs_handle);
+    ts->quiet--;
+}
+
+void aether_ui_tabs_set_title(int tabs_handle, int index, const char* title) {
+    NSTabView* tv = aeui_tabs_with(tabs_handle, index);
+    [[tv tabViewItemAtIndex:index] setLabel:[NSString stringWithUTF8String:title ? title : ""] ?: @""];
+}
+
+const char* aether_ui_tabs_title(int tabs_handle, int index) {
+    NSTabView* tv = aeui_tabs_with(tabs_handle, index);
+    const char* t = tv ? [[[tv tabViewItemAtIndex:index] label] UTF8String] : NULL;
+    return t ? t : "";
 }
 
 int aether_ui_tabs_count(int tabs_handle) {
@@ -5186,9 +5306,7 @@ void aether_ui_set_bg_color(int handle, double r, double g, double b, double a) 
     if (!v) return;
     [v setWantsLayer:YES];
     v.layer.backgroundColor = [[NSColor colorWithRed:r green:g blue:b alpha:a] CGColor];
-    if ([v isKindOfClass:[NSButton class]]) {
-        [(NSButton*)v setBordered:NO];
-    }
+    if ([v isKindOfClass:[NSButton class]]) aeui_button_face((NSButton*)v);
     if ([v isKindOfClass:[NSScrollView class]]) {
         // An NSScrollView draws its own background OVER the layer, so setting
         // the layer colour alone is invisible. Say it in the scroll view's own
@@ -5551,7 +5669,7 @@ static void aeui_apply_state_bg(NSView* v) {
                green:((packed >> 8) & 0xFF) / 255.0
                 blue:(packed & 0xFF) / 255.0
                alpha:1.0] CGColor];
-    if ([v isKindOfClass:[NSButton class]]) [(NSButton*)v setBordered:NO];
+    if ([v isKindOfClass:[NSButton class]]) aeui_button_face((NSButton*)v);
 }
 
 /* Real pointer hover, as opposed to the driver's simulated one. Flags the view
@@ -6085,6 +6203,7 @@ void aether_ui_button_set_flat(int handle, int on) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
     if (!v || ![v isKindOfClass:[NSButton class]]) return;
     NSButton* b = (NSButton*)v;
+    if ([b isKindOfClass:[AeuiButton class]]) ((AeuiButton*)b).aeuiFaced = NO;
     [b setBordered:on ? NO : YES];
     if (on) [b setShowsBorderOnlyWhileMouseInside:YES];
 }
@@ -6245,6 +6364,58 @@ char* aether_ui_clipboard_read_impl(void) {
     if (!s) return strdup("");
     const char* u = [s UTF8String];
     return strdup(u ? u : "");
+}
+
+int aether_ui_clipboard_write_files_impl(const char* joined) {
+    NSMutableArray<NSURL*>* urls = [NSMutableArray array];
+    for (NSString* p in [[NSString stringWithUTF8String:joined] componentsSeparatedByString:@"\n"])
+        if (p.length) [urls addObject:[NSURL fileURLWithPath:p]];
+    if (!urls.count) return 0;
+    NSPasteboard* pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    return [pb writeObjects:urls];
+}
+
+char* aether_ui_clipboard_read_files_impl(void) {
+    NSMutableArray<NSString*>* paths = [NSMutableArray array];
+    NSArray* urls = [[NSPasteboard generalPasteboard] readObjectsForClasses:@[[NSURL class]]
+        options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    for (NSURL* u in urls)   // a name with a newline in it can't be told apart
+        if (u.path.length && [u.path rangeOfString:@"\n"].location == NSNotFound) [paths addObject:u.path];
+    return strdup([paths componentsJoinedByString:@"\n"].UTF8String ?: "");
+}
+
+int aether_ui_reveal_impl(const char* path) {
+    NSString* p = [NSString stringWithUTF8String:path];
+    if (!p || ![[NSFileManager defaultManager] fileExistsAtPath:p]) return 0;
+    [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:p]]];
+    return 1;
+}
+
+// An app by its path, its bundle id ("com.apple.TextEdit") or its name.
+int aether_ui_open_with_impl(const char* path, const char* app) {
+    NSString* p = [NSString stringWithUTF8String:path];
+    NSString* a = [NSString stringWithUTF8String:app];
+    NSFileManager* fm = [NSFileManager defaultManager];
+    if (!p || !a || ![fm fileExistsAtPath:p]) return 0;
+    NSWorkspace* ws = [NSWorkspace sharedWorkspace];
+    NSURL* at = nil;
+    if ([a hasPrefix:@"/"]) {
+        if ([fm fileExistsAtPath:a]) at = [NSURL fileURLWithPath:a];
+    } else {
+        at = [ws URLForApplicationWithBundleIdentifier:a];
+        NSString* named = [a hasSuffix:@".app"] ? a : [a stringByAppendingString:@".app"];
+        for (NSString* dir in @[ @"/Applications", [@"~/Applications" stringByExpandingTildeInPath], @"/Applications/Utilities",
+                                 @"/System/Applications", @"/System/Applications/Utilities" ]) {
+            if (at) break;
+            NSString* full = [dir stringByAppendingPathComponent:named];
+            if ([fm fileExistsAtPath:full]) at = [NSURL fileURLWithPath:full];
+        }
+    }
+    if (!at) return 0;
+    [ws openURLs:@[[NSURL fileURLWithPath:p]] withApplicationAtURL:at
+        configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+    return 1;
 }
 
 // Timer — NSTimer scheduled on the main runloop. Fires closure on every tick.
@@ -6623,6 +6794,7 @@ static NSMutableArray<NSWindow*>* sheet_windows = nil;
 static void unregister_view_tree(NSView* v);
 static int  aeui_window_id(NSWindow* w);
 static void aeui_window_note_state(int id);
+static int aeui_window_id(NSWindow* w);
 
 @interface AetherWindowDelegate : NSObject <NSWindowDelegate>
 @end
@@ -6636,6 +6808,9 @@ static void aeui_window_note_state(int id);
 - (void)windowDidEnterFullScreen:(NSNotification*)n {
     // Entered with its own button: not something to be undone by the above.
     aeui_window_note_state(aeui_window_id([n object]));
+}
+- (BOOL)windowShouldClose:(NSWindow*)w {
+    return aether_ui_window_may_close(aeui_window_id(w)) ? YES : NO;
 }
 - (void)windowWillClose:(NSNotification*)n {
     NSWindow* w = [n object];
@@ -6815,7 +6990,9 @@ static int aeui_window_id(NSWindow* w) {
     return i == NSNotFound ? 0 : (int)i + 2;
 }
 
+static void aeui_other_watch(void);
 static void aeui_window_watch(NSWindow* w) {
+    aeui_other_watch();   // the back and forward buttons are any window's
     if (!aeui_window_delegate) aeui_window_delegate = [[AetherWindowDelegate alloc] init];
     [w setDelegate:aeui_window_delegate];
     [w setCollectionBehavior:[w collectionBehavior] | NSWindowCollectionBehaviorFullScreenPrimary];
@@ -6976,7 +7153,14 @@ int aether_ui_widget_window_impl(int widget_handle) {
     return 0;
 }
 void aether_ui_close_window_by_handle_impl(int win_handle) {
-    aeui_close_window_main(mac_window_for_handle(win_handle));
+    // As its close button does: the window's delegate is asked first.
+    void (^press)(void) = ^{
+        NSWindow* w = mac_window_for_handle(win_handle);
+        id<NSWindowDelegate> d = [w delegate];
+        if ([d respondsToSelector:@selector(windowShouldClose:)] && ![d windowShouldClose:w]) return;
+        aeui_close_window_main(w);
+    };
+    if ([NSThread isMainThread]) press(); else dispatch_sync(dispatch_get_main_queue(), press);
 }
 
 // ---------------------------------------------------------------------------
@@ -7923,6 +8107,16 @@ int aether_ui_image_create(const char* filepath) {
 // Decode encoded image bytes into an image view (no temp file). NSImage
 // initWithData: uses the same ImageIO decoders as the file path — PNG /
 // JPEG / GIF / etc. NB written from Linux; verify on the Mac.
+int aether_ui_image_copy_impl(int dst, int src) {
+    NSView* d = (__bridge NSView*)aether_ui_get_widget(dst);
+    NSView* s = (__bridge NSView*)aether_ui_get_widget(src);
+    if (![d isKindOfClass:[NSImageView class]] || ![s isKindOfClass:[NSImageView class]]) return 0;
+    NSImage* img = [(NSImageView*)s image];
+    if (!img) return 0;
+    [(NSImageView*)d setImage:img];
+    return 1;
+}
+
 int aether_ui_image_from_bytes(const char* data, int length) {
     AetherImageView* iv = [[AetherImageView alloc] init];
     [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
@@ -11869,6 +12063,18 @@ static int hook_widget_rect(int handle, int* x, int* y, int* w, int* hgt) {
     return rc;
 }
 
+// The window's key handlers come before a field here: on_key serves.
+int aether_ui_textfield_on_key_impl(int handle, void* boxed_closure) {
+    (void)handle; (void)boxed_closure;
+    return 0;
+}
+
+double aether_ui_pixel_scale_impl(int handle) {
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    CGFloat s = v.window ? v.window.backingScaleFactor : [[NSScreen mainScreen] backingScaleFactor];
+    return s > 0 ? s : 1.0;
+}
+
 int aether_ui_widget_rect_impl(int handle, int part) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
     int x = 0, y = 0, w = 0, h = 0;
@@ -11911,8 +12117,16 @@ static void hook_widget_a11y(int handle, char* role, int rolesz,
     aether_ui_a11y_get_impl(handle, role, rolesz, name, namesz, desc, descsz);
 }
 
+// The window the keyboard is in: the app's key window, the sheet on the main
+// one while a sheet is up, else (the app not in front) the main one.
+static NSWindow* aeui_focus_window(void) {
+    NSWindow* w = [NSApp keyWindow] ?: primary_window;
+    while ([w attachedSheet]) w = [w attachedSheet];
+    return w;
+}
+
 static int hook_focused_widget(void) {
-    NSWindow* win = primary_window;
+    NSWindow* win = aeui_focus_window();
     if (!win) return 0;
     id fr = [win firstResponder];
     if (![fr isKindOfClass:[NSView class]]) return 0;
@@ -12001,8 +12215,7 @@ static void aeui_focus_chain(NSView* v, NSMutableArray<NSNumber*>* out) {
 }
 
 static int aeui_tab_move(int backward) {
-    if (!primary_window) return 0;
-    NSView* root = [primary_window contentView];
+    NSView* root = [aeui_focus_window() contentView];
     if (!root) return 0;
     NSMutableArray<NSNumber*>* chain = [NSMutableArray array];
     aeui_focus_chain(root, chain);
@@ -12301,7 +12514,8 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             // Exit by the same path a user-close takes so the port is
             // released cleanly; a signal-kill leaves a zombie holding 9222
             // and the next spec in the matrix interrogates the previous app.
-            [NSApp terminate:nil];
+            // Not -terminate:, which a window may refuse (window_may_close).
+            aether_ui_app_quit_impl();
             ctx->result = 0;
             return;
         }
@@ -12729,7 +12943,7 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             return;
         }
         case AETHER_DRV_SECONDARY:
-            ctx->retval = aether_ui_secondary_drive(ctx->handle, ctx->dval, ctx->dval2);
+            ctx->retval = aether_ui_secondary_drive(ctx->ival, ctx->handle, ctx->dval, ctx->dval2);
             break;
 
         case AETHER_DRV_SET_VALUE:
@@ -13113,9 +13327,12 @@ void aether_ui_menu_add_item(int menu_handle, const char* label,
     NSMenu* m = mac_menus[menu_handle - 1].menu;
     NSMenuItem* item = [[NSMenuItem alloc]
         initWithTitle:[NSString stringWithUTF8String:(label ? label : "")]
-        action:@selector(fire:) keyEquivalent:@""];
-    [item setTarget:g_menu_target];
-    [item setRepresentedObject:[NSNumber numberWithLongLong:(intptr_t)boxed_closure]];
+        // No closure: a disabled item. With no action, AppKit draws it grey.
+        action:(boxed_closure ? @selector(fire:) : NULL) keyEquivalent:@""];
+    if (boxed_closure) {
+        [item setTarget:g_menu_target];
+        [item setRepresentedObject:[NSNumber numberWithLongLong:(intptr_t)boxed_closure]];
+    }
     [m addItem:item];
     // Side-store for the AetherUIDriver /tray/{id}/menu/activate route.
     aether_ui_menu_item_record(menu_handle, label, boxed_closure);
@@ -13131,6 +13348,35 @@ void aether_ui_menu_item_set_label(int menu_handle, const char* old_label,
     if (item) [item setTitle:[NSString stringWithUTF8String:new_label]];
 }
 
+// An NSMenu can be in one place at a time: taken out of where it is now.
+static void aeui_menu_unhook(NSMenu* sub) {
+    NSMenu* up = [sub supermenu];
+    if (!up) return;
+    NSInteger i = [up indexOfItemWithSubmenu:sub];
+    if (i >= 0) [[up itemAtIndex:i] setSubmenu:nil];
+}
+
+void aether_ui_menu_add_submenu(int parent_menu, int child_menu) {
+    if (parent_menu < 1 || parent_menu > mac_menu_count) return;
+    if (child_menu < 1 || child_menu > mac_menu_count || aether_ui_menu_within(child_menu, parent_menu)) return;
+    NSMenu* sub = mac_menus[child_menu - 1].menu;
+    NSString* label = mac_menus[child_menu - 1].label;
+    aeui_menu_unhook(sub);
+    NSMenuItem* host = [[NSMenuItem alloc] initWithTitle:label action:nil keyEquivalent:@""];
+    [host setSubmenu:sub];
+    [mac_menus[parent_menu - 1].menu addItem:host];
+    aether_ui_menu_submenu_record(parent_menu, [label UTF8String], child_menu);
+}
+
+void aether_ui_menu_item_set_checked(int menu_handle, const char* label, int checked) {
+    if (menu_handle < 1 || menu_handle > mac_menu_count) return;
+    if (!label) return;
+    NSMenuItem* item = [mac_menus[menu_handle - 1].menu itemWithTitle:[NSString stringWithUTF8String:label]];
+    [item setState:checked ? NSControlStateValueOn : NSControlStateValueOff];
+    // Recorded as the item has it, for GET /menus.
+    aether_ui_menu_item_mark(menu_handle, label, item && [item state] == NSControlStateValueOn);
+}
+
 // What a click on the item does: NSMenu sends the item's action to its
 // target (AetherMenuTarget -fire:, which reads the closure off the item's
 // representedObject). Returns 0 fired, 2 no such item, 4 item has no action.
@@ -13140,7 +13386,7 @@ static int aeui_mac_menu_native_activate(int menu_handle, const char* label) {
     NSInteger idx = [m indexOfItemWithTitle:[NSString stringWithUTF8String:label]];
     if (idx < 0) return 2;
     NSMenuItem* item = [m itemAtIndex:idx];
-    if (![item action] || ![item target]) return 4;
+    if ([item hasSubmenu] || ![item action] || ![item target]) return 4;
     [m performActionForItemAtIndex:idx];
     return 0;
 }
@@ -13155,6 +13401,8 @@ void aether_ui_menu_add_separator(int menu_handle) {
 // afresh each time it opens).
 void aether_ui_menu_clear(int menu_handle) {
     if (menu_handle < 1 || menu_handle > mac_menu_count) return;
+    for (NSMenuItem* it in [mac_menus[menu_handle - 1].menu itemArray])
+        if ([it hasSubmenu]) [it setSubmenu:nil];   // the menu it opened can be added again
     [mac_menus[menu_handle - 1].menu removeAllItems];
     aether_ui_menu_items_forget(menu_handle);
     aeui_accel_forget(menu_handle);
@@ -13263,11 +13511,47 @@ static NSEvent* aeui_secondary_event(NSEvent* e) {
     return e;
 }
 
+// The other buttons: 2 is the middle one, 3 and 4 a mouse's back and forward.
+// On the release, where a click is; what nothing takes goes on as it was.
+static id aeui_other_monitor = nil;
+static NSEvent* aeui_other_event(NSEvent* e) {
+    NSWindow* win = e.window;
+    if (e.buttonNumber == 3 || e.buttonNumber == 4)
+        return aether_ui_window_nav(aeui_window_id(win), e.buttonNumber == 3 ? -1 : 1) ? nil : e;
+    NSView* root = win.contentView;
+    if (e.buttonNumber != 2 || !root) return e;
+    NSPoint at = [root.superview ?: root convertPoint:e.locationInWindow fromView:nil];
+    for (NSView* v = [root hitTest:at]; v; v = v.superview) {
+        int h = handle_for_view(v);
+        if (!h || !aeui_middle_of(h)) continue;
+        NSPoint p = [v convertPoint:e.locationInWindow fromView:nil];
+        if (!v.isFlipped) p.y = v.bounds.size.height - p.y;
+        aeui_middle_fire(h, p.x, p.y);
+        return nil;
+    }
+    return e;
+}
+static void aeui_other_watch(void) {
+    if (aeui_other_monitor) return;
+    aeui_other_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskOtherMouseUp
+        handler:^NSEvent*(NSEvent* e) { return aeui_other_event(e); }];
+}
+static void aeui_middle_attach(int handle) { (void)handle; aeui_other_watch(); }
+
 static void aeui_secondary_attach(int handle) {
     (void)handle;
     if (aeui_secondary_monitor) return;
     aeui_secondary_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown
         handler:^NSEvent*(NSEvent* e) { return aeui_secondary_event(e); }];
+}
+
+void aether_ui_menu_popup_at(int menu_handle, int anchor_widget, double x, double y) {
+    if (aeui_popup_note_at(menu_handle, anchor_widget, x, y)) return;   // the driver's: recorded
+    if (menu_handle < 1 || menu_handle > mac_menu_count || aeui_is_headless()) return;
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(anchor_widget);
+    if (!v || !v.window) return;
+    NSPoint at = NSMakePoint(x, v.isFlipped ? y : v.bounds.size.height - y);
+    [mac_menus[menu_handle - 1].menu popUpMenuPositioningItem:nil atLocation:at inView:v];
 }
 
 void aether_ui_menu_popup(int menu_handle, int anchor_widget) {
@@ -13288,7 +13572,8 @@ void aether_ui_menu_popup(int menu_handle, int anchor_widget) {
     // as supported.
     NSView* viewArg = (anchor && anchor.window) ? anchor : nil;
     if (viewArg) {
-        loc = [viewArg.window convertPointFromScreen:loc];
+        // In the view's own coordinates, as inView: takes it.
+        loc = [viewArg convertPoint:[viewArg.window convertPointFromScreen:loc] fromView:nil];
     }
     [m popUpMenuPositioningItem:nil atLocation:loc inView:viewArg];
 }

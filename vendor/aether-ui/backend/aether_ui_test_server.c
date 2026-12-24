@@ -381,12 +381,18 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
     int sealed    = aether_ui_test_server_is_sealed(handle);
     int is_banner = (handle == banner_handle) ? 1 : 0;
     int parent    = h->widget_parent(handle);
+    // "visible" is the widget's own; "shown" is that and every box it is in
+    // (a label in a hidden box is visible and not shown).
+    int shown = visible;
+    for (int p = parent, d = 0; shown && p > 0 && d < 256; p = h->widget_parent(p), d++)
+        shown = h->widget_visible(p);
 
     int n = snprintf(buf, bufsize,
-        "{\"id\":%d,\"type\":\"%s\",\"text\":\"%s\",\"visible\":%s,"
+        "{\"id\":%d,\"type\":\"%s\",\"text\":\"%s\",\"visible\":%s,\"shown\":%s,"
         "\"sealed\":%s,\"banner\":%s,\"parent\":%d,\"window\":%d",
         handle, type, esc,
         visible ? "true" : "false",
+        shown ? "true" : "false",
         sealed  ? "true" : "false",
         is_banner ? "true" : "false",
         parent,
@@ -543,6 +549,10 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
             (fl & AETHER_UI_TEXTAREA_LINE_NUMBERS) ? "true" : "false",
             (fl & AETHER_UI_TEXTAREA_HOST_UNDO) ? "true" : "false",
             fe, aether_ui_textarea_font_size_impl(handle));
+    } else if (strcmp(type, "button") == 0) {
+        static const char* an[] = {"start", "middle", "end"};
+        int a = aether_ui_text_get_anchor(handle);
+        n += snprintf(buf + n, bufsize - n, ",\"anchor\":\"%s\"", an[a < 0 || a > 2 ? 1 : a]);
     } else if (strcmp(type, "text") == 0) {
         static const char* an[] = {"start", "middle", "end"};
         static const char* tr[] = {"none", "head", "middle", "tail"};
@@ -619,6 +629,14 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
                       ",\"tabSelected\":%d,\"tabCount\":%d",
                       aether_ui_tabs_selected(handle),
                       aether_ui_tabs_count(handle));
+        n += snprintf(buf + n, bufsize - n, ",\"tabTitles\":[");
+        for (int i = 0; i < aether_ui_tabs_count(handle); i++) {
+            const char* title = aether_ui_tabs_title(handle, i);
+            if ((size_t)(bufsize - n) < strlen(title) * 6 + 512) break;
+            if (i) buf[n++] = ',';
+            n = (int)json_put_str(buf, (size_t)n, title);
+        }
+        n += snprintf(buf + n, bufsize - n, "]");
     }
     // Drag payload is reported after the per-type chain, because ANY widget
     // can be a drag source. Absent means not draggable, which is the default,
@@ -1423,7 +1441,8 @@ static void handle_request_inner(AeuiReply* out,
             }
         }
     } else if (method == 1 && strncmp(path, "/widget/", 8) == 0
-               && strstr(path, "/secondary_click")) {
+               && (strstr(path, "/secondary_click") || strstr(path, "/middle_click"))) {
+        // (/middle_click: the same for the middle button, on_middle_click.)
         // POST /widget/{id}/secondary_click[?x=&y=] -- a right click (a long
         // press on touch) at widget-local (x, y), the centre by default:
         // the widget's on_secondary_click. A menu it pops is recorded, not
@@ -1431,6 +1450,7 @@ static void handle_request_inner(AeuiReply* out,
         // listed by GET /menus and picked by /menu/{h}/activate?label=.
         AetherDriverActionCtx ctx = {0};
         ctx.action = AETHER_DRV_SECONDARY;
+        ctx.ival = strstr(path, "/middle_click") ? 1 : 0;
         ctx.handle = extract_id_from_path(path, "/widget/");
         const char* xs = extract_query_param(path, "x");
         const char* ys = extract_query_param(path, "y");
@@ -1447,6 +1467,19 @@ static void handle_request_inner(AeuiReply* out,
                      ctx.retval ? "true" : "false", ctx.retval ? aether_ui_last_popup_menu : 0);
             send_http(out, ctx.retval ? 200 : 404, ctx.retval ? "OK" : "Not Found", "application/json", body);
         }
+    } else if (method == 1 && strncmp(path, "/window/nav", 11) == 0) {
+        // POST /window/nav?dir=back|forward[&window=N] -- a mouse's back or
+        // forward button: the window's window_on_nav. 404 if it has none.
+        AetherDriverActionCtx ctx = {0};
+        const char* win = extract_query_param(path, "window");
+        ctx.handle = win ? atoi(win) : 1;
+        const char* dir = extract_query_param(path, "dir");
+        ctx.action = AETHER_DRV_SECONDARY;
+        ctx.ival = 2;
+        ctx.dval = dir && strncmp(dir, "forward", 7) == 0 ? 1 : -1;
+        if (h->dispatch_action) h->dispatch_action(&ctx);
+        send_http(out, ctx.retval ? 200 : 404, ctx.retval ? "OK" : "Not Found", "application/json",
+                  ctx.retval ? "{\"fired\":true}" : "{\"fired\":false}");
     } else if (method == 1 && strcmp(path, "/window/front") == 0) {
         // POST /window/front -- the app's window brought to the front and
         // made key, as a person clicking it does: what a key window does
@@ -1459,9 +1492,14 @@ static void handle_request_inner(AeuiReply* out,
         send_http(out, 200, "OK", "application/json", body);
     } else if (method == 0 && strcmp(path, "/popup") == 0) {
         // GET /popup -- the last menu menu_popup popped, and for which widget.
-        char body[96];
-        snprintf(body, sizeof(body), "{\"menu\":%d,\"anchor\":%d}",
-                 aether_ui_last_popup_menu, aether_ui_last_popup_anchor);
+        // With "x" and "y" when menu_popup_at gave it a place in the widget.
+        char body[160];
+        int n = snprintf(body, sizeof(body), "{\"menu\":%d,\"anchor\":%d",
+                         aether_ui_last_popup_menu, aether_ui_last_popup_anchor);
+        if (aether_ui_last_popup_placed)
+            n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"x\":%.0f,\"y\":%.0f",
+                          aether_ui_last_popup_x, aether_ui_last_popup_y);
+        snprintf(body + n, sizeof(body) - (size_t)n, "}");
         send_http(out, 200, "OK", "application/json", body);
     } else if (method == 1 && strncmp(path, "/widget/", 8) == 0
                && strstr(path, "/submit")) {
@@ -1758,7 +1796,13 @@ static void handle_request_inner(AeuiReply* out,
         // single file with a strange name.
         char decoded[2048];
         query_param_decoded(path, "paths", decoded, sizeof(decoded), 0);
+        // x= and y= are where it is let go (drop_position), -1 when left out.
+        const char* dx = extract_query_param(path, "x");
+        int drop_x = dx ? atoi(dx) : -1;
+        const char* dy = extract_query_param(path, "y");
+        aeui_drop_note(drop_x, dy ? atoi(dy) : -1);
         int fired = aether_ui_window_file_drop_deliver(decoded);
+        aeui_drop_note(-1, -1);
         char body[64];
         snprintf(body, sizeof(body), "{\"fired\":%s}", fired ? "true" : "false");
         send_http(out, 200, "OK", "application/json", body);
@@ -2010,7 +2054,9 @@ static void handle_request_inner(AeuiReply* out,
     } else if (method == 0 && strcmp(path, "/menus") == 0) {
         int handles[64];
         int nh = aether_ui_menu_handles(handles, 64);
-        char* body = (char*)malloc(64 + nh * 4096);
+        size_t room = 64;
+        for (int i = 0; i < nh; i++) room += 1024 + (size_t)aether_ui_menu_item_count_for(handles[i]) * 1024;
+        char* body = (char*)malloc(room);
         int pos = sprintf(body, "[");
         for (int i = 0; i < nh; i++) {
             if (i > 0) pos += sprintf(body + pos, ",");
@@ -2039,6 +2085,21 @@ static void handle_request_inner(AeuiReply* out,
             int nd = 0;
             for (int k = 0; k < ic; k++) {
                 if (aether_ui_menu_item_enabled_at(h, k)) continue;
+                pos += snprintf(body + pos, 256, "%s\"%s\"", nd++ ? "," : "", aether_ui_menu_item_label_at(h, k));
+            }
+            // The items that open a menu of their own, each with its handle,
+            // and the ones with a check mark.
+            pos += sprintf(body + pos, "],\"submenus\":[");
+            nd = 0;
+            for (int k = 0; k < ic; k++) {
+                int sub = aether_ui_menu_item_submenu_at(h, k);
+                if (sub) pos += snprintf(body + pos, 256, "%s{\"label\":\"%s\",\"menu\":%d}", nd++ ? "," : "",
+                                         aether_ui_menu_item_label_at(h, k), sub);
+            }
+            pos += sprintf(body + pos, "],\"checked\":[");
+            nd = 0;
+            for (int k = 0; k < ic; k++) {
+                if (!aether_ui_menu_item_checked_at(h, k)) continue;
                 pos += snprintf(body + pos, 256, "%s\"%s\"", nd++ ? "," : "", aether_ui_menu_item_label_at(h, k));
             }
             pos += sprintf(body + pos, "]}");
@@ -2218,6 +2279,24 @@ static void handle_request_inner(AeuiReply* out,
             send_http(out, 200, "OK", "text/plain", "set");
         }
 
+    // GET /clipboard/files → the paths of the files on it, one a line;
+    // POST /clipboard/files?paths=P (%0A between them) → put files on it, as a
+    // file manager's Copy does. The same buffer's rules.
+    } else if (strcmp(path, "/clipboard/files") == 0 || strncmp(path, "/clipboard/files?", 17) == 0) {
+        if (!aether_ui_clipboard_is_headless()) {
+            send_http(out, 409, "Conflict", "text/plain", "the clipboard is the system's unless AETHER_UI_HEADLESS or AETHER_UI_TEST_CLIPBOARD is set");
+        } else if (method == 0) {
+            char* t = aether_ui_clipboard_read_files();
+            send_http(out, 200, "OK", "text/plain", t);
+            free(t);
+        } else {
+            char* paths = (char*)calloc(1, 65536);
+            query_param_decoded(path, "paths", paths, 65536, 1);
+            int r = aether_ui_clipboard_write_files(paths);
+            free(paths);
+            send_http(out, r ? 200 : 400, r ? "OK" : "Bad Request", "text/plain", r ? "set" : "need paths");
+        }
+
     // --- /system ---
     // GET /system → what the app has asked of the device, and the battery it
     // is told of: {"screen_on":bool,"battery":0..100|-1,"plugged_in":bool,
@@ -2253,7 +2332,8 @@ static void handle_request_inner(AeuiReply* out,
     // --- /opened_urls ---
     // GET /opened_urls → every URL the app passed to open_url while headless,
     // in order. Headless open_url records instead of launching a browser
-    // (toolkit-envy G6), so a spec can assert a link was followed.
+    // (toolkit-envy G6), so a spec can assert a link was followed. A file
+    // shown in the file manager (reveal) is there as "reveal:PATH".
     } else if (method == 0 && strcmp(path, "/printed") == 0) {
         // What the app asked to print, under the test: [{title, path}, ...].
         int n = aether_ui_printed_count();

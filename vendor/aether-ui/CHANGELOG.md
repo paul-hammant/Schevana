@@ -9,6 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tabs that come and go**: `tab(tv as int, "Notes") { … }` adds a page to
+  tabs already built, and `tab_remove`, `tab_move`, `tab_set_title`,
+  `tab_title` and `tab_count` do the rest. The page showing stays the one
+  showing. The driver reports `tabTitles`.
+- **`open_with(path, app)`** opens a file with a chosen app on macOS, Linux and
+  Windows. The driver's `/opened_urls` has it.
+- **`drop_position()`**: inside `on_file_drop`, where in the window the files
+  were let go, to compare with `widget_shown_rect`. The driver's
+  `/window/filedrop` takes `x=` and `y=`.
+- **`text_anchor` places a button's words too** ("start", "middle", "end"): a
+  sidebar's row is a button with its words at the start.
+- **`onkey()` in a one-line field's block**, as in a textarea's: it hears a key
+  before the field types it, and 1 keeps the key from the field.
+- **`pixel_scale(h)`**: the screen's pixels to one unit of width, for a picture
+  made a pixel each.
+- **`datagrid_set_hidden(g, 1)`** hides a grid and gives up its room.
+- **The driver's `shown`** on every widget: `visible` is the widget's own, and
+  `shown` is false for what is in a hidden box. `uidriver.type_key(combo)`
+  types a key into what has the focus, and `wait_text_of` waits for a text.
+- **`window_may_close(win) callback`: asked before a window closes** by its
+  close button, its keys, Quit on macOS or Back on Android; 0 keeps it, for an
+  app with work not yet saved.
+- **Files on the clipboard**: `clipboard_write_files(paths)` and
+  `clipboard_read_files()`, as a file manager's Copy and Paste have them, on
+  Linux, macOS and Windows; and **`reveal(path)`** shows a file in Finder,
+  Explorer or the Linux file manager. The driver has `/clipboard/files`.
+- **`on_middle_click(widget) callback |x, y|`**, and **`window_on_nav(win)
+  callback |dir|`** for a mouse's back (-1) and forward (1) buttons. The driver
+  has `/widget/{id}/middle_click` and `/window/nav?dir=back`.
+- **Menus inside menus**: `submenu("Export as") { … }` in a menu's block, or
+  `menu_add_menu(parent, child)`, as deep as needed. A Linux tray menu still
+  shows its first level only. `submenu_demo`.
+- **Check marks on menu items**: `menu_item_set_checked(menu, label, on)`, and
+  `command_bind_checked(cmd, state)` or `command_set_checked(cmd, on)` for
+  every menu item of a command. `GET /menus`
+  has `submenus` and `checked`.
+- **`menu_popup_at(menu, widget, x, y)`**: a menu at a place in a widget
+  (Android opens it at the widget). `GET /popup` has `x` and `y`.
 - **A scrollview's place**: `scrollview_pos(h)`, `scrollview_range(h)`,
   `scrollview_scroll_to(h, y)` (lines just added count, so a large y shows the
   end), `scrollview_on_scroll(h) callback |pos: int, range: int|`, and
@@ -703,6 +741,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **iOS and Android: `on_tab_change` runs only when the page changes**, as on
+  the desktops; selecting the page already showing ran it again.
+- **GTK4: `focus` on a textarea lets it be typed in.** The focus went to the
+  scrolled window around the text, and what was typed went nowhere until the
+  text was clicked. From Schevana. `textarea_demo` and its spec show it.
+- **Windows: files dropped on the window reach `on_file_drop`.** The window took
+  drops and nothing heard them: only the driver's ever arrived.
+- **macOS: a button given a colour keeps its padding.** It shrank to its words.
+- **macOS: `focused_widget` and Tab are about the sheet while one is up**, not
+  the window behind it.
+- **GTK4: a `gpuview` begins with depth testing off**, and then keeps what the
+  program sets, as on macOS. GTK turned it on for every frame with a depth
+  buffer nobody had cleared, so a shader over the whole view drew nothing. And
+  a ninth `gpuview` no longer leaves the others' callbacks pointing at freed
+  memory. Found by Schevana.
+- **`build.sh` compiles as `ae build` does**: with the flags `ae cflags` asks
+  for (GCC 15 and 16 could pass a wrong constant at `-O2`), and on Windows with
+  Aether's UTF-8 manifest where the release has it (0.1027.0), so a program can
+  open `café.txt`.
+- **Linux: an image is the size `image_size` gives it** when its picture is
+  larger; it was its picture's size. A grid's icons too.
+- **A datagrid's icons cost less as it scrolls**: a cell takes the picture of
+  one that shows the same icon already, in place of decoding it again.
+- **macOS: a disabled menu item is grey** and cannot be chosen; it looked like
+  any other and did nothing.
+- **macOS: `menu_popup` opens at the pointer** wherever its widget is; it was
+  off by the widget's place in the window.
 - **A filling datagrid fills its region however few rows it has.** One that had
   never held a screenful was only as tall as its rows.
 - **macOS: a scrollview in a row takes the room there is**, as on the other
@@ -726,9 +791,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lines stayed on whatever text it was given next, so a grid's cells kept them
   for every row that scrolled through. The driver's `textDecoration` on iOS now
   says what the label shows, not what was asked of it.
-- **GTK4: `focus` on a textarea lets it be typed in.** The focus went to the
-  scrolled window around the text, and what was typed went nowhere until the
-  text was clicked. From Schevana. `textarea_demo` and its spec show it.
 - **GTK4: a shortcut and a `window_on_key` handler are heard in every window**,
   a sheet and a second window too; only the first window had them. Escape
   closes an overlay of the window it was pressed in. The driver's `/focus`,

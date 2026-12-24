@@ -668,6 +668,7 @@ typedef struct {
 
     // --- text ---
     int wrap, anchor, truncate;
+    int anchored;           // text_anchor was given (a button is the theme's until then)
     char* text_override;       // a caption the display replaced (disclosure)
     char* placeholder;
 
@@ -1818,6 +1819,7 @@ enum { AEUI_EV_CLICK = 1, AEUI_EV_TEXT = 2, AEUI_EV_CHECK = 3, AEUI_EV_SEEK = 4,
        AEUI_EV_WDRAG = 24, AEUI_EV_FOCUS = 25,
        AEUI_EV_STACK_DRAG = 26, AEUI_EV_STACK_DROP = 27,
        AEUI_EV_TA_SELECT = 28, AEUI_EV_TA_SCROLL = 29,   // AetherTextArea.EV_*
+       AEUI_EV_MIDDLE = 31,
        AEUI_EV_SCROLLED = 30 };                             // AetherScroll.EV_SCROLLED
 
 static jobject aeui_listener(JNIEnv* env, int handle, int kind) {
@@ -1994,9 +1996,10 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px) {
 
 void aether_ui_text_set_anchor(int handle, int anchor) {
     AeuiWidget* w = live_widget(handle);
-    if (!w || w->type != AUI_TEXT) return;
+    if (!w || (w->type != AUI_TEXT && w->type != AUI_BUTTON)) return;
     JNIEnv* env = aeui_frame(4);
     if (!env) return;
+    w->anchored = 1;
     w->anchor = (anchor >= 0 && anchor <= 2) ? anchor : 0;
     aeui_apply_anchor(env, w);
     aeui_unframe(env);
@@ -2031,7 +2034,8 @@ void aether_ui_text_set_lines(int handle, int lines) {
 }
 int aether_ui_text_get_anchor(int handle) {
     AeuiWidget* w = live_widget(handle);
-    return (w && w->type == AUI_TEXT) ? w->anchor : 0;
+    if (w && w->type == AUI_BUTTON && !w->anchored) return 1;   // as the theme has it
+    return (w && (w->type == AUI_TEXT || w->type == AUI_BUTTON)) ? w->anchor : 0;
 }
 int aether_ui_text_get_truncate(int handle) {
     AeuiWidget* w = live_widget(handle);
@@ -2973,6 +2977,24 @@ int aether_ui_image_create(const char* filepath) {
     return h;
 }
 
+// The Bitmap is shared; each view draws it through a Drawable of its own.
+JCLASS(C_BitmapDrawable, "android/graphics/drawable/BitmapDrawable");
+JMETHOD(M_IV_getDrawable, C_ImageView, "getDrawable", "()Landroid/graphics/drawable/Drawable;");
+JMETHOD(M_BMD_getBitmap, C_BitmapDrawable, "getBitmap", "()Landroid/graphics/Bitmap;");
+int aether_ui_image_copy_impl(int dst, int src) {
+    AeuiWidget* d = live_widget(dst);
+    AeuiWidget* s = live_widget(src);
+    if (!d || !s || d->type != AUI_IMAGE || s->type != AUI_IMAGE) return 0;
+    JNIEnv* env = aeui_frame(8);
+    if (!env) return 0;
+    jobject dr = JO(s->view, M_IV_getDrawable);
+    jobject bmp = dr && (*env)->IsInstanceOf(env, dr, jcls(env, &C_BitmapDrawable)) ? JO(dr, M_BMD_getBitmap) : NULL;
+    if (bmp) JV(d->view, M_IV_setImageBitmap, bmp);
+    int ok = bmp != NULL;
+    aeui_unframe(env);
+    return ok;
+}
+
 int aether_ui_image_from_bytes(const char* data, int length) {
     return image_register((const unsigned char*)data, length);
 }
@@ -3796,6 +3818,14 @@ int aether_ui_get_width_impl(int handle) { return aeui_extent(handle, 0); }
 int aether_ui_get_height_impl(int handle) { return aeui_extent(handle, 1); }
 
 JMETHOD(M_View_isShown, C_View, "isShown", "()Z");
+// The window's key handlers come before a field here: on_key serves.
+int aether_ui_textfield_on_key_impl(int handle, void* boxed_closure) {
+    (void)handle; (void)boxed_closure;
+    return 0;
+}
+
+double aether_ui_pixel_scale_impl(int handle) { (void)handle; return g_density; }
+
 int aether_ui_widget_rect_impl(int handle, int part) {
     AeuiWidget* wg = live_widget(handle);
     if (!wg || part < 0 || part > 7) return 0;
@@ -5155,6 +5185,7 @@ typedef struct {
     int handle;
     jobject strip;           // global ref: the button row
     int* pages; int npages;
+    char** titles;
     int selected;
     AeClosure* on_change;
 } AeuiTabs;
@@ -5216,8 +5247,11 @@ int aether_ui_tab_add(int tabs_handle, const char* title) {
     JNIEnv* env = aeui_frame(16);
     if (!env) return page;
     int* np = (int*)realloc(t->pages, sizeof(int) * (size_t)(t->npages + 1));
-    if (np && page) {
-        t->pages = np;
+    if (np) t->pages = np;
+    char** nt = (char**)realloc(t->titles, sizeof(char*) * (size_t)(t->npages + 1));
+    if (nt) t->titles = nt;
+    if (np && nt && page) {
+        t->titles[t->npages] = strdup(title ? title : "");
         int index = t->npages;
         t->pages[t->npages++] = page;
         jobject b = make_button(env, title);
@@ -5241,16 +5275,93 @@ void aether_ui_tabs_select(int tabs_handle, int index) {
     if (!t || index < 0 || index >= t->npages) return;
     JNIEnv* env = aeui_frame(16);
     if (!env) return;
+    int changed = t->selected != index;
     t->selected = index;
     aeui_tabs_show(env, t);
     aeui_unframe(env);
     AeClosure* c = t->on_change;
-    if (c && c->fn) ((void (*)(void*, intptr_t))c->fn)(c->env, (intptr_t)index);
+    if (changed && c && c->fn) ((void (*)(void*, intptr_t))c->fn)(c->env, (intptr_t)index);
 }
 int aether_ui_tabs_selected(int tabs_handle) {
     AeuiTabs* t = tabs_of(tabs_handle);
-    return t ? t->selected : -1;
+    return t && t->npages ? t->selected : -1;
 }
+
+// The strip's buttons carry their place, which a page moved or gone changes.
+static void aeui_tabs_renumber(JNIEnv* env, AeuiTabs* t) {
+    for (int i = 0; i < t->npages; i++) {
+        jobject b = JO(t->strip, M_VG_getChildAt, (jint)i);
+        jobject l = b ? aeui_listener3(env, t->handle, AEUI_EV_TAB, i) : NULL;
+        if (l) JV(b, M_View_setOnClickListener, l);
+        if (l) (*env)->DeleteLocalRef(env, l);
+        if (b) (*env)->DeleteLocalRef(env, b);
+    }
+    aeui_tabs_show(env, t);
+}
+
+void aether_ui_tabs_remove(int tabs_handle, int index) {
+    AeuiTabs* t = tabs_of(tabs_handle);
+    if (!t || index < 0 || index >= t->npages) return;
+    JNIEnv* env = aeui_frame(32);
+    if (!env) return;
+    int page = t->pages[index];
+    free(t->titles[index]);
+    for (int p = index + 1; p < t->npages; p++) {
+        t->pages[p - 1] = t->pages[p];
+        t->titles[p - 1] = t->titles[p];
+    }
+    t->npages--;
+    if (t->selected > index || t->selected >= t->npages) t->selected--;
+    if (t->selected < 0) t->selected = 0;
+    jobject b = JO(t->strip, M_VG_getChildAt, (jint)index);
+    if (b) JV(t->strip, M_VG_removeView, b);
+    aeui_tabs_renumber(env, t);
+    aeui_detach(env, page);
+    aeui_retire_tree(env, page);
+    aeui_unframe(env);
+}
+
+void aether_ui_tabs_move(int tabs_handle, int from, int to) {
+    AeuiTabs* t = tabs_of(tabs_handle);
+    if (!t || from == to || from < 0 || to < 0 || from >= t->npages || to >= t->npages) return;
+    JNIEnv* env = aeui_frame(32);
+    if (!env) return;
+    int page = t->pages[from], showing = t->pages[t->selected];
+    char* title = t->titles[from];
+    int step = from < to ? 1 : -1;
+    for (int p = from; p != to; p += step) {
+        t->pages[p] = t->pages[p + step];
+        t->titles[p] = t->titles[p + step];
+    }
+    t->pages[to] = page;
+    t->titles[to] = title;
+    for (int p = 0; p < t->npages; p++) if (t->pages[p] == showing) t->selected = p;
+    jobject b = JO(t->strip, M_VG_getChildAt, (jint)from);
+    if (b) {
+        JV(t->strip, M_VG_removeView, b);
+        JV(t->strip, M_VG_addViewIdx, b, (jint)to);
+    }
+    aeui_tabs_renumber(env, t);
+    aeui_unframe(env);
+}
+
+void aether_ui_tabs_set_title(int tabs_handle, int index, const char* title) {
+    AeuiTabs* t = tabs_of(tabs_handle);
+    if (!t || index < 0 || index >= t->npages) return;
+    JNIEnv* env = aeui_frame(8);
+    if (!env) return;
+    free(t->titles[index]);
+    t->titles[index] = strdup(title ? title : "");
+    jobject b = JO(t->strip, M_VG_getChildAt, (jint)index);
+    if (b) set_text_on(env, b, title ? title : "");
+    aeui_unframe(env);
+}
+
+const char* aether_ui_tabs_title(int tabs_handle, int index) {
+    AeuiTabs* t = tabs_of(tabs_handle);
+    return t && index >= 0 && index < t->npages && t->titles[index] ? t->titles[index] : "";
+}
+
 int aether_ui_tabs_count(int tabs_handle) {
     AeuiTabs* t = tabs_of(tabs_handle);
     return t ? t->npages : 0;
@@ -5675,7 +5786,7 @@ void aether_ui_window_close_impl(int win_handle) {
 }
 
 void aether_ui_close_window_by_handle_impl(int win_handle) {
-    aether_ui_window_close_impl(win_handle);
+    if (aether_ui_window_may_close(win_handle)) aether_ui_window_close_impl(win_handle);
 }
 
 void aether_ui_window_set_title_impl(int win_handle, const char* title) {
@@ -6442,6 +6553,13 @@ char* aether_ui_clipboard_read_impl(void) {
     return c.out ? c.out : strdup("");
 }
 
+// A phone's files are each app's own, passed on by its share sheet: there is
+// no path to hand over, and no file manager to show one in.
+int aether_ui_clipboard_write_files_impl(const char* joined) { (void)joined; return 0; }
+char* aether_ui_clipboard_read_files_impl(void) { return strdup(""); }
+int aether_ui_reveal_impl(const char* path) { (void)path; return 0; }
+int aether_ui_open_with_impl(const char* path, const char* app) { (void)path; (void)app; return 0; }
+
 // An ACTION_VIEW intent: the browser for a web URL, whatever the user's
 // apps handle for anything else. Headless it is recorded, never opened.
 JCLASS(C_Intent, "android/content/Intent");
@@ -6634,13 +6752,19 @@ JMETHOD(M_Menu_getItem, C_Menu, "getItem", "(I)Landroid/view/MenuItem;");
 JMETHOD(M_Menu_performIdentifierAction, C_Menu, "performIdentifierAction", "(II)Z");
 JMETHOD(M_MI_getItemId, C_MenuItem, "getItemId", "()I");
 JMETHOD(M_MI_setEnabled, C_MenuItem, "setEnabled", "(Z)Landroid/view/MenuItem;");
+JMETHOD(M_MI_setCheckable, C_MenuItem, "setCheckable", "(Z)Landroid/view/MenuItem;");
+JMETHOD(M_MI_setChecked, C_MenuItem, "setChecked", "(Z)Landroid/view/MenuItem;");
 JMETHOD(M_MI_getSubMenu, C_MenuItem, "getSubMenu", "()Landroid/view/SubMenu;");
 JMETHOD(M_MI_getTitle, C_MenuItem, "getTitle", "()Ljava/lang/CharSequence;");
 JMETHOD(M_MI_setAlphabeticShortcut, C_MenuItem, "setAlphabeticShortcut", "(CI)Landroid/view/MenuItem;");
 
 #define AEUI_MENU_ID(menu, index) ((menu) * 1000 + (index) + 1)
 
-typedef struct { char* label; AeClosure* closure; int is_sep; char* accel; } AeuiMenuItem;
+typedef struct {
+    char* label; AeClosure* closure; int is_sep; char* accel;
+    int submenu;                 // the menu it opens, or 0
+    int checkable, checked;      // checkable once a check mark was ever set
+} AeuiMenuItem;
 typedef struct {
     char* label;
     AeuiMenuItem* items; int count;
@@ -6675,6 +6799,9 @@ static void aeui_menu_push(int h, const char* label, AeClosure* c, int is_sep) {
     m->items[m->count].closure = c;
     m->items[m->count].is_sep = is_sep;
     m->items[m->count].accel = NULL;
+    m->items[m->count].submenu = 0;
+    m->items[m->count].checkable = 0;
+    m->items[m->count].checked = 0;
     m->count++;
 }
 
@@ -6739,6 +6866,28 @@ void aether_ui_menu_item_set_label(int menu_handle, const char* old_label, const
     aeui_refresh_options_menu();
 }
 
+void aether_ui_menu_add_submenu(int parent_menu, int child_menu) {
+    AeuiMenuRec* c = menu_rec(child_menu);
+    if (!menu_rec(parent_menu) || !c || aether_ui_menu_within(child_menu, parent_menu)) return;
+    aeui_menu_push(parent_menu, c->label, NULL, 0);
+    AeuiMenuRec* p = menu_rec(parent_menu);
+    p->items[p->count - 1].submenu = child_menu;
+    aether_ui_menu_submenu_record(parent_menu, c->label, child_menu);
+    aeui_refresh_options_menu();
+}
+
+void aether_ui_menu_item_set_checked(int menu_handle, const char* label, int checked) {
+    AeuiMenuRec* m = menu_rec(menu_handle);
+    if (!m || !aether_ui_menu_item_mark(menu_handle, label, checked)) return;
+    for (int i = 0; i < m->count; i++) {
+        if (m->items[i].is_sep || strcmp(m->items[i].label, label) != 0) continue;
+        m->items[i].checkable = 1;
+        m->items[i].checked = checked ? 1 : 0;
+        break;
+    }
+    aeui_refresh_options_menu();
+}
+
 void aether_ui_menu_bar_add_menu(int bar_handle, int menu_handle) {
     AeuiMenuRec* b = menu_rec(bar_handle);
     if (!b || !menu_rec(menu_handle)) return;
@@ -6759,10 +6908,20 @@ static void aeui_fill_menu(JNIEnv* env, jobject menu, int menu_handle) {
     int group = 0;
     for (int i = 0; i < m->count; i++) {
         if (m->items[i].is_sep) { group++; continue; }
+        if (m->items[i].submenu) {
+            jobject sub = JO(menu, M_Menu_addSubMenu, (jint)group, (jint)AEUI_MENU_ID(menu_handle, i), (jint)i,
+                             aeui_jstring(env, m->items[i].label));
+            aeui_fill_menu(env, sub, m->items[i].submenu);
+            continue;
+        }
         jobject it = JO(menu, M_Menu_add, (jint)group, (jint)AEUI_MENU_ID(menu_handle, i), (jint)i,
            aeui_jstring(env, m->items[i].label));
         // No closure: a disabled item.
         if (it && !m->items[i].closure) JO(it, M_MI_setEnabled, JNI_FALSE);
+        if (it && m->items[i].checkable) {
+            JO(it, M_MI_setCheckable, JNI_TRUE);
+            JO(it, M_MI_setChecked, m->items[i].checked ? JNI_TRUE : JNI_FALSE);
+        }
         // Its accelerator: Android's own shortcut (shown in the menu, and
         // run by Ctrl and the key from a hardware keyboard).
         if (it && m->items[i].accel) {
@@ -6772,6 +6931,18 @@ static void aeui_fill_menu(JNIEnv* env, jobject menu, int menu_handle) {
         }
     }
     if (group) JV(menu, M_Menu_setGroupDividerEnabled, JNI_TRUE);
+}
+
+// AetherActivity.dispatchKeyEvent: a mouse's back or forward button.
+static jboolean JNICALL native_nav(JNIEnv* env, jclass cls, jint dir) {
+    (void)env; (void)cls;
+    return aether_ui_window_nav(1, dir) ? JNI_TRUE : JNI_FALSE;
+}
+
+// AetherActivity.onBackPressed: may the main window close?
+static jboolean JNICALL native_may_close(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    return aether_ui_window_may_close(1) ? JNI_TRUE : JNI_FALSE;
 }
 
 // AetherActivity.onCreate/PrepareOptionsMenu: the bar attached to window 1.
@@ -6854,6 +7025,12 @@ void aether_ui_menu_popup(int menu_handle, int anchor_widget) {
     AeuiWidget* a = live_widget(anchor_widget);
     aeui_popup_menu(env, menu_handle, a ? a->view : g_host);
     aeui_unframe(env);
+}
+
+// A PopupMenu opens from a view, not at a point in one: at the widget.
+void aether_ui_menu_popup_at(int menu_handle, int anchor_widget, double x, double y) {
+    if (aeui_popup_note_at(menu_handle, anchor_widget, x, y)) return;   // the driver's: recorded
+    aether_ui_menu_popup(menu_handle, anchor_widget);
 }
 
 // A chosen item: (menu, index) from its id.
@@ -6955,6 +7132,16 @@ static void aeui_secondary_attach(int handle) {
         JV(w->view, M_View_setOnLongClickListener, l);
         JV(w->view, M_View_setOnContextClickListener, l);
     }
+    aeui_unframe(env);
+}
+
+// A mouse's middle button (AetherListener.onGenericMotion).
+static void aeui_middle_attach(int handle) {
+    AeuiWidget* w = live_widget(handle);
+    JNIEnv* env = w ? aeui_frame(8) : NULL;
+    if (!env) return;
+    jobject l = aeui_listener(env, handle, AEUI_EV_MIDDLE);
+    if (l) JV(w->view, M_View_setOnGenericMotionListener, l);
     aeui_unframe(env);
 }
 
@@ -10734,7 +10921,7 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             }
             break;
         case AETHER_DRV_SECONDARY:
-            ctx->retval = aether_ui_secondary_drive(ctx->handle, ctx->dval, ctx->dval2);
+            ctx->retval = aether_ui_secondary_drive(ctx->ival, ctx->handle, ctx->dval, ctx->dval2);
             break;
         case AETHER_DRV_SET_VALUE:
             if (w->type == AUI_SLIDER) {
@@ -11122,7 +11309,9 @@ static void JNICALL native_event(JNIEnv* env, jclass cls, jint handle, jint kind
             return;
         case AEUI_EV_FILE_DROP: {
             char* paths = aeui_charseq_dup(env, s);
+            aeui_drop_note(aeui_px_to_dp(a), aeui_px_to_dp(b));
             aether_ui_window_file_drop_deliver(paths);
+            aeui_drop_note(-1, -1);
             free(paths);
             return;
         }
@@ -11223,6 +11412,9 @@ static void JNICALL native_event(JNIEnv* env, jclass cls, jint handle, jint kind
             if ((*env)->PushLocalFrame(env, 32) != 0) break;
             aeui_ctx_open(env, handle);
             (*env)->PopLocalFrame(env, NULL);
+            break;
+        case AEUI_EV_MIDDLE:   // a, b: where in the widget, in dp
+            aeui_middle_fire(handle, a, b);
             break;
         case AEUI_EV_DRAG:
             if ((*env)->PushLocalFrame(env, 32) != 0) break;
@@ -11445,6 +11637,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
         { "nativeKey", "(IIII)Z", (void*)native_key },
         { "nativeTextareaKey", "(IIIII)Z", (void*)native_textarea_key },
         { "nativeTextareaPress", "(IIII)I", (void*)native_textarea_press },
+        { "nativeMayClose", "()Z", (void*)native_may_close },
+        { "nativeNav", "(I)Z", (void*)native_nav },
         { "nativeOptionsMenu", "(Landroid/view/Menu;)Z", (void*)native_options_menu },
         { "nativeNotificationTap", "(I)V", (void*)native_notification_tap },
     };

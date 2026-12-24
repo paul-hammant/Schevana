@@ -129,6 +129,15 @@ void         aether_ui_menu_separator_record(int menu_handle);
 int          aether_ui_menu_separators(int menu_handle, int* out, int max);
 // 1 if the index-th item has a closure; an item added with none is disabled.
 int          aether_ui_menu_item_enabled_at(int menu_handle, int index);
+// A menu inside a menu (each backend's menu_add_submenu): an item with no
+// closure that opens `child_menu`. 0 from _submenu_at: a plain item.
+void         aether_ui_menu_submenu_record(int menu_handle, const char* label, int child_menu);
+int          aether_ui_menu_item_submenu_at(int menu_handle, int index);
+// Is `menu_handle` `root`, or a menu somewhere inside it?
+int          aether_ui_menu_within(int root, int menu_handle);
+// The check mark of the first item labelled `label`. 1 if there is one.
+int          aether_ui_menu_item_mark(int menu_handle, const char* label, int checked);
+int          aether_ui_menu_item_checked_at(int menu_handle, int index);
 // menu_clear: forget a menu's records; their closures are freed at the next
 // clear (an item's own closure may be the one clearing its menu).
 void         aether_ui_menu_items_forget(int menu_handle);
@@ -262,6 +271,10 @@ void aeui_tooltip_note(int handle, const char* text);
  * instead of the keyboard's, so a spec can Cmd- or Ctrl-click. -1 is unset. */
 void aether_ui_modifiers_override_set(int mods);
 int aether_ui_modifiers_override(void);
+
+/* The place of the file drop being delivered (drop_position): set before
+ * aether_ui_window_file_drop_deliver, and back to -1, -1 after it. */
+void aeui_drop_note(int x, int y);
 
 /* The scroll being delivered (scroll_in_points, scroll_natural): a backend
  * says what it knows around its canvas scroll callback, and clears it after.
