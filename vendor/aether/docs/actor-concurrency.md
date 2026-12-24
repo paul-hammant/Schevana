@@ -204,7 +204,10 @@ An ask (`actor ? Msg {}`) sends its message with a reply slot (`Message._reply_s
 - an ask whose message is dropped undelivered (its target died or was released on the way, or the mailbox it waited in was drained at the death) fails as dead;
 - an ask whose handler panics with it in hand fails from the step's panic barrier as "died before it replied";
 - an ask whose handler returns without replying fails when its step ends, as "returned without replying";
-- an ask with no memory to make it (its reply slot, or the copy of its message) fails at once and sends nothing (#3387): no state of the thread or of its core is left set, and inside a library call the call ends with `AETHER_OUT_OF_MEMORY`.
+- if the runtime cannot allocate the reply slot or copy the request, it sends nothing and restores the thread and core state (#3387).
+- if the runtime cannot copy the reply, the handler may already have changed the actor's state. The runtime releases the undelivered reply.
+
+In either case, `value, err = actor ? Msg {}` reports `out of memory`, and a library call ends with `AETHER_OUT_OF_MEMORY`. Retrying an increment on that error alone can count it twice. If you need to retry, give the request an ID and have the actor recognize repeats.
 
 The slot rides in the ask's own message, which the ask builds itself (#3395). It is never handed to the send through the thread: the send can step its target inline, and a message that handler sends carries no slot.
 
@@ -345,7 +348,9 @@ Stack trace (most recent call first):
   2: main
 ```
 
-The trace is captured at the call site (codegen wires `aether_panic_capture_stack` in front of every `panic` it lowers) so the user's caller frames survive `-O2` tail-call optimisation. Symbols starting with `aether_` are pretty-printed back to their dotted Aether names, `aether_std_string_concat` reads as `std.string.concat`. User-code symbols pass through verbatim.
+The trace is captured at the call site (codegen wires `aether_panic_capture_stack` in front of every `panic` it lowers) so the user's caller frames survive `-O2` tail-call optimisation. Symbols starting with `aether_` are pretty-printed back to their dotted Aether names, `aether_std_string_concat` reads as `std.string.concat`. User-code symbols pass through verbatim, without what the compiler adds to a copy of a function (`fib__aether_body` reads as `fib`).
+
+On Linux and FreeBSD the names come from the program's symbol table, which has every function. A stripped program (`ae build --size`) has only its dynamic symbols: a frame of an imported function, or of the body of a recursive one, has no name there.
 
 The trace is **best-effort diagnostic info**. Under `-O2`, function inlining can fuse callers into one frame; a panic deep inside a chain of small helpers may show only `main`. For richer development-time traces, build with `ae build --quick`, which compiles at `-O0 -g` instead of the default `-O2`; the per-call frames return.
 
