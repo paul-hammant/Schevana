@@ -23,6 +23,7 @@ import sch_menu (Entry)
 import sch_table (*)
 import sch_table
 import sch_tables
+import sch_vat (*)
 import sch_world
 
 struct Look {
@@ -37,6 +38,8 @@ struct Look {
     title: Widget
     says: Widget
     forget: Widget
+    jobs: Widget        // what its thread has to do, and stopping it, or 0
+    halt: Widget
     tabs: Widget[]
     names: string[]     // those that the table shows
 }
@@ -72,7 +75,8 @@ build(l: *Look) {
             turn_off(fork, kinds == "")
             press("REPL") callback { sch_world.open_repl_in(l.env) }
             shared = press("Share…") callback { share_menu(l) }
-            turn_off(shared, root || !l.env.sealed)
+            // a thread's is its own: what it is given it would share with this one
+            turn_off(shared, root || !l.env.sealed || vat_of(l.env) != null)
             gone = press("Drop…") callback { ask_drop(l) }
             turn_off(gone, root)
         }
@@ -87,6 +91,17 @@ build(l: *Look) {
                 about = faintly("${sch_lisp.kind_title(l.env.kind)}: ${sch_lisp.kind_doc(l.env.kind)}")
                 label_cut(about)
                 faintly(forks_text(kinds))
+                if vat_of(l.env) != null {
+                    hstack(6) {
+                        l.jobs = faintly("")
+                        spacer()
+                        l.halt = press("Stop its jobs") callback {
+                            v = vat_of(l.env)
+                            if v != null { for j in jobs_of(v) { job_kill(j as *Job) } }
+                            refresh(l)
+                        }
+                    }
+                }
                 hstack(6) {
                     for w in ["own", "shared"] {
                         which = w
@@ -135,7 +150,7 @@ build_tree(l: *Look, _ctx: ptr) {
     on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
         e = env_by_id(sch_world.world(), id)
         if e != null { cell(x, y, w, h, if k == "name" { env_title(e) } else {
-            "${sch_lisp.own_names(e).len}" }, if k == "name" { "text" } else { "text-dim" }) }
+            if at_work(e) { "…" } else { "${sch_lisp.own_names(e).len}" } }, if k == "name" { "text" } else { "text-dim" }) }
     }
     on_row(t) callback |id: int| {
         e = env_by_id(sch_world.world(), id)
@@ -178,6 +193,17 @@ show_env(l: *Look, e: *Env) {
     }
 }
 
+// Whether its thread has it, so that it can't be read here.
+at_work(e: *Env) -> bool {
+    v = vat_of(e)
+    return v != null && is_busy(v)
+}
+
+jobs_text(n: int) -> string {
+    return if n == 0 { "Its thread has nothing to do" } else if n == 1 { "Its thread has a job" } else {
+        "Its thread has ${n} jobs" }
+}
+
 cell(x: float, y: float, w: float, h: float, s: string, color: string) {
     f = font("ui")
     in_ = sch_tables.cell_inset()
@@ -186,6 +212,7 @@ cell(x: float, y: float, w: float, h: float, s: string, color: string) {
 }
 
 name_cell(l: *Look, name: string, key: string) -> string {
+    if at_work(l.env) { return if key == "name" { name } else { "…" } }
     v = sch_lisp.lookup(l.env, name)
     return match key {
         "name" -> name
@@ -198,6 +225,12 @@ name_cell(l: *Look, name: string, key: string) -> string {
 refresh(l: *Look) {
     fill_tree(l)
     fill_names(l)
+    v = vat_of(l.env)
+    if v != null {
+        n = jobs_of(v).len
+        label_set(l.jobs, jobs_text(n))
+        turn_off(l.halt, n == 0)
+    }
     for (i = 0; i < l.tabs.len; i++) {
         _c = chosen(l.tabs[i], (i == 0) == (l.shows == "own"))
     }
@@ -226,7 +259,8 @@ tree_rows(e: *Env, depth: int) -> Row[] {
 fill_names(l: *Look) {
     if l.table == null { return }
     t = l.table as *Table
-    l.names = names_shown(l)
+    // while its thread has them, those that were seen last
+    if !at_work(l.env) { l.names = names_shown(l) }
     rows = make([]Row, 0)
     at = 0
     for (i = 0; i < l.names.len; i++) {
@@ -246,6 +280,7 @@ fill_names(l: *Look) {
 
 // Whether a name is a person's, not one that came with the environment.
 is_made(l: *Look, name: string) -> bool {
+    if at_work(l.env) { return false }
     v = sch_lisp.own_value(l.env, name)
     return v != null && v.kind != sch_lisp.PRIMITIVE
 }
@@ -272,7 +307,7 @@ has_find(l: *Look, n: string) -> bool {
 
 fork_menu(l: *Look) {
     items = make([]Entry, 0)
-    for k in ["private", "world", "pure", "sandbox"] {
+    for k in ["private", "world", "pure", "sandbox", "thread"] {
         if !sch_world.allows(l.env, k) { continue }
         kind = k
         items.push(sch_menu.entry(sch_lisp.kind_title(k), "", || { fork_it(l, kind) }))
@@ -324,7 +359,7 @@ ask_drop(l: *Look) {
         strings(["Cancel", "Drop"]), 1) callback |i: int| {
         if i == 1 {
             above = e.parent
-            sch_lisp.drop(e)
+            vat_drop_env(e)
             show_env(l, above)
         }
     }

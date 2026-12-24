@@ -25,7 +25,7 @@ exports (
     STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
-    children_of, apply_val, set_printer, stop_after, Turn, new_turn, turn, take_turn
+    children_of, apply_val, set_printer, stop_after, Turn, new_turn, turn, take_turn, sweep_all, made_count
 )
 
 import std.heap
@@ -47,9 +47,9 @@ const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
 
-// A value. A number is a float that knows whether it is whole. A value once
-// made is never freed: a session makes little, and nothing says when the
-// last of its variables lets go of one.
+// A value. A number is a float that knows whether it is whole. What the
+// program's first thread makes is never freed, as anyone may hold it; what a
+// Turn with a home makes is swept (see sweep).
 struct Val {
     kind: int
     number: float
@@ -61,6 +61,7 @@ struct Val {
     run: fn
     least: int
     most: int
+    seen: int           // by the last sweep that reached it
 }
 
 struct Env {
@@ -74,6 +75,7 @@ struct Env {
     shares: string[]    // the names it was given, and what each is above it
     targets: string[]
     id: int
+    seen: int
 }
 
 struct Result { value: *Val, printed: string, error: string }
@@ -84,6 +86,8 @@ new_val(kind: int) -> *Val {
     v = heap.new(Val)
     v.kind = kind
     v.text = ""
+    t = turn_now()
+    if t != null && t.home != null { t.vals.push(v as ptr) }
     return v
 }
 
@@ -245,7 +249,19 @@ struct Turn {
     entered: *Val           // the procedure whose body was just left for later,
     entered_env: *Env       // and its variables, for the trace
     scheme: *Env            // see scheme_alone
+    // for a Turn that frees what it made: the one environment that outlives a
+    // form, or null; what it made; and when to look for what can go
+    home: *Env
+    vals: ptr[]
+    envs: ptr[]
+    sweeps: int
+    sweep_at: int
+    most: int               // how much there may be at once
 }
+
+// Some hundred bytes each.
+const SWEEP_AT: int = 200000
+const MOST: int = 3000000
 
 new_turn() -> *Turn {
     t = heap.new(Turn)
@@ -254,6 +270,10 @@ new_turn() -> *Turn {
     t.trace_vars = make([]string, 0)
     t.printed = ""
     t.limit = 2000000
+    t.vals = make([]ptr, 0)
+    t.envs = make([]ptr, 0)
+    t.sweep_at = SWEEP_AT
+    t.most = MOST
     t.nil_ = new_val(NIL)
     t.nothing_ = new_val(NOTHING)
     t.mark = new_val(NOTHING)
@@ -268,12 +288,15 @@ extern calloc(n: int, size: int) -> ptr
 extern free(p: ptr)
 var turn_key: int = -1
 
+// This thread's, or null.
+turn_now() -> *Turn {
+    return if turn_key < 0 { null } else { pthread_getspecific(turn_key) as *Turn }
+}
+
 // This thread's. The first to ask is the program's first thread.
 turn() -> *Turn {
-    if turn_key >= 0 {
-        t = pthread_getspecific(turn_key)
-        if t != null { return t as *Turn }
-    }
+    t = turn_now()
+    if t != null { return t }
     fresh = new_turn()
     take_turn(fresh)
     return fresh
@@ -288,6 +311,77 @@ take_turn(t: @keep *Turn) {
         free(at)
     }
     _s = pthread_setspecific(turn_key, t as ptr)
+}
+
+// ---- freeing
+
+// Frees what this Turn made and can't be reached from its home, from Scheme's
+// own names, or from what is given: the form x that is run next, in e, inside
+// the procedure `running` with its variables. So it is for when nothing else is
+// in anyone's hands: after a form, or between the turns of a loop that no other
+// form waits for.
+sweep(x: *Val, e: *Env, running: *Val, inside_: *Env) {
+    t = turn()
+    if t.home == null { return }
+    t.sweeps = t.sweeps + 1
+    vals = make([]ptr, 0)
+    envs = make([]ptr, 0)
+    for root in [x as ptr, running as ptr, t.nil_ as ptr, t.nothing_ as ptr, t.mark as ptr] {
+        if root != null { vals.push(root) }
+    }
+    for root in [e as ptr, inside_ as ptr, t.home as ptr, t.scheme as ptr] {
+        if root != null { envs.push(root) }
+    }
+    // two lists of what is still to be looked into, as a list may be long
+    i = 0
+    k = 0
+    while i < vals.len || k < envs.len {
+        while i < vals.len {
+            v = vals[i] as *Val
+            i = i + 1
+            if v.seen == t.sweeps { continue }
+            v.seen = t.sweeps
+            if v.head != null { vals.push(v.head as ptr) }
+            if v.tail != null { vals.push(v.tail as ptr) }
+            if v.env != null { envs.push(v.env as ptr) }
+        }
+        while k < envs.len {
+            n = envs[k] as *Env
+            k = k + 1
+            if n.seen == t.sweeps { continue }
+            n.seen = t.sweeps
+            for held in n.values { if held != null { vals.push(held) } }
+            // what is above its home is another thread's
+            if n as ptr != t.home as ptr && n.parent != null { envs.push(n.parent as ptr) }
+        }
+    }
+    kept = make([]ptr, 0)
+    for made in t.vals {
+        if (made as *Val).seen == t.sweeps { kept.push(made) } else { heap.free(made as *Val) }
+    }
+    t.vals = kept
+    left = make([]ptr, 0)
+    for made in t.envs {
+        if (made as *Env).seen == t.sweeps { left.push(made) } else { heap.free(made as *Env) }
+    }
+    t.envs = left
+    t.sweep_at = imax(SWEEP_AT, 2 * made_count())
+}
+
+// After a form, once its value isn't wanted any more.
+sweep_all() {
+    t = turn()
+    t.later_form = null
+    t.later_env = null
+    t.entered = null
+    t.entered_env = null
+    sweep(null, null, null, null)
+}
+
+// How many of the values and environments that this Turn made there are.
+made_count() -> int {
+    t = turn()
+    return t.vals.len + t.envs.len
 }
 
 // Says that something is wrong; whoever is in the middle of anything gives
@@ -331,6 +425,8 @@ new_env(name: string, parent: *Env) -> *Env {
         e.id = last_id
     }
     if parent != null && name != "" { parent.children.push(e as ptr) }
+    t = turn_now()
+    if t != null && t.home != null { t.envs.push(e as ptr) }
     return e
 }
 
@@ -421,9 +517,9 @@ fork(parent: *Env, kind: string, name: string) -> *Env {
 // The kinds that an environment may fork, with a space between.
 kinds_for(e: *Env) -> string {
     return match e.kind {
-        "" -> "private world pure sandbox"
-        "world" -> "private world pure sandbox"
-        "sandbox" -> "sandbox"
+        "" -> "private world pure sandbox thread"
+        "world" -> "private world pure sandbox thread"
+        "sandbox" -> "sandbox thread"
         _ -> ""
     }
 }
@@ -434,6 +530,7 @@ kind_title(kind: string) -> string {
         "private" -> "Private namespace"
         "world" -> "World namespace"
         "pure" -> "Pure namespace"
+        "thread" -> "Thread"
         _ -> "Sandbox"
     }
 }
@@ -444,6 +541,7 @@ kind_doc(kind: string) -> string {
         "private" -> "Scheme, and what reads the world, read-only and live"
         "world" -> "Scheme, and every name of the world's, those it gains later too"
         "pure" -> "Scheme, and nothing of the world's"
+        "thread" -> "A sandbox with a thread of its own, which runs what is sent to it"
         _ -> "Scheme, and only what is shared with it"
     }
 }
@@ -790,6 +888,13 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
             inside_ = t.entered_env
             t.entered = null
         }
+        // no other form waits for this one's value, so all it needs is here
+        if t.home != null && t.depth == 1 && made_count() > t.sweep_at {
+            t.later_form = null
+            t.later_env = null
+            t.entered_env = null
+            sweep(x, e, running, inside_)
+        }
     }
 }
 
@@ -798,6 +903,9 @@ eval_once(x: *Val, e: *Env) -> *Val {
     if t.error != "" { return null }
     t.fuel = t.fuel - 1
     if t.fuel < 0 && t.limit > 0 { return fail("stopped: it ran for too long") }
+    if t.home != null && t.vals.len + t.envs.len > t.most {
+        return fail("stopped: it ran out of memory")
+    }
     // another thread's word is looked for now and then, as looking costs
     if t.stop != null && t.fuel % STOP_EVERY == 0 && sync.atomic_load(t.stop) != 0 {
         return fail("stopped")

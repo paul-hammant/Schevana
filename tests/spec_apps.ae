@@ -199,6 +199,7 @@ main() {
             press("space")
             settle()
             press("Up")
+            press("Up")
             press("Return")
             settle()
             spec.assert_true(shown("/sandbox-1"), "it is shown")
@@ -250,6 +251,34 @@ main() {
             press("space")
             sleep(4500)
             spec.assert_true(shown_like(" drawn · "), "to the end")
+        }
+    }
+
+    spec.describe(fw, "a REPL whose environment has a thread") {
+        spec.it("evaluates there, and prints what comes back") callback {
+            run_form("(repl 'thread)")
+            spec.assert_true(pane("REPL — /thread-1") != 0, "it is its own window")
+            run_form("(define (twice x) (* 2 x))")
+            run_form("(twice 21)")
+            spec.assert_contains(said(), "(twice 21)\n42", "the value")
+            run_form("(car 'x)")
+            spec.assert_contains(said(), "car", "what went wrong")
+        }
+        spec.it("holds up nothing while a form runs on, and stops it") callback {
+            run_form("(let loop () (loop))")
+            run_form("(twice 1)")
+            spec.assert_true(shown("Running, and 1 more to come… Ctrl+C stops them"), "it runs")
+            launch(["e", "n", "v", "i"])
+            spec.assert_true(pane("Environments") != 0, "and the desktop goes on")
+            on_spine("Environments", CLOSE, 0, 0)
+            uidriver.focus_widget(text_area(0))
+            press("ctrl%2Bc")
+            settle()
+            spec.assert_contains(said(), "Stopped", "it says so")
+            run_form("(twice 4)")
+            sleep(200)
+            spec.assert_contains(said(), "(twice 4)\n8", "and the next one runs")
+            on_spine("REPL — /thread-1", CLOSE, 0, 0)
         }
     }
 

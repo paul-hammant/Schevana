@@ -61,6 +61,7 @@ vat_start_by(e: @keep *Env, hand: @keep fn(@keep fn, @keep fn)) -> *Vat {
     v.env = e
     v.turn = sch_lisp.new_turn()
     v.turn.limit = 0
+    v.turn.home = e
     v.waiting = make([]ptr, 0)
     v.hand = hand
     vats.push(v as ptr)
@@ -123,6 +124,8 @@ work(j: *Job) {
     j.error = r.error
     if r.error == "" && r.value.kind != sch_lisp.NOTHING { j.value = sch_lisp.show_val(r.value) }
     t.stop = null
+    // the answer is text by now, so what the form made can go
+    sch_lisp.sweep_all()
     sch_lisp.take_turn(before)
 }
 

@@ -1,0 +1,94 @@
+// spec_sweep: what an evaluation made and nothing reaches any more is freed, in
+// an environment that has a Turn of its own, as a vat's has.
+import std.spec
+import sch_lisp (*)
+
+// An environment whose Turn frees what it can.
+kept_env() -> *Env {
+    top = new_env("", null)
+    builtins(top)
+    e = fork(top, "thread", "a")
+    t = new_turn()
+    t.limit = 0
+    t.home = e
+    take_turn(t)
+    return e
+}
+
+says(e: *Env, text: string) -> string {
+    r = eval_text(e, text)
+    out = if r.error != "" { r.error } else { show_val(r.value) }
+    sweep_all()
+    return out
+}
+
+main() {
+    fw = spec.init()
+    first = turn()
+    spec.describe(fw, "what nothing reaches") {
+        spec.it("is freed once a form is done") callback {
+            e = kept_env()
+            // Scheme's own names are made when the first of them is looked up
+            _w = says(e, "(+ 1 1)")
+            before = made_count()
+            _r = says(e, "(let loop ([i 0]) (if (< i 1000) (loop (+ i 1)) i))")
+            spec.assert_eq(made_count(), before, "as many as before it")
+        }
+        spec.it("is freed in the middle of a loop that goes on and on") callback {
+            e = kept_env()
+            r = eval_text(e, "(let loop ([i 0]) (if (< i 700000) (loop (+ i 1)) i))")
+            spec.assert_str_eq(show_val(r.value), "700000", "the loop is right")
+            spec.assert_true(made_count() < 600000, "and has far less than its two million")
+        }
+    }
+    spec.describe(fw, "what something reaches") {
+        spec.it("stays: values, lists, procedures and what they close over") callback {
+            e = kept_env()
+            _1 = says(e, "(define xs (map (lambda (x) (* x x)) '(1 2 3)))")
+            _2 = says(e, "(define (counter) (let ([n 0]) (lambda () (set! n (+ n 1)) n)))")
+            _3 = says(e, "(define c (counter)) (c)")
+            _4 = says(e, "(define s \"text\")")
+            _5 = says(e, "(let loop ([i 0]) (if (< i 1000) (loop (+ i 1)) i))")
+            spec.assert_str_eq(says(e, "xs"), "(1 4 9)", "a list")
+            spec.assert_str_eq(says(e, "(c)"), "2", "a variable that a procedure keeps")
+            spec.assert_str_eq(says(e, "(c)"), "3", "and changes")
+            spec.assert_str_eq(says(e, "s"), "\"text\"", "a string")
+            spec.assert_str_eq(says(e, "(car (reverse xs))"), "9", "and Scheme itself")
+        }
+        spec.it("stays while a loop frees the rest") callback {
+            e = kept_env()
+            _1 = says(e, "(define seen '())")
+            r = eval_text(e, "(let loop ([i 0] [last '()]) (if (= 0 (modulo i 100000)) (set! seen (cons i seen))) (if (< i 700000) (loop (+ i 1) (list i i)) (list last seen)))")
+            spec.assert_str_eq(show_val(r.value), "((699999 699999) (700000 600000 500000 400000 300000 200000 100000 0))", "both")
+        }
+        spec.it("may be a very long list, or a ring") callback {
+            e = kept_env()
+            _1 = says(e, "(define (upto n) (let loop ([i n] [l '()]) (if (= i 0) l (loop (- i 1) (cons i l)))))")
+            _2 = says(e, "(define long (upto 100000))")
+            spec.assert_str_eq(says(e, "(length long)"), "100000", "all of it")
+            _3 = says(e, "(define (self) self)")
+            spec.assert_str_eq(says(e, "(eq? self (self))"), "#t", "itself")
+        }
+    }
+    spec.describe(fw, "a form that wants ever more") {
+        spec.it("is stopped, and the next one has the room again") callback {
+            e = kept_env()
+            turn().most = 300000
+            spec.assert_contains(says(e, "(let loop ([l '()]) (loop (cons 1 l)))"), "ran out of memory", "a list")
+            spec.assert_contains(says(e, "(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (define (g) (f 3000) (g)) (+ 1 (g))"), "ran out of memory", "where it can't be swept")
+            spec.assert_str_eq(says(e, "(f 100)"), "100", "and on it goes")
+        }
+    }
+    spec.describe(fw, "the program's first thread") {
+        spec.it("frees nothing, as anyone may hold its values") callback {
+            take_turn(first)
+            top = new_env("", null)
+            builtins(top)
+            r = eval_text(top, "(list 1 2)")
+            sweep_all()
+            spec.assert_str_eq(show_val(r.value), "(1 2)", "still there")
+            spec.assert_eq(made_count(), 0, "and not even counted")
+        }
+    }
+    return spec.run_summary(fw)
+}

@@ -18,6 +18,7 @@ import sch_look (look_names)
 import sch_tasks
 import sch_style (change, change_color, drop_colors, reset_style)
 import sch_theme
+import sch_vat (vat_start)
 import tasks.app_tasks
 
 var the_world: ptr = null
@@ -83,7 +84,8 @@ apps(e: *Env) {
             }
         }
     }
-    // (repl) is in "/"; (repl 'sandbox) in a new child of that kind
+    // (repl) is in "/"; (repl 'sandbox) in a new child of that kind, and
+    // (repl 'thread) in one that evaluates on a thread of its own
     give(e, "repl", 0, 1) callback |args: ptr[]| {
         if args.len > 0 {
             kind = display_val(at(args, 0))
@@ -382,6 +384,7 @@ fork_named(parent: *Env, kind: string, name: string) -> *Env {
         called = "${kind}-${n}"
     }
     e = fork(parent, kind, called)
+    if kind == "thread" { _v = vat_start(e) }
     if kind == "private" { for r in READS { _w = share(e, r, r) } }
     return e
 }

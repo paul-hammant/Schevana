@@ -1,7 +1,8 @@
 // app_repl: the REPL's window. Above is what was said; below, the form
 // being typed: Enter runs it once it is whole, and Shift+Enter adds a line.
 // Up and Down go through the history, and Tab completes a name by its
-// parts. What runs is sch_lisp's Scheme, in the world of sch_world.
+// parts. What runs is sch_lisp's Scheme, in the world of sch_world. In a
+// thread's environment the forms are sent to its thread, and Ctrl+C stops them.
 
 exports (open)
 
@@ -20,6 +21,7 @@ import sch_write (*)
 import sch_complete
 import sch_lisp
 import sch_lisp (Env)
+import sch_vat (*)
 import sch_world
 
 struct Run { start: int, end: int, color: string }
@@ -39,6 +41,8 @@ struct Session {
 const HELLO: string = "Schevana — a world made of Scheme, in Aether.\n"
 const HINTS: string = "Every window, color and task here is a live value. Try:\n   (clock)                         ; an app is a procedure\n   (set-theme! 'accent #xff9e64)   ; recolor the world\n   (set-palette! 'nord)            ; or all of it\n   (map window-title (windows))    ; the windows, as data\nF1 apps · Ctrl+Shift+R a new REPL · (repl 'private) to try things apart\nEnter runs a form · Shift+Enter newline · ↑↓ history\nTab completes by parts (swt: set-window-title!) · Ctrl+L clears · Ctrl+Shift+C copies\n"
 
+const THREAD_HINTS: string = "A thread runs the forms, one after another, and the window doesn't wait for\nthem. Its environment is its own: it has Scheme, and nothing of the world's.\nEnter sends a form · Ctrl+C stops what runs and what waits\n"
+
 open(p: *Pane) {
     s = heap.new(Session)
     s.pane = p
@@ -48,9 +52,10 @@ open(p: *Pane) {
     s.history = make([]string, 0)
     set_title(p, "REPL — ${sch_lisp.env_path(s.env)}")
     say(s, HELLO, "accent")
-    say(s, HINTS, "text-faint")
+    say(s, if vat_of(s.env) != null { THREAD_HINTS } else { HINTS }, "text-faint")
     build(s)
     content(p) {
+        on_closed() callback { kill_jobs_from(pane_id(p)) }
         on_look() callback {
             ui.clear_children(body(p) as Widget)
             build(s)
@@ -158,19 +163,61 @@ evaluate(s: *Session, form: string) {
     s.at = s.history.len
     say(s, "\nλ> ", "accent")
     say(s, "${form}\n", "text")
-    r = sch_world.run(s.env, form)
-    if r.printed != "" { say(s, r.printed, "text-dim") }
-    if r.error != "" {
-        say(s, "${r.error}\n", "red")
-    } else if r.value.kind != sch_lisp.NOTHING {
-        say(s, "${sch_lisp.show_val(r.value)}\n", "green")
+    v = vat_of(s.env)
+    if v != null {
+        write(s.typed, "")
+        sent = vat_send(v, form, pane_id(s.pane)) callback |j: *Job| {
+            answer(s, j.printed, j.value, j.error)
+            show(s)
+            tell_jobs(s)
+        }
+        if sent == null { answer(s, "", "", "This environment was dropped") }
+        show(s)
+        tell_jobs(s)
+        return
     }
+    r = sch_world.run(s.env, form)
+    answer(s, r.printed,
+           if r.error == "" && r.value.kind != sch_lisp.NOTHING { sch_lisp.show_val(r.value) } else { "" },
+           r.error)
     // the form may have closed its own window
     if find_pane(shell(), pane_id_of(s)) != null {
         write(s.typed, "")
         label_set(s.offers, "")
         show(s)
     }
+}
+
+answer(s: *Session, printed: string, value: string, error: string) {
+    if printed != "" { say(s, printed, "text-dim") }
+    if error != "" {
+        say(s, "${error}\n", "red")
+    } else if value != "" {
+        say(s, "${value}\n", "green")
+    }
+}
+
+// The jobs of this REPL's that its thread has yet to answer.
+pending(s: *Session) -> int {
+    v = vat_of(s.env)
+    n = 0
+    if v != null {
+        for j in jobs_of(v) { if (j as *Job).from == pane_id(s.pane) { n = n + 1 } }
+    }
+    return n
+}
+
+tell_jobs(s: *Session) {
+    n = pending(s)
+    label_set(s.offers, if n == 0 { "" } else if n == 1 { "Running… Ctrl+C stops it" } else {
+        "Running, and ${n - 1} more to come… Ctrl+C stops them" })
+}
+
+stop_jobs(s: *Session) {
+    kill_jobs_from(pane_id(s.pane))
+    say(s, "Stopped\n", "yellow")
+    show(s)
+    tell_jobs(s)
 }
 
 pane_id_of(s: *Session) -> int {
@@ -205,6 +252,11 @@ complete(s: *Session) {
     start = name_start(text, end)
     word = string.substring(text, start, end)
     if word == "" { return }
+    v = vat_of(s.env)
+    if v != null && is_busy(v) {
+        label_set(s.offers, "Its thread is at work, and has the names")
+        return
+    }
     names = sch_complete.rank(word, sch_lisp.names_of(s.env))
     if names.len == 0 {
         label_set(s.offers, "No completions")
@@ -248,6 +300,10 @@ press_key(s: *Session, key: string, mods: int) -> int {
     }
     if ctrl && key == "l" {
         clear(s)
+        return 1
+    }
+    if ctrl && !shift && key == "c" && selected_in(s.typed) == "" && pending(s) > 0 {
+        stop_jobs(s)
         return 1
     }
     // the form's own Ctrl+C is the text's, unless only the other has a selection
