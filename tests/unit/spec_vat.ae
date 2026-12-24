@@ -1,0 +1,235 @@
+// spec_vat: vats: jobs in the order they were sent, one at a time, each with
+// its answer, and killing them. All but the last have a hand of the spec's own
+// in place of a thread, which does a job when it is told to.
+import std.heap
+import std.os
+import std.spec
+import std.worker
+import sch_lisp (Env, new_env, builtins, fork, eval_text, show_val, own_names)
+import sch_vat (*)
+
+// The work that was handed over and isn't done yet.
+struct Hand { work: fn[], done: fn[] }
+struct Heard { says: string }
+
+hand() -> *Hand {
+    h = heap.new(Hand)
+    h.work = make([]fn, 0)
+    h.done = make([]fn, 0)
+    return h
+}
+
+// Does the oldest piece of it, and says so.
+go(h: *Hand) {
+    work = h.work[0]
+    done = h.done[0]
+    rest = make([]fn, 0)
+    after = make([]fn, 0)
+    for (i = 1; i < h.work.len; i++) {
+        rest.push(h.work[i])
+        after.push(h.done[i])
+    }
+    h.work = rest
+    h.done = after
+    call(work)
+    call(done)
+}
+
+top() -> *Env {
+    e = new_env("", null)
+    builtins(e)
+    return e
+}
+
+vat_by(h: *Hand, name: string) -> *Vat {
+    return vat_start_by(fork(top(), "thread", name), |work: @keep fn, done: @keep fn| {
+        h.work.push(work)
+        h.done.push(done)
+    })
+}
+
+heard() -> *Heard {
+    o = heap.new(Heard)
+    o.says = ""
+    return o
+}
+
+ask_for(v: *Vat, text: string, o: *Heard) -> *Job {
+    return vat_send(v, text, 1) callback |j: *Job| {
+        o.says = "${o.says}[${j.printed}${j.value}${j.error}]"
+    }
+}
+
+// Has the answers of real threads come in until o has heard something.
+wait_for(o: *Heard) {
+    began = os.now_monotonic_ms()
+    while o.says == "" && os.now_monotonic_ms() - began < 20000 {
+        _n = worker.drain(0)
+        sleep(1)
+    }
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a vat") {
+        spec.it("does its jobs in the order they were sent, one at a time") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            _1 = ask_for(v, "(define n 0) (define (add! k) (set! n (+ n k)) n)", o)
+            _2 = ask_for(v, "(add! 1)", o)
+            _3 = ask_for(v, "(add! 2)", o)
+            spec.assert_eq(h.work.len, 1, "one is handed over")
+            spec.assert_eq(jobs_of(v).len, 3, "three are pending")
+            spec.assert_str_eq(o.says, "", "nothing is heard yet")
+            go(h)
+            go(h)
+            go(h)
+            spec.assert_str_eq(o.says, "[][1][3]", "what each gave")
+            spec.assert_eq(jobs_of(v).len, 0, "none is left")
+            spec.assert_eq(h.work.len, 0, "and nothing is handed over")
+        }
+        spec.it("answers with what was printed, or with what went wrong") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            _1 = ask_for(v, "(display 7) 'x", o)
+            _2 = ask_for(v, "(car 1)", o)
+            _3 = ask_for(v, "(+ 1 1)", o)
+            go(h)
+            go(h)
+            spec.assert_contains(o.says, "[7x][", "both")
+            spec.assert_contains(o.says, "car", "the error")
+            go(h)
+            spec.assert_contains(o.says, "[2]", "and it goes on after one")
+        }
+        spec.it("leaves the evaluation of whoever sent the job as it was") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            here = top()
+            _1 = ask_for(v, "(car 1)", o)
+            r = eval_text(here, "(cdr 1)")
+            go(h)
+            spec.assert_contains(r.error, "cdr", "its own error")
+            spec.assert_str_eq(show_val(eval_text(here, "(+ 2 3)").value), "5", "and it goes on")
+        }
+        spec.it("is found by its environment until that is dropped") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            e = v.env
+            spec.assert_true(vat_of(e) as ptr == v as ptr, "found")
+            spec.assert_true(vat_of(top()) == null, "another has none")
+            vat_drop_env(e)
+            spec.assert_true(vat_of(e) == null, "gone")
+            o = heard()
+            spec.assert_true(ask_for(v, "1", o) == null, "and takes no more jobs")
+        }
+        spec.it("goes with the environment that it is under") callback {
+            h = hand()
+            above = fork(top(), "sandbox", "s")
+            v = vat_start_by(fork(above, "thread", "t"), |work: @keep fn, done: @keep fn| {
+                h.work.push(work)
+                h.done.push(done)
+            })
+            vat_drop_env(above)
+            spec.assert_true(vat_of(v.env) == null, "gone too")
+        }
+    }
+    spec.describe(fw, "a job that is killed") {
+        spec.it("is never started when it waits, and its answer never comes") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            _1 = ask_for(v, "(define a 1)", o)
+            b = ask_for(v, "(define b 2)", o)
+            _3 = ask_for(v, "'c", o)
+            job_kill(b)
+            spec.assert_eq(jobs_of(v).len, 2, "it is no longer pending")
+            go(h)
+            go(h)
+            spec.assert_str_eq(o.says, "[][c]", "the others answer")
+            spec.assert_eq(own_names(v.env).len, 1, "b was never defined")
+        }
+        spec.it("is stopped when it runs, and the next waits for the thread") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            a = ask_for(v, "(let loop () (loop))", o)
+            _2 = ask_for(v, "'next", o)
+            job_kill(a)
+            spec.assert_eq(jobs_of(v).len, 1, "it is no longer pending")
+            spec.assert_true(is_busy(v), "but the thread is still at it")
+            spec.assert_eq(h.work.len, 1, "so nothing more is handed over")
+            go(h)
+            go(h)
+            spec.assert_str_eq(o.says, "[next]", "only the next one answers")
+            job_kill(a)
+            spec.assert_true(!is_busy(v), "and to kill it again is nothing")
+        }
+        spec.it("goes with the window that sent it, and no other's does") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            _1 = ask_for(v, "'mine", o)
+            _2 = vat_send(v, "'theirs", 2) callback |j: *Job| { o.says = "${o.says}(${j.value})" }
+            kill_jobs_from(1)
+            go(h)
+            go(h)
+            spec.assert_str_eq(o.says, "(theirs)", "the other's")
+        }
+        spec.it("goes with its vat") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            _1 = ask_for(v, "1", o)
+            _2 = ask_for(v, "2", o)
+            vat_drop_env(v.env)
+            go(h)
+            spec.assert_str_eq(o.says, "", "no answer")
+            spec.assert_eq(h.work.len, 0, "and the second never starts")
+        }
+    }
+    spec.describe(fw, "a vat with a thread of its own") {
+        spec.it("answers while this one evaluates, and neither upsets the other") callback {
+            v = vat_start(fork(top(), "thread", "a"))
+            o = heard()
+            here = top()
+            sum = "(define (sum n) (let loop ([i 0] [s 0]) (if (= i n) s (loop (+ i 1) (+ s i))))) (sum 20000)"
+            for (k = 0; k < 5; k++) { _j = ask_for(v, sum, o) }
+            wrong = 0
+            for (k = 0; k < 20; k++) {
+                if show_val(eval_text(here, sum).value) != "199990000" { wrong = wrong + 1 }
+            }
+            spec.assert_eq(wrong, 0, "here")
+            began = os.now_monotonic_ms()
+            while jobs_of(v).len > 0 && os.now_monotonic_ms() - began < 20000 {
+                _n = worker.drain(0)
+                sleep(1)
+            }
+            spec.assert_str_eq(o.says, "[199990000][199990000][199990000][199990000][199990000]", "there")
+            vat_drop_env(v.env)
+        }
+        spec.it("has no end to how long it may run, but for being killed") callback {
+            v = vat_start(fork(top(), "thread", "a"))
+            o = heard()
+            endless = ask_for(v, "(let loop () (loop))", o)
+            _2 = ask_for(v, "'after", o)
+            sleep(50)
+            spec.assert_true(is_busy(v), "it runs")
+            job_kill(endless)
+            wait_for(o)
+            spec.assert_str_eq(o.says, "[after]", "the next one's answer")
+            vat_drop_env(v.env)
+        }
+        spec.it("says so when calls go too deep, on its smaller stack too") callback {
+            v = vat_start(fork(top(), "thread", "a"))
+            o = heard()
+            _1 = ask_for(v, "(define (f n) (+ 1 (f n))) (f 1)", o)
+            wait_for(o)
+            spec.assert_contains(o.says, "too deep", "the error")
+            vat_drop_env(v.env)
+        }
+    }
+    return spec.run_summary(fw)
+}

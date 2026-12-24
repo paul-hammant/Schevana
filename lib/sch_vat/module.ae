@@ -1,0 +1,187 @@
+// sch_vat: vats, from (schevana services vat): an environment whose forms a
+// thread of its own evaluates, so that a long one holds nothing up.
+//
+//   v = vat_start(fork(e, "thread", "tally"))
+//   j = vat_send(v, "(fib 30)", pane_id(p)) callback |j: *Job| {
+//       ... j.printed, j.value or j.error ...
+//   }
+//   job_kill(j)
+//
+// A job is text, and so is its answer: a value is only ever on the thread it
+// was made on. A vat does its jobs one at a time, in the order they were sent,
+// and each gets its answer on the window's own thread, which is also where all
+// of this is called. No thread waits for work: one is started for a job, and
+// ends with it. So while a vat isn't busy, its environment may be read here.
+//
+// A job that is killed never answers. If it runs, it is stopped soon after, and
+// only then does the next begin.
+
+exports (
+    Vat, Job, vat_start, vat_start_by, vat_of, vat_send, jobs_of, is_busy,
+    job_kill, kill_jobs_from, vat_drop_env
+)
+
+import std.heap
+import std.string
+import std.sync
+import std.worker
+import sch_lisp
+import sch_lisp (Env, Turn)
+
+struct Vat {
+    env: *Env
+    turn: *Turn     // the evaluator's state, which goes from thread to thread
+    waiting: ptr[]  // its jobs, the oldest first
+    running: *Job   // the one that a thread has, or null
+    dropped: bool
+    hand: fn(@keep fn, @keep fn)
+}
+
+struct Job {
+    vat: *Vat
+    text: string
+    from: int       // the window that sent it
+    answer: fn
+    killed: bool
+    stop: ptr       // not 0 once its thread is to stop
+    // what it gave: all there once it answers
+    printed: string
+    value: string   // "" for a form with no value
+    error: string
+}
+
+var vats: ptr[] = []
+
+// A vat with real threads.
+vat_start(e: @keep *Env) -> *Vat { return vat_start_by(e, on_thread) }
+
+// hand(work, done) has work done somewhere, and then done called here.
+vat_start_by(e: @keep *Env, hand: @keep fn(@keep fn, @keep fn)) -> *Vat {
+    v = heap.new(Vat)
+    v.env = e
+    v.turn = sch_lisp.new_turn()
+    v.turn.limit = 0
+    v.waiting = make([]ptr, 0)
+    v.hand = hand
+    vats.push(v as ptr)
+    return v
+}
+
+on_thread(work: @keep fn, done: @keep fn) {
+    // not the workers that share out a paint: an endless job would keep one
+    started = worker.run_detached(|| {
+        call(work)
+        _told = worker.run(|| { return null }, |_r: @keep ptr| { call(done) })
+    })
+    if !started {
+        call(work)
+        call(done)
+    }
+}
+
+vat_of(e: *Env) -> *Vat {
+    for v in vats { if (v as *Vat).env as ptr == e as ptr { return v as *Vat } }
+    return null
+}
+
+// Null once the vat was dropped.
+vat_send(v: *Vat, text: string, from: int, answer: @keep fn) -> *Job {
+    if v.dropped { return null }
+    j = heap.new(Job)
+    j.vat = v
+    // a copy, since the thread that reads it counts who else has it
+    j.text = string.copy(text)
+    j.from = from
+    j.answer = answer
+    j.stop = sync.atomic_new(0)
+    j.printed = ""
+    j.value = ""
+    j.error = ""
+    v.waiting.push(j as ptr)
+    next(v)
+    return j
+}
+
+// Hands over the oldest job, if none is being done.
+next(v: *Vat) {
+    if v.running != null || v.waiting.len == 0 { return }
+    j = v.waiting[0] as *Job
+    v.waiting = without(v.waiting, j)
+    v.running = j
+    hand = v.hand
+    call(hand, || { work(j) }, || { finished(j) })
+}
+
+// On the vat's thread.
+work(j: *Job) {
+    before = sch_lisp.turn()
+    t = j.vat.turn
+    sch_lisp.take_turn(t)
+    t.stop = j.stop
+    r = sch_lisp.eval_text(j.vat.env, j.text)
+    j.printed = r.printed
+    j.error = r.error
+    if r.error == "" && r.value.kind != sch_lisp.NOTHING { j.value = sch_lisp.show_val(r.value) }
+    t.stop = null
+    sch_lisp.take_turn(before)
+}
+
+finished(j: *Job) {
+    v = j.vat
+    v.running = null
+    sync.atomic_free(j.stop)
+    j.stop = null
+    if !j.killed {
+        answer = j.answer
+        call(answer, j)
+    }
+    next(v)
+}
+
+// The jobs that will still answer, the oldest first.
+jobs_of(v: *Vat) -> ptr[] {
+    out = make([]ptr, 0)
+    if v.running != null && !v.running.killed { out.push(v.running as ptr) }
+    for j in v.waiting { out.push(j) }
+    return out
+}
+
+// Whether a thread is at work in its environment, which is then its alone.
+is_busy(v: *Vat) -> bool { return v.running != null }
+
+job_kill(j: *Job) {
+    if j.killed { return }
+    j.killed = true
+    j.vat.waiting = without(j.vat.waiting, j)
+    if j.stop != null { sync.atomic_store(j.stop, 1) }
+}
+
+without(jobs: ptr[], j: *Job) -> ptr[] {
+    out = make([]ptr, 0)
+    for k in jobs { if k != j as ptr { out.push(k) } }
+    return out
+}
+
+kill_jobs_from(window: int) {
+    for v in vats {
+        for j in jobs_of(v as *Vat) { if (j as *Job).from == window { job_kill(j as *Job) } }
+    }
+}
+
+// Drops an environment with what is under it, and the vats on any of them.
+vat_drop_env(e: *Env) {
+    sch_lisp.drop(e)
+    drop_under(e)
+}
+
+drop_under(e: *Env) {
+    v = vat_of(e)
+    if v != null {
+        v.dropped = true
+        for j in jobs_of(v) { job_kill(j as *Job) }
+        kept = make([]ptr, 0)
+        for w in vats { if w != v as ptr { kept.push(w) } }
+        vats = kept
+    }
+    for c in sch_lisp.children_of(e) { drop_under(c as *Env) }
+}
