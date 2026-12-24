@@ -31,7 +31,7 @@ Pavel Uvarov, in Chez Scheme.
 | [Pipeline](pipeline/) | 2 | The drawing's recorder: played back, asked of a point, seen as heat | 5 specs, driven | [pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls) |
 | [Debug REPL](debug_repl/) | 1 | What was running when a form failed, and with what | 20 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls) |
 | [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/clock.sls) |
-| [Rings](rings/) | 1 | Six GPU paints, translated to run on a crew of CPU threads | 21,600 lines, 3 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
+| [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 6 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
 | [Boids 3D](boids3d/) | 1 | Compute shaders and an evening sky, translated | 11,246 lines, 3 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls) |
 | [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids.sls) |
 | [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/life.sls) |
@@ -71,9 +71,12 @@ writes Aether. This is a paint that Schevana compiles for the GPU:
 ```aether
     a = dist(px, py, 0.5 * fw, 0.5 * fh)
     b = dist(px, py, mx, my)
-    v = 0.25 * (2.0 + math.sin(k * a - 4.0 * t) + math.sin(k * b - 4.0 * t))
+    v = 0.25 * (2.0 + sin(k * a - 4.0 * t) + sin(k * b - 4.0 * t))
     return pixel_of(0.6 * v * v, 0.1 + 0.7 * v, 0.25 + 0.75 * v)
 ```
+
+That one function is run by the GPU too: `rings.ae` is `@quotable`, and ae3d
+writes it out in OpenGL's language ([Rings](rings/)).
 
 **The rest is blocks.** What is written by hand is in the style of Aether's
 [closures and builder DSL](vendor/aether/docs/closures-and-builder-dsl.md): an
@@ -119,7 +122,7 @@ F1 opens the launcher. `build/schevana Life "Boids 3D"` opens those apps, and
 | [`lib/`](lib/) | what they stand on: the desktop, the window manager, the kit, the styles, a small Scheme ([what is in it](TRANSLATOR.md#what-is-written-by-hand)) |
 | [`tools/`](tools/) | the translator, Schevana's own tree, the pictures and these pages' checks |
 | [`tests/`](tests/) | the oracle, the unit specs and the desktop's |
-| [`vendor/`](vendor/README.md) | Aether and aether-ui, each at a commit of its upstream |
+| [`vendor/`](vendor/README.md) | Aether, aether-ui and a part of ae3d, each at a commit of its upstream |
 | [TRANSLATOR.md](TRANSLATOR.md) | how the Scheme is translated, and how to add to it |
 | [CHECK.md](CHECK.md) | how it is checked, what that doesn't cover, and what differs from Schevana |
 | [GAPS.md](GAPS.md) | what is still open in Aether and aether-ui |

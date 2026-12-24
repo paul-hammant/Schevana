@@ -21,6 +21,9 @@ From the bottom of the pyramid up:
   does the same with the ports; [`tests/compare.ss`](tests/compare.ss) holds the
   lists to each other, line by line. About 68,000 lines, over twenty-three
   scenarios.
+- **gpu**: the paints on this machine's GPU, read back and held to the same
+  functions run here. A byte may be off by three, as a GPU counts in halves of
+  our digits. Where there is no GPU it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
   each with a desktop of its own, side by side. They have a clipboard of their
   own too, never the machine's.
@@ -45,7 +48,7 @@ The oracle doesn't cover Springies' and Boids' own random kicks (Schevana draws
 them in an order Scheme leaves open), the icons, the pixels that reach the
 screen, or the apps' own code around the ports, which was looked at.
 
-Only Linux with GTK 4 has been run.
+Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
 
 ## What differs from Schevana
 
@@ -68,8 +71,9 @@ Only Linux with GTK 4 has been run.
   what it was given. They have no threads of their own yet, a name is shared
   under itself, and the Debug REPL says a frame's
   variables but evaluates nothing in it.
-- Paints and compute shaders run on the CPU, on four threads, at half the
-  size. Boids 3D takes up to 2000 birds, not 4096.
+- Rings' paints run on the GPU; the compute shaders of Boids 3D, its sky and
+  Prism Relay's glass still run on the CPU, on four threads, at half the size.
+  Boids 3D takes up to 2000 birds, not 4096.
 - Settings has no typefaces to choose, no Overrides that hold in every style,
   no saving a style as a new one, and no Display or Paths tab. Of the
   behaviors it has the two that the port knows.

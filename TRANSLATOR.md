@@ -7,7 +7,8 @@ Scheme's `read` gives them, and says them again in Aether:
 - a named `let` that only goes round becomes a `while`, and a `map` a loop;
 - a procedure inside another becomes a function of its own, given what it used
   of the other;
-- a shader becomes a function of a pixel, or of a cell;
+- a shader becomes a function of a pixel, or of a cell; and where its port says
+  `quotable`, one that a quote can hold, so that the GPU runs that same function;
 - a style's settings, a palette, a font and the demo's tasks become data.
 
 The types come from how the program uses its values: each variable starts as
@@ -91,6 +92,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
 | `sch_complete` | the matcher that ranks `swt` as `set-window-title!` | yes |
 | `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
+| `sch_gpu`, `sch_shade` | a shader over a box of a window, drawn by the GPU, and the words a paint needs besides ae3d's | yes |
 | `sch_crew` | a loop shared out among threads | yes |
 | `sch_tasks` | a task board, and boards written as blocks | yes |
 | `sch_lanes` | where a board's cards lie and a dragged one lands; no UI | yes |
