@@ -23,6 +23,8 @@ import sch_style (*)
 import sch_controls (*)
 import sch_menu (*)
 import sch_menus (*)
+import sch_grid
+import grid_gnome
 import sch_board (sign)
 import sch_boards
 import sch_tables
@@ -263,7 +265,31 @@ menus() {
         for b in boxes { println("toast ${n2(b.x)} ${n2(b.y)} ${n2(b.w)} ${n2(b.h)} ") }
         draw_toasts(boxes)
         print_drawing()
+        if s == "gnome" { say_grids() }
     }
+}
+
+say_grids() {
+    say_grid(0, 17, 0, "", false, -1, "")
+    say_grid(1, 17, 0, "cl", true, 0, "tile 1")
+    say_grid(2, 60, 1, "", false, 25, "page 0")
+    say_grid(3, 60, 0, "", true, -1, "search")
+    say_grid(4, 3, 0, "clo", true, 2, "")
+    say_grid(5, 0, 0, "zzz", true, -1, "")
+}
+
+say_grid(i: int, n: int, page: int, typed: string, focus: bool, chosen: int, hover: string) {
+    println("grid ${i} ")
+    entries = make([]Entry, 0)
+    for (k = 0; k < n; k++) {
+        entries.push(entry("Entry ${k}", if k % 2 == 1 { "clock" } else { "" }, || { no_deed() }))
+    }
+    record_drawing()
+    areas = grid_gnome.app_grid_areas(n, page)
+    say_areas(areas)
+    sch_grid.grid_pointer(hover)
+    grid_gnome.draw_app_grid(entries, areas, typed, focus, page, chosen)
+    print_drawing()
 }
 
 say_menu(style: string, n: int, m: Menu, chosen: string, held: bool) {

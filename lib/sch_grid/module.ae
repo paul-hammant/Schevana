@@ -1,0 +1,105 @@
+// sch_grid: the app grid, as data: what is typed, the page that shows and the
+// entry that the keys chose, from (schevana desktop app-grid). The style says
+// where its tiles are and draws them (grid_gnome); sch_desktop shows it.
+
+exports (
+    Grid, new_grid, paging, grid_type, grid_turn, grid_move,
+    page_name, tile_name, is_dot, page_of, tile_of, tile_number, is_tile,
+    grid_pointer, is_under_pointer, entry_initial, area_at
+)
+
+import std.heap
+import std.string
+import sch_core (*)
+import sch_frame (Region)
+import sch_menu (Entry)
+
+struct Grid {
+    typed: string
+    focus: bool         // whether the search field shows that it has the keys
+    page: int
+    chosen: int         // or -1
+}
+
+new_grid() -> *Grid {
+    g = heap.new(Grid)
+    g.typed = ""
+    g.chosen = -1
+    return g
+}
+
+// ---- the names of its areas: "tile 3" and "page 1", besides "search"
+
+page_name(k: int) -> string { return "page ${k}" }
+tile_name(page: int, per: int, j: int) -> string { return "tile ${page * per + j}" }
+is_dot(what: string) -> bool { return string.starts_with(what, "page ") == 1 }
+number_in(what: string) -> int {
+    n, err = string.to_int(string.substring(what, 5, string.length(what)))
+    return if err != "" { -1 } else { n }
+}
+page_of(what: string) -> int { return number_in(what) }
+// -1 for what is no tile.
+tile_number(what: string) -> int {
+    return if string.starts_with(what, "tile ") == 1 { number_in(what) } else { -1 }
+}
+tile_of(entries: Entry[], what: string) -> Entry { return entries[tile_number(what)] }
+is_tile(what: string, i: int) -> bool { return i >= 0 && tile_number(what) == i }
+
+var pointer: string = ""
+grid_pointer(what: string) { pointer = what }
+is_under_pointer(what: string) -> bool { return what == pointer }
+
+entry_initial(e: Entry) -> string { return string.to_upper(string.substring(e.label, 0, 1)) }
+
+area_at(areas: Region[], x: float, y: float) -> string {
+    for a in areas {
+        if x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h { return a.kind }
+    }
+    return ""
+}
+
+// ---- its pages
+
+// How many entries a page holds, how many pages there are, and how many
+// entries a row holds, by where the style puts the first page's.
+paging(areas: Region[], n: int) -> (int, int, int) {
+    tiles = 0
+    dots = 0
+    cols = 0
+    first = 0.0
+    for a in areas {
+        if is_dot(a.kind) { dots = dots + 1 }
+        if tile_number(a.kind) < 0 { continue }
+        if tiles == 0 { first = a.y }
+        if a.y == first { cols = cols + 1 }
+        tiles = tiles + 1
+    }
+    cols = imax(1, cols)
+    if dots < 2 { return (imax(n, 1), 1, cols) }
+    return (tiles, dots, cols)
+}
+
+// Searches: the first page shows what it finds, and `found` says if that is
+// anything, the first of which is chosen then.
+grid_type(g: *Grid, typed: string, found: bool) {
+    g.typed = typed
+    g.focus = true
+    g.page = 0
+    g.chosen = if typed != "" && found { 0 } else { -1 }
+}
+
+// Shows another page; what the keys chose becomes that page's first.
+grid_turn(g: *Grid, page: int, per: int, pages: int) {
+    g.page = imax(0, imin(page, pages - 1))
+    if g.chosen >= 0 { g.chosen = g.page * per }
+}
+
+// Chooses the next entry by an arrow: left and right go across the pages, up
+// and down stay within one, and the first arrow chooses the page's first.
+grid_move(g: *Grid, by: int, n: int, per: int) {
+    i = if g.chosen < 0 { g.page * per } else { g.chosen + by }
+    if g.chosen >= 0 && by != 1 && by != -1 && i / per != g.chosen / per { return }
+    if i < 0 || i >= n { return }
+    g.chosen = i
+    g.page = i / per
+}

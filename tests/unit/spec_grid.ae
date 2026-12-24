@@ -1,0 +1,83 @@
+// spec_grid: the app grid's keys and pages, on GNOME's own grid of 60 entries.
+import std.spec
+import sch_frame (Region)
+import sch_grid (*)
+
+// Two pages of six, in rows of three.
+areas(n: int) -> Region[] {
+    out = make([]Region, 0)
+    for (k = 0; n > 6 && k <= (n - 1) / 6; k++) {
+        out.push(Region { kind: page_name(k), x: 20.0 * k, y: 300.0, w: 20.0, h: 10.0 })
+    }
+    for (j = 0; j < n && j < 6; j++) {
+        out.push(Region { kind: tile_name(0, 6, j), x: 50.0 * (j % 3), y: 60.0 * (j / 3), w: 40.0, h: 40.0 })
+    }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "the app grid's pages") {
+        spec.it("are as the style lays them out") callback {
+            per, pages, cols = paging(areas(10), 10)
+            spec.assert_str_eq("${per} ${pages} ${cols}", "6 2 3", "two of six")
+            per2, pages2, cols2 = paging(areas(2), 2)
+            spec.assert_str_eq("${per2} ${pages2} ${cols2}", "2 1 2", "one that isn't full")
+            per3, pages3, cols3 = paging(areas(0), 0)
+            spec.assert_str_eq("${per3} ${pages3} ${cols3}", "1 1 1", "none")
+        }
+        spec.it("turn no further than there are, and take what is chosen along") callback {
+            g = new_grid()
+            grid_turn(g, 5, 6, 2)
+            spec.assert_eq(g.page, 1, "the last")
+            spec.assert_eq(g.chosen, -1, "nothing was chosen")
+            g.chosen = 8
+            grid_turn(g, -3, 6, 2)
+            spec.assert_eq(g.page, 0, "the first")
+            spec.assert_eq(g.chosen, 0, "its first entry")
+        }
+    }
+    spec.describe(fw, "the arrows") {
+        spec.it("choose the page's first, and then the next in their direction") callback {
+            g = new_grid()
+            g.page = 1
+            grid_move(g, 3, 10, 6)
+            spec.assert_eq(g.chosen, 6, "the second page's first")
+            grid_move(g, -1, 10, 6)
+            spec.assert_eq(g.chosen, 5, "left goes over to the page before")
+            spec.assert_eq(g.page, 0, "which shows")
+            grid_move(g, 3, 10, 6)
+            spec.assert_eq(g.chosen, 5, "down stays on its page")
+            grid_move(g, -3, 10, 6)
+            spec.assert_eq(g.chosen, 2, "up a row")
+            grid_move(g, -3, 10, 6)
+            spec.assert_eq(g.chosen, 2, "and no further")
+            g.chosen = 9
+            grid_move(g, 1, 10, 6)
+            spec.assert_eq(g.chosen, 9, "nor past the last")
+        }
+    }
+    spec.describe(fw, "typing") {
+        spec.it("searches: the first that is found is chosen, on the first page") callback {
+            g = new_grid()
+            g.page = 1
+            grid_type(g, "clo", true)
+            spec.assert_str_eq("${g.typed} ${g.page} ${g.chosen}", "clo 0 0", "found")
+            spec.assert_true(g.focus, "the field has the keys")
+            grid_type(g, "clox", false)
+            spec.assert_eq(g.chosen, -1, "nothing is")
+            grid_type(g, "", true)
+            spec.assert_eq(g.chosen, -1, "nor for nothing typed")
+        }
+    }
+    spec.describe(fw, "a place in it") {
+        spec.it("is a tile, a page's dot or nothing") callback {
+            those = areas(10)
+            spec.assert_eq(tile_number(area_at(those, 110.0, 70.0)), 5, "the last tile")
+            spec.assert_eq(page_of(area_at(those, 25.0, 305.0)), 1, "the second dot")
+            spec.assert_str_eq(area_at(those, 45.0, 5.0), "", "between two")
+            spec.assert_eq(tile_number("search"), -1, "the field is no tile")
+        }
+    }
+    return spec.run_summary(fw)
+}

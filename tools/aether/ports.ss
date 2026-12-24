@@ -945,6 +945,8 @@
                                   adwaita-dash adwaita-dash-hover
                                   adwaita-dash-checked
                                   adwaita-dash-text
+                                  adwaita-overview adwaita-overview-hover
+                                  adwaita-overview-entry
                                   adwaita-shell-bg adwaita-shell-text
                                   adwaita-shell-card adwaita-toast
                                   adwaita-popover adwaita-tooltip
@@ -1875,6 +1877,39 @@
                       ((gnome-shell-menu? m) (menu-shell? m)))
             '(also (define (ui-draw-panel x y w h flags)
                      (adwaita-panel x y w h flags))))
+;; GNOME's launcher. A tile and a page's dot are known by their names.
+(port! 'grid_gnome
+  '(from "schevana/styles/gnome.sls" "schevana/styles/adwaita/text.sls"
+         "schevana/styles/adwaita.sls" "schevana/styles/adwaita/colors.sls")
+  '(says "GNOME's app grid: where its search entry, its tiles and its pages'"
+         "dots are, and how it draws them.")
+  '(strip "gnome-")
+  '(imports sch_core sch_draw sch_frame sch_menu sch_grid)
+  (cons 'extern
+        (append '((page-name (int) plain symbol)
+                  (tile-name (int int int) plain symbol)
+                  (dot? (symbol) plain bool "is_dot")
+                  (page-of (symbol) plain int)
+                  (tile-of ((slice entry) symbol) plain entry)
+                  (tile-is? (symbol int) plain bool "is_tile")
+                  (grid-hover? (symbol) plain bool "is_under_pointer")
+                  (entry-initial (entry) plain string))
+                menu-words frame-words))
+  '(replace ((cons 'page k) (page-name k))
+            ((+ (* page per) j) (tile-name page per j))
+            ((equal? *hover* (list 'surface 'app-grid what))
+             (grid-hover? what))
+            ((pair? what) (dot? what)) ((cdr what) (page-of what))
+            ((list->vector entries) entries)
+            ((vector-ref es what) (tile-of es what))
+            ((eqv? what sel) (tile-is? what sel))
+            ((ui-draw-app-icon ix iy s '() (cadr e)) (entry-icon e ix iy s))
+            ((cadr e) (entry-icon? e))
+            ((string (char-upcase (string-ref (car e) 0))) (entry-initial e))
+            ((car e) (entry-label e)))
+  '(roots (gnome-app-grid-areas int int)
+          (gnome-draw-app-grid (slice entry) (slice region) string bool int
+                               int)))
 (menu-port! 'menus_interlisp '("schevana/styles/interlisp.sls"
                                "schevana/desktop/toasts.sls"
                                "schevana/kits/ui.sls")

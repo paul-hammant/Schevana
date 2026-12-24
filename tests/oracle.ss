@@ -526,6 +526,35 @@
                       1 "" #f 'choices)
                 1 '()))))
 
+;; GNOME's app grid: how many entries, the page, what is typed, whether the
+;; field shows that it has the keys, the chosen entry, and what is hovered.
+(define grid-cases
+  '((17 0 "" #f #f #f) (17 0 "cl" #t 0 1) (60 1 "" #f 25 (page . 0))
+    (60 0 "" #t #f search) (3 0 "clo" #t 2 #f) (0 0 "zzz" #t #f #f)))
+(define (say-grid)
+  (define (name what)
+    (cond [(fixnum? what) (format "tile ~a" what)]
+          [(pair? what) (format "page ~a" (cdr what))]
+          [else what]))
+  (for-each
+   (lambda (c i)
+     (apply
+      (lambda (n page typed focus? sel hover)
+        (say "grid" i)
+        (let ([areas ((eval 'gnome-app-grid-areas) n page)]
+              [entries (map (lambda (k)
+                              (cons* (format "Entry ~a" k)
+                                     (and (odd? k) 'clock) void))
+                            (iota n))])
+          (for-each (lambda (a)
+                      (apply say (name (car a)) (map inexact (cdr a))))
+                    areas)
+          (eval `(set! *hover* ',(and hover (list 'surface 'app-grid hover))))
+          ((eval 'gnome-draw-app-grid) entries areas typed focus? page sel)
+          (eval '(set! *hover* #f))))
+      c))
+   grid-cases (iota (length grid-cases))))
+
 (define (say-menus name areas draw)
   ((eval 'set-style!) name)
   (for-each
@@ -1023,7 +1052,8 @@
                        (schevana kits menu)))
         (for-each
          eval
-         '((define *toasts*
+         '((define *hover* #f)
+           (define *toasts*
              (list (vector 0 "Saved shot.png" 'accent)
                    (vector 0 "Sources reloaded" 'green)
                    (vector 0 (apply string-append
@@ -1086,6 +1116,10 @@
           (say-menus 'gnome (eval 'gnome-menu-areas) (eval 'gnome-draw-menu))
           (say-toasts 'gnome (eval 'gnome-toast-boxes)
                       (eval 'gnome-draw-toasts))
+          (eval `(define (ui-draw-app-icon x y s flags app)
+                   (',(lambda (x y s) (shape "icon" (list x y s) 'text))
+                    x y s)))
+          (say-grid)
           (plain 'adwaita)
           (for-each take-library! '("schevana/styles/cons/cells.sls"
                                     "schevana/styles/cons/widgets.sls"
