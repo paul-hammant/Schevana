@@ -1,0 +1,254 @@
+// sch_proc: processes, from (schevana core processes): forms that run a slice
+// at a time between the desktop's frames, so that an endless one holds nothing
+// up and can be killed.
+//
+//   p = proc_text(e, "a form", "(fib 25)", pane_id(q)) callback |p: *Proc| {
+//       ... p.printed, p.value or p.error ...
+//   }
+//   run_procs(6)         // now and then, for as long as any_ready()
+//   proc_kill(p)
+//
+// They work on the same values, a turn each and never two at once, each on a
+// fiber of its own (sch_fiber). What touches the desktop (a built-in that is
+// `outside`) is run here, by whoever called run_procs, while its process waits.
+// All of this is for the program's first thread, but for proc_sleep, which a
+// process calls.
+
+exports (
+    Proc, proc_text, proc_call, procs, find_proc, proc_state, proc_steps, any_ready, run_procs,
+    proc_turn, proc_kill, kill_procs_from, proc_sleep, on_turn_taken
+)
+
+import std.heap
+import std.os
+import sch_fiber (*)
+import sch_lisp
+import sch_lisp (Env, Turn, Val, Result)
+
+struct Proc {
+    id: int
+    name: string
+    from: int           // the window that it goes with, or 0
+    env: *Env
+    text: string        // what it runs: this, or form when it isn't null
+    form: *Val
+    answer: fn
+    turn: *Turn
+    fiber: *Fiber
+    began: long         // in ms, as wake is
+    wake: long          // when it is to go on
+    until: long         // when its turn ends, in ns
+    killed: bool
+    here: bool          // it is its turn
+    // a built-in that it waits for, and what that gave
+    asks: bool
+    asked: *Val
+    args: ptr[]
+    got: *Val
+    // what it gave: all there once it answers
+    printed: string
+    value: string       // "" for a form with no value
+    error: string
+}
+
+var all: ptr[] = []
+var next_id: int = 1
+
+// Who is to hear how long each turn took, as (id, ns).
+struct Hearer { hears: fn }
+var hearer: ptr = null
+on_turn_taken(cb: @keep fn) {
+    h = heap.new(Hearer)
+    h.hears = cb
+    hearer = h as ptr
+}
+
+now_ns() -> long { return os.now_monotonic_ns() }
+now() -> long { return now_ns() / 1000000 }
+
+proc_text(e: @keep *Env, name: string, text: string, from: int, answer: @keep fn) -> *Proc {
+    return proc_new(e, name, text, null, from, answer)
+}
+
+// Calls f, a procedure with no arguments.
+proc_call(e: @keep *Env, name: string, f: @keep *Val, from: int, answer: @keep fn) -> *Proc {
+    call_it = make([]ptr, 0)
+    call_it.push(f as ptr)
+    return proc_new(e, name, "", sch_lisp.list_of(call_it), from, answer)
+}
+
+proc_new(e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
+         answer: @keep fn) -> *Proc {
+    p = heap.new(Proc)
+    p.id = next_id
+    next_id = next_id + 1
+    p.name = name
+    p.from = from
+    p.env = e
+    p.text = text
+    p.form = form
+    p.answer = answer
+    p.began = now()
+    p.args = make([]ptr, 0)
+    p.printed = ""
+    p.value = ""
+    p.error = ""
+    t = sch_lisp.turn_on(sch_lisp.turn().heap)
+    t.limit = 0
+    t.owner = p as ptr
+    t.pauses = true
+    t.pause = || { paused(p) }
+    t.asks = true
+    t.ask = |f: *Val, args: ptr[]| { return ask(p, f, args) }
+    // all it needs until it begins
+    t.at_form = form
+    t.parked = true
+    t.heap.turns.push(t as ptr)
+    p.turn = t
+    p.fiber = fiber(|| { run(p) })
+    all.push(p as ptr)
+    return p
+}
+
+// ---- on its fiber
+
+run(p: *Proc) {
+    sch_lisp.take_turn(p.turn)
+    p.turn.parked = false
+    r = if p.form != null { sch_lisp.eval_val(p.env, p.form) } else {
+        sch_lisp.eval_text(p.env, p.text) }
+    p.printed = r.printed
+    p.error = r.error
+    if r.error == "" && r.value.kind != sch_lisp.NOTHING { p.value = sch_lisp.show_val(r.value) }
+}
+
+paused(p: *Proc) {
+    if !p.killed && now_ns() >= p.until { fiber_rest(p.fiber) }
+    if p.killed { _f = sch_lisp.fail("killed") }
+}
+
+ask(p: *Proc, f: *Val, args: ptr[]) -> *Val {
+    p.asked = f
+    p.args = args
+    p.got = null
+    p.asks = true
+    fiber_rest(p.fiber)
+    if p.killed { return sch_lisp.fail("killed") }
+    return p.got
+}
+
+// Has the process that calls this wait. False if no process does.
+proc_sleep(ms: long) -> bool {
+    p = sch_lisp.turn().owner as *Proc
+    if p == null { return false }
+    p.wake = now() + ms
+    while now() < p.wake && !p.killed { fiber_rest(p.fiber) }
+    if p.killed { _f = sch_lisp.fail("killed") }
+    return true
+}
+
+// ---- here
+
+procs() -> ptr[] { return all }
+
+find_proc(id: int) -> *Proc {
+    for p in all { if (p as *Proc).id == id { return p as *Proc } }
+    return null
+}
+
+proc_state(p: *Proc) -> string { return if now() < p.wake { "sleeping" } else { "running" } }
+
+// How much it has done: the evaluator's steps.
+proc_steps(p: *Proc) -> long { return 0 - p.turn.fuel }
+
+any_ready() -> bool {
+    for p in all { if now() >= (p as *Proc).wake { return true } }
+    return false
+}
+
+// Runs those that are ready in turn, each for its share of what is left of the
+// time, until that is up.
+run_procs(ms: int) {
+    end = now_ns() + (ms as long) * 1000000
+    while now_ns() < end {
+        ready = make([]ptr, 0)
+        for p in all { if now() >= (p as *Proc).wake { ready.push(p) } }
+        if ready.len == 0 { return }
+        share = (end - now_ns()) / ready.len
+        // (one of them may kill another)
+        for p in ready { if find_proc((p as *Proc).id) != null { proc_turn(p as *Proc, share) } }
+    }
+}
+
+// Gives one a turn of so many ns, or less if it sleeps or is done.
+proc_turn(p: *Proc, ns: long) {
+    began = now_ns()
+    p.until = began + ns
+    p.here = true
+    begun = true
+    while begun {
+        begun = fiber_go(p.fiber)
+        if !p.asks || p.fiber.done { break }
+        serve(p)
+    }
+    p.here = false
+    if hearer != null {
+        hears = (hearer as *Hearer).hears
+        call(hears, p.id, now_ns() - began)
+    }
+    if !begun { p.error = "there is no thread to run it on" }
+    if p.fiber.done { finish(p) }
+}
+
+// Runs the built-in that p waits for, as p would.
+serve(p: *Proc) {
+    p.asks = false
+    if p.killed { return }
+    before = sch_lisp.turn()
+    t = p.turn
+    sch_lisp.take_turn(t)
+    t.pauses = false
+    t.asks = false
+    p.got = sch_lisp.run_built_in(p.asked, p.args)
+    t.pauses = true
+    t.asks = true
+    sch_lisp.take_turn(before)
+}
+
+without(those: ptr[], one: ptr) -> ptr[] {
+    out = make([]ptr, 0)
+    for o in those { if o != one { out.push(o) } }
+    return out
+}
+
+leave(p: *Proc) {
+    all = without(all, p as ptr)
+    h = p.turn.heap
+    h.turns = without(h.turns, p.turn as ptr)
+}
+
+finish(p: *Proc) {
+    leave(p)
+    if !p.killed {
+        answer = p.answer
+        call(answer, p)
+    }
+    // its answer is text by now, so what it made can go
+    sch_lisp.sweep_all()
+}
+
+// It never answers.
+proc_kill(p: *Proc) {
+    if p.killed || p.fiber.done { return }
+    p.killed = true
+    // one that has its turn finds out as it goes on
+    if p.here { return }
+    if p.fiber.begun {
+        while !p.fiber.done { _g = fiber_go(p.fiber) }
+    }
+    leave(p)
+}
+
+kill_procs_from(window: int) {
+    for p in all { if (p as *Proc).from == window { proc_kill(p as *Proc) } }
+}

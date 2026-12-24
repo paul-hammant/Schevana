@@ -1,0 +1,182 @@
+// spec_proc: processes: turns, sleeping, being killed, and what they share.
+import std.heap
+import std.os
+import std.spec
+import sch_lisp
+import sch_lisp (Env, Val, eval_text, show_val)
+import sch_proc (*)
+
+extern pthread_self() -> long
+
+struct Heard { says: string, thread: long, calls: int }
+
+heard() -> *Heard {
+    o = heap.new(Heard)
+    o.says = ""
+    return o
+}
+
+// A top with a built-in that is for the first thread, and one to sleep with.
+top(o: *Heard) -> *Env {
+    sch_lisp.take_turn(sch_lisp.new_turn())
+    sch_lisp.turn().heap.keeps = true
+    e = sch_lisp.new_env("/", null)
+    sch_lisp.builtins(e)
+    sch_lisp.give(e, "knock", 0, 0) callback |_a: ptr[]| {
+        o.thread = pthread_self()
+        o.calls = o.calls + 1
+        return sch_lisp.whole(o.calls)
+    }
+    sch_lisp.own_value(e, "knock").outside = true
+    sch_lisp.give(e, "sleep-ms", 1, 1) callback |a: ptr[]| {
+        _s = proc_sleep(sch_lisp.int_of(a[0] as *Val, "sleep-ms"))
+        return sch_lisp.nothing()
+    }
+    return e
+}
+
+begin(e: *Env, text: string, o: *Heard) -> *Proc {
+    return proc_text(e, "a form", text, 1) callback |p: *Proc| {
+        o.says = "${o.says}[${p.printed}${p.value}${p.error}]"
+    }
+}
+
+// Runs them until none is left, or ms have gone by.
+settle(ms: long) {
+    began = os.now_monotonic_ms()
+    while procs().len > 0 && os.now_monotonic_ms() - began < ms {
+        run_procs(5)
+        sleep(1)
+    }
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a process") {
+        spec.it("answers with its value, what it printed, or what went wrong") callback {
+            o = heard()
+            e = top(o)
+            _1 = begin(e, "(display 7) (+ 1 2)", o)
+            spec.assert_str_eq(o.says, "", "not before it has a turn")
+            settle(5000)
+            _2 = begin(e, "(car 'x)", o)
+            settle(5000)
+            spec.assert_str_eq(o.says, "[73][car: x is not a pair]", "both")
+            spec.assert_eq(procs().len, 0, "and is gone")
+        }
+        spec.it("has its turn, and no more, however long it wants to run") callback {
+            o = heard()
+            e = top(o)
+            a = begin(e, "(let loop () (loop))", o)
+            b = begin(e, "(define (f n) (+ 1 (f2 n))) (define (f2 n) (let l () (l))) (f 1)", o)
+            began = os.now_monotonic_ms()
+            run_procs(20)
+            spec.assert_true(os.now_monotonic_ms() - began < 200, "the turn ends")
+            spec.assert_true(proc_steps(a) > 0, "the one ran")
+            spec.assert_true(proc_steps(b) > 0, "and the other, deep in a call")
+            proc_kill(a)
+            proc_kill(b)
+            spec.assert_eq(procs().len, 0, "both are gone")
+            spec.assert_true(a.fiber.done && b.fiber.done, "with their threads")
+            spec.assert_str_eq(o.says, "", "and never answer")
+        }
+        spec.it("goes on while another runs on and on") callback {
+            o = heard()
+            e = top(o)
+            endless = begin(e, "(let loop () (loop))", o)
+            _2 = begin(e, "(let loop ([i 0]) (if (< i 20000) (loop (+ i 1)) i))", o)
+            began = os.now_monotonic_ms()
+            while o.says == "" && os.now_monotonic_ms() - began < 5000 { run_procs(5) }
+            spec.assert_str_eq(o.says, "[20000]", "it is done")
+            proc_kill(endless)
+        }
+        spec.it("shares the world's names and values with the others") callback {
+            o = heard()
+            e = top(o)
+            _1 = begin(e, "(define (twice x) (* 2 x)) (define none '())", o)
+            settle(5000)
+            _2 = begin(e, "(list (twice 4) (eq? none '()) (null? (cdr '(1))))", o)
+            settle(5000)
+            spec.assert_str_eq(o.says, "[][(8 #t #t)]", "what one defined")
+        }
+        spec.it("can call a procedure that is there") callback {
+            o = heard()
+            e = top(o)
+            f = eval_text(e, "(define n 1) (define (go) (set! n (+ n 1)) n) go").value
+            _p = proc_call(e, "go", f, 0) callback |p: *Proc| { o.says = p.value }
+            sch_lisp.sweep_all()
+            settle(5000)
+            spec.assert_str_eq(o.says, "2", "with nothing")
+        }
+    }
+    spec.describe(fw, "what touches the desktop") {
+        spec.it("is run by the first thread, while the process waits") callback {
+            o = heard()
+            e = top(o)
+            _1 = begin(e, "(+ (knock) (knock))", o)
+            settle(5000)
+            spec.assert_str_eq(o.says, "[3]", "its values come back")
+            spec.assert_true(o.thread == pthread_self(), "from this thread")
+        }
+        spec.it("may kill the process that asked for it") callback {
+            o = heard()
+            e = top(o)
+            sch_lisp.give(e, "suicide", 0, 0) callback |_a: ptr[]| {
+                kill_procs_from(1)
+                return sch_lisp.nothing()
+            }
+            sch_lisp.own_value(e, "suicide").outside = true
+            p = begin(e, "(suicide) (knock)", o)
+            settle(5000)
+            spec.assert_true(p.fiber.done, "it ended")
+            spec.assert_eq(o.calls, 0, "right there")
+            spec.assert_str_eq(o.says, "", "with no answer")
+        }
+    }
+    spec.describe(fw, "a process that sleeps") {
+        spec.it("has no turns until it wakes") callback {
+            o = heard()
+            e = top(o)
+            p = begin(e, "(sleep-ms 60) 'up", o)
+            run_procs(5)
+            spec.assert_str_eq(proc_state(p), "sleeping", "it sleeps")
+            spec.assert_true(!any_ready(), "nobody wants a turn")
+            settle(5000)
+            spec.assert_true(os.now_monotonic_ms() - p.began >= 60, "long enough")
+            spec.assert_str_eq(o.says, "[up]", "and goes on")
+        }
+        spec.it("can be killed in its sleep") callback {
+            o = heard()
+            e = top(o)
+            p = begin(e, "(sleep-ms 100000) 'up", o)
+            run_procs(5)
+            proc_kill(p)
+            spec.assert_true(p.fiber.done, "it ended")
+            spec.assert_eq(procs().len, 0, "it is gone")
+        }
+        spec.it("is only a process: anyone else may not") callback {
+            spec.assert_true(!proc_sleep(10), "this thread")
+        }
+    }
+    spec.describe(fw, "two that run on and on") {
+        spec.it("leave no more behind than the world has room for") callback {
+            o = heard()
+            e = top(o)
+            a = begin(e, "(let loop ([i 0]) (loop (+ i 1)))", o)
+            b = begin(e, "(let loop ([i 0]) (loop (+ i 1)))", o)
+            most = 0
+            while proc_steps(a) + proc_steps(b) < 6000000 {
+                run_procs(10)
+                n = sch_lisp.made_count()
+                if n > most { most = n }
+            }
+            spec.assert_true(most < 1000000, "it is swept as they go: ${most}")
+            proc_kill(a)
+            proc_kill(b)
+            _c = begin(e, "'x", o)
+            settle(5000)
+            spec.assert_true(sch_lisp.made_count() < 1000, "and after them: ${sch_lisp.made_count()}")
+        }
+    }
+    return spec.run_summary(fw)
+}
