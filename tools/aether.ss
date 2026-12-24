@@ -555,7 +555,11 @@
     [(cond) (parse-cond (cdr x) env f tails)]
     [(case) (parse-case x env f tails)]
     [(do) (parse-do (cadr x) (caddr x) (cdddr x) env f)]
-    [(do-bounded) (parse-do (caddr x) (cadddr x) (cddddr x) env f)]
+    [(do-bounded)   ; at most so many rounds, whatever its test says
+     (let ([test (cadddr x)])
+       (parse-do `((rounds 0 (fx+ rounds 1)) ,@(caddr x))
+                 `((or (fx>= rounds ,(cadr x)) ,(car test)) ,@(cdr test))
+                 (cddddr x) env f))]
     [(remp)   ; what remains is what the test is false of
      (let ([fn (cadr x)])
        (pt `(filter (lambda ,(cadr fn) (not (begin ,@(cddr fn))))
@@ -984,7 +988,11 @@
      (infer (cadr e))
      (let ([a (infer (caddr e))] [b (infer (cadddr e))])
        ;; what is done only when something holds gives nothing, whatever it is
-       (if (and (eq? (cadddr e) nothing) (eq? a 'float)) 'void (join a b)))]
+       ;; (where a text's drawing ends is a number no one asked for)
+       (if (or (and (eq? b 'void) (eq? a 'float))
+               (and (eq? a 'void) (eq? b 'float)))
+           'void
+           (join a b)))]
     [(not) (infer (cadr e)) 'bool]
     [(seq) (let loop ([es (cdr e)])
              (if (null? (cdr es))
@@ -1605,7 +1613,8 @@
      (case t
        [(char) "int"] [(symbol) "string"] [(text) "byte[]"] [(ink) "Ink"]
        [(pt) "Pt"] [(font) "Font"] [(plist) "Plist"] [(win) "Frame"]
-       [(region) "Region"] [(mark) "Mark"]
+       [(region) "Region"] [(mark) "Mark"] [(menu) "Menu"]
+       [(entry) "Entry"]
        [else (symbol->string t)])]
     [else
      (case (car t)
@@ -1853,7 +1862,7 @@
          [(keyed)
           (let* ([t (keyed-type x args)]
                  [s (format "~a~a(~a)" (list-ref x 4)
-                            (if (memq t '(font symbol))
+                            (if (memq t '(font symbol ink))
                                 (format "_~a" t) "")
                             (join-strings texts ", "))])
             (case t
@@ -2383,6 +2392,10 @@
 (define (natural e)
   (let ([t (type e)])
     (cond [(eq? (car e) 'const) (if (memq t '(nil none)) 'unknown t)]
+          ;; what is known to be there, inside a test of it, is no optional
+          [(and (eq? (car e) 'var) (pair? t) (eq? (car t) 'opt)
+                (not (bare? (cadr t))))
+           'unknown]
           [else t])))
 
 (define (put-if e to)

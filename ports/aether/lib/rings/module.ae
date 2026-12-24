@@ -45,11 +45,13 @@ cells(x: int, y: int, w: int, h: int, t: float) -> int {
     fh = h as float
     px = x as float
     py = y as float
+    rounds = 0
     i = 0
     d1 = 1000000000.0
     d2 = 1000000000.0
     id = 0
-    while !(i >= 12) {
+    while !(rounds >= 12 || i >= 12) {
+        rounds = rounds + 1
         d2 = if cells_seed_(t, fw, fh, px, py, i) < d1 { d1 } else { fmin(d2, cells_seed_(t, fw, fh, px, py, i)) }
         id = if cells_seed_(t, fw, fh, px, py, i) < d1 { i } else { id }
         d1 = fmin(d1, cells_seed_(t, fw, fh, px, py, i))
@@ -108,11 +110,13 @@ fire(x: int, y: int, w: int, h: int, t: float) -> int {
     px = k * x as float
     py = k * y as float + 2.0 * t
     let n: float = 0.0
+    rounds = 0
     o = 0
     amp = 0.5
     freq = 1.0
     sum = 0.0
-    while !(o >= 5) {
+    while !(rounds >= 5 || o >= 5) {
+        rounds = rounds + 1
         o = o + 1
         sum = sum + amp * fire_octave(px, py, freq)
         amp = amp * 0.5
@@ -149,10 +153,12 @@ julia(x: int, y: int, w: int, h: int, t: float) -> int {
     cr = 0.7885 * math.cos(a)
     ci = 0.7885 * math.sin(a)
     let count: int = 0
+    rounds = 0
     zr = ar
     zi = ai
     n = 0
-    while !(zr * zr + zi * zi > 4.0) {
+    while !(rounds >= 96 || zr * zr + zi * zi > 4.0) {
+        rounds = rounds + 1
         n = n + 1
         next_zr = zr * zr - zi * zi + cr
         zi = 2.0 * zr * zi + ci

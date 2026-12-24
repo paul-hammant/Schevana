@@ -32,7 +32,7 @@ exports (
     look_changed, panes, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
-    toggle_launcher, launcher_open, note, frame_ms, process_mb, field_bg,
+    toggle_launcher, launcher_open, note, frame_ms, process_mb,
     pane_box, say_status, surface_id, typing,
     records_of, paint_first, pane_id
 )
@@ -52,6 +52,8 @@ import sch_clock
 import sch_frame (*)
 import sch_look (look, look_text)
 import sch_style (*)
+import sch_menu (*)
+import sch_menus (*)
 import sch_bars (Shown, BarView, see_bars)
 import sch_complete
 
@@ -71,8 +73,11 @@ struct Desktop {
     top: int
     bar: int
     launcher: Widget
-    list: Widget
-    filter: string
+    menu: Menu          // what is open, on the launcher's canvas
+    menu_cid: int
+    menu_held: bool
+    menu_at: string     // the box that its canvas was last given
+    menu_is: string     // launcher or window
     begin: string[]
     begin_x: int[]
     begin_y: int[]
@@ -352,11 +357,9 @@ desktop_key(d: *Desktop, key: string, mods: int) {
     held = mods & (SHIFT | CTRL)
     if k == "f1" {
         toggle_launcher(d)
-    } else if k == "escape" && launcher_open(d) {
-        close_launcher(d)
-    } else if k == "return" && launcher_open(d) {
-        launch_first(d)
-    } else if (held & CTRL) == 0 && !launcher_open(d) && !control_takes(k) {
+    } else if launcher_open(d) {
+        if (held & CTRL) == 0 { menu_key(d, k) }
+    } else if (held & CTRL) == 0 && !control_takes(k) {
         p = focused_pane(d)
         if p != null && p.keys && !(is_typing() && k != "escape") {
             call(p.key, k)
@@ -602,6 +605,9 @@ wire_frame(p: *Pane) {
     }
     ui.canvas_on_hover(p.face) callback |inside: int| {
         if inside == 0 { hover_at(p, "") }
+    }
+    ui.canvas_on_right_click(p.face) callback |x: float, y: float| {
+        open_window_menu(p, p.win.x + x as int, p.win.y + y as int)
     }
     ui.canvas_on_double_click(p.face) callback |x: float, y: float| {
         if region_at(frame_of(p), x, y) == "title" { maximize_pane(p) }
@@ -1003,6 +1009,14 @@ listen_bar(d: *Desktop, bar: string, cid: int) {
             show(d)
         }
     }
+    ui.canvas_on_right_click(cid) callback |x: float, y: float| {
+        what = bar_area(d, bar, x, y)
+        if string.starts_with(what, "#") == 1 {
+            id, _bad = string.to_int(string.substring(what, 1, string.length(what)))
+            p = find_pane(d, id)
+            if p != null { open_window_menu(p, x as int, d.desk.h) }
+        }
+    }
     ui.canvas_on_move(cid) callback |x: float, y: float| {
         over(d, bar, bar_area(d, bar, x, y))
     }
@@ -1098,7 +1112,7 @@ paint_top(d: *Desktop) {
     // the bar lets a little of the desktop through
     push_clip(0.0, 0.0, d.desk.w as float, h)
     paint_paper(d, 0)
-    draw_topbar(h, topbar_areas(h), launcher_open(d),
+    draw_topbar(h, topbar_areas(h), apps_open(d),
                 mouse_doc_text(mouse_deeds(d)), status_line(d))
     pop_frame()
     ui.canvas_redraw(d.top)
@@ -1111,7 +1125,7 @@ paint_bar(d: *Desktop) {
     _c = painting(d.bar)
     push_clip(0.0, 0.0, d.desk.w as float, h)
     paint_paper(d, d.top_h + d.desk.h)
-    draw_taskbar(h, taskbar_areas(h, HINT), launcher_open(d), doc,
+    draw_taskbar(h, taskbar_areas(h, HINT), apps_open(d), doc,
                  status_line(d), HINT)
     pop_frame()
     ui.canvas_redraw(d.bar)
@@ -1129,7 +1143,12 @@ note(d: *Desktop, says: string) {
     _t = ui.timer_once(4000) callback { say_status(d, "") }
 }
 
-// ---- the launcher: the apps, by name, and typing to find one
+// ---- the menus: the apps, by name, and typing to find one; and a window's
+
+// Whether the menu that is open is the apps'.
+apps_open(d: *Desktop) -> bool {
+    return launcher_open(d) && d.menu_is == "launcher"
+}
 
 launcher_open(d: *Desktop) -> bool { return d.launcher != NO_WIDGET }
 
@@ -1141,74 +1160,156 @@ close_launcher(d: *Desktop) {
     if d.launcher == NO_WIDGET { return }
     gone = d.launcher
     d.launcher = NO_WIDGET
-    ui.detach(gone)
-    paint_top(d)
-}
-
-field_bg(w: Widget) -> Widget {
-    c = ink("bg-0")
-    t = ink("text")
-    ui.style_bg_color(w, c.r, c.g, c.b, 1.0)
-    ui.style_text_color(w, t.r, t.g, t.b)
-    return w
+    // the press that chose from it is still its own
+    _t = ui.timer_once(1) callback { ui.detach(gone) }
+    take_keyboard(d)
+    paint_bars(d)
 }
 
 open_launcher(d: *Desktop, x: int, y: int) {
+    items = make([]Entry, 0)
+    for a in d.apps {
+        name = a.name
+        items.push(entry(a.title, a.name, || { _p = launch(d, name) }))
+    }
+    show_menu(d, menu_of(x as float, y as float, items, true), "launcher")
+}
+
+// What can be done to a window, at (x, y).
+open_window_menu(p: *Pane, x: int, y: int) {
+    d = p.shell
+    if sch_wm.is_visible(p.win) { focus_pane(p) }
+    items = make([]Entry, 0)
+    if !sch_wm.is_visible(p.win) {
+        items.push(entry("Restore", "", || {
+            sch_wm.toggle_from_taskbar(d.desk, p.win.id)
+            show(d)
+        }))
+    } else {
+        big = p.win.state == sch_wm.MAXIMIZED
+        items.push(entry(if big { "Restore\tCtrl+Shift+M" } else {
+            "Maximize\tCtrl+Shift+M" }, "", || { maximize_pane(p) }))
+        items.push(entry("Minimize\tCtrl+Shift+N", "", || { minimize_pane(p) }))
+    }
+    items.push(separator())
+    items.push(entry("Close\tCtrl+Shift+W", "", || { close_pane(p) }))
+    show_menu(d, menu_of(x as float, y as float, items, false), "window")
+}
+
+show_menu(d: *Desktop, m: Menu, what: string) {
     close_launcher(d)
-    d.filter = ""
-    search = NO_WIDGET
-    menu = vstack(d.layer as int, 6) {
-        width(230)
-        search = ui.textfield("Search apps") callback |s: string| {
-            d.filter = s
-            fill_launcher(d)
+    d.menu = m
+    d.menu_is = what
+    d.menu_held = false
+    d.menu_at = ""
+    d.menu_cid = ui.canvas_create(d.layer as int, 10, 10)
+    cid = d.menu_cid
+    d.launcher = ui.canvas_widget(cid)
+    ui.a11y_role(d.launcher, "menu")
+    ui.set_focusable(d.launcher, 1)
+    ui.canvas_on_click(cid) callback |x: float, y: float| {
+        d.menu_held = true
+        _p = point_menu(d, x, y)
+        paint_menu(d)
+    }
+    ui.canvas_on_release(cid) callback |x: float, y: float| {
+        d.menu_held = false
+        if point_menu(d, x, y) { choose(d) }
+    }
+    ui.canvas_on_move(cid) callback |x: float, y: float| {
+        _p = point_menu(d, x, y)
+    }
+    paint_menu(d)
+    ui.focus(d.launcher)
+    paint_bars(d)
+}
+
+menu_laid(d: *Desktop) -> Region[] {
+    // the windows' room is the menu's whole screen
+    menu_room(d.desk.w as float, d.desk.h as float, 0.0, d.desk.h as float)
+    return menu_areas(d.menu)
+}
+
+paint_menu(d: *Desktop) {
+    areas = menu_laid(d)
+    box = areas[0]
+    // its canvas reaches past it, for its shadow
+    // (only when it moves: the pointer's place is said anew after a layout,
+    // which would draw the menu again)
+    at = "${box.x} ${box.y} ${box.w} ${box.h}"
+    if at != d.menu_at {
+        d.menu_at = at
+        ui.canvas_size(d.menu_cid, box.w as int + 2 * REACH,
+                       box.h as int + 2 * REACH)
+        _p = ui.zstack_place(d.launcher, box.x as int - REACH,
+                             box.y as int - REACH)
+    }
+    _c = painting(d.menu_cid)
+    push_shift(REACH - box.x, REACH - box.y)
+    es = menu_entries(d.menu)
+    some_ = d.menu.chosen >= 0 && d.menu.chosen < es.len
+    draw_menu(d.menu, areas, if some_ { "#${d.menu.chosen}" } else { "" },
+              menu_flags(d.menu_held))
+    pop_frame()
+    ui.canvas_redraw(d.menu_cid)
+    ui.a11y_label(d.launcher, if some_ {
+        "Menu: ${menu_label_text(es[d.menu.chosen].label)}" } else { "Menu" })
+}
+
+// Chooses the entry at (x, y) of the menu's canvas, if one that can be is
+// there; else none is, and it says so.
+point_menu(d: *Desktop, x: float, y: float) -> bool {
+    if !launcher_open(d) { return false }
+    areas = menu_laid(d)
+    px = x - REACH + areas[0].x
+    py = y - REACH + areas[0].y
+    m = d.menu
+    was = m.chosen
+    found = false
+    for a in areas {
+        if is_entry_name(a.kind) && px >= a.x && px < a.x + a.w &&
+                py >= a.y && py < a.y + a.h {
+            i, _bad = string.to_int(string.substring(a.kind, 1, string.length(a.kind)))
+            if menu_entries(m)[i].ready {
+                m.chosen = i
+                found = true
+            }
         }
-        _f = typing(field_bg(search))
-        ui.on_submit(search) callback |_s: string| { launch_first(d) }
-        ui.a11y_label(search, "Search apps")
-        d.list = vstack(0) { spacer() }
     }
-    c = ink("bg-2")
-    e = ink("window-border-focus")
-    ui.style_bg_color(menu, c.r, c.g, c.b, 1.0)
-    ui.style_corner_radius(menu, 8.0)
-    _b = ui.style_border(menu, 1.0, e.r, e.g, e.b)
-    _s = ui.style_shadow(menu, 0, 6, 18, "rgba(0,0,0,0.45)")
-    ui.edge_insets(menu, 8.0, 8.0, 8.0, 8.0)
-    d.launcher = menu
-    fill_launcher(d)
-    high = 60 + 30 * d.apps.len
-    _p = ui.zstack_place(menu, imin(x, d.desk.w - 240),
-                         imax(0, imin(y, d.desk.h - high)))
-    _r = ui.zstack_raise(menu)
-    ui.focus(search)
-    paint_top(d)
-}
-
-// The apps' titles that what is typed finds, the best first (by the parts of
-// a name, as the REPL completes); all of them, in their own order, before
-// anything is typed.
-found_apps(d: *Desktop) -> string[] {
-    titles = make([]string, 0)
-    for a in d.apps { titles.push(a.title) }
-    if d.filter == "" { return titles }
-    return sch_complete.rank(d.filter, titles)
-}
-
-fill_launcher(d: *Desktop) {
-    ui.clear_children(d.list)
-    for title in found_apps(d) {
-        name = name_of(title)
-        item = btn(d.list as int, title) callback { _p = launch(d, name) }
-        ui.style_flat(item)
-        ui.fill_width(item)
-        t = ink("text")
-        ui.style_text_color(item, t.r, t.g, t.b)
+    if m.chosen != was {
+        d.menu = m
+        paint_menu(d)
     }
+    return found
 }
 
-launch_first(d: *Desktop) {
-    if !launcher_open(d) { return }
-    found = found_apps(d)
-    if found.len > 0 { _p = launch(d, name_of(found[0])) }
+choose(d: *Desktop) {
+    es = menu_entries(d.menu)
+    i = d.menu.chosen
+    if i < 0 || i >= es.len || !es[i].ready { return }
+    act = es[i].act
+    close_launcher(d)
+    call(act)
+}
+
+// The keys while a menu is open are all the menu's.
+menu_key(d: *Desktop, k: string) {
+    m = d.menu
+    match k {
+        "escape" -> {
+            close_launcher(d)
+            return
+        }
+        "return" -> {
+            choose(d)
+            return
+        }
+        "down" -> { m.chosen = menu_move(m, 1) }
+        "tab" -> { m.chosen = menu_move(m, 1) }
+        "up" -> { m.chosen = menu_move(m, -1) }
+        "backspace" -> { if m.filters { m = menu_type(m, "") } }
+        _ -> { if m.filters && letters(k) == 1 { m = menu_type(m, k) } }
+    }
+    d.menu = m
+    paint_menu(d)
 }

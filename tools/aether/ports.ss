@@ -750,6 +750,10 @@
                                   adwaita-dash adwaita-dash-hover
                                   adwaita-dash-checked
                                   adwaita-dash-text
+                                  adwaita-shell-bg adwaita-shell-text
+                                  adwaita-shell-dim adwaita-shell-border
+                                  adwaita-shell-hover
+                                  adwaita-shell-pressed
                                   ;; the controls
                                   adwaita-slider adwaita-link
                                   adwaita-destructive
@@ -971,3 +975,172 @@
   '((open-look-button . button) (open-look-button-size . button-size))
   '(extern-too (open-look-glyph-string (symbol) plain (opt string)
                                        "glyph_string")))
+
+;;; The menus: where each entry goes and how it is drawn. A menu and an entry
+;;; are sch_menu's; an entry's area is called by its place, #0 and on.
+
+(define menu-words
+  '((menu-x (menu) plain float)
+    (menu-y (menu) plain float)
+    (menu-filter (menu) plain string)
+    (menu-filter? (menu) plain bool "menu_filters")
+    (menu-shell? (menu) plain bool "is_shell_menu")
+    (menu-entries (menu) plain (slice entry))
+    (menu-icon-size (menu font) plain float)
+    (entry? (entry) plain bool "is_entry")
+    (entry-name (entry int) plain symbol)
+    (entry-name? (symbol) plain bool "is_entry_name")
+    (entry-at (menu symbol) plain entry)
+    (entry-label (entry) plain string)
+    (entry-icon? (entry) plain bool "has_icon")
+    (entry-icon (entry float float float) plain void "draw_entry_icon")
+    (menu-entry-ready? (entry) plain bool "is_ready")
+    (menu-label-text (string) plain string)
+    (menu-label-key (string) plain (opt string))
+    (menu-label-width (string font) plain float)
+    (menu-key-font () plain font)
+    (menu-snap (float) plain float)
+    (menu-ink (bool bool bool) plain ink)
+    (string-suffix? (string string) plain bool "ends_with")
+    (screen-w () plain float) (screen-h () plain float)
+    (desktop-rect () plain (tuple float float float float))
+    (clamp (float float float) plain float "clamped")
+    (ui-fade (ink) plain ink "faded")
+    (draw-shadow (float float float float float float) plain void
+                 "soft_shadow")
+    (theme (symbol) keyed
+     ((menu-font font) (menu-hint-font font) (menu-item-height int)
+      (menu-separator-height int) (menu-pad int) (menu-text-x int)
+      (menu-min-width int) (menu-width-extra int) (menu-highlight symbol)
+      (menu-highlight-extra int) (menu-highlight-outset int)
+      (menu-align symbol) (menu-text-top bool) (menu-keys bool)
+      (menu-fit-filter bool) (menu-filter-hint string)
+      (menu-ink ink) (menu-ink-unready ink)
+      (genera-shadow bool) (genera-panel-border int)
+      (genera-separator-rule bool) (genera-hover-nudge int)
+      (text-caret symbol))
+     "theme")))
+(define menu-forms
+  '(((pair? e) (entry? e))
+    ((pair? (car es)) (entry? (car es)))
+    ((if (pair? (car es)) i 'separator) (entry-name (car es) i))
+    ((fixnum? what) (entry-name? what))
+    ((fixnum? (car a)) (entry-name? (car a)))
+    ((list->vector (menu-entries m)) (menu-entries m))
+    ((vector-ref es what) (entry-at m what))
+    ((vector-ref es i) (entry-at m i))
+    ((car e) (entry-label e))
+    ((car (vector-ref es what)) (entry-label (entry-at m what)))
+    ((menu-entry-icon e) (entry-icon? e))
+    ((menu-entry-icon (vector-ref es what)) (entry-icon? (entry-at m what)))
+    ((icon (+ x (theme 'menu-text-x)) (+ y (/ (- h is) 2)) is '())
+     (entry-icon e (+ x (theme 'menu-text-x)) (+ y (/ (- h is) 2)) is))
+    ((icon (+ x 18) (+ y (/ (- h is) 2)) is '())
+     (entry-icon (entry-at m what) (+ x 18) (+ y (/ (- h is) 2)) is))
+    ((icon (+ px tx) (+ y (/ (- c is) 2)) is '())
+     (entry-icon e (+ px tx) (+ y (/ (- c is) 2)) is))
+    ((cdar areas) (cdr (car areas)))
+    ((apply ui-draw-panel (append (cdar areas) '((menu))))
+     (menu-panel (car areas)))
+    ((apply interlisp-panel (append (cdar areas) '((menu))))
+     (menu-panel (car areas)))
+    ;; the ink of an entry's words, by what it is
+    ((theme (cond [(not (menu-entry-ready? e)) 'menu-ink-unready]
+                  [(not sel?) 'menu-ink]
+                  [(and (memq 'outline flags) (memq 'pressed flags))
+                   'menu-ink-pressed]
+                  [else 'menu-ink-selected]))
+     (menu-ink (menu-entry-ready? e) sel?
+               (and (memq 'outline flags) (memq 'pressed flags))))
+    ;; a caret that is a block of ink, not the cell inverted
+    ((px-invert ex ty (font-char-width font) lh)
+     (fill-box ex ty (font-char-width font) lh 'text))
+    ((not (theme 'menu-keys)) (not (theme 'menu-keys)))
+    ((menu-hint-font) (theme 'menu-hint-font))
+    ((theme 'menu-filter-hint) (menu-hint))
+    ((and (menu-filter? m) (theme 'menu-fit-filter) (theme 'menu-filter-hint))
+     (and (menu-filter? m) (theme 'menu-fit-filter)
+          (not (string=? (menu-hint) ""))))
+    ((or (theme 'menu-filter-hint) (not (string=? (menu-filter m) "")))
+     (or (not (string=? (menu-hint) ""))
+         (not (string=? (menu-filter m) ""))))))
+
+(define (menu-port! name files strip areas draw . more)
+  (define (given key)
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (apply port! name (cons 'from files)
+         (list 'says (format "Menus, as ~a draws them."
+                             (if (string=? strip "") "no style of its own"
+                                 strip)))
+         (list 'strip strip)
+         '(imports sch_core sch_draw sch_frame sch_menu)
+         (cons 'extern (append (given 'extern-too)
+                               '((menu-hint () plain string))
+                               menu-words control-words frame-words))
+         (cons 'replace (append (given 'replace) menu-forms))
+         (list 'roots (list areas 'menu)
+               (list draw 'menu '(slice region) 'symbol '(slice symbol)))
+         (remp (lambda (c) (memq (car c) '(extern-too replace))) more)))
+
+(menu-port! 'menus_plain '("schevana/desktop/menu.sls" "schevana/kits/ui.sls")
+            "" 'menu-areas 'draw-menu
+            '(also (define (menu-panel a)
+                     (ui-draw-panel (cadr a) (caddr a) (cadddr a)
+                                    (list-ref a 4) '(menu)))))
+(menu-port! 'menus_genera
+            '("schevana/desktop/menu.sls" "schevana/styles/genera.sls"
+              "schevana/kits/px.sls")
+            "" 'menu-areas 'draw-menu
+            '(types (genera-box ink (slice ink)))
+            '(replace ((and (pair? rule) (eq? (car rule) 'mac)) #f))
+            '(also (define (menu-panel a)
+                     (genera-panel (cadr a) (caddr a) (cadddr a)
+                                   (list-ref a 4) '(menu)))
+                   (define (ui-draw-highlight x y w h flags)
+                     (genera-highlight x y w h flags))
+                   (define (ui-draw-separator x y w h flags)
+                     (genera-separator x y w h flags))))
+(menu-port! 'menus_cons
+            '("schevana/styles/cons/cells.sls" "schevana/kits/ui.sls"
+              "schevana/styles/cons/widgets.sls"
+              "schevana/styles/cons/popups.sls"
+              "schevana/styles/cons/desktop.sls")
+            "cons-" 'cons-menu-areas 'cons-draw-menu
+            '(as (cons-menu-filter! "filter_field"))
+            '(replace
+              ((ui-draw-field x y w h '(focused))
+               (cons-ring! x y w h 'accent 2))
+              ;; the field's text is a quote's room in
+              ((car (ui-text-box-areas x y w h '()))
+               (list 'edit (+ x (cons-mark-room)) y
+                     (max 0 (- w (* 2 (cons-mark-room)))) h)))
+            '(also (define (menu-panel a)
+                     (cons-panel (cadr a) (caddr a) (cadddr a)
+                                 (list-ref a 4) '(menu))))
+            '(types (cons-pair-h! cdr-tint (opt ink))
+                    (cons-nil! cross (opt ink))))
+(menu-port! 'menus_gnome
+            '("schevana/styles/gnome.sls" "schevana/styles/adwaita/controls.sls"
+              "schevana/styles/adwaita/colors.sls")
+            "gnome-" 'gnome-menu-areas 'gnome-draw-menu
+            '(as (gnome-menu-filter "filter_field")
+                 (gnome-menu-icon-size "shell_icon_size")
+                 (gnome-menu-label-width "shell_label_width"))
+            '(replace ((gnome-shell-menu? m) (menu-shell? m))
+                      ;; every menu here is the Shell's
+                      ((ui-draw-panel x y w h '(menu))
+                       (gnome-shell-panel x y w h))))
+(menu-port! 'menus_interlisp '("schevana/styles/interlisp.sls"
+                               "schevana/kits/ui.sls")
+            "interlisp-" 'interlisp-menu-areas 'interlisp-draw-menu
+            '(replace
+              ((or (eq? tag 'launcher)
+                   (and (pair? tag) (eq? (car tag) 'window)))
+               (menu-shell? m))
+              ((menu-tag m) 0)
+              ((list i (+ x 1) ey (- w 2) ih)
+               (list (entry-name (car es) i) (+ x 1) ey (- w 2) ih))
+              ((filter pair? es) (filter entry? es)))
+            '(also (define (menu-panel a)
+                     (interlisp-panel (cadr a) (caddr a) (cadddr a)
+                                      (list-ref a 4) '(menu)))))

@@ -1,0 +1,36 @@
+// sch_menus: a menu laid out and drawn as the style in use does it.
+
+exports (menu_areas, draw_menu)
+
+import sch_frame (Region)
+import sch_look (look)
+import sch_menu (*)
+import menus_plain
+import menus_cons
+import menus_gnome
+import menus_genera
+import menus_interlisp
+
+// Where the menu is, its filter, and each of its entries, from the top down.
+menu_areas(m: Menu) -> Region[] {
+    return match look() {
+        "gnome" -> menus_gnome.menu_areas(m)
+        "cons" -> menus_cons.menu_areas(m)
+        "genera" -> menus_genera.menu_areas(m)
+        "cadr" -> menus_genera.menu_areas(m)
+        "interlisp" -> menus_interlisp.menu_areas(m)
+        _ -> menus_plain.menu_areas(m)
+    }
+}
+
+// Draws it, with the entry named shown as chosen, or none for "".
+draw_menu(m: Menu, areas: Region[], chosen: string, flags: string[]) {
+    match look() {
+        "gnome" -> { menus_gnome.draw_menu(m, areas, chosen, flags) }
+        "cons" -> { menus_cons.draw_menu(m, areas, chosen, flags) }
+        "genera" -> { menus_genera.draw_menu(m, areas, chosen, flags) }
+        "cadr" -> { menus_genera.draw_menu(m, areas, chosen, flags) }
+        "interlisp" -> { menus_interlisp.draw_menu(m, areas, chosen, flags) }
+        _ -> { menus_plain.draw_menu(m, areas, chosen, flags) }
+    }
+}

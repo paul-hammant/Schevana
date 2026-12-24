@@ -138,9 +138,11 @@ bin(tx: int, ty: int, shapes: float[], tiles: int[], n: int, across: int,
     x1 = x0 + tile2
     y1_ = y0_ + tile2
     let it: int = 0
+    rounds = 0
     j = 0
     c = 0
-    while !(j >= n) {
+    while !(rounds >= 4096 || j >= n) {
+        rounds = rounds + 1
         if c < most && bin_at(shapes, j, 0) <= x1 && bin_at(shapes, j, 2) >= x0 && bin_at(shapes, j, 1) <= y1_ && bin_at(shapes, j, 3) >= y0_ {
             tiles[base + (c + 1)] = j
             c = c + 1
@@ -411,9 +413,11 @@ view(x: int, y: int, shapes: float[], tiles: int[], across: int, most: int,
         road = 0.0
     }
     let sky_left: float = 0.0
+    rounds = 0
     k3 = 0
     left2 = 1.0
-    while !(k3 >= count) {
+    while !(rounds >= 64 || k3 >= count) {
+        rounds = rounds + 1
         left2 = left2 * (1.0 - view_bird_cover(px, py, shapes, tiles[base + (k3 + 1)]))
         k3 = k3 + 1
     }
@@ -450,7 +454,7 @@ steer_on(c: bool) -> float {
 
 steer_in_(h2: float, vx: float, vy: float, vz: float, z: float, flock: float[],
         y: float, x: float, j3: int, r2: float, c2: float) -> float {
-    d2 = steer_dist2(y, flock, x, z, j3)
+    d2 = steer_dist2(y, x, z, flock, j3)
     a = steer_ahead(vx, vy, vz, z, flock, y, x, j3)
     return steer_on(d2 > 0.0) * steer_on(d2 < r2) * fmax(steer_on(h2 == 0.0), steer_on(a * fabs_of(a) > c2 * fabs_of(c2) * (h2 * d2)))
 }
@@ -460,15 +464,15 @@ steer_ahead(vx: float, vy: float, vz: float, z: float, flock: float[],
     return vx * steer_dx(x, flock, j2) + vy * steer_dy(y, flock, j2) + vz * steer_dz(z, flock, j2)
 }
 
-steer_dx(x: float, flock: float[], j5: int) -> float {
-    return steer_at(flock, j5, 0) - x
+steer_dy(y: float, flock: float[], j5: int) -> float {
+    return steer_at(flock, j5, 1) - y
 }
 
-steer_dz(z: float, flock: float[], j4: int) -> float {
-    return steer_at(flock, j4, 2) - z
+steer_dx(x: float, flock: float[], j4: int) -> float {
+    return steer_at(flock, j4, 0) - x
 }
 
-steer_dist2(y: float, flock: float[], x: float, z: float, j7: int) -> float {
+steer_dist2(y: float, x: float, z: float, flock: float[], j7: int) -> float {
     a3 = steer_dx(x, flock, j7)
     b = steer_dy(y, flock, j7)
     c3 = steer_dz(z, flock, j7)
@@ -480,7 +484,7 @@ steer_push(vx: float, vy: float, vz: float, h2: float, separation: float,
         cone: float, clear_reach: float, back_off: float, back_reach: float,
         z: float, flock: float[], y: float, x: float, j6: int, d: float,
         k2: int) -> float {
-    d22 = steer_dist2(y, flock, x, z, j6)
+    d22 = steer_dist2(y, x, z, flock, j6)
     dist = math.sqrt(fmax(d22, 1e-6))
     a2 = steer_ahead(vx, vy, vz, z, flock, y, x, j6)
     side = (if k2 == 0 { vx } else if k2 == 1 { vy } else { vz }) * d22 - a2 * d
@@ -488,8 +492,8 @@ steer_push(vx: float, vy: float, vz: float, h2: float, separation: float,
     return separation * steer_in_(h2, vx, vy, vz, z, flock, y, x, j6, separation_reach, -2.0) * (0.0 - d) + (if is_blockers { clear_view * steer_in_(h2, vx, vy, vz, z, flock, y, x, j6, clear_reach, cone) * (if side2 > 0.0 { side / math.sqrt(side2) } else { 0.0 }) + back_off * steer_in_(h2, vx, vy, vz, z, flock, y, x, j6, back_reach, cone) * ((0.0 - d) / dist) } else { 0.0 })
 }
 
-steer_dy(y: float, flock: float[], j9: int) -> float {
-    return steer_at(flock, j9, 1) - y
+steer_dz(z: float, flock: float[], j9: int) -> float {
+    return steer_at(flock, j9, 2) - z
 }
 
 steer_at(flock: float[], j8: int, k3: int) -> float {
@@ -515,6 +519,7 @@ steer(i: int, row: int, flock: float[], next: float[], n: int, cohesion: float,
     vz = steer_at(flock, i, 5)
     h2 = vx * vx + vy * vy + vz * vz
     is_blockers = clear_view + back_off > 0.0
+    rounds = 0
     j = 0
     cx = 0.0
     cy = 0.0
@@ -527,7 +532,8 @@ steer(i: int, row: int, flock: float[], next: float[], n: int, cohesion: float,
     px = 0.0
     py = 0.0
     pz = 0.0
-    while !(j >= n) {
+    while !(rounds >= 4096 || j >= n) {
+        rounds = rounds + 1
         cx = cx + steer_in_(h2, vx, vy, vz, z, flock, y, x, j, cohesion_reach, fov) * steer_at(flock, j, 0)
         cy = cy + steer_in_(h2, vx, vy, vz, z, flock, y, x, j, cohesion_reach, fov) * steer_at(flock, j, 1)
         cz = cz + steer_in_(h2, vx, vy, vz, z, flock, y, x, j, cohesion_reach, fov) * steer_at(flock, j, 2)

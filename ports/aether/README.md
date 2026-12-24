@@ -50,8 +50,8 @@ data, works out the types from how values are used, and writes Aether: a
 record becomes a struct, a named let a `while`, an inner procedure a function
 given what it captured, a shader a function of a pixel. It does the parts
 where a slip would be hard to see: puzzles, simulations, paints, compute
-shaders, icons, palettes, the styles' window frames and bars, the backlog. `tools/aether/ports.ss` says what each
-port takes. The files it writes say so at the top; don't edit them, run
+shaders, icons, palettes, the styles' window frames, bars, controls and menus,
+the backlog. `tools/aether/ports.ss` says what each port takes. The files it writes say so at the top; don't edit them, run
 
 ```bash
 scheme --script tools/aether.ss --all
@@ -65,6 +65,7 @@ scheme --script tools/aether.ss --all
 | `sch_desktop` | the desktop as a builder: apps, panes, bars, launcher | yes |
 | `sch_wm` | the window manager alone: stacking, snapping, focus; no UI | yes |
 | `sch_style` | the style in use: seventeen ways to draw a frame and its bars | yes |
+| `sch_menu`, `sch_menus` | a menu as data, and drawn as the style draws it | yes |
 | `sch_frame`, `sch_bars` | what the translated styles are written on | |
 | `sch_bitmap` | the CADR's, Genera's, Medley's and OLGX's bitmap fonts | yes |
 | `sch_kit` | aether-ui's widgets in the theme's colors | yes |
@@ -85,8 +86,8 @@ ports/aether/tests/run.sh
 - **translator**: the written files are what the translator writes now.
 - **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
   what they compute and draw; `trace.ae` does the same with the ports;
-  `compare.ss` holds the lists to each other, line by line. About 37,000
-  lines, over fourteen scenarios.
+  `compare.ss` holds the lists to each other, line by line. About 59,000
+  lines, over sixteen scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew.
 - **desktop**: the real program, driven by presses, drags and keys.
 
@@ -100,11 +101,12 @@ even compiled.
 
 ## What differs from Schevana
 
-- The styles draw the windows' frames, the bars and the wallpaper, and set
-  the palette, the text's size and, where the port draws the text itself,
-  the face. Buttons, sliders, text fields, menus and toasts are the
-  toolkit's in the style's colors: the styles' own are still to come, and
-  so are Medley's outside scroll bar and shading a window up to its title.
+- The styles draw the windows' frames, the bars, the wallpaper, the menus,
+  and the buttons, sliders, switches and tabs, and set the palette, the
+  text's size and, where the port draws the text itself, the face. Text
+  fields and toasts are the toolkit's in the style's colors: the styles' own
+  are still to come, and so are Medley's outside scroll bar and shading a
+  window up to its title.
 - GNOME's launcher is the desktop's list of apps, not its grid.
 - The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
   and to define things, with no macros, libraries or live redefinition of the

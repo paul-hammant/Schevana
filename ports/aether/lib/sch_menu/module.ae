@@ -1,0 +1,212 @@
+// sch_menu: a menu, as data: its entries, what is typed to find one, which is
+// chosen, and what the translated menus (menus_*) ask of it. It opens nothing;
+// sch_desktop shows one.
+
+exports (
+    Menu, Entry, menu_of, entry, separator, menu_room, menu_x, menu_y,
+    menu_filter, menu_filters, is_shell_menu, menu_entries, menu_icon_size,
+    is_entry, entry_name, is_entry_name, entry_at, entry_label, has_icon,
+    draw_entry_icon, is_ready, menu_label_text, menu_label_key,
+    menu_label_width, menu_key_font, menu_snap, menu_ink, menu_hint,
+    ends_with, screen_w, screen_h, desktop_rect, clamped, menu_move, menu_type,
+    menu_flags
+)
+
+import std.heap
+import std.math
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (theme, theme_ink, draw_icon)
+import sch_look (look_text)
+import sch_complete
+
+// A label may have a key after a tab: "Close\tCtrl+Shift+W". An entry with
+// no deed to do yet is shown, and passed over.
+struct Entry {
+    label: string
+    app: string         // whose icon it has, or ""
+    line: bool          // a separator
+    ready: bool
+    act: fn
+}
+
+struct Menu {
+    x: float
+    y: float
+    items: Entry[]
+    typed: string
+    filters: bool
+    shell: bool         // the desktop's own, or a window's: not a widget's
+    chosen: int
+}
+
+nothing_to_do() { }
+
+entry(label: string, app: string, act: @keep fn) -> Entry {
+    return Entry { label: label, app: app, line: false, ready: true, act: act }
+}
+separator() -> Entry {
+    none_ = || { nothing_to_do() }
+    return Entry { label: "", app: "", line: true, ready: false, act: none_ }
+}
+
+menu_of(x: float, y: float, items: Entry[], filters: bool) -> Menu {
+    return Menu { x: x, y: y, items: items, typed: "", filters: filters,
+                  shell: true, chosen: 0 }
+}
+
+// ---- where it is
+
+var room_w: float = 1200.0
+var room_h: float = 800.0
+var desk_y: float = 0.0
+var desk_h: float = 800.0
+menu_room(w: float, h: float, top: float, high: float) {
+    room_w = w
+    room_h = h
+    desk_y = top
+    desk_h = high
+}
+screen_w() -> float { return room_w }
+screen_h() -> float { return room_h }
+desktop_rect() -> (float, float, float, float) {
+    return (0.0, desk_y, room_w, desk_h)
+}
+clamped(v: float, lo: float, hi: float) -> float {
+    return if v < lo { lo } else if v > hi { hi } else { v }
+}
+menu_x(m: Menu) -> float { return m.x }
+menu_y(m: Menu) -> float { return m.y }
+
+// ---- its entries
+
+menu_filter(m: Menu) -> string { return m.typed }
+menu_filters(m: Menu) -> bool { return m.filters }
+is_shell_menu(m: Menu) -> bool { return m.shell }
+
+// Those that what is typed finds, the best first, by the parts of a name as
+// the REPL completes; all of them before anything is typed.
+menu_entries(m: Menu) -> Entry[] {
+    out = make([]Entry, 0)
+    if m.typed == "" {
+        for e in m.items { out.push(e) }
+        return out
+    }
+    labels = make([]string, 0)
+    for e in m.items { if !e.line { labels.push(e.label) } }
+    for found in sch_complete.rank(m.typed, labels) {
+        for e in m.items { if e.label == found && !e.line { out.push(e) } }
+    }
+    return out
+}
+
+is_entry(e: Entry) -> bool { return !e.line }
+is_ready(e: Entry) -> bool { return e.ready }
+entry_label(e: Entry) -> string { return e.label }
+has_icon(e: Entry) -> bool { return e.app != "" }
+draw_entry_icon(e: Entry, x: float, y: float, s: float) {
+    if is_recording() {
+        note_shape("icon", [x, y, s], ink("text"))
+        return
+    }
+    draw_icon(e.app, x, y, s, false)
+}
+
+// An entry's area is called by its place among them.
+entry_name(e: Entry, i: int) -> string {
+    return if e.line { "separator" } else { "#${i}" }
+}
+is_entry_name(name: string) -> bool {
+    return string.starts_with(name, "#") == 1
+}
+entry_at(m: Menu, name: string) -> Entry {
+    i, _bad = string.to_int(string.substring(name, 1, string.length(name)))
+    return menu_entries(m)[i]
+}
+
+// ---- its words
+
+tab_in(label: string) -> int { return string.index_of(label, "\t") }
+menu_label_text(label: string) -> string {
+    i = tab_in(label)
+    return if i < 0 { label } else { string.substring(label, 0, i) }
+}
+menu_label_key(label: string) -> string? {
+    i = tab_in(label)
+    if i < 0 { return none }
+    return string.substring(label, i + 1, string.length(label))
+}
+menu_label_width(label: string, f: Font) -> float {
+    w = text_width(menu_label_text(label), f)
+    key = menu_label_key(label)
+    return if key != none { w + 24.0 + text_width(key!, f) } else { w }
+}
+
+menu_icon_size(m: Menu, f: Font) -> float {
+    if look_text("menu-icons") != "yes" { return 0.0 }
+    for e in menu_entries(m) {
+        if e.app != "" { return round_even(font_line_height(f)) }
+    }
+    return 0.0
+}
+
+menu_key_font() -> Font { return font("menu-font") }
+
+// The CADR truncates where an entry's words start, and Genera rounds it.
+menu_snap(v: float) -> float {
+    return match look_text("menu-snap-text") {
+        "no" -> v
+        "floor" -> math.floor(v)
+        _ -> math.floor(v + 0.5)
+    }
+}
+
+menu_ink(ready: bool, chosen: bool, inverted: bool) -> Ink {
+    return theme_ink(if !ready { "menu-ink-unready" } else if !chosen { "menu-ink" }
+                     else if inverted { "menu-ink-pressed" }
+                     else { "menu-ink-selected" })
+}
+
+// What the filter's empty field says, or "" where the style shows no field
+// until something is typed.
+menu_hint() -> string {
+    hint = look_text("menu-filter-hint")
+    return if hint == "no" { "" } else { hint }
+}
+
+ends_with(end: string, s: string) -> bool { return string.ends_with(s, end) == 1 }
+
+// ---- working it
+
+// Chooses the next entry that can be, by steps of 1 or -1, going round.
+menu_move(m: Menu, step: int) -> int {
+    es = menu_entries(m)
+    i = m.chosen
+    for (k = 0; k < es.len; k++) {
+        i = imod(i + step, es.len)
+        if es[i].ready { return i }
+    }
+    return -1
+}
+
+// The menu with s typed after what it has, or the last letter gone for "",
+// and its first entry chosen.
+menu_type(m: Menu, s: string) -> Menu {
+    out = m
+    n = letters(m.typed)
+    out.typed = if s != "" { "${m.typed}${s}" }
+                else if n > 0 { first_letters(m.typed, n - 1) }
+                else { "" }
+    out.chosen = -1
+    out.chosen = menu_move(out, 1)
+    return out
+}
+
+// The flags of the chosen entry's highlight.
+menu_flags(held: bool) -> string[] {
+    out = make([]string, 0)
+    if look_text("menu-hover") == "outline" { out.push("outline") }
+    if held { out.push("pressed") }
+    return out
+}

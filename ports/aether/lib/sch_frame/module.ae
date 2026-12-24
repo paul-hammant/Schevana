@@ -4,21 +4,21 @@
 // (style_*) are written on this; sch_style chooses between them.
 
 exports (
-    Frame, Region, Mark, Shadow, no_region, region_of, box, mark_ink, mark_width,
+    Frame, Region, Mark, Shadow, no_region, region_of, region_named, box, mark_ink, mark_width,
     window_w, window_h, window_title, window_app, window_bg, is_maximized,
     is_shaded, is_covered, is_pop_up, window_shadow, take_shadow, no_shadow,
     draw_shadow,
     title_height, app_color, draw_icon, frame_glyph, ui_draw_glyph,
     ui_control_height, ui_glyph_size, ui_frame_scrollbar, has_title_icon,
     draw_title_icon, faded, flag_glyph, without_flag, soft_shadow, ink_parts,
-    glyph_rows, theme, theme_font, theme_symbol, glyph_string
+    glyph_rows, theme, theme_ink, theme_font, theme_symbol, glyph_string
 )
 
 import std.string
 import std.math
 import sch_core (*)
 import sch_draw (*)
-import sch_look (look_text, look_number, look_yes, look, look_family)
+import sch_look (look_text, look_number, look_yes, look, look_family, look_alias)
 import sch_wm
 import sch_icons
 import glyphs_open_look
@@ -49,6 +49,12 @@ region_of(kind: string, box: int[]) -> Region {
 
 // A region without its kind: x, y, w and h.
 box(r: Region) -> float[] { return floats([r.x, r.y, r.w, r.h]) }
+
+// The area named, if it is there.
+region_named(areas: Region[], name: string) -> Region? {
+    for a in areas { if a.kind == name { return a } }
+    return none
+}
 
 // One of a glyph's flags: its ink, or how wide its lines are.
 struct Mark { of_ink: bool, c: Ink, width: float }
@@ -174,8 +180,41 @@ theme(key: string) -> float {
         return round_even(if look() == "cadr" { font_line_height(font("mono")) }
                           else { font_ascent(font("ui")) })
     }
+    ruled = menu_rule(key)
+    if ruled > 0.0 { return ruled }
+    same = look_alias(key)
+    if same != "" { return theme(same) }
     return look_number(key)
 }
+
+// The menus' sizes that a style makes from its fonts, or 0 for the rest.
+menu_rule(key: string) -> float {
+    if key == "menu-item-height" {
+        line = round_even(font_line_height(font("menu-font")))
+        return match look() {
+            "genera" -> line + 4.0
+            "cadr" -> line + 2.0
+            "interlisp" -> line
+            "cons" -> cons_cell() + cons_arrow()
+            _ -> fmax(26.0, round_even(font_line_height(font("ui")) + 11.0))
+        }
+    }
+    if look() == "cons" {
+        if key == "menu-separator-height" { return cons_arrow() }
+        if key == "menu-pad" || key == "menu-text-x" {
+            return 2.0 * round_even(0.15 * cons_cell())
+        }
+    }
+    return 0.0
+}
+cons_cell() -> float {
+    return 2.0 * math.floor((round_even(font_line_height(font("title"))) + 6.0) / 2.0)
+}
+cons_arrow() -> float { return 2.0 * round_even(0.35 * cons_cell()) }
+
+// The color that a setting names.
+theme_ink(key: string) -> Ink { return ink(look_text(key)) }
+
 theme_symbol(key: string) -> string { return look_text(key) }
 theme_font(key: string) -> Font { return font(key) }
 

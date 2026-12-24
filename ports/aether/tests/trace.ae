@@ -18,6 +18,8 @@ import flight
 import sch_frame (*)
 import sch_style (*)
 import sch_controls (*)
+import sch_menu (*)
+import sch_menus (*)
 import sch_bars (Shown, BarView, see_bars)
 import flock_rules (*)
 import life
@@ -80,16 +82,18 @@ glass() {
 }
 
 rings_paints() {
-    for (j = 0; j < 30; j++) {
-        for (i = 0; i < 30; i++) {
-            x = i * 7
-            y = j * 6
-            pixel(rings.ripples(x, y, 210, 180, 1.5, 60.0, 70.0))
-            pixel(rings.plasma(x, y, 210, 180, 1.5))
-            pixel(rings.julia(x, y, 210, 180, 1.5))
-            pixel(rings.metaballs(x, y, 210, 180, 1.5, 60.0, 70.0))
-            pixel(rings.cells(x, y, 210, 180, 1.5))
-            pixel(rings.fire(x, y, 210, 180, 1.5))
+    for t in [1.5, 3.4, 20.0, 100.0] {
+        for (j = 0; j < 30; j++) {
+            for (i = 0; i < 30; i++) {
+                x = i * 7
+                y = j * 6
+                pixel(rings.ripples(x, y, 210, 180, t, 60.0, 70.0))
+                pixel(rings.plasma(x, y, 210, 180, t))
+                pixel(rings.julia(x, y, 210, 180, t))
+                pixel(rings.metaballs(x, y, 210, 180, t, 60.0, 70.0))
+                pixel(rings.cells(x, y, 210, 180, t))
+                pixel(rings.fire(x, y, 210, 180, t))
+            }
         }
     }
 }
@@ -186,6 +190,48 @@ say_frame(style: string, n: int, win: Frame, focus: bool, hover: string,
 
 has_radius(style: string) -> bool {
     return has_text(style, ["spine", "windows", "mac", "halo", "adwaita", "gnome"])
+}
+
+no_deed() { }
+
+deed(label: string) -> Entry { return entry(label, "", || { no_deed() }) }
+
+menus() {
+    apps = make([]Entry, 0)
+    for a in ["Clock", "REPL", "Prism Relay", "Tasks"] {
+        apps.push(entry(a, "clock", || { no_deed() }))
+    }
+    window = make([]Entry, 0)
+    window.push(deed("Maximize\tCtrl+Shift+M"))
+    window.push(deed("Minimize\tCtrl+Shift+N"))
+    window.push(separator())
+    window.push(deed("Close\tCtrl+Shift+W"))
+    some_ = make([]Entry, 0)
+    some_.push(deed("One"))
+    later = deed("Not now")
+    later.ready = false
+    some_.push(later)
+    some_.push(deed("Three and more words"))
+    menu_room(1200.0, 800.0, 28.0, 734.0)
+    typed = menu_of(6.0, 4.0, apps, true)
+    typed.typed = "clo"
+    for s in ["spine", "curses", "interlisp", "gnome", "cons", "genera", "cadr"] {
+        _u = use_style(s)
+        say_menu(s, 0, menu_of(6.0, 4.0, apps, true), "#0", false)
+        say_menu(s, 1, typed, "#0", false)
+        say_menu(s, 2, menu_of(1100.0, 700.0, window, false), "#1", false)
+        say_menu(s, 3, menu_of(300.0, 200.0, window, false), "#3", true)
+        say_menu(s, 4, menu_of(300.0, 200.0, some_, false), "", false)
+    }
+}
+
+say_menu(style: string, n: int, m: Menu, chosen: string, held: bool) {
+    println("menus ${style} ${n} ")
+    record_drawing()
+    areas = menu_areas(m)
+    say_areas(areas)
+    draw_menu(m, areas, chosen, menu_flags(held))
+    print_drawing()
 }
 
 // The parts a style has, over the states a control may be in.
@@ -533,6 +579,7 @@ main() {
         "boids3d" -> { boids3d_flock() }
         "bars" -> { bars() }
         "controls" -> { controls() }
+        "menus" -> { menus() }
         "frames" -> { frames() }
         "rules" -> { flocking_rules() }
         "rings" -> { rings_paints() }

@@ -68,7 +68,11 @@
         [(_ (name i j) ([p t . how] ...) body ...)
          (define (name i j p ...) body ...)]))
     (define-syntax do-bounded
-      (syntax-rules () [(_ n rest ...) (do rest ...)]))
+      (syntax-rules ()
+        [(_ n (spec ...) (test res ...) body ...)
+         (do ([rounds 0 (fx1+ rounds)] spec ...)
+             ((or (fx= rounds n) test) res ...)
+           body ...)]))
     (define (clamp01 v) (flmax 0.0 (flmin 1.0 v)))
     (define (fx-ref v i) (fxvector-ref v i))
     (define (fx-set! v i x) (fxvector-set! v i x))
@@ -288,7 +292,28 @@
            (exact (round (if (eq? (core-theme 'window-style) 'cadr)
                              (font-line-height 'mono)
                              (font-ascent 'ui))))]
+          [(menu-item-height menu-separator-height menu-pad menu-text-x)
+           (menu-size key (core-theme 'window-style))]
           [else (core-theme key)])))))
+
+;; A menu's sizes that a style makes from its fonts, by the stand-in sizes.
+(define (menu-size key style)
+  (let* ([line (lambda (f) (exact (round (font-line-height f))))]
+         [cell (* 2 (quotient (+ (line 'title) 6) 2))]
+         [arrow (* 2 (round (* 7/20 cell)))]
+         [row (line ((eval 'core-theme) 'menu-font))])
+    (define (item)
+      (case style
+        [(genera) (+ row 4)] [(cadr) (+ row 2)] [(interlisp) row]
+        [(cons) (+ cell arrow)]
+        [else (max 26 (exact (round (+ 11 (font-line-height 'ui)))))]))
+    (cond
+      [(eq? key 'menu-item-height) (item)]
+      [(and (memq style '(genera cadr)) (eq? key 'menu-separator-height))
+       (item)]
+      [(and (eq? style 'cons) (eq? key 'menu-separator-height)) arrow]
+      [(eq? style 'cons) (* 2 (round (* 3/20 cell)))]
+      [else ((eval 'core-theme) key)])))
 
 (define (frame-kit!)
   ;; the roles' sizes are the style's
@@ -476,6 +501,40 @@
         control-states)))
    parts))
 
+;; The menus: the launcher's, a window's, one being typed in, and one with an
+;; entry that can't be chosen.
+(define (menu-cases)
+  (define (icon x y s flags) (shape "icon" (list x y s) 'text))
+  (define (app name) (list name void icon))
+  (define (deed name) (cons name void))
+  (define apps (map app '("Clock" "REPL" "Prism Relay" "Tasks")))
+  (define window
+    (list (deed "Maximize\tCtrl+Shift+M") (deed "Minimize\tCtrl+Shift+N")
+          'separator (deed "Close\tCtrl+Shift+W")))
+  (let ([make (eval 'make-menu)])
+    ;; menu chosen flags
+    (list (list (make 6 4 apps 0 "" #t 'launcher) 0 '())
+          (list (make 6 4 apps 0 "clo" #t 'launcher) 0 '())
+          (list (make 1100 700 window 1 "" #f 'launcher) 1 '())
+          (list (make 300 200 window 3 "" #f 'launcher) 3 '(pressed))
+          (list (make 300 200 (list (deed "One") (cons "Not now" #f)
+                                    (deed "Three and more words"))
+                      0 "" #f 'launcher)
+                #f '()))))
+
+(define (say-menus name areas draw)
+  ((eval 'set-style!) name)
+  (for-each
+   (lambda (c n)
+     (let* ([m (car c)] [as (areas m)])
+       (say "menus" name n)
+       (for-each (lambda (a) (apply say (car a) (map inexact (cdr a)))) as)
+       (draw m as (cadr c)
+             (append (if (eq? ((eval 'core-theme) 'menu-hover) 'outline)
+                         '(outline) '())
+                     (caddr c)))))
+   (menu-cases) '(0 1 2 3 4)))
+
 (define (say-frames name)
   (invoke-library (list 'schevana 'styles name))
   ((eval 'set-style!) name)
@@ -595,17 +654,21 @@
      ,(lambda ()
         (words-of-32!)
         (take-library! "demo/rings.sls")
-        (upto 30
-          (lambda (j)
-            (upto 30
-              (lambda (i)
-                (let ([x (* i 7)] [y (* j 6)])
-                  (pixel (rings-ripples x y 210 180 1.5 60.0 70.0))
-                  (pixel (rings-plasma x y 210 180 1.5))
-                  (pixel (rings-julia x y 210 180 1.5))
-                  (pixel (rings-metaballs x y 210 180 1.5 60.0 70.0))
-                  (pixel (rings-cells x y 210 180 1.5))
-                  (pixel (rings-fire x y 210 180 1.5)))))))))
+        ;; near the start, and when the Julia set has an inside
+        (for-each
+         (lambda (t)
+           (upto 30
+             (lambda (j)
+               (upto 30
+                 (lambda (i)
+                   (let ([x (* i 7)] [y (* j 6)])
+                     (pixel (rings-ripples x y 210 180 t 60.0 70.0))
+                     (pixel (rings-plasma x y 210 180 t))
+                     (pixel (rings-julia x y 210 180 t))
+                     (pixel (rings-metaballs x y 210 180 t 60.0 70.0))
+                     (pixel (rings-cells x y 210 180 t))
+                     (pixel (rings-fire x y 210 180 t))))))))
+         '(1.5 3.4 20.0 100.0))))
     (frames .
      ,(lambda ()
         (frame-world!)
@@ -703,6 +766,84 @@
                  (mark genera-toggle genera-toggle-size)
                  (tab genera-tab genera-tabs-size))))
            '(genera cadr) '(genera-slider cadr-slider)))))
+    (menus .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana desktop menu)
+                                   (schevana styles adwaita)
+                                   (schevana styles gnome)
+                                   (schevana styles cons)
+                                   (schevana styles curses)
+                                   (schevana styles interlisp)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)))
+        (eval '(import (only (schevana base) clamp string-suffix?)
+                       (schevana kits menu)))
+        (for-each
+         eval
+         '((define (screen-w) 1200)
+           (define (screen-h) 800)
+           (define (desktop-rect) (values 0 28 1200 734))
+           (define (draw-shadow x y w h r size)
+             (shape "shadow" (list x y w h r size) 0))))
+        (take-library! "schevana/kits/px.sls")
+        (for-each
+         (lambda (path)
+           (for-each
+            (lambda (x)
+              (when (and (pair? x) (memq (car x) '(define define-part))
+                         (pair? (cadr x)))
+                (eval x)))
+            (library-forms path)))
+         '("schevana/kits/ui.sls" "schevana/desktop/menu.sls"))
+        (frame-words!)
+        ;; what measures text, by the stand-in sizes
+        (for-each (lambda (x)
+                    (when (and (pair? x) (eq? (car x) 'define)
+                               (pair? (cadr x))
+                               (memq (caadr x)
+                                     '(menu-label-width menu-icon-size)))
+                      (eval x)))
+                  (library-forms "schevana/kits/menu.sls"))
+        ;; (its key's font is the menu's: Genera shows none)
+        (eval '(define (menu-key-font) (theme 'menu-font)))
+        ;; a block caret is a box of ink here, not the cell inverted
+        (eval '(define (px-invert x y w h) (fill-box x y w h 'text)))
+        (let ([plain (lambda (s)
+                       (say-menus s (eval 'menu-areas) (eval 'draw-menu)))])
+          (plain 'spine)
+          (plain 'curses)
+          (for-each take-library! '("schevana/styles/interlisp.sls"))
+          (say-menus 'interlisp (eval 'interlisp-menu-areas)
+                     (eval 'interlisp-draw-menu))
+          (for-each take-library! '("schevana/styles/adwaita/colors.sls"
+                                    "schevana/styles/adwaita/text.sls"
+                                    "schevana/styles/adwaita/controls.sls"
+                                    "schevana/styles/gnome.sls"))
+          (say-menus 'gnome (eval 'gnome-menu-areas) (eval 'gnome-draw-menu))
+          (for-each take-library! '("schevana/styles/cons/cells.sls"
+                                    "schevana/styles/cons/widgets.sls"
+                                    "schevana/styles/cons/desktop.sls"))
+          (for-each
+           eval
+           '((define (ui-draw-panel x y w h flags) (cons-panel x y w h flags))
+             (define (ui-draw-field x y w h flags)
+               (cons-ring! x y w h 'accent 2))
+             (define (ui-text-box-areas x y w h flags)
+               (let ([m (cons-mark-room)])
+                 (list (list 'edit (+ x m) y (max 0 (- w m m)) h))))))
+          (say-menus 'cons (eval 'cons-menu-areas) (eval 'cons-draw-menu))
+          (for-each take-library! '("schevana/styles/genera.sls"))
+          (for-each
+           eval
+           '((define (ui-draw-panel x y w h flags)
+               (genera-panel x y w h flags))
+             (define (ui-draw-highlight x y w h flags)
+               (genera-highlight x y w h flags))
+             (define (ui-draw-separator x y w h flags)
+               (genera-separator x y w h flags))))
+          (plain 'genera)
+          (plain 'cadr))))
     (boids3d .
      ,(lambda ()
         (words-of-32!)

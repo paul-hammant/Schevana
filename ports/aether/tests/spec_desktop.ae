@@ -73,6 +73,18 @@ shown(what: string) -> bool {
     return found
 }
 
+// How many menus are open.
+menus_open() -> int {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    n = 0
+    for (i = 0; i < json.json_array_size(v); i++) {
+        w = json.json_array_get_raw(v, i)
+        if string.starts_with(uidriver.field_str(w, "a11y_name"), "Menu") == 1 { n = n + 1 }
+    }
+    json.json_free(v)
+    return n
+}
+
 const CLOSE: int = 14
 const MINIMIZE: int = 34
 const MAXIMIZE: int = 54
@@ -321,19 +333,56 @@ main() {
         spec.it("open the launcher on F1, which finds an app and opens it") callback {
             press("F1")
             settle()
-            id = named("Search apps")
-            spec.assert_true(id != 0, "the launcher is open")
-            uidriver.post_ok("/widget/${id}/set_text?v=ring", "type ring")
+            spec.assert_true(named("Menu: Clock") != 0, "the first app is chosen")
+            press("Down")
+            spec.assert_true(named("Menu: REPL") != 0, "and then the next")
+            for k in ["r", "i", "n", "g"] { press(k) }
             settle()
-            spec.assert_true(uidriver.widget_id_of("button", "Rings") != 0, "Rings is found")
-            spec.assert_eq(uidriver.widget_id_of("button", "Life"), 0, "and Life is not")
             // Springies has "ring" in it too, but no part of it starts so
-            spec.assert_eq(uidriver.widget_id_of("button", "Springies"), 0, "nor Springies")
-            uidriver.focus_widget(id)
+            spec.assert_true(named("Menu: Rings") != 0, "Rings is found")
+            press("Down")
+            spec.assert_true(named("Menu: Rings") != 0, "and nothing else")
             press("Return")
             settle()
             spec.assert_true(pane("Rings") != 0, "it opened")
-            spec.assert_eq(named("Search apps"), 0, "and the launcher went")
+            spec.assert_eq(menus_open(), 0, "and the launcher went")
+        }
+        spec.it("close a menu on Escape, and choose nothing") callback {
+            n = windows_open()
+            press("F1")
+            settle()
+            spec.assert_eq(menus_open(), 1, "open")
+            press("Escape")
+            settle()
+            spec.assert_eq(menus_open(), 0, "closed")
+            spec.assert_eq(windows_open(), n, "as many windows")
+        }
+    }
+
+    spec.describe(fw, "a window's menu") {
+        spec.it("opens by a right click on its taskbar button, and does what it says") callback {
+            // the window opened last is the bar's last button, each 216 on
+            at = 8 + 216 * (windows_open() - 1) + 20
+            was = box(pane("Rings"))
+            uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "right click")
+            settle()
+            spec.assert_true(named("Menu: Maximize") != 0, "it is open")
+            press("Return")
+            settle()
+            spec.assert_eq(f(pane("Rings"), "w"), 1200, "maximized")
+            uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "again")
+            settle()
+            spec.assert_true(named("Menu: Restore") != 0, "it says the way back")
+            press("Return")
+            settle()
+            spec.assert_str_eq(box(pane("Rings")), was, "restored")
+        }
+    }
+
+    spec.describe(fw, "a picture that moves") {
+        spec.it("goes on, for as long as it is open") callback {
+            sleep(4000)
+            spec.assert_true(pane("Rings") != 0, "Rings still answers")
         }
     }
 
