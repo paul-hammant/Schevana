@@ -4,47 +4,56 @@
 // From demo/rings.sls.
 //
 // Rings: six paints of the shader language. A paint is a function of
-// a pixel here, as it is in Schevana's twin, its software GPU.
+// a pixel here, as it is in Schevana's twin, its software GPU. The same
+// functions are what the GPU runs, through a quote (rings_shader).
 
 import std.math
 import std.string
 import std.heap
-import sch_core (*)
+import sch_core (put_pixel)
+import ae3d.shaderlib (sin, cos, sqrt, floor, min, max, float_of, int_of)
+import sch_shade (*)
 
+@quotable
 dist(ax: float, ay: float, bx: float, by: float) -> float {
     dx = ax - bx
     dy = ay - by
-    return math.sqrt(dx * dx + dy * dy)
+    return sqrt(dx * dx + dy * dy)
 }
 
+@quotable
 byte_of(v: float) -> int {
-    return (255.0 * clamp01(v)) as int
+    return int_of(255.0 * clamp01(v))
 }
 
+@quotable
 pixel_of(r: float, g: float, b: float) -> int {
     return -16777216 | byte_of(r) << 16 | byte_of(g) << 8 | byte_of(b)
 }
 
+@quotable
 wave(v: float, d: float) -> float {
-    return 0.5 + 0.5 * math.cos(6.2831853 * (v + d))
+    return 0.5 + 0.5 * cos(6.2831853 * (v + d))
 }
 
+@quotable
 cells_seed_(t: float, fw: float, fh: float, px: float, py: float,
         i2: int) -> float {
-    fi = i2 as float
+    fi = float_of(i2)
     a = 1.7 * fi + t * (0.21 + 0.037 * fi)
     b = 2.3 * fi + t * (0.17 + 0.041 * fi)
-    return dist(px, py, fw * (0.5 + 0.45 * math.sin(a)), fh * (0.5 + 0.45 * math.cos(b)))
+    return dist(px, py, fw * (0.5 + 0.45 * sin(a)), fh * (0.5 + 0.45 * cos(b)))
 }
 
 // Cells: twelve seeds move in loops, and each pixel takes the color of
 // the nearest one, darker farther from it, and dark where the second
 // nearest is nearly as near (the cells' walls).
+@quotable
 cells(x: int, y: int, w: int, h: int, t: float) -> int {
-    fw = w as float
-    fh = h as float
-    px = x as float
-    py = y as float
+    fw = float_of(w)
+    fh = float_of(h)
+    px = float_of(x)
+    py = float_of(y)
     rounds = 0
     i = 0
     d1 = 1000000000.0
@@ -52,15 +61,15 @@ cells(x: int, y: int, w: int, h: int, t: float) -> int {
     id = 0
     while !(rounds >= 12 || i >= 12) {
         rounds = rounds + 1
-        d2 = if cells_seed_(t, fw, fh, px, py, i) < d1 { d1 } else { fmin(d2, cells_seed_(t, fw, fh, px, py, i)) }
+        d2 = if cells_seed_(t, fw, fh, px, py, i) < d1 { d1 } else { min(d2, cells_seed_(t, fw, fh, px, py, i)) }
         id = if cells_seed_(t, fw, fh, px, py, i) < d1 { i } else { id }
-        d1 = fmin(d1, cells_seed_(t, fw, fh, px, py, i))
+        d1 = min(d1, cells_seed_(t, fw, fh, px, py, i))
         i = i + 1
     }
     wall = clamp01(0.08 * (d2 - d1))
-    far = clamp01(d1 / (0.6 * fmin(fw, fh)))
+    far = clamp01(d1 / (0.6 * min(fw, fh)))
     shade = wall * (1.0 - far)
-    v = 0.083 * id as float
+    v = 0.083 * float_of(id)
     return pixel_of(shade * wave(v, 0.0), shade * wave(v, 0.33), shade * wave(v, 0.67))
 }
 
@@ -75,18 +84,20 @@ paint_cells(pix: byte[], pixels: int, from: int, to: int, w: int, h: int,
     }
 }
 
+@quotable
 lattice(ix: int, iy: int) -> float {
     a = ix * 374761393 + iy * 668265263
     b = (a ^ shr(a, 13)) * 1274126177
     c = b ^ shr(b, 16)
-    return 1.52590219e-5 * (c & 65535) as float
+    return 1.52590219e-5 * float_of(c & 65535)
 }
 
+@quotable
 noise(px: float, py: float) -> float {
-    x0 = math.floor(px)
-    y0_ = math.floor(py)
-    ix = x0 as int
-    iy = y0_ as int
+    x0 = floor(px)
+    y0_ = floor(py)
+    ix = int_of(x0)
+    iy = int_of(y0_)
     u = px - x0
     v = py - y0_
     su = u * u * (3.0 - 2.0 * u)
@@ -98,17 +109,19 @@ noise(px: float, py: float) -> float {
     return a + su * (b - a) + sv * (c - a) + su * sv * (a - b - (c - d))
 }
 
+@quotable
 fire_octave(px: float, py: float, f: float) -> float {
     return noise(px * f, py * f)
 }
 
 // Fire: five octaves of rising noise, hotter lower down, colored from
 // black through red and orange to yellow and white.
+@quotable
 fire(x: int, y: int, w: int, h: int, t: float) -> int {
-    fh = h as float
-    k = 6.0 / fmin(w as float, fh)
-    px = k * x as float
-    py = k * y as float + 2.0 * t
+    fh = float_of(h)
+    k = 6.0 / min(float_of(w), fh)
+    px = k * float_of(x)
+    py = k * float_of(y) + 2.0 * t
     let n: float = 0.0
     rounds = 0
     o = 0
@@ -123,7 +136,7 @@ fire(x: int, y: int, w: int, h: int, t: float) -> int {
         freq = freq * 2.0
     }
     n = sum
-    low = y as float / fh
+    low = float_of(y) / fh
     heat = clamp01(1.9 * n * low - 0.35)
     return pixel_of(2.6 * heat, 2.0 * heat - 0.6, 3.0 * heat - 2.2)
 }
@@ -143,15 +156,16 @@ paint_fire(pix: byte[], pixels: int, from: int, to: int, w: int, h: int,
 // starting at 2.4 radians, where the sets curl. Each pixel iterates
 // z² + c from its own z at most 96 times; a pixel whose z stays near
 // the origin is in the set.
+@quotable
 julia(x: int, y: int, w: int, h: int, t: float) -> int {
-    fw = w as float
-    fh = h as float
-    k = 3.2 / fmin(fw, fh)
-    ar = k * (x as float - 0.5 * fw)
-    ai = k * (y as float - 0.5 * fh)
+    fw = float_of(w)
+    fh = float_of(h)
+    k = 3.2 / min(fw, fh)
+    ar = k * (float_of(x) - 0.5 * fw)
+    ai = k * (float_of(y) - 0.5 * fh)
     a = 2.4 + 0.2 * t
-    cr = 0.7885 * math.cos(a)
-    ci = 0.7885 * math.sin(a)
+    cr = 0.7885 * cos(a)
+    ci = 0.7885 * sin(a)
     let count: int = 0
     rounds = 0
     zr = ar
@@ -168,7 +182,7 @@ julia(x: int, y: int, w: int, h: int, t: float) -> int {
     if count >= 96 {
         return pixel_of(0.02, 0.0, 0.05)
     }
-    v = 1.6 * math.sqrt(count as float / 96.0)
+    v = 1.6 * sqrt(float_of(count) / 96.0)
     return pixel_of(wave(v, 0.5), wave(v, 0.6), wave(v, 0.7))
 }
 
@@ -183,10 +197,12 @@ paint_julia(pix: byte[], pixels: int, from: int, to: int, w: int, h: int,
     }
 }
 
+@quotable
 metaballs_by_cos(t: float, s: float, a: float, b: float) -> float {
-    return s * (0.5 + a * math.cos(b * t))
+    return s * (0.5 + a * cos(b * t))
 }
 
+@quotable
 metaballs_ball(px2: float, py2: float, bx: float, by: float,
         r22: float) -> float {
     dx = px2 - bx
@@ -194,19 +210,21 @@ metaballs_ball(px2: float, py2: float, bx: float, by: float,
     return r22 / (dx * dx + dy * dy + 1.0)
 }
 
+@quotable
 metaballs_by_sin(t: float, s2: float, a2: float, b2: float) -> float {
-    return s2 * (0.5 + a2 * math.sin(b2 * t))
+    return s2 * (0.5 + a2 * sin(b2 * t))
 }
 
 // Metaballs: the fields of four balls added up, three moving in loops
 // and one at (mx, my). Where the field passes 1 the balls merge into
 // one hot surface, and around it they glow.
+@quotable
 metaballs(x: int, y: int, w: int, h: int, t: float, mx: float,
         my: float) -> int {
-    fw = w as float
-    fh = h as float
-    px = x as float
-    py = y as float
+    fw = float_of(w)
+    fh = float_of(h)
+    px = float_of(x)
+    py = float_of(y)
     r2 = 0.02 * fw * fh
     f = metaballs_ball(px, py, metaballs_by_sin(t, fw, 0.25, 0.9), metaballs_by_cos(t, fh, 0.25, 1.3), r2) + metaballs_ball(px, py, metaballs_by_cos(t, fw, 0.3, 0.7), metaballs_by_sin(t, fh, 0.2, 1.1), r2) + metaballs_ball(px, py, metaballs_by_sin(t, fw, 0.2, 1.7), metaballs_by_sin(t, fh, 0.3, 0.6), r2) + metaballs_ball(px, py, mx, my, r2)
     glow = clamp01(0.6 * f * f)
@@ -230,15 +248,16 @@ paint_metaballs(pix: byte[], pixels: int, from: int, to: int, w: int, h: int,
 
 // Waves from two sources, one at the middle and one at (mx, my): it is
 // light where two crests meet and dark where a crest meets a trough.
+@quotable
 ripples(x: int, y: int, w: int, h: int, t: float, mx: float, my: float) -> int {
-    fw = w as float
-    fh = h as float
-    px = x as float
-    py = y as float
-    k = 60.0 / fmin(fw, fh)
+    fw = float_of(w)
+    fh = float_of(h)
+    px = float_of(x)
+    py = float_of(y)
+    k = 60.0 / min(fw, fh)
     a = dist(px, py, 0.5 * fw, 0.5 * fh)
     b = dist(px, py, mx, my)
-    v = 0.25 * (2.0 + math.sin(k * a - 4.0 * t) + math.sin(k * b - 4.0 * t))
+    v = 0.25 * (2.0 + sin(k * a - 4.0 * t) + sin(k * b - 4.0 * t))
     return pixel_of(0.6 * v * v, 0.1 + 0.7 * v, 0.25 + 0.75 * v)
 }
 
@@ -255,13 +274,14 @@ paint_ripples(pix: byte[], pixels: int, from: int, to: int, w: int, h: int,
 
 // Plasma: four sines (along x, along y, diagonally, and around a point
 // that wanders), added and colored through the palette.
+@quotable
 plasma(x: int, y: int, w: int, h: int, t: float) -> int {
-    k = 10.0 / fmin(w as float, h as float)
-    px = k * x as float
-    py = k * y as float
-    cx = px - 5.0 * (1.0 + math.sin(0.3 * t))
-    cy = py - 3.0 * (1.0 + math.cos(0.4 * t))
-    v = 0.125 * (4.0 + math.sin(px + t) + math.sin(0.5 * (py + t)) + math.sin(0.5 * (px + py + t)) + math.sin(t + math.sqrt(cx * cx + cy * cy + 1.0)))
+    k = 10.0 / min(float_of(w), float_of(h))
+    px = k * float_of(x)
+    py = k * float_of(y)
+    cx = px - 5.0 * (1.0 + sin(0.3 * t))
+    cy = py - 3.0 * (1.0 + cos(0.4 * t))
+    v = 0.125 * (4.0 + sin(px + t) + sin(0.5 * (py + t)) + sin(0.5 * (px + py + t)) + sin(t + sqrt(cx * cx + cy * cy + 1.0)))
     return pixel_of(wave(v, 0.0), wave(v, 0.33), wave(v, 0.67))
 }
 

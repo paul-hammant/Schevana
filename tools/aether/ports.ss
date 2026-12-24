@@ -16,6 +16,8 @@
 ;;;   (extern (name (type ...) plain type there) ...)
 ;;;                             a name another module provides
 ;;;   (imports module ...)  (says line ...)
+;;;   (quotable)               written so that a quote can hold it, and so a
+;;;                            shader: with ae3d.shaderlib's words
 
 ;; The apps that have ports of their own, and where.
 (homes! '(boids . "boids") '(boids3d . "boids3d") '(clock_face . "clock")
@@ -151,10 +153,14 @@
 (port! 'rings
   '(from "demo/rings.sls")
   '(says "Rings: six paints of the shader language. A paint is a function of"
-         "a pixel here, as it is in Schevana's twin, its software GPU.")
+         "a pixel here, as it is in Schevana's twin, its software GPU. The same"
+         "functions are what the GPU runs, through a quote (rings_shader).")
+  '(quotable)
   '(strip "rings-")
   '(as (rgb "pixel_of") (byte "byte_of"))
-  '(imports sch_core)
+  '(imports "sch_core (put_pixel)"
+            "ae3d.shaderlib (sin, cos, sqrt, floor, min, max, float_of, int_of)"
+            sch_shade)
   '(roots (rings-ripples) (rings-plasma) (rings-julia) (rings-metaballs)
           (rings-cells) (rings-fire)))
 

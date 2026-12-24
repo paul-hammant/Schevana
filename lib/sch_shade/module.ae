@@ -1,0 +1,19 @@
+// sch_shade: what a paint is written with besides ae3d.shaderlib's words, so
+// that the same function runs here and, through a quote, on the GPU.
+
+exports (clamp01, shr, ink_of)
+
+import ae3d.shaderlib (vec3, vec4, float_of, clamp)
+
+@quotable
+clamp01(v: float) -> float { return clamp(v, 0.0, 1.0) }
+
+// A word of 32 bits shifted right without its sign.
+@quotable
+shr(a: int, n: int) -> int { return (a >> n) & ((1 << (32 - n)) - 1) }
+
+// A pixel, 0xAARRGGBB, as a shader's color. It has no alpha of its own.
+@quotable
+ink_of(p: int) -> vec4 {
+    return vec4(vec3(float_of((p >> 16) & 255), float_of((p >> 8) & 255), float_of(p & 255)) / 255.0, 1.0)
+}

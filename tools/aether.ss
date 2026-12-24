@@ -1227,6 +1227,19 @@
     (if (< (cdr x) level) (format "(~a)" (car x)) (car x))))
 
 (define (type e) (infer e))
+;; A port that is quotable is written in words that a quote can hold, which
+;; ae3d.shaderlib has and OpenGL's language too; it has no casts.
+(define (quotable?) (and (assq 'quotable port-info) #t))
+(define shader-words
+  '(("fmin" . "min") ("fmax" . "max") ("imin" . "min_int")
+    ("imax" . "max_int") ("fabs_of" . "abs") ("iabs_of" . "abs_int")
+    ("math.sin" . "sin") ("math.cos" . "cos") ("math.sqrt" . "sqrt")
+    ("math.atan2" . "atan2") ("math.pow" . "pow") ("math.floor" . "floor")
+    ("math.ceil" . "ceil")))
+(define (word name)
+  (let ([w (and (quotable?) (assoc name shader-words))])
+    (if w (cdr w) name)))
+
 (define (typed name)   ; imax or fmax, by what is compared
   (lambda (args)
     (let* ([t (fold-left join 'none (map (lambda (a) (strip-opt (type a)))
@@ -1235,7 +1248,8 @@
       (let nest ([as (map (lambda (a) (say-as a t)) args)])
         (if (null? (cdr as))
             (cons (car as) (if (null? (cdr args)) 0 99))
-            (nest (cons (format "~a~a(~a, ~a)" p name (car as) (cadr as))
+            (nest (cons (format "~a(~a, ~a)" (word (string-append p name))
+                                (car as) (cadr as))
                         (cddr as))))))))
 
 (define-prim (+ fx+ fl+) joined-number (chain "+" 10))
@@ -1294,15 +1308,15 @@
 (hashtable-set! prims 'abs
   (cons joined-number
         (lambda (args)
-          (call-text (if (eq? (strip-opt (type (car args))) 'float)
-                         "fabs_of" "iabs_of")
+          (call-text (word (if (eq? (strip-opt (type (car args))) 'float)
+                               "fabs_of" "iabs_of"))
                      args))))
 (hashtable-set! prims 'fxabs (hashtable-ref prims 'abs #f))
 (hashtable-set! prims 'flabs (hashtable-ref prims 'abs #f))
 
 (define (float-call name)
   (lambda (args)
-    (cons (format "~a(~a)" name
+    (cons (format "~a(~a)" (word name)
                   (join-strings (map (lambda (a) (say-as a 'float)) args)
                                 ", "))
           99)))
@@ -2048,6 +2062,9 @@
   (cond
     [(or (equal? from t) (eq? from 'none)) x]
     [(and (pair? t) (eq? (car t) 'opt)) (convert x from (cadr t))]
+    [(and (numeric? from) (numeric? t) (quotable?))
+     (cons (format "~a(~a)" (if (eq? t 'float) "float_of" "int_of") (car x))
+           99)]
     [(and (numeric? from) (numeric? t))
      (cons (format "~a as ~a" (tightly 12) t) 12)]
     [(and (eq? t 'ink) (eq? from 'int))
@@ -2836,6 +2853,7 @@
                         ", "))
                ""))
      (map (lambda (c) (string-append "// " c)) (fun-comment f))
+     (if (quotable?) '("@quotable") '())
      (wrapped
       (format "~a(~a)~a {" (fun-out f) (join-strings params ", ")
               (if (returns-value?)
@@ -3191,7 +3209,10 @@
    (map (lambda (c) (if (string=? c "") "//" (string-append "// " c)))
         (info 'says))
    (list "" "import std.math" "import std.string" "import std.heap")
-   (map (lambda (m) (format "import ~a (*)" m)) (info 'imports))
+   ;; a module's name, or a string that says what is taken of one
+   (map (lambda (m) (if (string? m) (format "import ~a" m)
+                        (format "import ~a (*)" m)))
+        (info 'imports))
    (list "")))
 
 ;;; ------------------------------------------------------------ the command
