@@ -11,7 +11,13 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import std.os
+import ae3d.gpu
+import prism_relay.glass_shader (glass_shader)
+import prism_relay.prism_glass
 import prism_relay.prism_relay
+import sch_gpu (gpu_size, gpu_buffer)
+import sch_paint (*)
+import sch_shade (Held, held, words_held)
 
 const SWING: float = 160.0
 const SURGE_SPEED: float = 16.0
@@ -49,6 +55,9 @@ struct Game {
     pix: byte[]
     pix_w: int
     pix_h: int
+    under: *Under
+    words: *Held        // the cells as the paint reads them
+    sent: *Held         // and as the GPU was sent them
 }
 
 // Chamber n, made the first time it is asked for: the same one from the same
@@ -218,7 +227,7 @@ draw_glass(g: *Game, b: Bench, phase: float) {
         g.pix_w = pw
         g.pix_h = ph
     }
-    prism_relay.paint_glass(g.pix, pw, 0, ph, g.rays, g.cols, g.rows,
+    prism_glass.paint_glass(g.pix, pw, 0, ph, words_held(g.words, g.rays), g.cols, g.rows,
         b.cell / FINE, if g.solved { -1 } else { g.selected },
         if g.solved { -1 } else { g.hover }, phase, g.swing_cell, g.swing,
         g.surge, if g.solved && g.swing_cell < 0 { 1 } else { 0 }, g.ring,
@@ -231,6 +240,34 @@ verdict(turns: int, par: int) -> string {
     if turns == par + 1 { return "One turn over par" }
     return "${turns - par} turns over par"
 }
+
+// The same for the GPU, in the screen's own pixels, k to one of the window's.
+give(g: *Game, u: *Under, k: float) {
+    w, h = pane_size(u.pane)
+    b = layout(g, w, h)
+    v = u.view.shader
+    _w, high = gpu_size(u.view)
+    _a = gpu.set_int(v, "high", high)
+    _b = gpu.set_int(v, "left", round_even(k * b.x) as int)
+    _c = gpu.set_int(v, "top", round_even(k * b.y) as int)
+    _d = gpu.set_int(v, "back", ink_code(ink("bg-0")))
+    gpu_buffer(u.view, "cells", words_held(g.sent, g.rays))
+    _e = gpu.set_int(v, "cols", g.cols)
+    _f = gpu.set_int(v, "rows", g.rows)
+    _g = gpu.set_float(v, "pitch", k * b.cell)
+    _h = gpu.set_int(v, "selected", if g.solved { -1 } else { g.selected })
+    _i = gpu.set_int(v, "hover", if g.solved { -1 } else { g.hover })
+    _j = gpu.set_float(v, "phase", phase_now())
+    _k = gpu.set_int(v, "swing_cell", g.swing_cell)
+    _l = gpu.set_float(v, "swing", g.swing)
+    _m = gpu.set_float(v, "surge", g.surge)
+    _n = gpu.set_int(v, "solved", if g.solved && g.swing_cell < 0 { 1 } else { 0 })
+    _o = gpu.set_int(v, "ring", g.ring)
+    _q = gpu.set_float(v, "burst", g.burst)
+}
+
+// How far the light's pulse is, round and round in two seconds.
+phase_now() -> float { return 2.0 * PI * ((os.now_monotonic_ms() % 2000) as float) / 2000.0 }
 
 // A solved chamber's banner, in the half away from the ring, so that the
 // burst shows; it fades in and rises into place.
@@ -261,7 +298,8 @@ draw(g: *Game, w: float, h: float, phase: float) {
     small = font("ui-small")
     plain = font("ui")
     line = font_line_height(small)
-    fill_box(0.0, 0.0, w, h, ink("bg-0"))
+    here = paints_here(g.under)
+    if here { fill_box(0.0, 0.0, w, h, ink("bg-0")) }
     draw_dots(g)
     draw_text(14.0, 11.0 + line, "Chamber ${g.chamber + 1}", ink("text"),
               font("title"))
@@ -272,7 +310,7 @@ draw(g: *Game, w: float, h: float, phase: float) {
               ink("text"), small)
     draw_text(w - 14.0 - text_width(record, small), 13.0 + line, record,
               ink("text-dim"), small)
-    draw_glass(g, b, phase)
+    if here { draw_glass(g, b, phase) }
     if g.solved && g.burst > BANNER_AFTER { draw_banner(g, b) }
     if g.solved {
         fill_box(12.0, b.foot, w - 24.0, h - b.foot - 6.0,
@@ -347,14 +385,19 @@ open(p: *Pane) {
     g = heap.new(Game)
     g.chambers = make([]prism_relay.Chamber, 0)
     g.best = make([]int, 0)
+    g.words = held()
+    g.sent = held()
     go(g, 0)
     content(p) {
-        surface() callback |w: float, h: float| {
-            now = os.now_monotonic_ms()
-            draw(g, w, h, 2.0 * PI * ((now % 2000) as float) / 2000.0)
+        cells = words_held(g.sent, g.rays)
+        u = paint_under(glass_shader(1, 0, 0, 0, cells, 1, 1, 1.0, -1, -1, 0.0, -1, 0.0, -1.0, 0, 0, -1.0)) callback |w: float, h: float| {
+            draw(g, w, h, phase_now())
         }
-        each(33) callback {
+        g.under = u
+        paint_given(u) callback |k: float| { give(g, u, k) }
+        each(16) callback {
             frame(g, os.now_monotonic_ms() as float)
+            paint_again(u)
             repaint(p)
         }
         on_press() callback |x: float, y: float| { click(g, p, x, y) }
