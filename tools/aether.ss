@@ -285,7 +285,47 @@
         [(assoc x others) => cadr]
         [(pair? x) (cons (go (car x)) (go (cdr x)))]
         [else x]))
-    (if (null? others) x (go x))))
+    (settled (if (null? others) x (go x)) (info 'never))))
+
+;; What never holds in a port, (never name ...), such as a chip's ×, is left
+;; out of it: the names' bindings, and what is done only when they hold.
+(define (settled x names)
+  (define (never? x) (or (eq? x #f) (and (symbol? x) (memq x names))))
+  (define (bound? b)
+    (and (pair? b)
+         (or (memq (car b) names)
+             (and (pair? (car b)) (null? (cdar b)) (memq (caar b) names)))))
+  (define (go x)
+    (if (and (pair? x) (list? x))
+        (case (car x)
+          [(quote) x]
+          [(define define-part lambda)
+           `(,(car x) ,(cadr x) ,@(map go (cddr x)))]
+          [(let let* let-values let*-values)
+           (if (and (pair? (cdr x)) (list? (cadr x)))
+               `(,(car x) ,(map go (remp bound? (cadr x))) ,@(map go (cddr x)))
+               (map go x))]
+          [(if)
+           (let ([c (go (cadr x))])
+             (cond [(not (never? c)) `(if ,c ,@(map go (cddr x)))]
+                   [(null? (cdddr x)) '(void)]
+                   [else (go (cadddr x))]))]
+          [(when)
+           (let ([c (go (cadr x))])
+             (if (never? c) '(void) `(when ,c ,@(map go (cddr x)))))]
+          [(and)
+           (let ([xs (map go (cdr x))])
+             (cond [(exists never? xs) #f]
+                   [else (let ([xs (remq #t xs)])
+                           (cond [(null? xs) #t] [(null? (cdr xs)) (car xs)]
+                                 [else `(and ,@xs)]))]))]
+          [(not) (let ([c (go (cadr x))]) (if (never? c) #t `(not ,c)))]
+          [(cond)
+           `(cond ,@(remp (lambda (c) (never? (car c)))
+                          (map (lambda (c) (map go c)) (cdr x))))]
+          [else (map go x)])
+        (if (never? x) #f x)))
+  (if (null? names) x (go x)))
 
 ;; Returns the forms (op ...) that x holds, first to last.
 (define (forms-in op x)
@@ -1614,7 +1654,7 @@
        [(char) "int"] [(symbol) "string"] [(text) "byte[]"] [(ink) "Ink"]
        [(pt) "Pt"] [(font) "Font"] [(plist) "Plist"] [(win) "Frame"]
        [(region) "Region"] [(mark) "Mark"] [(menu) "Menu"]
-       [(entry) "Entry"] [(toast) "Toast"] [(banner) "ToastBox"]
+       [(entry) "Entry"] [(sign) "Sign"] [(toast) "Toast"] [(banner) "ToastBox"]
        [else (symbol->string t)])]
     [else
      (case (car t)

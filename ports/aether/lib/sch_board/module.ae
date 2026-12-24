@@ -1,0 +1,93 @@
+// sch_board: what the translated boards (boards_*) are written on: marks as
+// data, a person's initials and color, and the CADR's 5X5 letters.
+
+exports (
+    Sign, sign, sign_kind, sign_n, sign_of, dot_sign, initials, person_color,
+    scroll_inset, bolder, is_blank, lozenge
+)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (app_color, theme)
+import sch_look (look_text)
+import font_5x5
+
+// A mark by its kind: circle, diamond, square, blocked, dot, or a level, of
+// which n of so many bars are filled.
+struct Sign { kind: string, n: int, of: int }
+sign(kind: string, n: int, of: int) -> Sign {
+    return Sign { kind: kind, n: n, of: of }
+}
+dot_sign() -> Sign { return sign("dot", 0, 0) }
+sign_kind(s: Sign) -> string { return s.kind }
+sign_n(s: Sign) -> int { return s.n }
+sign_of(s: Sign) -> int { return s.of }
+
+// Of a character by its code.
+is_blank(c: int) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+
+// "Pavel Uvarov" is PU, and "Claude" is C.
+initials(name: string) -> string {
+    parts = string.split(string.trim(name), " ")
+    defer string.array_free(parts)
+    n = string.array_size(parts)
+    first = string.array_get(parts, 0)
+    if first == "" { return "?" }
+    last = string.array_get(parts, n - 1)
+    out = first_letters(first, 1)
+    if n > 1 { out = "${out}${first_letters(last, 1)}" }
+    return string.to_upper(out)
+}
+
+// One color a person, however the name was typed.
+person_color(name: string) -> Ink {
+    return app_color(string.to_lower(string.trim(name)))
+}
+
+bolder(f: Font) -> Font {
+    return Font { family: f.family, size: f.size, flags: f.flags | BOLD }
+}
+
+// How far cards keep clear of a scroll bar at that side, in a style that
+// always shows one.
+scroll_inset(side: string) -> int {
+    margin = look_text("scrollbar-margin")
+    if margin == "no" || look_text("scrollbar-side") != side ||
+            look_text("scrollbar-show") != "always" { return 0 }
+    return (theme("scrollbar-width") + theme("scrollbar-margin")) as int
+}
+
+// A name's lozenge, as Genera writes who has a task: a line around it, its
+// ends pointed, and what it holds in the CADR's 5X5. Each row is told by how
+// far in its left dot is.
+lozenge(x: float, y: float, s: string, c: Ink) {
+    w = 9 + 6 * string.length(s)
+    long_ = (w - 8) as float
+    fill_box(x + 4.0, y, long_, 1.0, c)
+    for (j = 1; j < 8; j++) {
+        in_ = iabs_of(4 - j)
+        fill_box(x + in_, y + j, 1.0, 1.0, c)
+        fill_box(x + w - 1 - in_, y + j, 1.0, 1.0, c)
+    }
+    fill_box(x + 4.0, y + 8.0, long_, 1.0, c)
+    draw_5x5(x + 4.0, y + 2.0, string.to_upper(s), c)
+}
+
+// s in the CADR's 5X5, six across to a letter, a box for each run of dots.
+draw_5x5(x: float, y: float, s: string, c: Ink) {
+    for (i = 0; i < string.length(s); i++) {
+        bits = font_5x5.glyph_5x5(string.char_at(s, i))
+        for (r = 0; r < 5; r++) {
+            from = -1
+            for (k = 0; k <= 6; k++) {
+                on = k < 6 && ((bits >> (r * 6 + k)) & 1) == 1
+                if on && from < 0 { from = k }
+                if !on && from >= 0 {
+                    fill_box(x + i * 6 + from, y + r, (k - from) as float, 1.0, c)
+                    from = -1
+                }
+            }
+        }
+    }
+}

@@ -17,6 +17,8 @@ import sch_kit (*)
 import sch_tasks
 import sch_tasks (Board, Task, Filter)
 import sch_backlog
+import sch_cards (status_ink)
+import sch_task_board (*)
 
 struct View {
     pane: *Pane
@@ -26,6 +28,7 @@ struct View {
     selected: int
     stale: bool
     region: Widget
+    cards: ptr          // the board's canvas, while the board shows
     side: Widget
     count: Widget
     search: Widget
@@ -80,6 +83,7 @@ open(p: *Pane) {
 build(v: *View) {
     v.tabs = make([]Widget, 0)
     v.search = NO_WIDGET
+    v.cards = null
     vstack(body(v.pane), 0) {
         weight(1)
         bar = hstack(8) {
@@ -96,7 +100,7 @@ build(v: *View) {
                 v.stale = true
             }
             _s = entry(v.search)
-            ui.style_width(v.search, 130)
+            ui.style_width(v.search, 100)
             choose(v, "Kind", sch_tasks.kinds())
             choose(v, "Priority", sch_tasks.priorities())
             choose(v, "Assignee", sch_tasks.names(v.board))
@@ -112,10 +116,13 @@ build(v: *View) {
         hstack(0) {
             weight(1)
             v.region = hstack(8) { weight(1) }
-            v.side = vstack(6) { width(270) }
+            // a long task scrolls, rather than push the board out
+            scrollview() {
+                width(270)
+                v.side = vstack(6) { width(262) }
+            }
         }
     }
-    ui.edge_insets(v.region, 0.0, 8.0, 8.0, 8.0)
     ui.edge_insets(v.side, 10.0, 12.0, 10.0, 12.0)
     _e = ground(v.side, ink("bg-2"), 0.0)
     show(v)
@@ -136,18 +143,24 @@ choose(_ctx: ptr, v: *View, what: string, named: string[]) {
     }
     ui.picker_add(p as int, p, what)
     for c in named { ui.picker_add(p as int, p, c) }
-    ui.style_width(p, 100)
+    ui.style_width(p, 88)
     _c = choices(p)
     ui.a11y_label(p, "Filter by ${what}")
 }
 
 show(v: *View) {
-    ui.clear_children(v.region)
+    if v.shows != "Board" || v.cards == null {
+        v.cards = null
+        ui.clear_children(v.region)
+    }
     for (i = 0; i < 3; i++) {
         name = ["Board", "List", "Tree"][i]
         _c = chosen(v.tabs[i], name == v.shows)
     }
     if sch_tasks.find_task(v.board, v.selected) == null { v.selected = 0 }
+    // the board has a margin of its own
+    in_ = if v.shows == "Board" { 0.0 } else { 8.0 }
+    ui.edge_insets(v.region, 0.0, in_, in_, in_)
     match v.shows {
         "Board" -> { show_board(v) }
         "List" -> { show_list(v) }
@@ -183,20 +196,16 @@ change_status(v: *View, id: int, s: string) {
     was = sch_tasks.find_task(v.board, id).status
     sch_tasks.set_status(v.board, id, s)
     v.stale = true
+    if s != was { say_done(v, id) }
+}
+
+// Says so of a task that was marked done too soon.
+say_done(v: *View, id: int) {
     says_ = sch_tasks.done_note(v.board, sch_tasks.find_task(v.board, id))
-    if s != was && says_ != "" { note(v.pane.shell, says_, "accent") }
+    if says_ != "" { note(v.pane.shell, says_, "accent") }
 }
 
 // ---- the board: a column for each status, a card for each task
-
-status_ink(s: string) -> Ink {
-    return match s {
-        "todo" -> ink("text-faint")
-        "doing" -> ink("accent")
-        "review" -> ink("magenta")
-        _ -> ink("green")
-    }
-}
 
 priority_ink(p: string) -> Ink {
     return match p {
@@ -223,31 +232,30 @@ kind_ink(kind: string) -> Ink {
 }
 
 show_board(v: *View) {
-    for s in sch_tasks.statuses() {
-        status = s
-        col = vstack(v.region as int, 6) {
-            weight(1)
-            hstack(6) {
-                _d = tint(says("●"), status_ink(s))
-                title = says(sch_tasks.status_title(s))
-                ui.style_font_bold(title)
-                _n = faintly("${filtered(v, s).len}")
-                spacer()
-                more = btn("+") callback { add(v, status) }
-                ui.style_flat(more)
-                _t = tint(more, ink("text-dim"))
-                ui.a11y_label(more, "New task in ${sch_tasks.status_title(s)}")
-            }
-            scrollview() {
-                weight(1)
-                vstack(8) {
-                    for p in filtered(v, s) { show_card(v, p as *Task) }
-                }
-            }
+    if v.cards == null {
+        b = task_board(v.region as int, v.board)
+        v.cards = b as ptr
+        ui.style_weight(board_canvas(b), 1)
+        on_choose(b) callback |id: int| { select(v, id) }
+        on_edit(b) callback |id: int| {
+            select(v, id)
+            show(v)
+            ui.focus(v.title)
         }
-        _g = ground(col, ink("bg-0"), 8.0)
-        ui.edge_insets(col, 6.0, 8.0, 6.0, 8.0)
+        on_add(b) callback |status: string| { add(v, status) }
+        on_drop(b) callback |id: int, status: string, before: int| {
+            move_task(v, id, status, before)
+        }
     }
+    refresh(v.cards as *TaskBoard, v.filter, v.selected)
+}
+
+// Puts a task in a column, before another or at the end.
+move_task(v: *View, id: int, status: string, before: int) {
+    was = sch_tasks.find_task(v.board, id).status
+    sch_tasks.place(v.board, id, status, before)
+    v.stale = true
+    if status != was { say_done(v, id) }
 }
 
 filtered(v: *View, s: string) -> ptr[] {
@@ -256,61 +264,6 @@ filtered(v: *View, s: string) -> ptr[] {
         if sch_tasks.matches(p as *Task, v.filter) { out.push(p) }
     }
     return out
-}
-
-show_card(_ctx: ptr, v: *View, t: *Task) {
-    id = t.id
-    now = sch_tasks.today()
-    c = card(_ctx)
-    vstack(c as int, 4) {
-        hstack(5) {
-            _p = tint(says("▮"), priority_ink(t.priority))
-            _k = tint(says(kind_mark(t.kind)), kind_ink(t.kind))
-            _l = faintly(sch_tasks.label_of(t))
-            if sch_tasks.open_blockers(v.board, t) > 0 {
-                _b = tint(says("⊖"), ink("orange"))
-            }
-            spacer()
-            if t.assignee != "" {
-                _a = pill(first_letters(t.assignee, 1),
-                          if t.assignee == "Claude" { ink("green") } else {
-                              ink("yellow") })
-            }
-        }
-        title = ui.text_wrapped(sch_tasks.title_of(t), 140)
-        _t = tint(title, if t.status == "done" { ink("text-dim") } else {
-            ink("text") })
-        ui.style_font_size(title, 9.5)
-        if t.tags.len > 0 {
-            hstack(4) {
-                for (i = 0; i < imin(2, t.tags.len); i++) {
-                    _g = pill(t.tags[i], tag_ink(t.tags[i]))
-                }
-            }
-        }
-        if sch_tasks.due_label(t, now) != "" || t.checks.len > 0 {
-            hstack(4) {
-                due = faintly(sch_tasks.due_label(t, now))
-                if sch_tasks.is_overdue(t, now) { _d = tint(due, ink("red")) }
-                spacer()
-                if t.checks.len > 0 {
-                    _c = faintly("✓ ${sch_tasks.checks_done(t)}/${t.checks.len}")
-                }
-            }
-        }
-    }
-    if v.selected == id {
-        e = ink("accent")
-        _b = ui.style_border(c, 1.0, e.r, e.g, e.b)
-    }
-    _o = ui.on_click(c) callback { select(v, id) }
-}
-
-tag_ink(tag: string) -> Ink {
-    all = ["accent-2", "green", "orange", "cyan", "red", "teal", "yellow"]
-    h = 7
-    for (i = 0; i < string.length(tag); i++) { h = (h * 31 + tag[i]) % 7 }
-    return ink(all[h])
 }
 
 // ---- the list, and the tree: under each task, those it waits for

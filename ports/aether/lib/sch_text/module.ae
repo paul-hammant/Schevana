@@ -1,0 +1,61 @@
+// sch_text: text laid out in rows, as Schevana's editor lays it out: a row
+// breaks after the last space that fits, or inside a word that doesn't.
+
+exports (row_end, wrap_lines)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+
+// The characters of s from one place to another.
+part_of(s: int[], from: int, to: int) -> string {
+    out = make([]int, 0)
+    for (i = from; i < to; i++) { out.push(s[i]) }
+    return utf8(out)
+}
+
+const SPACE: int = 32
+const NEWLINE: int = 10
+
+// Where the row from s ends, in characters, and whether its paragraph ends
+// there: otherwise the row ends after a space, or inside a word.
+row_end(text: int[], s: int, w: float, f: Font) -> (int, bool) {
+    n = text.len
+    stop_ = s
+    while stop_ < n && text[stop_] != NEWLINE { stop_ = stop_ + 1 }
+    if text_width(part_of(text, s, stop_), f) <= w { return (stop_, true) }
+    last = -1
+    first = stop_
+    for (i = s; i < stop_; i++) {
+        if text[i] == SPACE {
+            if first == stop_ { first = i }
+            if text_width(part_of(text, s, i), f) > w { break }
+            last = i + 1
+        }
+    }
+    if last >= 0 { return (last, last == stop_) }
+    // inside the word: as much of it as fits, and a character at least
+    e = s + 1
+    while e < first && text_width(part_of(text, s, e + 1), f) <= w { e = e + 1 }
+    return (e, e == stop_)
+}
+
+// The first n rows of text, w wide, and whether there are more: then the last
+// ends in "…". A row keeps the space it breaks after.
+wrap_lines(text: string, w: float, f: Font, n: int) -> (string[], bool) {
+    codes = letters_of(text)
+    out = make([]string, 0)
+    s = 0
+    while out.len < n && s <= codes.len {
+        e, ends = row_end(codes, s, w, f)
+        next = if ends { e + 1 } else { e }
+        if out.len == n - 1 && next <= codes.len {
+            shown = part_of(codes, s, if ends { e } else { imax(s, e - 1) })
+            out.push(text_fit("${shown}…", w, f))
+            return (out, true)
+        }
+        out.push(part_of(codes, s, e))
+        s = next
+    }
+    return (out, false)
+}

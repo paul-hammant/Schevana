@@ -535,6 +535,57 @@
                      (caddr c)))))
    (menu-cases) '(0 1 2 3 4)))
 
+;; A board's parts in a style: each by the name Schevana has for it, or the
+;; kit's where the style has none of its own.
+(define (say-boards name own)
+  ((eval 'set-style!) name)
+  (say "boards" name)
+  (let ([part (lambda (n)
+                (eval (let ([o (assq n own)]) (if o (cdr o) n))))]
+        [sizes (lambda (what p . args)
+                 (call-with-values (lambda () (apply p args))
+                   (lambda vs (apply say what (map inexact vs)))))])
+    (sizes "chip" (part 'ui-chip-size) "desktop" #f)
+    (sizes "avatar" (part 'ui-avatar-size) '() "Pavel Uvarov")
+    (sizes "radius" (part 'ui-card-radius))
+    (sizes "pad" (part 'ui-card-pad))
+    (sizes "column" (part 'ui-board-column-insets))
+    (sizes "cards" (part 'ui-board-card-insets))
+    (sizes "header" (part 'ui-board-header-height))
+    (for-each
+     (lambda (flags) ((part 'ui-draw-surface) 10 20 200 300 flags))
+     '((well) (toolbar) (footer) (side) (nav) (page) (floating side)))
+    (for-each
+     (lambda (flags) ((part 'ui-draw-card) 20 60 180 90 flags))
+     '(() (hover) (selected) (floating) (hover selected)))
+    (for-each
+     (lambda (w label flags) ((part 'ui-draw-chip) 30 70 w 21 flags label))
+     '(80 60 30 90) '("desktop" "a long tag, cut" "gpu" "core")
+     '(() (last) () (last)))
+    (for-each
+     (lambda (who) ((part 'ui-draw-avatar) 150 64 22 22 '() who))
+     '("Claude" "Pavel Uvarov" "ada"))
+    (for-each
+     (lambda (mark ink) ((part 'ui-draw-mark) 40 50 12 mark ink))
+     '((level 1 4) (level 3 4) (level 4 4) circle diamond square blocked dot)
+     '(text-faint orange red red accent text-dim orange green))
+    (for-each
+     (lambda (when) ((part 'ui-draw-due) 40 90 70 "Overdue 3 d" when 'ui-small))
+     '(past today #f))
+    (for-each
+     (lambda (frac) ((part 'ui-draw-progress) 40 100 32 13 '() frac))
+     '(0 1/4 1))
+    (for-each
+     (lambda (flags n)
+       ((part 'ui-draw-board-column) 10 20 200 300 flags "In progress" n
+                                     'accent "No tasks"))
+     '(() (empty)) '(12 0))
+    ((part 'ui-draw-board-slot) 20 60 180 90)
+    (for-each
+     (lambda (flags last?)
+       ((part 'ui-draw-board-link) 20 60 160 90 flags 10 last?))
+     '(() (selected) ()) '(#f #f #t))))
+
 ;; Three notices, one too long for the screen, as a style shows them.
 (define (say-toasts name boxes draw)
   ((eval 'set-style!) name)
@@ -891,6 +942,140 @@
                (genera-separator x y w h flags))))
           (plain 'genera)
           (plain 'cadr))))
+    (boards .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana styles adwaita)
+                                   (schevana styles gnome)
+                                   (schevana styles cons)
+                                   (schevana styles curses)
+                                   (schevana styles halo)
+                                   (schevana styles interlisp)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)))
+        (eval '(import (only (schevana base) plist-ref string-split)))
+        (take-library! "schevana/kits/px.sls")
+        (for-each   ; its procedures: its tables need more of the kit
+         (lambda (x)
+           (when (and (pair? x) (memq (car x) '(define define-part))
+                      (pair? (cadr x)))
+             (eval x)))
+         (library-forms "schevana/kits/ui.sls"))
+        (frame-words!)
+        (for-each say-boards '(spine curses halo interlisp) '(() () () ()))
+        (for-each take-library! '("schevana/styles/adwaita/colors.sls"
+                                  "schevana/styles/adwaita/text.sls"
+                                  "schevana/styles/adwaita/controls.sls"
+                                  "schevana/styles/adwaita/fields.sls"
+                                  "schevana/styles/adwaita/popups.sls"))
+        ;; a part the kit calls is the style's, once the style is on
+        (let ([in-style
+               (lambda (name own)
+                 (let ([was (map (lambda (o) (eval (car o))) own)])
+                   (for-each (lambda (o) (eval `(set! ,(car o) ,(cdr o)))) own)
+                   (say-boards name '())
+                   (for-each (lambda (o w) (eval `(set! ,(car o) ',w)))
+                             own was)))]
+              [gnome '((ui-draw-surface . adwaita-surface)
+                       (ui-draw-chip . adwaita-chip)
+                       (ui-chip-size . adwaita-chip-size)
+                       (ui-draw-avatar . adwaita-avatar)
+                       (ui-draw-progress . adwaita-progress)
+                       (ui-draw-card . adwaita-card)
+                       (ui-card-radius . adwaita-card-radius))])
+          (in-style 'adwaita gnome)
+          (in-style 'gnome gnome)
+          (for-each take-library! '("schevana/styles/cons/cells.sls"
+                                    "schevana/styles/cons/widgets.sls"
+                                    "schevana/styles/cons/popups.sls"
+                                    "schevana/styles/cons/board.sls"))
+          (in-style 'cons
+            '((ui-draw-surface . cons-surface) (ui-draw-chip . cons-chip)
+              (ui-chip-size . cons-chip-size) (ui-draw-card . cons-card)
+              (ui-draw-avatar . cons-avatar)
+              (ui-draw-progress . cons-progress)
+              (ui-board-column-insets . cons-board-column-insets)
+              (ui-board-card-insets . cons-board-card-insets)
+              (ui-board-header-height . cons-board-header-height)
+              (ui-card-pad . cons-card-pad)
+              (ui-draw-board-link . cons-board-link)
+              (ui-draw-board-column . cons-board-column)
+              (ui-draw-board-slot . cons-board-slot)))
+          (eval '(import (schevana styles genera font-5x5)))
+          (for-each take-library! '("schevana/styles/genera.sls"
+                                    "schevana/styles/cadr.sls"))
+          (eval '(define ui-draw-mark* ui-draw-mark))
+          (for-each
+           (lambda (name progress)
+             (in-style name
+               `((ui-draw-surface . genera-surface)
+                 (ui-draw-chip . genera-chip)
+                 (ui-chip-size . genera-chip-size)
+                 (ui-draw-card . genera-card)
+                 (ui-draw-avatar . genera-avatar)
+                 (ui-avatar-size . genera-avatar-size)
+                 (ui-draw-progress . ,progress)
+                 (ui-draw-mark . genera-mark) (ui-draw-due . genera-due)
+                 (ui-draw-board-slot . genera-board-slot))))
+           '(genera cadr) '(genera-progress cadr-progress)))))
+    (cards .
+     ,(lambda ()
+        (frame-world!)
+        (eval '(import (only (schevana base) list-index plist-ref string-join
+                             string-split)
+                       (schevana kits edit)))
+        (for-each
+         (lambda (path)
+           (for-each   ; its procedures: its tables need more of the world
+            (lambda (x)
+              (when (and (pair? x)
+                         (or (eq? (car x) 'define-record-type)
+                             (and (memq (car x) '(define define-part))
+                                  (pair? (cadr x)))
+                             (member (list-head x (min 2 (length x)))
+                                     '((define tasks-priorities)
+                                       (define ui-month-names)))))
+                (eval x)))
+            (library-forms path)))
+         '("schevana/kits/ui.sls" "schevana/apps/tasks.sls"))
+        (frame-words!)
+        (let ([task (lambda (id title status kind priority who tags due checks)
+                      ((eval 'make-task) id title "" status kind priority who
+                                         tags due checks '() 0 0))]
+              [checks (lambda (done n)
+                        (map (lambda (i) (cons "a step" (< i done)))
+                             (iota n)))])
+          ((eval 'set-style!) 'spine)
+          (for-each
+           (lambda (name)
+             (say "glyph" name)
+             ((eval 'ui-draw-glyph) 10 20 16 12 '(hover) name))
+           '(check cross plus minus chevron-down chevron-up chevron-left
+             chevron-right))
+          (for-each
+           (lambda (t w flags)
+             (let-values ([(cw ch) ((eval 'tasks-card-size) w t)])
+               (say "card" (inexact ch))
+               ((eval 'tasks-draw-card) 20 30 w ch flags t '(2026 12 24))))
+           (list
+            (task 1 "Plan" 'todo 'chore 'low #f '() #f '())
+            (task 2 "Fix the menu that opens in the wrong place at times"
+                  'doing 'bug 'urgent "Pavel Uvarov" '("ui" "desktop")
+                  '(2026 12 22) (checks 1 3))
+            (task 3 "" 'done 'feature 'high "Claude" '("gpu") '(2026 12 24)
+                  (checks 2 2))
+            (task 14 (string-append
+                      "A title of many words, which goes on for longer than "
+                      "the three lines that a card has room for, and is cut")
+                  'review 'feature 'normal "ada"
+                  '("documents" "platform" "performance" "core")
+                  '(2027 1 3) '())
+            (task 105 "set-window-title-and-everything-else-of-it! breaks"
+                  'todo 'bug 'high #f '("a-very-long-tag-that-is-cut" "core")
+                  '(2026 12 25) (checks 0 12))
+            (task 6 "Waits" 'done 'chore 'normal #f '() '(2026 12 1) '()))
+           '(200 180 150 220 160 200)
+           '(() (selected blocked) (hover) (floating) (blocked) ())))))
     (boids3d .
      ,(lambda ()
         (words-of-32!)

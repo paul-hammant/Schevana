@@ -443,6 +443,11 @@
                                        (and (pair? x) (eq? (car x) 'quote))))
                        (cdr v))
               (format "~a|~a" (cadr v) (caddr v)))]
+        ;; a font made from another role's: "+ui|-3|bold"
+        [(and (pair? v) (eq? (car v) 'theme-font-rule))
+         (format "+~a|~a~a" (cadr (cadr v)) (caddr v)
+                 (if (null? (cdddr v)) ""
+                     (format "|~a" (cadr (cadddr v)))))]
         [else #f]))
     (define looks
       (map (lambda (name)
@@ -559,6 +564,27 @@
 (font-port! 'font_genera "schevana/styles/genera/fonts.sls" 'genera-fonts)
 (font-port! 'font_interlisp "schevana/styles/interlisp/fonts.sls"
             'interlisp-fonts)
+;; The CADR's 5X5, one number a character, its rows from the top down, six
+;; bits each, the leftmost first.
+(data-port! 'font_5x5
+  (lambda ()
+    (define path "schevana/styles/genera/font-5x5.sls")
+    (define face (cdr (made-value path 'genera-5x5)))
+    (define glyphs (cadr (cadddr face)))
+    (join-strings
+     (append
+      (data-header path)
+      (font-terms path)
+      '("" "exports (glyph_5x5)" ""
+        "// The bits of the character of this code, or 0."
+        "glyph_5x5(code: int) -> int {" "    return match code {")
+      (map (lambda (g i)
+             (format "        ~a -> 0x~a" (+ i (car face))
+                     (string-downcase (number->string g 16))))
+           (vector->list glyphs) (iota (vector-length glyphs)))
+      '("        _ -> 0" "    }" "}"))
+     "\n")))
+
 ;; OLGX's glyphs by name: the character each is in its fonts.
 (data-port! 'glyphs_open_look
   (lambda ()
@@ -753,6 +779,8 @@
                                   adwaita-shell-bg adwaita-shell-text
                                   adwaita-shell-card adwaita-toast
                                   adwaita-popover adwaita-tooltip
+                                  adwaita-sidebar adwaita-sidebar-border
+                                  adwaita-headerbar-shade
                                   adwaita-shell-dim adwaita-shell-border
                                   adwaita-shell-hover
                                   adwaita-shell-pressed
@@ -977,6 +1005,143 @@
   '((open-look-button . button) (open-look-button-size . button-size))
   '(extern-too (open-look-glyph-string (symbol) plain (opt string)
                                        "glyph_string")))
+
+;;; The boards: wells, cards, chips, avatars, marks, due dates and progress,
+;;; which the Tasks board is drawn with. A mark is a sign: its kind, and how
+;;; many of how many bars a level has.
+
+(define board-words
+  '((sign-kind (sign) plain symbol) (sign-n (sign) plain int)
+    (sign-of (sign) plain int) (dot-sign () plain sign)
+    (initials (string) plain string)
+    (person-color (string) plain ink)
+    (scroll-inset (symbol) plain int)
+    (font-bold (font) plain font "bolder")
+    (genera-lozenge (float float string ink) plain void "lozenge")
+    (char-whitespace? (char) plain bool "is_blank")
+    (text-draw-centered (float float float float string ink font) plain
+                        void)
+    (theme (symbol) keyed
+     ((floating-opacity float) (adwaita-header symbol) (progress-height int))
+     "theme")))
+(define board-forms
+  '(((ui-initials name) (initials name))
+    ((if (pair? mark) (car mark) mark) (sign-kind mark))
+    ((cadr mark) (sign-n mark))
+    ((caddr mark) (sign-of mark))
+    ((ui-draw-mark (+ x 10) (+ y (/ (- hh m) 2)) m 'dot dot)
+     (ui-draw-mark (+ x 10) (+ y (/ (- hh m) 2)) m (dot-sign) dot))
+    ((ui-draw-mark (+ x g) (+ y (/ (- hh m) 2)) m 'dot dot)
+     (ui-draw-mark (+ x g) (+ y (/ (- hh m) 2)) m (dot-sign) dot))
+    ((ui-draw-mark* x y s mark color) (plain-mark x y s mark color))
+    ((app-color (string->symbol label)) (app-color label))
+    ((app-color (string->symbol (string-downcase name))) (person-color name))
+    ((ui-scrollbar-inset 'left) (scroll-inset 'left))
+    ((ui-scrollbar-inset 'right) (scroll-inset 'right))
+    ((font (font-family f) (font-size f) 'bold) (font-bold f))))
+
+(define (board-port! name files strip parts . more)
+  (define (given key)
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (define box '(float float float float (slice symbol)))
+  (apply port! name (cons 'from files)
+         (list 'says (format "A board's parts, as ~a draws them."
+                             (if (string=? strip "ui-") "no style of its own"
+                                 strip)))
+         (list 'strip strip)
+         (append '(imports sch_core sch_draw sch_frame sch_board)
+                 (given 'imports-too))
+         '(never removable? rem? next)   ; a card's chips stay on it
+         (cons 'extern (append (given 'extern-too) board-words control-words
+                               frame-words))
+         (cons 'replace (append (given 'replace) board-forms))
+         (cons 'roots
+               (map (lambda (p)
+                      (cons (car p)
+                            (case (cdr p)
+                              [(box) box]
+                              [(named) (append box '(string))]
+                              [(progress) (append box '(float))]
+                              [(size) '(string bool)]
+                              [(avatar-size) '((slice symbol) string)]
+                              [(mark) '(float float float sign ink)]
+                              [(due) '(float float float string symbol font)]
+                              [(column) (append box
+                                                '(string int (opt ink)
+                                                         string))]
+                              [(slot) '(float float float float)]
+                              [(link) (append box '(float bool))]
+                              [else '()])))
+                    parts))
+         (remp (lambda (c) (memq (car c) '(extern-too imports-too replace)))
+               more)))
+
+(board-port! 'boards_plain '("schevana/kits/ui.sls") "ui-"
+  '((ui-draw-surface . box) (ui-draw-chip . named) (ui-chip-size . size)
+    (ui-draw-card . box) (ui-card-radius . none) (ui-card-pad . none)
+    (ui-draw-avatar . named) (ui-avatar-size . avatar-size)
+    (ui-draw-progress . progress) (ui-draw-mark . mark) (ui-draw-due . due)
+    (ui-mark-size . none)
+    (ui-draw-board-column . column) (ui-board-column-insets . none)
+    (ui-board-header-height . none) (ui-board-card-insets . none)
+    (ui-draw-board-slot . slot))
+  '(replace ((let trim ([i 0] [j (string-length name)])
+               (cond [(and (< i j) (char-whitespace? (string-ref name i)))
+                      (trim (+ i 1) j)]
+                     [(and (< i j)
+                           (char-whitespace? (string-ref name (- j 1))))
+                      (trim i (- j 1))]
+                     [else (app-color (string->symbol
+                                       (string-downcase
+                                        (substring name i j))))]))
+             (person-color name))))
+(board-port! 'boards_adwaita
+  '("schevana/styles/adwaita/fields.sls"
+    "schevana/styles/adwaita/controls.sls"
+    "schevana/styles/adwaita/popups.sls" "schevana/styles/adwaita/text.sls"
+    "schevana/kits/ui.sls")
+  "adwaita-"
+  '((adwaita-surface . box) (adwaita-chip . named) (adwaita-chip-size . size)
+    (adwaita-card . box) (adwaita-card-radius . none)
+    (adwaita-avatar . named) (adwaita-progress . progress)
+    (ui-draw-board-column . column))
+  '(also (define (ui-draw-surface x y w h flags)
+           (adwaita-surface x y w h flags))
+         (define (ui-card-radius) (adwaita-card-radius))))
+(board-port! 'boards_cons
+  '("schevana/styles/cons/cells.sls" "schevana/styles/cons/widgets.sls"
+    "schevana/styles/cons/popups.sls" "schevana/styles/cons/board.sls"
+    "schevana/kits/ui.sls")
+  "cons-"
+  '((cons-surface . box) (cons-chip . named) (cons-chip-size . size)
+    (cons-card . box) (cons-card-pad . none) (cons-avatar . named)
+    (cons-progress . progress) (cons-board-column . column)
+    (cons-board-column-insets . none) (cons-board-header-height . none)
+    (cons-board-card-insets . none) (cons-board-slot . slot)
+    (cons-board-link . link))
+  '(also (define (ui-draw-surface x y w h flags) (cons-surface x y w h flags))
+         (define (ui-board-header-height) (cons-board-header-height)))
+  '(types (cons-pair-h! cdr-tint (opt ink)) (cons-nil! cross (opt ink))
+          (cons-nil-h! cross (opt ink))))
+(board-port! 'boards_genera
+  '("schevana/styles/genera.sls" "schevana/styles/cadr.sls"
+    "schevana/kits/px.sls" "schevana/kits/ui.sls")
+  "genera-"
+  '((genera-surface . box) (genera-chip . named) (genera-chip-size . size)
+    (genera-card . box) (genera-avatar . named)
+    (genera-avatar-size . avatar-size)
+    (genera-progress . progress) (cadr-progress . progress)
+    (genera-mark . mark) (genera-due . due)
+    (ui-draw-board-column . column) (genera-board-slot . slot))
+  '(types (genera-box ink (slice ink)))
+  '(replace ((and (pair? rule) (eq? (car rule) 'mac)) #f))
+  '(imports-too boards_plain)
+  '(extern-too (plain-mark (float float float sign ink) plain float
+                           "draw_mark"))
+  '(also (define (ui-draw-surface x y w h flags)
+           (genera-surface x y w h flags))
+         (define (ui-draw-mark x y s mark color)
+           (genera-mark x y s mark color))))
 
 ;;; The menus: where each entry goes and how it is drawn. A menu and an entry
 ;;; are sch_menu's; an entry's area is called by its place, #0 and on.

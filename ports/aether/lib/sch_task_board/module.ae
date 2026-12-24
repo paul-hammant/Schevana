@@ -1,0 +1,305 @@
+// sch_task_board: the board of tasks as one canvas, drawn as the style in use
+// draws it. It says what was done to it, and changes no task itself:
+//
+//   b = task_board(row, tasks)
+//   on_choose(b) callback |id: int| { ... }
+//   on_edit(b) callback |id: int| { ... }
+//   on_add(b) callback |status: string| { ... }
+//   on_drop(b) callback |id: int, status: string, before: int| { ... }
+//   refresh(b, filter, selected)
+
+exports (
+    TaskBoard, task_board, on_choose, on_edit, on_add, on_drop, refresh,
+    board_canvas
+)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget)
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (theme)
+import sch_boards
+import sch_controls
+import sch_cards
+import sch_lanes (*)
+import sch_tasks
+import sch_tasks (Board, Task, Filter)
+
+struct TaskBoard {
+    tasks: *Board
+    filter: Filter
+    selected: int
+    cid: int
+    w: float
+    h: float
+    scrolls: float[]
+    hover: int          // the card under the pointer
+    over_add: string    // the column whose + is
+    held: int           // the card that is pressed, and maybe dragged
+    from_x: float
+    from_y: float
+    grip_x: float
+    grip_y: float
+    at_x: float
+    at_y: float
+    moving: bool
+    choose: fn
+    edit: fn
+    add: fn
+    drop: fn
+}
+
+nothing_yet() { }
+
+// The least it takes: it grows into the room it is given.
+const LEAST: int = 120
+
+task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
+    b = heap.new(TaskBoard)
+    b.tasks = tasks
+    b.filter = sch_tasks.any_filter()
+    b.scrolls = make([]float, sch_tasks.statuses().len)
+    b.w = LEAST as float
+    b.h = LEAST as float
+    b.choose = || { nothing_yet() }
+    b.edit = || { nothing_yet() }
+    b.add = || { nothing_yet() }
+    b.drop = || { nothing_yet() }
+    b.cid = ui.canvas_create(_ctx, LEAST, LEAST)
+    ui.canvas_on_resize(b.cid) callback |cw: float, ch: float| {
+        b.w = cw
+        b.h = ch
+        paint(b)
+    }
+    ui.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
+    ui.canvas_on_double_click(b.cid) callback |x: float, y: float| {
+        id = card_under(b, x, y)
+        if id != 0 { call(b.edit, id) }
+    }
+    ui.canvas_on_move(b.cid) callback |x: float, y: float| { move(b, x, y) }
+    ui.canvas_on_release(b.cid) callback |x: float, y: float| {
+        release(b, x, y)
+    }
+    ui.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
+        step = if ui.scroll_in_points() { 1.0 } else {
+            3.0 * font_line_height(font("ui")) }
+        i = lane_index(b, b.at_x)
+        l = lane(b, i, 0)
+        b.scrolls[i] = scroll_to(l, l.scroll + dy * step)
+        paint(b)
+    }
+    return b
+}
+
+on_choose(b: *TaskBoard, cb: @keep fn) { b.choose = cb }
+on_edit(b: *TaskBoard, cb: @keep fn) { b.edit = cb }
+on_add(b: *TaskBoard, cb: @keep fn) { b.add = cb }
+on_drop(b: *TaskBoard, cb: @keep fn) { b.drop = cb }
+board_canvas(b: *TaskBoard) -> Widget { return ui.canvas_widget(b.cid) }
+
+// Shows the tasks as they are now, those the filter lets through, with one
+// chosen (or none, for 0) and in view.
+refresh(b: *TaskBoard, filter: Filter, selected: int) {
+    was = b.selected
+    b.filter = filter
+    b.selected = selected
+    for (i = 0; i < b.scrolls.len; i++) {
+        l = lane(b, i, 0)
+        b.scrolls[i] = if selected != was { reveal(l, selected) } else {
+            scroll_to(l, l.scroll) }
+    }
+    paint(b)
+}
+
+// ---- where things are
+
+pad() -> float { return if theme("pad") > 0.0 { theme("pad") } else { 10.0 } }
+gap() -> float { return if theme("gap") > 0.0 { theme("gap") } else { 8.0 } }
+
+across(b: *TaskBoard) -> (float[], float) {
+    xs, w = lanes_across(b.w, b.scrolls.len, pad(), gap())
+    return (xs, w)
+}
+
+lane_index(b: *TaskBoard, x: float) -> int {
+    xs, w = across(b)
+    return lane_at(xs, w, gap(), x)
+}
+
+// The i-th column as it is shown, without the card that is being moved.
+lane(b: *TaskBoard, i: int, without: int) -> Lane {
+    xs, w = across(b)
+    left, right = sch_boards.card_insets()
+    _side, first, between, _edge = sch_boards.column_insets()
+    status = sch_tasks.statuses()[i]
+    ids = make([]int, 0)
+    heights = make([]float, 0)
+    for p in sch_tasks.column(b.tasks, status) {
+        t = p as *Task
+        if t.id != without && sch_tasks.matches(t, b.filter) {
+            ids.push(t.id)
+            heights.push(sch_cards.card_height(t, w - left - right))
+        }
+    }
+    return Lane { status: status, x: xs[i], y: pad(), w: w,
+                  h: b.h - 2.0 * pad(), ids: ids, heights: heights,
+                  scroll: b.scrolls[i],
+                  room: Insets { left: left, right: right, first: first,
+                                 between: between,
+                                 header: sch_boards.header_height() } }
+}
+
+card_under(b: *TaskBoard, x: float, y: float) -> int {
+    return card_at(lane(b, lane_index(b, x), 0), x, y)
+}
+
+// The + of a column's heading: where it is, w by h.
+add_box(l: Lane) -> (float, float, float, float) {
+    _side, _first, _between, edge = sch_boards.column_insets()
+    w, h = sch_controls.button_size(none, "plus")
+    return (l.x + l.w - edge - w, l.y + (l.room.header - h) / 2.0, w, h)
+}
+
+add_under(b: *TaskBoard, x: float, y: float) -> string {
+    l = lane(b, lane_index(b, x), 0)
+    ax, ay, aw, ah = add_box(l)
+    return if x >= ax && x < ax + aw && y >= ay && y < ay + ah { l.status } else {
+        "" }
+}
+
+// ---- the pointer
+
+press(b: *TaskBoard, x: float, y: float) {
+    status = add_under(b, x, y)
+    if status != "" {
+        call(b.add, status)
+        return
+    }
+    id = card_under(b, x, y)
+    if id == 0 { return }
+    l = lane(b, lane_index(b, x), 0)
+    for (i = 0; i < l.ids.len; i++) {
+        if l.ids[i] == id {
+            b.grip_x = x - l.x - l.room.left
+            b.grip_y = y - card_top(l, i)
+        }
+    }
+    b.held = id
+    b.moving = false
+    b.from_x = x
+    b.from_y = y
+    b.at_x = x
+    b.at_y = y
+    call(b.choose, id)
+}
+
+// A press that has moved this far drags the card.
+const DRAGS_FROM: float = 4.0
+
+move(b: *TaskBoard, x: float, y: float) {
+    b.at_x = x
+    b.at_y = y
+    if b.held != 0 {
+        if fabs_of(x - b.from_x) + fabs_of(y - b.from_y) > DRAGS_FROM {
+            b.moving = true
+        }
+        if b.moving { paint(b) }
+        return
+    }
+    hover = card_under(b, x, y)
+    add = add_under(b, x, y)
+    if hover != b.hover || add != b.over_add {
+        b.hover = hover
+        b.over_add = add
+        paint(b)
+    }
+}
+
+release(b: *TaskBoard, x: float, y: float) {
+    id = b.held
+    moved = b.moving
+    b.held = 0
+    b.moving = false
+    if id == 0 || !moved { return }
+    if x >= 0.0 && x < b.w && y >= 0.0 && y < b.h {
+        l = lane(b, lane_index(b, x), id)
+        call(b.drop, id, l.status, before_of(l, slot_at(l, y)))
+    }
+    paint(b)
+}
+
+// ---- the drawing
+
+paint(b: *TaskBoard) {
+    _c = painting(b.cid)
+    fill_box(0.0, 0.0, b.w, b.h, ink("window-bg"), 0.0)
+    now = sch_tasks.today()
+    moving = if b.moving { b.held } else { 0 }
+    target = if b.moving { lane_index(b, b.at_x) } else { -1 }
+    for (i = 0; i < b.scrolls.len; i++) {
+        paint_lane(b, lane(b, i, moving), i == target, now)
+    }
+    if moving != 0 {
+        t = sch_tasks.find_task(b.tasks, moving)
+        l = lane(b, 0, 0)
+        w = l.w - l.room.left - l.room.right
+        sch_cards.draw_task_card(b.at_x - b.grip_x, b.at_y - b.grip_y, w,
+                                 sch_cards.card_height(t, w),
+                                 strings(["floating"]), t, now)
+    }
+    ui.canvas_redraw(b.cid)
+    says = "Board"
+    t = sch_tasks.find_task(b.tasks, b.selected)
+    if t != null {
+        says = "Board: ${sch_tasks.label_of(t)} ${sch_tasks.title_of(t)}, ${sch_tasks.status_title(t.status)}"
+    }
+    ui.a11y_label(board_canvas(b), says)
+}
+
+paint_lane(b: *TaskBoard, l: Lane, is_target: bool, now: int) {
+    flags = make([]string, 0)
+    if l.ids.len == 0 && !is_target { flags.push("empty") }
+    sch_boards.draw_column(l.x, l.y, l.w, l.h, flags,
+                           sch_tasks.status_title(l.status), l.ids.len,
+                           sch_cards.status_ink(l.status), "No tasks")
+    ax, ay, aw, ah = add_box(l)
+    plus = strings(["quiet"])
+    if b.over_add == l.status { plus.push("hover") }
+    sch_controls.draw_button(ax, ay, aw, ah, plus, none, "plus")
+
+    push_clip(l.x, l.y + l.room.header, l.w, l.h - l.room.header)
+    x = l.x + l.room.left
+    w = l.w - l.room.left - l.room.right
+    slot = if is_target { slot_at(l, b.at_y) } else { -1 }
+    y = card_top(l, 0)
+    for (i = 0; i <= l.ids.len; i++) {
+        if i == slot {
+            h = sch_cards.card_height(sch_tasks.find_task(b.tasks, b.held), w)
+            sch_boards.draw_slot(x, y, w, h)
+            y = y + h + l.room.between
+        }
+        if i < l.ids.len {
+            h = l.heights[i]
+            // only the cards in view: a long column stays cheap
+            if y < l.y + l.h && y + h > l.y + l.room.header {
+                t = sch_tasks.find_task(b.tasks, l.ids[i])
+                f = card_flags(b, t)
+                sch_cards.draw_task_card(x, y, w, h, f, t, now)
+                sch_boards.draw_link(x, y, w, h, f, l.room.between,
+                                     i == l.ids.len - 1)
+            }
+            y = y + h + l.room.between
+        }
+    }
+    pop_frame()
+}
+
+card_flags(b: *TaskBoard, t: *Task) -> string[] {
+    out = make([]string, 0)
+    if t.id == b.hover && b.held == 0 { out.push("hover") }
+    if t.id == b.selected { out.push("selected") }
+    if sch_tasks.open_blockers(b.tasks, t) > 0 { out.push("blocked") }
+    return out
+}

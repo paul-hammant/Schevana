@@ -1,0 +1,99 @@
+// sch_lanes: where a board's cards lie: columns side by side, each scrolled
+// on its own, which card is at a point, and where a dragged one would land.
+// It knows no widget and draws nothing.
+
+exports (
+    Lane, Insets, lanes_across, card_top, card_at, lane_at, slot_at, before_of,
+    most_scroll, scroll_to, reveal
+)
+
+import sch_core (*)
+
+// How far a column's cards are from its left and right, the first from the
+// heading, and one from the next.
+struct Insets { left: float, right: float, first: float, between: float,
+                header: float }
+
+struct Lane {
+    status: string
+    x: float
+    y: float
+    w: float
+    h: float
+    ids: int[]
+    heights: float[]
+    scroll: float
+    room: Insets
+}
+
+// n columns in w, `gap` apart and `pad` from the edges: where each begins, and
+// how wide they are.
+lanes_across(w: float, n: int, pad: float, gap: float) -> (float[], float) {
+    each_ = (w - 2.0 * pad - (n - 1) * gap) / n
+    out = make([]float, 0)
+    for (i = 0; i < n; i++) { out.push(pad + i * (each_ + gap)) }
+    return (out, each_)
+}
+
+// The top of the i-th card, or, past the last, where one more would go.
+card_top(l: Lane, i: int) -> float {
+    y = l.y + l.room.header + l.room.first - l.scroll
+    for (k = 0; k < i; k++) { y = y + l.heights[k] + l.room.between }
+    return y
+}
+
+// The task whose card is at (x, y), or 0. What is scrolled under the heading
+// isn't there.
+card_at(l: Lane, x: float, y: float) -> int {
+    if x < l.x + l.room.left || x >= l.x + l.w - l.room.right { return 0 }
+    if y < l.y + l.room.header || y >= l.y + l.h { return 0 }
+    for (i = 0; i < l.ids.len; i++) {
+        top = card_top(l, i)
+        if y >= top && y < top + l.heights[i] { return l.ids[i] }
+    }
+    return 0
+}
+
+// The column at x, or the nearest: a card dragged past the last still has one.
+lane_at(xs: float[], w: float, gap: float, x: float) -> int {
+    i = 0
+    while i < xs.len - 1 && x >= xs[i] + w + gap / 2.0 { i = i + 1 }
+    return i
+}
+
+// How many cards lie over a point: a dragged card lands after those whose
+// middle is above it.
+slot_at(l: Lane, y: float) -> int {
+    for (i = 0; i < l.ids.len; i++) {
+        if card_top(l, i) + l.heights[i] / 2.0 > y { return i }
+    }
+    return l.ids.len
+}
+
+// The task that a card dropped at that slot goes before, or 0 at the end.
+before_of(l: Lane, slot: int) -> int {
+    return if slot < l.ids.len { l.ids[slot] } else { 0 }
+}
+
+most_scroll(l: Lane) -> float {
+    low = card_top(l, l.ids.len) + l.scroll
+    return fmax(0.0, low - (l.y + l.h))
+}
+
+scroll_to(l: Lane, at: float) -> float {
+    return fmax(0.0, fmin(most_scroll(l), at))
+}
+
+// The scroll that has the task's card in view, moved no further than it must.
+reveal(l: Lane, id: int) -> float {
+    for (i = 0; i < l.ids.len; i++) {
+        if l.ids[i] == id {
+            top = card_top(l, i)
+            above = l.y + l.room.header + l.room.first - top
+            if above > 0.0 { return scroll_to(l, l.scroll - above) }
+            under = top + l.heights[i] + l.room.between - (l.y + l.h)
+            if under > 0.0 { return scroll_to(l, l.scroll + under) }
+        }
+    }
+    return scroll_to(l, l.scroll)
+}

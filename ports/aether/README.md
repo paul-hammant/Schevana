@@ -50,8 +50,8 @@ data, works out the types from how values are used, and writes Aether: a
 record becomes a struct, a named let a `while`, an inner procedure a function
 given what it captured, a shader a function of a pixel. It does the parts
 where a slip would be hard to see: puzzles, simulations, paints, compute
-shaders, icons, palettes, the styles' window frames, bars, controls, menus
-and toasts, the backlog. `tools/aether/ports.ss` says what each port takes. The files it writes say so at the top; don't edit them, run
+shaders, icons, palettes, the styles' window frames, bars, controls, menus,
+toasts and boards, the backlog. `tools/aether/ports.ss` says what each port takes. The files it writes say so at the top; don't edit them, run
 
 ```bash
 scheme --script tools/aether.ss --all
@@ -76,6 +76,9 @@ scheme --script tools/aether.ss --all
 | `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
 | `sch_crew` | a loop shared out among threads | yes |
 | `sch_tasks` | a task board, and boards written as blocks | yes |
+| `sch_lanes` | where a board's cards lie and a dragged one lands; no UI | yes |
+| `sch_boards`, `sch_cards`, `sch_task_board` | the board's parts in the style in use, a task's card, and both as a widget | |
+| `sch_text` | text wrapped in rows as Schevana's editor wraps it | yes |
 | `app_*` | an app each | |
 
 ## Tests
@@ -87,9 +90,10 @@ ports/aether/tests/run.sh
 - **translator**: the written files are what the translator writes now.
 - **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
   what they compute and draw; `trace.ae` does the same with the ports;
-  `compare.ss` holds the lists to each other, line by line. About 60,000
-  lines, over sixteen scenarios.
-- **unit**: the window manager, the board, the Lisp, the crew, the notices.
+  `compare.ss` holds the lists to each other, line by line. About 61,000
+  lines, over eighteen scenarios.
+- **unit**: the window manager, the board, the Lisp, the crew, the notices, a
+  board's lanes.
 - **desktop**: the real program, driven by presses, drags and keys.
 
 The oracle doesn't cover Springies' and Boids' own random kicks (Schevana
@@ -103,7 +107,7 @@ even compiled.
 ## What differs from Schevana
 
 - The styles draw the windows' frames, the bars, the wallpaper, the menus,
-  the toasts, and the buttons, sliders, switches and tabs, and set the palette, the
+  the toasts, the Tasks board, and the buttons, sliders, switches and tabs, and set the palette, the
   text's size and, where the port draws the text itself, the face. Text
   fields are the toolkit's in the style's colors: the styles' own are
   still to come, and so are Medley's outside scroll bar and shading a
@@ -116,8 +120,8 @@ even compiled.
 - Paints and compute shaders run on the CPU, on four threads, at half the
   size. Boids 3D takes up to 2000 birds, not 4096.
 - Pipeline shows the drawing's records; there is no GPU tape to show.
-- The look isn't saved, and cards aren't dragged on the Tasks board: their
-  status is chosen instead.
+- The look isn't saved. The Tasks board has no scroll bar of its own (the
+  wheel scrolls a column) and a card has no menu.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.
 

@@ -23,7 +23,7 @@ exports (
     text_face_extent, font_char_width, font_size, font_face, face_of,
     font_itself, draw_scale, text_within, text_fit_spaced,
     is_recording, note_shape, record_drawing, recorded, recording_done, drawn_count, only_first,
-    hour_of, minute_of, second_of, moment
+    hour_of, minute_of, second_of, moment, BOLD
 )
 
 import std.math
@@ -215,6 +215,7 @@ font(role: string) -> Font {
             return font(string.substring(own, 1, string.length(own)))
         }
         if cut < 0 { return font(own) }
+        if string.starts_with(own, "+") == 1 { return font_made(own) }
         size, _bad = string.to_float(string.substring(own, cut + 1, string.length(own)))
         return Font { family: string.substring(own, 0, cut), size: size, flags: 0 }
     }
@@ -248,6 +249,18 @@ dot(f: Font, b: *Face) -> float { return f.size / b.size }
 
 font_char_width(f: Font) -> float { return text_width("M", f) }
 
+// A font made from another role's: "+ui|-3|bold" is that much bigger, and
+// bold.
+font_made(rule: string) -> Font {
+    parts = string.split(rule, "|")
+    defer string.array_free(parts)
+    role = string.array_get(parts, 0)
+    from = font(string.substring(role, 1, string.length(role)))
+    by, _bad = string.to_float(string.array_get(parts, 1))
+    bold = string.array_size(parts) > 2
+    return Font { family: from.family, size: from.size + by,
+                  flags: if bold { from.flags | BOLD } else { from.flags } }
+}
 font_of(family: string, size: int, weight: string) -> Font {
     return Font { family: if family == "sans-serif" { "" } else { family },
                   size: size as float,

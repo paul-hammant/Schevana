@@ -105,7 +105,11 @@ refresh_colors() {
         // a default: a palette may give the color itself
         if c != none && !sch_theme.is_given(n) {
             names.push(n)
-            inks.push(c!)
+            // the CADR's gray has more ink than Genera's
+            darker = n == "genera-gray" && look() == "cadr"
+            inks.push(if darker {
+                stipple(ink("text"), clear_ink()).row("#...").row("....").row("..#.").row("....")
+            } else { c! })
             set_own_inks(names, inks)
         }
     }

@@ -1,0 +1,165 @@
+// sch_cards: a task's card, w wide: how high it is, and its drawing with the
+// parts of the style in use.
+
+exports (card_height, draw_task_card, title_lines, status_ink, face_size)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (theme, flag_glyph)
+import sch_board (sign)
+import sch_boards (*)
+import sch_text (wrap_lines)
+import sch_tasks
+import sch_tasks (Task, NO_DATE)
+
+face_size() -> float { return round_even(font_line_height(font("ui-small")) + 7.0) }
+mark_size() -> float { return round_even(font_line_height(font("ui")) * 0.8) }
+
+// The title's lines on a card: three at most.
+title_lines(t: *Task, w: float) -> (string[], bool) {
+    lines, cut = wrap_lines(sch_tasks.title_of(t), w - 2.0 * card_pad(), font("ui"), 3)
+    return (lines, cut)
+}
+
+card_height(t: *Task, w: float) -> float {
+    lines, _cut = title_lines(t, w)
+    _cw, ch = chip_size("")
+    h = card_pad() + face_size() + 6.0 + lines.len * font_line_height(font("ui")) + card_pad()
+    if t.tags.len > 0 { h = h + 6.0 + ch }
+    if t.due != NO_DATE || t.checks.len > 0 {
+        h = h + 6.0 + font_line_height(font("ui-small")) + 3.0
+    }
+    return round_even(h)
+}
+
+status_ink(s: string) -> Ink {
+    return match s {
+        "doing" -> ink("accent")
+        "review" -> ink("magenta")
+        "done" -> ink("green")
+        _ -> ink("text-faint")
+    }
+}
+
+priority_mark(x: float, y: float, s: float, p: string) {
+    n = 4 - sch_tasks.rank(sch_tasks.priorities(), p)
+    _w = draw_mark(x, y, s, sign("level", n, 4), match p {
+        "urgent" -> ink("red")
+        "high" -> ink("orange")
+        "normal" -> ink("text-dim")
+        _ -> ink("text-faint")
+    })
+}
+
+kind_mark(x: float, y: float, s: float, kind: string) {
+    _w = match kind {
+        "bug" -> draw_mark(x, y, s, sign("circle", 0, 0), ink("red"))
+        "feature" -> draw_mark(x, y, s, sign("diamond", 0, 0), ink("accent"))
+        _ -> draw_mark(x, y, s, sign("square", 0, 0), ink("text-dim"))
+    }
+}
+
+// How wide the tags that fit in room are, and how many are left out. The
+// first is cut if it must be.
+tag_widths(tags: string[], room: float) -> (float[], int) {
+    out = make([]float, 0)
+    used = 0.0
+    for (i = 0; i < tags.len; i++) {
+        left = tags.len - i - 1
+        w, _h = chip_size(tags[i])
+        u = used + w + (if i == 0 { 0.0 } else { 4.0 })
+        rest = room - more_width(left)
+        if u > rest {
+            if i > 0 { return (out, left + 1) }
+            out.push(fmax(0.0, rest))
+            return (out, left)
+        }
+        out.push(w)
+        used = u
+    }
+    return (out, 0)
+}
+// "+2", and the gap before it.
+more_width(n: int) -> float {
+    return if n == 0 { 0.0 } else { 4.0 + text_width("+${n}", font("ui-small")) }
+}
+
+// Draws the card. Flags: hover, selected, floating (while dragged), blocked.
+draw_task_card(x: float, y: float, w: float, h: float, flags: string[], t: *Task,
+               now: int) {
+    small = font("ui-small")
+    lh = font_line_height(font("ui"))
+    sh = font_line_height(small)
+    a = face_size()
+    m = mark_size()
+    p = card_pad()
+    y1 = y + p
+    right = x + w - p
+    fill_box(x, y, w, h, ink("bg-2"),
+             if theme("corner-radius") <= 0.0 { 0.0 } else { card_radius() })
+    draw_card(x, y, w, h, flags)
+
+    my = y1 + (a - m) / 2.0
+    priority_mark(x + p, my, m, t.priority)
+    kind_mark(x + p + 6.0 + m, my, m, t.kind)
+    end = draw_text(x + p + 14.0 + 2.0 * m, y1 + (a - sh) / 2.0,
+                    sch_tasks.label_of(t), ink("text-faint"), small)
+    if has_text("blocked", flags) {
+        _b = draw_mark(end + 6.0, my, m, sign("blocked", 0, 0), ink("orange"))
+    }
+    none_ = make([]string, 0)
+    if t.assignee != "" {
+        aw, ah = avatar_size(none_, t.assignee)
+        draw_avatar(right - aw, y1 + (a - ah) / 2.0, aw, ah, none_, t.assignee)
+    }
+
+    ty = y1 + a + 6.0
+    lines, _cut = title_lines(t, w)
+    title = ink(if t.title == "" { "text-faint" } else if t.status == "done" {
+        "text-dim" } else { "text" })
+    for (i = 0; i < lines.len; i++) {
+        _e = draw_text(x + p, ty + i * lh, lines[i], title, font("ui"))
+    }
+    fy = ty + lh * lines.len + 6.0
+    if t.tags.len > 0 { fy = draw_tags(x + p, fy, w - 2.0 * p, t.tags) }
+
+    done = sch_tasks.checks_done(t)
+    n = t.checks.len
+    label = "${done}/${n}"
+    bar_w = round_even(2.0 * lh)
+    bar_h = theme("progress-height")
+    lx = right - bar_w - 6.0 - text_width(label, small)
+    check_x = lx - sh - 2.0
+    if t.due != NO_DATE {
+        late = if sch_tasks.is_overdue(t, now) { "past" }
+               else if t.due == now && t.status != "done" { "today" } else { "" }
+        draw_due(x + p, fy, (if n > 0 { check_x - 6.0 } else { right }) - x - p,
+                 sch_tasks.due_label(t, now), late, small)
+    }
+    if n > 0 {
+        flag_glyph(check_x, fy, sh, sh, strings(["quiet"]), "check")
+        _e = draw_text(lx, fy, label, ink("text-faint"), small)
+        draw_progress(right - bar_w, fy + (sh - bar_h) / 2.0, bar_w, bar_h,
+                      none_, done as float / n)
+    }
+}
+
+// Draws the tags in a row, as many as there is room for, and returns the y
+// below them. The last one says so, where nothing follows it.
+draw_tags(x: float, y: float, room: float, tags: string[]) -> float {
+    ws, more = tag_widths(tags, room)
+    _w, ch = chip_size("")
+    cx = x
+    for (i = 0; i < ws.len; i++) {
+        flags = make([]string, 0)
+        if more == 0 && i == ws.len - 1 { flags.push("last") }
+        draw_chip(cx, y, ws[i], ch, flags, tags[i])
+        cx = cx + ws[i] + 4.0
+    }
+    if more > 0 {
+        sh = font_line_height(font("ui-small"))
+        _e = draw_text(cx, y + (ch - sh) / 2.0, "+${more}", ink("text-faint"), font("ui-small"))
+    }
+    return y + ch + 6.0
+}

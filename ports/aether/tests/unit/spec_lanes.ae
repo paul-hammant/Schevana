@@ -1,0 +1,79 @@
+// spec_lanes: where a board's cards lie, and where a dragged one lands.
+import std.spec
+import sch_lanes (*)
+
+// Three cards 40, 60 and 40 high, 10 apart, under a heading 30 high, in a
+// column at 100, 20 that is 200 wide and `high` high.
+three(high: float, scroll: float) -> Lane {
+    ids = make([]int, 0)
+    ids.push(7)
+    ids.push(8)
+    ids.push(9)
+    heights = make([]float, 0)
+    heights.push(40.0)
+    heights.push(60.0)
+    heights.push(40.0)
+    return Lane { status: "todo", x: 100.0, y: 20.0, w: 200.0, h: high,
+                  ids: ids, heights: heights, scroll: scroll,
+                  room: Insets { left: 5.0, right: 15.0, first: 10.0,
+                                 between: 10.0, header: 30.0 } }
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "columns") {
+        spec.it("share the width, with a gap between and a pad around") callback {
+            xs, w = lanes_across(440.0, 4, 10.0, 20.0)
+            spec.assert_true(w == 90.0, "each 90")
+            spec.assert_true(xs[0] == 10.0 && xs[3] == 340.0, "first and last")
+        }
+        spec.it("take what is nearest them") callback {
+            xs, w = lanes_across(440.0, 4, 10.0, 20.0)
+            spec.assert_eq(lane_at(xs, w, 20.0, 109.0), 0, "in the gap's first half")
+            spec.assert_eq(lane_at(xs, w, 20.0, 110.0), 1, "in its second")
+            spec.assert_eq(lane_at(xs, w, 20.0, -50.0), 0, "left of all")
+            spec.assert_eq(lane_at(xs, w, 20.0, 999.0), 3, "right of all")
+        }
+    }
+    spec.describe(fw, "a card") {
+        spec.it("is found by a point in it") callback {
+            l = three(300.0, 0.0)
+            spec.assert_eq(card_at(l, 110.0, 60.0), 7, "at the first's top")
+            spec.assert_eq(card_at(l, 110.0, 105.0), 0, "between two")
+            spec.assert_eq(card_at(l, 110.0, 110.0), 8, "the second")
+            spec.assert_eq(card_at(l, 104.0, 60.0), 0, "left of it")
+            spec.assert_eq(card_at(l, 285.0, 60.0), 0, "right of it")
+        }
+        spec.it("isn't found under the heading it scrolled below") callback {
+            l = three(120.0, 30.0)
+            spec.assert_eq(card_at(l, 110.0, 45.0), 0, "the heading")
+            spec.assert_eq(card_at(l, 110.0, 55.0), 7, "what shows of it")
+        }
+    }
+    spec.describe(fw, "a dragged card") {
+        spec.it("lands before the first whose middle is below it") callback {
+            l = three(300.0, 0.0)
+            spec.assert_eq(before_of(l, slot_at(l, 0.0)), 7, "over all")
+            spec.assert_eq(before_of(l, slot_at(l, 79.0)), 7, "in the first's upper half")
+            spec.assert_eq(before_of(l, slot_at(l, 81.0)), 8, "in its lower half")
+            spec.assert_eq(before_of(l, slot_at(l, 999.0)), 0, "under all: at the end")
+        }
+    }
+    spec.describe(fw, "a column that is too long") {
+        spec.it("scrolls to its end and no further") callback {
+            // 30 + 10 + 40 + 10 + 60 + 10 + 40 + 10 is 210 high
+            spec.assert_true(most_scroll(three(120.0, 0.0)) == 90.0, "the rest")
+            spec.assert_true(most_scroll(three(120.0, 50.0)) == 90.0, "wherever it is")
+            spec.assert_true(most_scroll(three(300.0, 0.0)) == 0.0, "none that fits")
+            spec.assert_true(scroll_to(three(120.0, 0.0), 500.0) == 90.0, "stops")
+            spec.assert_true(scroll_to(three(120.0, 0.0), -5.0) == 0.0, "at both ends")
+        }
+        spec.it("moves a card into view, and only as far as it must") callback {
+            spec.assert_true(reveal(three(120.0, 0.0), 7) == 0.0, "it is")
+            spec.assert_true(reveal(three(120.0, 0.0), 8) == 40.0, "up from below")
+            spec.assert_true(reveal(three(120.0, 90.0), 7) == 0.0, "down from above")
+            spec.assert_true(reveal(three(120.0, 20.0), 5) == 20.0, "no such card")
+        }
+    }
+    return spec.run_summary(fw)
+}

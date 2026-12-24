@@ -20,6 +20,12 @@ import sch_style (*)
 import sch_controls (*)
 import sch_menu (*)
 import sch_menus (*)
+import sch_board (sign)
+import sch_boards
+import sch_cards
+import sch_tasks
+import sch_tasks (Check, Task, NO_DATE)
+import ui.civildate
 import sch_toasts
 import sch_bars (Shown, BarView, see_bars)
 import flock_rules (*)
@@ -248,6 +254,112 @@ say_menu(style: string, n: int, m: Menu, chosen: string, held: bool) {
     print_drawing()
 }
 
+boards() {
+    for s in ["spine", "curses", "halo", "interlisp", "adwaita", "gnome", "cons",
+              "genera", "cadr"] { say_boards(s) }
+}
+
+say_boards(style: string) {
+    _u = use_style(style)
+    println("boards ${style} ")
+    none_ = make([]string, 0)
+    record_drawing()   // text is as wide as it is when it is noted
+    cw, ch = sch_boards.chip_size("desktop")
+    println("chip ${n2(cw)} ${n2(ch)} ")
+    aw, ah = sch_boards.avatar_size(none_, "Pavel Uvarov")
+    println("avatar ${n2(aw)} ${n2(ah)} ")
+    println("radius ${n2(sch_boards.card_radius())} ")
+    println("pad ${n2(sch_boards.card_pad())} ")
+    a, b, c, d = sch_boards.column_insets()
+    println("column ${n2(a)} ${n2(b)} ${n2(c)} ${n2(d)} ")
+    l, r = sch_boards.card_insets()
+    println("cards ${n2(l)} ${n2(r)} ")
+    println("header ${n2(sch_boards.header_height())} ")
+    for f in ["well", "toolbar", "footer", "side", "nav", "page", "floating side"] {
+        sch_boards.draw_surface(10.0, 20.0, 200.0, 300.0, words_of(f))
+    }
+    for f in ["", "hover", "selected", "floating", "hover selected"] {
+        sch_boards.draw_card(20.0, 60.0, 180.0, 90.0, words_of(f))
+    }
+    sch_boards.draw_chip(30.0, 70.0, 80.0, 21.0, words_of(""), "desktop")
+    sch_boards.draw_chip(30.0, 70.0, 60.0, 21.0, words_of("last"), "a long tag, cut")
+    sch_boards.draw_chip(30.0, 70.0, 30.0, 21.0, words_of(""), "gpu")
+    sch_boards.draw_chip(30.0, 70.0, 90.0, 21.0, words_of("last"), "core")
+    for who in ["Claude", "Pavel Uvarov", "ada"] {
+        sch_boards.draw_avatar(150.0, 64.0, 22.0, 22.0, words_of(""), who)
+    }
+    kinds = strings(["level", "level", "level", "circle", "diamond", "square",
+                     "blocked", "dot"])
+    levels = ints([1, 3, 4, 0, 0, 0, 0, 0])
+    colors = strings(["text-faint", "orange", "red", "red", "accent", "text-dim",
+                      "orange", "green"])
+    for (i = 0; i < kinds.len; i++) {
+        _m = sch_boards.draw_mark(40.0, 50.0, 12.0, sign(kinds[i], levels[i], 4),
+                                  ink(colors[i]))
+    }
+    for late in ["past", "today", ""] {
+        sch_boards.draw_due(40.0, 90.0, 70.0, "Overdue 3 d", late, font("ui-small"))
+    }
+    for frac in [0.0, 0.25, 1.0] {
+        sch_boards.draw_progress(40.0, 100.0, 32.0, 13.0, words_of(""), frac)
+    }
+    sch_boards.draw_column(10.0, 20.0, 200.0, 300.0, words_of(""), "In progress",
+                           12, ink("accent"), "No tasks")
+    sch_boards.draw_column(10.0, 20.0, 200.0, 300.0, words_of("empty"), "In progress",
+                           0, ink("accent"), "No tasks")
+    sch_boards.draw_slot(20.0, 60.0, 180.0, 90.0)
+    sch_boards.draw_link(20.0, 60.0, 160.0, 90.0, words_of(""), 10.0, false)
+    sch_boards.draw_link(20.0, 60.0, 160.0, 90.0, words_of("selected"), 10.0, false)
+    sch_boards.draw_link(20.0, 60.0, 160.0, 90.0, words_of(""), 10.0, true)
+    print_drawing()
+}
+
+card(id: int, title: string, status: string, kind: string, priority: string,
+     who: string, tags: string, due: int, done: int, checks: int, w: float,
+     flags: string) {
+    b = sch_tasks.new_board()
+    t = sch_tasks.new_task(b, title)
+    t.id = id
+    t.status = status
+    t.kind = kind
+    t.priority = priority
+    t.assignee = who
+    t.tags = words_of(tags)
+    t.due = due
+    for (i = 0; i < checks; i++) {
+        t.checks.push(Check { text: "a step", done: i < done })
+    }
+    record_drawing()
+    h = sch_cards.card_height(t, w)
+    println("card ${n2(h)} ")
+    sch_cards.draw_task_card(20.0, 30.0, w, h, words_of(flags), t,
+                             civildate.date_of(2026, 12, 24))
+    print_drawing()
+}
+
+cards() {
+    _u = use_style("spine")
+    for name in ["check", "cross", "plus", "minus", "chevron-down",
+                 "chevron-up", "chevron-left", "chevron-right"] {
+        println("glyph ${name} ")
+        record_drawing()
+        flag_glyph(10.0, 20.0, 16.0, 12.0, words_of("hover"), name)
+        print_drawing()
+    }
+    d = civildate.date_of(2026, 12, 24)
+    card(1, "Plan", "todo", "chore", "low", "", "", NO_DATE, 0, 0, 200.0, "")
+    card(2, "Fix the menu that opens in the wrong place at times", "doing",
+         "bug", "urgent", "Pavel Uvarov", "ui desktop", d - 2, 1, 3, 180.0,
+         "selected blocked")
+    card(3, "", "done", "feature", "high", "Claude", "gpu", d, 2, 2, 150.0, "hover")
+    card(14, "A title of many words, which goes on for longer than the three lines that a card has room for, and is cut",
+         "review", "feature", "normal", "ada", "documents platform performance core",
+         d + 10, 0, 0, 220.0, "floating")
+    card(105, "set-window-title-and-everything-else-of-it! breaks", "todo", "bug",
+         "high", "", "a-very-long-tag-that-is-cut core", d + 1, 0, 12, 160.0, "blocked")
+    card(6, "Waits", "done", "chore", "normal", "", "", d - 23, 0, 0, 200.0, "")
+}
+
 // The parts a style has, over the states a control may be in.
 controls() {
     states = strings(["", "hover", "pressed hover", "focused", "disabled",
@@ -304,14 +416,10 @@ controls() {
 words_of(s: string) -> string[] {
     out = make([]string, 0)
     if s == "" { return out }
-    for (i = 0; i < 2; i++) {
-        cut = string.index_of(s, " ")
-        if cut < 0 {
-            out.push(s)
-            return out
-        }
-        out.push(string.substring(s, 0, cut))
-        s = string.substring(s, cut + 1, string.length(s))
+    parts = string.split(s, " ")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        out.push(string.copy(string.array_get(parts, i)))
     }
     return out
 }
@@ -594,6 +702,8 @@ main() {
         "bars" -> { bars() }
         "controls" -> { controls() }
         "menus" -> { menus() }
+        "boards" -> { boards() }
+        "cards" -> { cards() }
         "frames" -> { frames() }
         "rules" -> { flocking_rules() }
         "rings" -> { rings_paints() }

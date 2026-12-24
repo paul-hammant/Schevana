@@ -180,15 +180,15 @@ theme(key: string) -> float {
         return round_even(if look() == "cadr" { font_line_height(font("mono")) }
                           else { font_ascent(font("ui")) })
     }
-    ruled = menu_rule(key)
+    ruled = made_size(key)
     if ruled > 0.0 { return ruled }
     same = look_alias(key)
     if same != "" { return theme(same) }
     return look_number(key)
 }
 
-// The menus' sizes that a style makes from its fonts, or 0 for the rest.
-menu_rule(key: string) -> float {
+// The sizes that a style makes from its fonts, or 0 for the rest.
+made_size(key: string) -> float {
     if key == "menu-item-height" {
         line = round_even(font_line_height(font("menu-font")))
         return match look() {
@@ -201,8 +201,14 @@ menu_rule(key: string) -> float {
     }
     if look() == "cons" {
         if key == "menu-separator-height" { return cons_arrow() }
-        if key == "menu-pad" || key == "menu-text-x" {
-            return 2.0 * round_even(0.15 * cons_cell())
+        if key == "menu-pad" || key == "menu-text-x" ||
+                key == "scrollbar-margin" { return cons_space() }
+        if key == "scrollbar-width" { return 2.0 * cons_space() }
+    }
+    if key == "progress-height" {
+        if look() == "cadr" { return font_line_height(font("ui-small")) }
+        if look_text(key) == "" {
+            return fmax(4.0, round_even(0.4 * font_line_height(font("ui"))))
         }
     }
     return 0.0
@@ -210,6 +216,7 @@ menu_rule(key: string) -> float {
 cons_cell() -> float {
     return 2.0 * math.floor((round_even(font_line_height(font("title"))) + 6.0) / 2.0)
 }
+cons_space() -> float { return 2.0 * round_even(0.15 * cons_cell()) }
 cons_arrow() -> float { return 2.0 * round_even(0.35 * cons_cell()) }
 
 // The color that a setting names.
@@ -254,6 +261,7 @@ ui_draw_glyph(x: float, y: float, w: float, h: float, marks: Mark[],
     c = ink("text-dim")
     t = 1.0
     for m in marks { if m.of_ink { c = m.c } else { t = m.width } }
+    lw = fmax(1.5, 0.13 * s)
     match name {
         "close" -> {
             draw_line(ox, oy, ox + s, oy + s, c, t)
@@ -268,10 +276,31 @@ ui_draw_glyph(x: float, y: float, w: float, h: float, marks: Mark[],
         }
         "check" -> {
             draw_polyline([at(0.2, 0.52, ox, oy, s), at(0.42, 0.74, ox, oy, s),
-                           at(0.8, 0.3, ox, oy, s)], c, fmax(1.5, 0.13 * s))
+                           at(0.8, 0.3, ox, oy, s)], c, lw)
         }
+        "cross" -> {
+            draw_polyline([at(0.28, 0.28, ox, oy, s), at(0.72, 0.72, ox, oy, s)], c, lw)
+            draw_polyline([at(0.72, 0.28, ox, oy, s), at(0.28, 0.72, ox, oy, s)], c, lw)
+        }
+        "plus" -> {
+            draw_polyline([at(0.5, 0.2, ox, oy, s), at(0.5, 0.8, ox, oy, s)], c, lw)
+            draw_polyline([at(0.2, 0.5, ox, oy, s), at(0.8, 0.5, ox, oy, s)], c, lw)
+        }
+        "minus" -> {
+            draw_polyline([at(0.2, 0.5, ox, oy, s), at(0.8, 0.5, ox, oy, s)], c, lw)
+        }
+        "chevron-down" -> { chevron([0.25, 0.38, 0.5, 0.63, 0.75, 0.38], ox, oy, s, c) }
+        "chevron-up" -> { chevron([0.25, 0.62, 0.5, 0.37, 0.75, 0.62], ox, oy, s, c) }
+        "chevron-left" -> { chevron([0.62, 0.25, 0.37, 0.5, 0.62, 0.75], ox, oy, s, c) }
+        "chevron-right" -> { chevron([0.38, 0.25, 0.63, 0.5, 0.38, 0.75], ox, oy, s, c) }
         _ -> { panic("no glyph ${name}") }
     }
+}
+
+// Three points of a square s wide, by their shares of it, joined by a line.
+chevron(at_: float[], x: float, y: float, s: float, c: Ink) {
+    draw_polyline([at(at_[0], at_[1], x, y, s), at(at_[2], at_[3], x, y, s),
+                   at(at_[4], at_[5], x, y, s)], c, fmax(1.5, 0.13 * s))
 }
 
 // A point of a glyph's square, by its shares of the side.

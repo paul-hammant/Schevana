@@ -1,0 +1,200 @@
+// sch_boards: a board drawn as the style in use draws it: its columns, cards,
+// tags, marks, dates and faces. A style with none of its own has the plain
+// ones, in its colors.
+
+exports (
+    draw_surface, draw_chip, chip_size, draw_card, card_radius, card_pad,
+    draw_avatar, avatar_size, draw_progress, draw_mark, draw_due,
+    draw_column, column_insets, card_insets, header_height, draw_slot,
+    draw_link
+)
+
+import sch_core (*)
+import sch_draw (Ink, Font)
+import sch_look (look)
+import sch_board (Sign)
+import boards_plain
+import boards_adwaita
+import boards_cons
+import boards_genera
+
+// A panel's ground. Flags: well, toolbar, footer, side, nav; floating.
+draw_surface(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { boards_adwaita.surface(x, y, w, h, flags) }
+        "gnome" -> { boards_adwaita.surface(x, y, w, h, flags) }
+        "cons" -> { boards_cons.surface(x, y, w, h, flags) }
+        "genera" -> { boards_genera.surface(x, y, w, h, flags) }
+        "cadr" -> { boards_genera.surface(x, y, w, h, flags) }
+        _ -> { boards_plain.draw_surface(x, y, w, h, flags) }
+    }
+}
+
+// A tag.
+draw_chip(x: float, y: float, w: float, h: float, flags: string[], label: string) {
+    match look() {
+        "adwaita" -> { boards_adwaita.chip(x, y, w, h, flags, label) }
+        "gnome" -> { boards_adwaita.chip(x, y, w, h, flags, label) }
+        "cons" -> { boards_cons.chip(x, y, w, h, flags, label) }
+        "genera" -> { boards_genera.chip(x, y, w, h, flags, label) }
+        "cadr" -> { boards_genera.chip(x, y, w, h, flags, label) }
+        _ -> { boards_plain.draw_chip(x, y, w, h, flags, label) }
+    }
+}
+
+chip_size(label: string) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "adwaita" -> { a, b = boards_adwaita.chip_size(label, false) }
+        "gnome" -> { a, b = boards_adwaita.chip_size(label, false) }
+        "cons" -> { a, b = boards_cons.chip_size(label, false) }
+        "genera" -> { a, b = boards_genera.chip_size(label, false) }
+        "cadr" -> { a, b = boards_genera.chip_size(label, false) }
+        _ -> { a, b = boards_plain.chip_size(label, false) }
+    }
+    return (a, b)
+}
+
+// A card's edge, over what is in it. Flags: hover, selected, floating.
+draw_card(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { boards_adwaita.card(x, y, w, h, flags) }
+        "gnome" -> { boards_adwaita.card(x, y, w, h, flags) }
+        "cons" -> { boards_cons.card(x, y, w, h, flags) }
+        "genera" -> { boards_genera.card(x, y, w, h, flags) }
+        "cadr" -> { boards_genera.card(x, y, w, h, flags) }
+        _ -> { boards_plain.draw_card(x, y, w, h, flags) }
+    }
+}
+
+card_radius() -> float {
+    return match look() {
+        "adwaita" -> boards_adwaita.card_radius()
+        "gnome" -> boards_adwaita.card_radius()
+        _ -> boards_plain.card_radius()
+    }
+}
+
+card_pad() -> float {
+    return match look() {
+        "cons" -> boards_cons.card_pad()
+        _ -> boards_plain.card_pad()
+    }
+}
+
+// Who has a task, by initials.
+draw_avatar(x: float, y: float, w: float, h: float, flags: string[], name: string) {
+    match look() {
+        "adwaita" -> { boards_adwaita.avatar(x, y, w, h, flags, name) }
+        "gnome" -> { boards_adwaita.avatar(x, y, w, h, flags, name) }
+        "cons" -> { boards_cons.avatar(x, y, w, h, flags, name) }
+        "genera" -> { boards_genera.avatar(x, y, w, h, flags, name) }
+        "cadr" -> { boards_genera.avatar(x, y, w, h, flags, name) }
+        _ -> { boards_plain.draw_avatar(x, y, w, h, flags, name) }
+    }
+}
+
+avatar_size(flags: string[], name: string) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "genera" -> { a, b = boards_genera.avatar_size(flags, name) }
+        "cadr" -> { a, b = boards_genera.avatar_size(flags, name) }
+        _ -> { a, b = boards_plain.avatar_size(flags, name) }
+    }
+    return (a, b)
+}
+
+// How much is done, 0 to 1.
+draw_progress(x: float, y: float, w: float, h: float, flags: string[], frac: float) {
+    match look() {
+        "adwaita" -> { boards_adwaita.progress(x, y, w, h, flags, frac) }
+        "gnome" -> { boards_adwaita.progress(x, y, w, h, flags, frac) }
+        "cons" -> { boards_cons.progress(x, y, w, h, flags, frac) }
+        "genera" -> { boards_genera.progress(x, y, w, h, flags, frac) }
+        "cadr" -> { boards_genera.cadr_progress(x, y, w, h, flags, frac) }
+        _ -> { boards_plain.draw_progress(x, y, w, h, flags, frac) }
+    }
+}
+
+// A mark s across. Returns how wide it was.
+draw_mark(x: float, y: float, s: float, mark: Sign, color: Ink) -> float {
+    return match look() {
+        "genera" -> boards_genera.mark(x, y, s, mark, color)
+        "cadr" -> boards_genera.mark(x, y, s, mark, color)
+        _ -> boards_plain.draw_mark(x, y, s, mark, color)
+    }
+}
+
+// A due date; late is past, today or "".
+draw_due(x: float, y: float, w: float, label: string, late: string, f: Font) {
+    match look() {
+        "genera" -> { _e = boards_genera.due(x, y, w, label, late, f) }
+        "cadr" -> { _e = boards_genera.due(x, y, w, label, late, f) }
+        _ -> { _e = boards_plain.draw_due(x, y, w, label, late, f) }
+    }
+}
+
+// A column's well and heading. The flag empty: it says so.
+draw_column(x: float, y: float, w: float, h: float, flags: string[],
+            label: string, count: int, dot: Ink, empty: string) {
+    match look() {
+        "adwaita" -> { boards_adwaita.ui_draw_board_column(x, y, w, h, flags, label, count, dot, empty) }
+        "gnome" -> { boards_adwaita.ui_draw_board_column(x, y, w, h, flags, label, count, dot, empty) }
+        "cons" -> { boards_cons.board_column(x, y, w, h, flags, label, count, dot, empty) }
+        "genera" -> { boards_genera.ui_draw_board_column(x, y, w, h, flags, label, count, dot, empty) }
+        "cadr" -> { boards_genera.ui_draw_board_column(x, y, w, h, flags, label, count, dot, empty) }
+        _ -> { boards_plain.draw_board_column(x, y, w, h, flags, label, count, dot, empty) }
+    }
+}
+
+// Beside the cards, above the first, between two, and beside the +.
+column_insets() -> (float, float, float, float) {
+    a = 0.0
+    b = 0.0
+    c = 0.0
+    d = 0.0
+    match look() {
+        "cons" -> { a, b, c, d = boards_cons.board_column_insets() }
+        _ -> { a, b, c, d = boards_plain.board_column_insets() }
+    }
+    return (a, b, c, d)
+}
+
+// At the left and the right of a column's cards.
+card_insets() -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "cons" -> { a, b = boards_cons.board_card_insets() }
+        _ -> { a, b = boards_plain.board_card_insets() }
+    }
+    return (a, b)
+}
+
+header_height() -> float {
+    return match look() {
+        "cons" -> boards_cons.board_header_height()
+        _ -> boards_plain.board_header_height()
+    }
+}
+
+// Where a dragged card would land.
+draw_slot(x: float, y: float, w: float, h: float) {
+    match look() {
+        "cons" -> { boards_cons.board_slot(x, y, w, h) }
+        "genera" -> { boards_genera.board_slot(x, y, w, h) }
+        "cadr" -> { boards_genera.board_slot(x, y, w, h) }
+        _ -> { boards_plain.draw_board_slot(x, y, w, h) }
+    }
+}
+
+// What links a card to the next, gap below it, or says that it is the last:
+// Cons's pointer, and nothing elsewhere.
+draw_link(x: float, y: float, w: float, h: float, flags: string[], gap: float,
+          is_last: bool) {
+    if look() == "cons" {
+        boards_cons.board_link(x, y, w, h, flags, gap, is_last)
+    }
+}
