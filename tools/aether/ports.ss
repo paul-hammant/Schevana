@@ -411,11 +411,11 @@
     (define settings-file "schevana/apps/settings.sls")
     (define common (cadr (made-value "schevana/core/theme.sls"
                                      'common-options)))
-    ;; a palette for the dark needs the system's word on it, and a typeface
-    ;; the toolkit's
-    (define left-out '(palette-dark ui-font mono-font))
+    ;; a palette for the dark needs the system's word on it
+    (define left-out '(palette-dark))
     (define behaviors
-      (let ([has '(menu-hover scrollbar-show)])
+      (let ([has '(title-double-click title-wheel menu-hover mouse-doc
+                   scrollbar-show scrollbar-side)])
         (filter (lambda (o) (memq (car o) has))
                 (cadr (made-value settings-file 'settings-behaviors)))))
     (define (settings-of name)
@@ -449,7 +449,9 @@
                       [own? "Own"]
                       [(memq (car kind) '(palette color)) "Colors"]
                       [(eq? (car kind) 'wallpaper) "Desktop"]
-                      [(memq (car o) '(ui-font-size mono-font-size)) "Text"]
+                      [(memq (car o) '(ui-font ui-font-size mono-font
+                                  mono-font-size))
+                       "Text"]
                       [else "Shape"])
                 (if (number? (car kind)) (number-text (car kind) 'float) "0.0")
                 (if (number? (car kind)) (number-text (cadr kind) 'float)
@@ -458,9 +460,17 @@
                        (join-strings
                         (map choice
                              ;; the bar in the margin goes with the Lisp
-                             ;; machines' clicks, which are their styles'
-                             (remp (lambda (c) (eq? (cdr c) 'bar))
+                             ;; machines' clicks, which are their styles',
+                             ;; and none stands outside a window here
+                             (remp (lambda (c) (memq (cdr c) '(bar outside)))
                                    (car kind)))
+                        "|")]
+                      [(eq? (car kind) 'bool) "On|yes|Off|no"]
+                      [(eq? (car kind) 'typeface)
+                       (join-strings
+                        (map choice
+                             (cadr (made-value settings-file
+                                               'settings-typefaces)))
                         "|")]
                       [(eq? (car kind) 'wallpaper)
                        (join-strings

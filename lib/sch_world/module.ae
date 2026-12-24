@@ -18,9 +18,9 @@ import sch_lisp (*)
 import sch_palettes
 import sch_proc (*)
 import sch_profile (charge, PROCESS)
-import sch_look (look_names)
+import sch_look (look_names, overrides, override_of)
 import sch_tasks
-import sch_style (change, change_color, drop_colors, reset_style)
+import sch_style (change, change_color, drop_colors, reset_style, override, save_style_as, remove_style, hex_color)
 import sch_theme
 import sch_vat (vat_start)
 import tasks.app_tasks
@@ -265,6 +265,12 @@ windows(e: *Env) {
     }
 }
 
+// A value as a setting of the look has it.
+setting_text(v: *Val) -> string {
+    if v.kind == BOOL { return if is_true(v) { "yes" } else { "no" } }
+    return display_val(v)
+}
+
 looks(e: *Env) {
     give(e, "theme", 1, 1) callback |args: ptr[]| {
         key = at(args, 0).text
@@ -302,6 +308,41 @@ looks(e: *Env) {
     }
     give(e, "reset-style!", 0, 0) callback |_args: ptr[]| {
         reset_style()
+        look_changed(shell())
+        return nothing()
+    }
+    // (override! 'ui-font-size 15) holds in every style that honors it, and
+    // (override! 'ui-font-size) is gone again; a color is a number
+    give(e, "override!", 1, 2) callback |args: ptr[]| {
+        key = at(args, 0).text
+        value = if args.len < 2 { "" } else { setting_text(at(args, 1)) }
+        color = sch_theme.is_color(key)
+        if color && args.len > 1 && at(args, 1).kind != NUMBER { return fail("override!: ${key} is a color, #xRRGGBB") }
+        override(if color { "color:${key}" } else { key },
+                 if color && args.len > 1 { hex_color(int_of(at(args, 1), "override!")) } else { value })
+        look_changed(shell())
+        return nothing()
+    }
+    give(e, "theme-overrides", 0, 0) callback |_args: ptr[]| {
+        out = make([]ptr, 0)
+        for k in overrides() {
+            pair = make([]ptr, 0)
+            pair.push(sym(k) as ptr)
+            pair.push(str(override_of(k)) as ptr)
+            out.push(list_of(pair) as ptr)
+        }
+        return list_of(out)
+    }
+    // your changes to the style in use, as a style of their own
+    give(e, "save-style-as!", 1, 1) callback |args: ptr[]| {
+        name, err = save_style_as(display_val(at(args, 0)))
+        if err != "" { return fail("save-style-as!: ${err}") }
+        look_changed(shell())
+        return sym(name)
+    }
+    give(e, "remove-style!", 1, 1) callback |args: ptr[]| {
+        name = display_val(at(args, 0))
+        if !remove_style(name) { return fail("remove-style!: ${name} isn't yours, or another is made from it") }
         look_changed(shell())
         return nothing()
     }

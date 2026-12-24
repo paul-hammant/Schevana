@@ -1,8 +1,10 @@
-// app_settings: Settings: the style, and what it lets you change, on five
+// app_settings: Settings: the style, and what it lets you change, on six
 // tabs. What each style's options are is Schevana's own list (sch_options).
 // A change shows at once, everywhere, and is kept for the style it was made
-// in; a REPL does the same: (set-style! 'genera), (set-palette! 'nord),
-// (set-theme! 'accent #xff9e64), (reset-style!).
+// in, or, once it is pinned, holds in every style that leaves it to you. A
+// REPL does the same: (set-style! 'genera), (set-palette! 'nord),
+// (set-theme! 'accent #xff9e64), (override! 'ui-font-size 15),
+// (save-style-as! "My Genera"), (reset-style!).
 
 exports (open)
 
@@ -21,7 +23,7 @@ import sch_look (*)
 import sch_options (*)
 import sch_palettes
 import sch_preview (draw_style_preview)
-import sch_style (change, change_color, drop_color, reset_style, hex_color, color_from_hex)
+import sch_style (change, put, pin, is_pinned, override, drop_override, reset_style, hex_color, color_from_hex, name_of_title, save_style_as, remove_style)
 import sch_table (*)
 import sch_table
 import sch_theme
@@ -39,9 +41,13 @@ struct View {
     big: int            // the edited color's picture
     slides: Slide[]
     hex: Widget
+    saving: bool        // the style in use is being given a title
+    title: string
+    save: Widget        // its button, and what is said of it
+    about: Widget
 }
 
-const TABS[] = ["Style", "Palette", "Options", "Colors", "Fonts"]
+const TABS[] = ["Style", "Palette", "Options", "Colors", "Fonts", "Display"]
 const CARD_W: int = 134
 const CARD_H: int = 114
 const NAME_W: int = 170     // an option's name
@@ -51,6 +57,7 @@ open(p: *Pane) {
     v = heap.new(View)
     v.pane = p
     v.tab = "Style"
+    v.title = ""
     v.top = scroll_bar(0.0, 0.0, 1.0, 0.0, 1.0, 0.0)
     choose_key(v, "accent")
     build(v)
@@ -67,6 +74,13 @@ changed() { look_changed(shell()) }
 // When the press is over, since what was pressed is made anew.
 soon(does: @keep fn) {
     _t = ui.timer_once(1) callback { call(does) }
+}
+
+anew(v: *View) {
+    soon(|| {
+        ui.clear_children(body(v.pane) as Widget)
+        build(v)
+    })
 }
 
 // A moment later, so that the slider being dragged is not made anew under
@@ -107,7 +121,8 @@ build(v: *View) {
                 "Style" -> { build_styles(v, page as int) }
                 "Palette" -> { build_palettes(page as int) }
                 "Options" -> { build_options(page as int) }
-                _ -> { build_fonts(page as int) }
+                "Fonts" -> { build_fonts(page as int) }
+                _ -> { build_display(v, page as int) }
             }
         }
     }
@@ -149,25 +164,84 @@ build_styles(v: *View, _ctx: ptr) {
     grid(_ctx, 5, 8, 8) {
         for n in look_names() {
             name = n
-            card_picture(look_title(n), n, "", look() == n, changes_of(n).len > 0) callback {
+            card_picture(look_title(n), n, "", look_chosen() == n, changes_of(n).len > 0) callback {
                 soon(|| { _r = restyle(shell(), name) })
             }
         }
     }
-    title = look_title(look())
-    keys = changes_of(look())
+    if v.saving {
+        save_row(v, _ctx)
+        return
+    }
+    title = title_here()
+    keys = changes_of(look_chosen())
     hstack(_ctx, 8) {
         says(if keys.len == 0 { title } else { "${title}, your version" })
         spacer()
+        if made_parent(look_chosen()) != "" {
+            press("Remove ${title}…") callback { ask_remove(v) }
+        }
         reset = press("Reset ${title}") callback { ask_reset(v) }
         turn_off(reset, keys.len == 0)
+        press("Save as new style…") callback {
+            v.saving = true
+            v.title = "My ${title}"
+            anew(v)
+        }
+    }
+}
+
+title_here() -> string { return look_title(look_chosen()) }
+
+save_row(v: *View, _ctx: ptr) {
+    r = hstack(_ctx, 8)
+    name = field(r as int, "The new style's title", "plain") callback |s: string| {
+        v.title = s
+        say_saving(v)
+    }
+    field_width(name, 260)
+    field_set(name, v.title)
+    v.save = press(r as int, "Save") callback {
+        _n, err = save_style_as(v.title)
+        if err != "" { return }
+        v.saving = false
+        soon(|| { changed() })
+    }
+    _c = press(r as int, "Cancel") callback {
+        v.saving = false
+        anew(v)
+    }
+    v.about = faintly(_ctx, "")
+    say_saving(v)
+}
+
+// What Save will do, or why it can't.
+say_saving(v: *View) {
+    name = name_of_title(v.title)
+    taken = name != "" && look_title(name) != ""
+    label_set(v.about, if name == "" { "Type a title." } else if taken {
+        "There is a style named ${name} already." } else {
+        "Saved as ${name}, made from ${title_here()}, which goes back to as it came." })
+    turn_off(v.save, name == "" || taken)
+}
+
+ask_remove(v: *View) {
+    name = look_chosen()
+    title = title_here()
+    parent = look_title(made_parent(name))
+    ask(body(v.pane) as Widget, "Remove ${title}?", "It is yours, and nothing brings it back. ${parent}, which it is made from, takes its place.",
+        strings(["Cancel", "Remove ${title}"]), -1) callback |i: int| {
+        if i != 1 { return }
+        if remove_style(name) { changed() } else {
+            note(shell(), "Another style is made from ${title}", "yellow")
+        }
     }
 }
 
 ask_reset(v: *View) {
-    title = look_title(look())
+    title = title_here()
     named = ""
-    for k in changes_of(look()) {
+    for k in changes_of(look_chosen()) {
         named = "${named}${if named == "" { "" } else { ", " }}${key_title(k)}"
     }
     ask(body(v.pane) as Widget, "Reset ${title}?", "Your changes to ${title} go: ${named}.",
@@ -179,10 +253,41 @@ ask_reset(v: *View) {
     }
 }
 
+// What a setting is called: whose it is too, when it is another style's own.
 key_title(key: string) -> string {
     o = style_option(look(), key)
-    return if o.key != "" { o.title } else if string.starts_with(key, "color:") == 1 {
-        string.substring(key, 6, string.length(key)) } else { key }
+    if o.key != "" { return o.title }
+    if string.starts_with(key, "color:") == 1 { return string.substring(key, 6, string.length(key)) }
+    for n in look_names() {
+        o = style_option(n, key)
+        if o.key != "" { return if o.group == "Own" { "${o.title} (${look_title(n)})" } else { o.title } }
+    }
+    return key
+}
+
+// A setting's value, as its row would say it.
+value_words(key: string, value: string) -> string {
+    if string.starts_with(key, "color:") == 1 { return "#${value}" }
+    if key == "palette" { return sch_palettes.palette_title(value) }
+    for n in look_names() {
+        o = style_option(n, key)
+        if o.key == "" { continue }
+        if o.choices == "" { return "${value} px" }
+        parts = words(o.choices, "|")
+        for (i = 0; i + 1 < parts.len; i += 2) { if parts[i + 1] == value { return parts[i] } }
+    }
+    return value
+}
+
+// Who gives a setting its value.
+source_words(key: string) -> string {
+    kind, who = look_source(key)
+    return match kind {
+        "override" -> "Yours: it holds in every style that leaves it to you."
+        "change" -> "Your change to ${look_title(who)}."
+        "style" -> "${look_title(who)} gives this."
+        _ -> "Built in."
+    }
 }
 
 build_palettes(_ctx: ptr) {
@@ -194,13 +299,13 @@ build_palettes(_ctx: ptr) {
             card_picture(sch_palettes.palette_title(p), look(), p,
                          sch_theme.theme_palette() == p, false) callback {
                 soon(|| {
-                    change("palette", name)
+                    put("palette", name)
                     changed()
                 })
             }
         }
     }
-    revert(_ctx, "palette")
+    marks(hstack(_ctx, 8) as int, "palette", "Palette")
 }
 
 // ---- the options
@@ -216,7 +321,7 @@ words(s: string, by: string) -> string[] {
 }
 
 build_options(_ctx: ptr) {
-    title = look_title(look())
+    title = title_here()
     for g in ["Colors", "Desktop", "Shape", "Own", "Behavior"] {
         first = true
         for k in words(option_keys(look()), " ") {
@@ -228,13 +333,77 @@ build_options(_ctx: ptr) {
             if k == "accent" { accents(_ctx) } else { option_row(_ctx, o) }
         }
     }
+    build_unused(_ctx, title)
+    build_overrides(_ctx)
 }
 
-// Takes a change back, where there is one.
-revert(_ctx: ptr, key: string) {
-    if change_of(key) == "" { return }
+// The style that leaves the most to you has all that styles share.
+const FULLEST: string = "mac"
+
+// What others leave to you and this style sets itself.
+build_unused(_ctx: ptr, title: string) {
+    first = true
+    for k in words(option_keys(FULLEST), " ") {
+        o = style_option(FULLEST, k)
+        if o.group == "Text" || k == "accent" || style_option(look(), k).key != "" { continue }
+        if first { _h = heading(_ctx, "Not used by ${title}") }
+        first = false
+        r = hstack(_ctx, 8)
+        name = faintly(r as int, o.title)
+        label_width(name, NAME_W)
+        _w = faintly(r as int, unused_words(title, k))
+    }
+}
+unused_words(title: string, key: string) -> string {
+    out = "${title} sets this: ${value_words(key, look_text(key))}"
+    if override_of(key) != "" { out = "${out}; yours (${value_words(key, override_of(key))}) does not apply" }
+    return out
+}
+
+// What holds in every style.
+build_overrides(_ctx: ptr) {
+    keys = overrides()
+    if keys.len == 0 { return }
+    _h = heading(_ctx, "In every style")
+    for k in keys {
+        key = k
+        r = hstack(_ctx, 8)
+        name = says(r as int, key_title(k))
+        label_width(name, NAME_W)
+        value = value_words(k, override_of(k))
+        _v = says(r as int, if honors(k) { value } else { "${value}; does not apply here" })
+        _s = spacer(r as int)
+        b = press(r as int, "Drop") callback {
+            soon(|| {
+                drop_override(key)
+                changed()
+            })
+        }
+        ui.a11y_label(b, "Drop ${key_title(k)} in every style")
+    }
+    _b = press(_ctx, "Drop them all") callback {
+        soon(|| {
+            for k in overrides() { drop_override(k) }
+            changed()
+        })
+    }
+}
+
+// After a setting: whether it holds in every style, and taking a change back,
+// where there is one.
+marks(_ctx: ptr, key: string, title: string) {
     k = key
-    _b = press(_ctx, "Back to ${look_title(look())}'s") callback {
+    b = press(_ctx, "In every style") callback {
+        soon(|| {
+            pin(k, !is_pinned(k))
+            changed()
+        })
+    }
+    ui.a11y_label(b, "${title} in every style")
+    _c = chosen(b, is_pinned(key))
+    _t = tip(b, source_words(key))
+    if change_of(key) == "" { return }
+    _b = press(_ctx, "Back to ${title_here()}'s") callback {
         soon(|| {
             change(k, "")
             changed()
@@ -251,7 +420,7 @@ option_row(_ctx: ptr, o: Option) {
         s = slide(r as int, o.title, o.lo, o.hi, fmax(o.lo, fmin(o.hi, number))) callback |v: float| {
             n = round_even(v) as int
             if n != look_number(key) as int {
-                change(key, "${n}")
+                put(key, "${n}")
                 in_a_moment()
             }
         }
@@ -272,12 +441,12 @@ option_row(_ctx: ptr, o: Option) {
         }
         _c = choice(r as int, o.title, "", titles, at) callback |i: int| {
             soon(|| {
-                change(key, values[i])
+                put(key, values[i])
                 changed()
             })
         }
     }
-    revert(r as int, key)
+    marks(r as int, key, o.title)
 }
 
 accents(_ctx: ptr) {
@@ -289,14 +458,14 @@ accents(_ctx: ptr) {
         if color < 0 { continue }
         b = swatch(r as int, rgb(color)) callback {
             soon(|| {
-                change_color("accent", color)
+                put("color:accent", hex_color(color))
                 changed()
             })
         }
-        ui.style_width(b, 40)
+        ui.style_width(b, 30)
         ui.a11y_label(b, "Accent ${k}")
     }
-    revert(r as int, "color:accent")
+    marks(r as int, "color:accent", "Accent")
 }
 
 // ---- the colors
@@ -308,7 +477,7 @@ choose_key(v: *View, key: string) {
 
 build_colors(v: *View, _ctx: ptr) {
     _h = heading(_ctx, "Colors")
-    _s = faintly(_ctx, "Pick a color to edit it, for ${look_title(look())} alone.")
+    _s = faintly(_ctx, "Pick a color to edit it, for ${title_here()} alone, or for every style.")
     r = hstack(_ctx, 14)
     ui.style_weight(r, 1)
     list = vstack(r as int, 0)
@@ -395,7 +564,7 @@ build_editor(v: *View, _ctx: ptr) {
     })
     say_edited(v)
     field_set(v.hex, hex_color(edited(v)))
-    revert(_ctx, "color:${v.key}")
+    marks(hstack(_ctx, 8) as int, "color:${v.key}", v.key)
     _r = mono(_ctx, "(set-theme! '${v.key} #x${hex_color(edited(v))})")
 }
 
@@ -403,7 +572,7 @@ edited(v: *View) -> int { return color_from_hsl(v.h, v.s, v.l) }
 
 // The color has changed here: it is everywhere in a moment.
 show_edited(v: *View, by_slider: bool) {
-    change_color(v.key, edited(v))
+    put("color:${v.key}", hex_color(edited(v)))
     say_edited(v)
     if by_slider { field_set(v.hex, hex_color(edited(v))) }
     in_a_moment()
@@ -430,13 +599,13 @@ build_fonts(_ctx: ptr) {
     _h = heading(_ctx, "Fonts")
     _s = faintly(_ctx, "Interface text and code.")
     any = false
-    for k in ["ui-font-size", "mono-font-size"] {
+    for k in ["ui-font", "ui-font-size", "mono-font", "mono-font-size"] {
         o = style_option(look(), k)
         if o.key == "" { continue }
         any = true
         option_row(_ctx, o)
     }
-    if !any { _n = says(_ctx, "${look_title(look())} sets its own fonts.") }
+    if !any { _n = says(_ctx, "${title_here()} sets its own fonts.") }
     sample = card(_ctx)
     _a = says(sample as int, "The quick brown fox jumps over the lazy dog.")
     b = says(sample as int, "Window titles and menus use the bold weight.")
@@ -444,4 +613,16 @@ build_fonts(_ctx: ptr) {
     _c = label(sample as int, "λ> (define (square x) (* x x))  ; code", "mono", ink("text"))
     _d = label(sample as int, "λ> (map square '(1 2 3))", "mono", ink("text"))
     _e = label(sample as int, "(1 4 9)", "mono", ink("teal"))
+}
+
+// ---- the window
+
+build_display(v: *View, _ctx: ptr) {
+    _h = heading(_ctx, "Display")
+    _s = faintly(_ctx, "The whole screen, or a window on it.")
+    whole = ui.window_state(0) == "fullscreen"
+    _w = switch_row(_ctx, "Full screen", whole) callback |on: int| {
+        ui.window_fullscreen(0, on)
+    }
+    _t = faintly(_ctx, "How big everything is follows your desktop's own scale. Text has sizes of its own, under Fonts.")
 }

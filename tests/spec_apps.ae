@@ -190,6 +190,37 @@ main() {
             settle()
             spec.assert_true(named("Reset Spine") != 0, "and back")
         }
+        spec.it("holds a setting in every style, until it is dropped") callback {
+            use("Options")
+            use("Scroll bar side in every style")
+            use("Style")
+            use("Windows")
+            use("Options")
+            spec.assert_true(named("Drop Scroll bar side in every style") != 0, "it is there in Windows")
+            use("Drop Scroll bar side in every style")
+            spec.assert_eq(named("Drop Scroll bar side in every style"), 0, "and gone")
+            use("Style")
+            use("Spine")
+        }
+        spec.it("saves your changes as a style of your own, and takes it away again") callback {
+            use("Palette")
+            use("Nord")
+            use("Style")
+            use("Save as new style…")
+            spec.assert_true(shown_like("Saved as my-spine"), "it says what it will do")
+            use("Save")
+            settle()
+            spec.assert_true(named("Remove My Spine…") != 0, "it is chosen")
+            use("Spine")
+            spec.assert_true(!shown("Spine, your version"), "Spine is as it came")
+            use("My Spine")
+            use("Remove My Spine…")
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_eq(named("My Spine"), 0, "it is gone")
+            spec.assert_true(named("Reset Spine") != 0, "and Spine is back")
+        }
     }
 
     spec.describe(fw, "Environments") {
@@ -414,4 +445,11 @@ main() {
         }
     }
     return spec.run_summary(fw)
+}
+
+// Presses a control by its name.
+use(name: string) {
+    uidriver.focus_widget(named(name))
+    press("space")
+    settle()
 }
