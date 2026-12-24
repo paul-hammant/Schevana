@@ -36,14 +36,14 @@ The port's:
 **`widgets/app_widgets.ae`**
 
 ```aether
-            heading("Notices")
-            hstack(8) {
-                press("Toast") callback { note(p.shell, "A toast", "accent") }
-                press("Error") callback {
-                    note(p.shell, "Something went wrong", "red")
-                }
-                press("Success") callback { note(p.shell, "Done", "green") }
+        heading("Notices")
+        hstack(8) {
+            press("Toast") callback { note(p.shell, "A toast", "accent") }
+            press("Error") callback {
+                note(p.shell, "Something went wrong", "red")
             }
+            press("Success") callback { note(p.shell, "Done", "green") }
+        }
 ```
 
 ## Running it
