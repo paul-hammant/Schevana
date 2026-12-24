@@ -1,0 +1,16 @@
+// turns: the Turn that a spec evaluates with now. The evaluator is told with
+// which one at every call; a spec that plays several parts says whose turn it
+// is with use.
+
+exports (cur, use)
+
+import sch_lisp (Turn, new_turn)
+
+var current: ptr = null
+
+cur() -> *Turn {
+    if current == null { current = new_turn() as ptr }
+    return current as *Turn
+}
+
+use(t: @keep *Turn) { current = t as ptr }

@@ -39,12 +39,12 @@ The port's:
 **`lib/sch_world/module.ae`**
 
 ```aether
-    give(e, "set-palette!", 1, 1) callback |args: ptr[]| {
+    give(me, e, "set-palette!", 1, 1) callback |me: *Turn, args: ptr[]| {
         name = at(args, 0).text
-        if !is_palette(name) { return fail("no palette ${name}") }
+        if !is_palette(name) { return fail(me, "no palette ${name}") }
         change("palette", name)
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
 ```
 

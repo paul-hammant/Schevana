@@ -8,12 +8,12 @@
 // holds the built-in procedures and what a program adds with `give`, and
 // under it a node for each REPL that has names of its own.
 //
-//   env = new_env("/", null)
-//   builtins(env)
-//   give(env, "windows", 0, 0) callback |args: ptr[]| { ... }
-//   out = eval_text(env, "(+ 1 2)")
+//   env = new_env(me, "/", null)
+//   builtins(me, env)
+//   give(me, env, "windows", 0, 0) callback |me: *Turn, args: ptr[]| { ... }
+//   out = eval_text(me, env, "(+ 1 2)")
 //
-// A program's own procedures say what went wrong with fail(...), and get
+// A program's own procedures say what went wrong with fail(me, ...), and get
 // null after it, as every caller here does.
 
 exports (
@@ -25,8 +25,8 @@ exports (
     STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
-    children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn, turn_on, turn_apart,
-    take_turn, sweep_all, made_count, eval_val, run_built_in,
+    children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
+    sweep_all, made_count, eval_val, run_built_in,
     eval_here, built_in, pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
 )
 
@@ -34,7 +34,6 @@ import std.heap
 import std.math
 import std.string
 import std.map
-import std.mem
 import std.sync
 import sch_core (*)
 
@@ -97,59 +96,61 @@ lasting_val(kind: int) -> *Val {
     return v
 }
 
-new_val(kind: int) -> *Val {
+// One of a heap's: it is freed when nothing of that heap's reaches it.
+val_in(h: *Heap, kind: int) -> *Val {
     v = lasting_val(kind)
-    t = turn_now()
-    if t != null && t.heap.keeps { t.heap.vals.push(v as ptr) }
+    if h.keeps { h.vals.push(v as ptr) }
     return v
 }
 
+new_val(me: *Turn, kind: int) -> *Val { return val_in(me.heap, kind) }
 
-nil() -> *Val {
-    return turn().heap.nil_
+
+nil(me: *Turn) -> *Val {
+    return me.heap.nil_
 }
-nothing() -> *Val {
-    return turn().heap.nothing_
+nothing(me: *Turn) -> *Val {
+    return me.heap.nothing_
 }
-num(x: float, exact: bool) -> *Val {
-    v = new_val(NUMBER)
+num(me: *Turn, x: float, exact: bool) -> *Val {
+    v = new_val(me, NUMBER)
     v.number = x
     v.exact = exact
     return v
 }
-whole(n: int) -> *Val { return num(n as float, true) }
-str(s: string) -> *Val {
-    v = new_val(STRING)
+whole(me: *Turn, n: int) -> *Val { return num(me, n as float, true) }
+str(me: *Turn, s: string) -> *Val {
+    v = new_val(me, STRING)
     v.text = s
     return v
 }
-sym(s: string) -> *Val {
-    v = new_val(SYMBOL)
+sym(me: *Turn, s: string) -> *Val {
+    v = new_val(me, SYMBOL)
     v.text = s
     return v
 }
-boolean(b: bool) -> *Val {
-    v = new_val(BOOL)
+boolean(me: *Turn, b: bool) -> *Val {
+    v = new_val(me, BOOL)
     v.number = if b { 1.0 } else { 0.0 }
     return v
 }
 // Something of the program's, as a window, known by its number and written
 // as #<text>.
-object(text: string, id: int) -> *Val {
-    v = new_val(OBJECT)
+object(me: *Turn, text: string, id: int) -> *Val {
+    v = new_val(me, OBJECT)
     v.text = text
     v.number = id as float
     return v
 }
-cons(a: *Val, b: *Val) -> *Val {
-    v = new_val(PAIR)
+cons(me: *Turn, a: *Val, b: *Val) -> *Val {
+    v = new_val(me, PAIR)
     v.head = a
     v.tail = b
     return v
 }
-list_of(xs: ptr[]) -> *Val {
-    out = nil()
-    for (i = xs.len - 1; i >= 0; i--) { out = cons(xs[i] as *Val, out) }
+list_of(me: *Turn, xs: ptr[]) -> *Val {
+    out = nil(me)
+    for (i = xs.len - 1; i >= 0; i--) { out = cons(me, xs[i] as *Val, out) }
     return out
 }
 
@@ -244,7 +245,8 @@ display_val(v: *Val) -> string { return text_of_val(v, false) }
 
 // What an evaluation keeps as it goes, and the values that there is one of.
 // Each thread that evaluates has a Turn, and works on values of its own, so
-// two of them share nothing (but the random numbers) and need no lock.
+// two of them share nothing (but the random numbers) and need no lock. Whoever
+// evaluates says with which Turn: it is handed on to all that a form calls.
 struct Turn {
     error: string
     trace: string[]         // the procedures that were running when it went wrong
@@ -336,8 +338,8 @@ turn_on(h: @keep *Heap) -> *Turn {
 }
 
 // One for a thread that has e to itself from now on.
-turn_apart(e: @keep *Env) -> *Turn {
-    h = turn().heap
+turn_apart(me: *Turn, e: @keep *Env) -> *Turn {
+    h = me.heap
     left = make([]ptr, 0)
     for n in h.homes { if n != e as ptr { left.push(n) } }
     h.homes = left
@@ -346,39 +348,6 @@ turn_apart(e: @keep *Env) -> *Turn {
     t.heap.keeps = true
     t.heap.homes.push(e as ptr)
     return t
-}
-
-// Where a thread keeps its Turn: Aether's variables are every thread's.
-extern pthread_key_create(key: ptr, gone: ptr) -> int
-extern pthread_getspecific(key: int) -> ptr
-extern pthread_setspecific(key: int, v: ptr) -> int
-extern calloc(n: int, size: int) -> ptr
-extern free(p: ptr)
-var turn_key: int = -1
-
-// This thread's, or null.
-turn_now() -> *Turn {
-    return if turn_key < 0 { null } else { pthread_getspecific(turn_key) as *Turn }
-}
-
-// This thread's. The first to ask is the program's first thread.
-turn() -> *Turn {
-    t = turn_now()
-    if t != null { return t }
-    fresh = new_turn()
-    take_turn(fresh)
-    return fresh
-}
-
-// Has this thread go on with t from now on.
-take_turn(t: @keep *Turn) {
-    if turn_key < 0 {
-        at = calloc(1, 8)
-        _k = pthread_key_create(at, null)
-        turn_key = mem.get_int(at, 0)
-        free(at)
-    }
-    _s = pthread_setspecific(turn_key, t as ptr)
 }
 
 // ---- freeing
@@ -470,18 +439,15 @@ sweep(t: *Turn) {
 }
 
 // After a form, once its value isn't wanted any more.
-sweep_all() {
-    t = turn()
+sweep_all(me: *Turn) {
+    t = me
     if t.heap.keeps { sweep(t) }
 }
 
-// v stays, whoever sweeps, until it is let go as often as it was held.
-hold(v: @keep *Val) {
-    h = turn().heap
-    h.held.push(v as ptr)
-}
-let_go(v: *Val) {
-    h = turn().heap
+// v, of the heap h, stays, whoever sweeps, until it is let go as often as it
+// was held.
+hold(h: *Heap, v: @keep *Val) { h.held.push(v as ptr) }
+let_go(h: *Heap, v: *Val) {
     left = make([]ptr, 0)
     found = false
     for o in h.held {
@@ -504,30 +470,30 @@ kept_frames(h: *Heap) -> ptr[] {
 }
 
 // How many of the values and environments that were made there are.
-made_count() -> int {
-    h = turn().heap
+made_count(me: *Turn) -> int {
+    h = me.heap
     return h.vals.len + h.envs.len
 }
 
 // Says that something is wrong; whoever is in the middle of anything gives
 // up. Gives null, for the caller to return.
-fail(says: string) -> *Val {
-    t = turn()
+fail(me: *Turn, says: string) -> *Val {
+    t = me
     if t.error == "" { t.error = says }
     return null
 }
-failed() -> bool { return turn().error != "" }
+failed(me: *Turn) -> bool { return me.error != "" }
 
 // The procedures that were running when it went wrong, the innermost first.
-trace_of() -> string[] { return turn().trace }
+trace_of(me: *Turn) -> string[] { return me.trace }
 // And with what, as many: "n = 5  xs = (1 2)", or a built-in's arguments.
-trace_with() -> string[] { return turn().trace_vars }
+trace_with(me: *Turn) -> string[] { return me.trace_vars }
 
 // How many steps a form may take before it is stopped.
-stop_after(steps: long) { turn().limit = steps }
+stop_after(me: *Turn, steps: long) { me.limit = steps }
 
-set_printer(s: string) {
-    t = turn()
+set_printer(me: *Turn, s: string) {
+    t = me
     t.printed = "${t.printed}${s}"
 }
 
@@ -535,7 +501,7 @@ set_printer(s: string) {
 
 var last_id: int = 0
 
-new_env(name: string, parent: *Env) -> *Env {
+env_in(h: *Heap, name: string, parent: *Env) -> *Env {
     e = heap.new(Env)
     e.name = name
     e.parent = parent
@@ -551,12 +517,13 @@ new_env(name: string, parent: *Env) -> *Env {
         e.id = last_id
     }
     if parent != null && name != "" { parent.children.push(e as ptr) }
-    t = turn_now()
-    if t != null && t.heap.keeps {
-        if name == "" { t.heap.envs.push(e as ptr) } else { t.heap.homes.push(e as ptr) }
+    if h.keeps {
+        if name == "" { h.envs.push(e as ptr) } else { h.homes.push(e as ptr) }
     }
     return e
 }
+
+new_env(me: *Turn, name: string, parent: *Env) -> *Env { return env_in(me.heap, name, parent) }
 
 children_of(e: *Env) -> ptr[] { return e.children }
 
@@ -586,7 +553,7 @@ own_value(e: *Env, name: string) -> *Val {
     return null
 }
 
-lookup(e: *Env, name: string) -> *Val {
+lookup(me: *Turn, e: *Env, name: string) -> *Val {
     at = e
     while at != null {
         v = own_value(at, name)
@@ -594,8 +561,8 @@ lookup(e: *Env, name: string) -> *Val {
         if at.sealed {
             target = shared_from(at, name)
             // (what a thread was shared is a copy, among its own)
-            return if target != "" && at.kind != "thread" { lookup(at.parent, target) } else {
-                own_value(scheme_alone(), name) }
+            return if target != "" && at.kind != "thread" { lookup(me, at.parent, target) } else {
+                own_value(scheme_alone(me), name) }
         }
         at = at.parent
     }
@@ -604,7 +571,7 @@ lookup(e: *Env, name: string) -> *Val {
 
 // Changes a variable where it is: "", or why it can't be. A child of the
 // tree changes nothing above it.
-assign(e: *Env, name: string, v: *Val) -> string {
+assign(me: *Turn, e: *Env, name: string, v: *Val) -> string {
     at = e
     while at != null {
         for (i = 0; i < at.names.len; i++) {
@@ -613,7 +580,7 @@ assign(e: *Env, name: string, v: *Val) -> string {
                 return ""
             }
         }
-        if at.kind != "" && lookup(at, name) != null {
+        if at.kind != "" && lookup(me, at, name) != null {
             return "attempt to assign read-only variable ${name}"
         }
         at = if at.sealed { null } else { at.parent }
@@ -624,11 +591,12 @@ assign(e: *Env, name: string, v: *Val) -> string {
 // ---- the tree's kinds, as (schevana services env) has them
 
 // Scheme's own names, which every sealed environment has.
-scheme_alone() -> *Env {
-    h = turn().heap
+scheme_alone(me: *Turn) -> *Env { return scheme_of(me.heap) }
+scheme_of(h: *Heap) -> *Env {
     if h.scheme == null {
-        made = new_env("", null)
-        builtins(made)
+        me = turn_on(h)
+        made = new_env(me, "", null)
+        builtins(me, made)
         h.scheme = made
     }
     return h.scheme
@@ -636,8 +604,8 @@ scheme_alone() -> *Env {
 
 // A child of a kind. A world namespace sees all that is above it; the others
 // have Scheme, and what is shared with them.
-fork(parent: *Env, kind: string, name: string) -> *Env {
-    e = new_env(name, parent)
+fork(me: *Turn, parent: *Env, kind: string, name: string) -> *Env {
+    e = new_env(me, name, parent)
     e.kind = kind
     e.sealed = kind != "world"
     return e
@@ -677,9 +645,9 @@ kind_doc(kind: string) -> string {
 
 // Gives e a name for one of its parent's: "", or why not. It is live, and e
 // can't set it.
-share(e: *Env, name: string, target: string) -> string {
+share(me: *Turn, e: *Env, name: string, target: string) -> string {
     if e.parent == null { return "/ has no parent to share with it" }
-    if lookup(e.parent, target) == null { return "${env_path(e.parent)} has no ${target}" }
+    if lookup(me, e.parent, target) == null { return "${env_path(e.parent)} has no ${target}" }
     for (i = 0; i < e.shares.len; i++) {
         if e.shares[i] == name {
             e.targets[i] = target
@@ -712,14 +680,14 @@ drop(e: *Env) {
 
 own_names(e: *Env) -> string[] { return e.names }
 
-names_of(e: *Env) -> string[] {
+names_of(me: *Turn, e: *Env) -> string[] {
     out = make([]string, 0)
     at = e
     while at != null {
         for n in at.names { if !has_text(n, out) { out.push(n) } }
         if at.sealed {
             for n in at.shares { if !has_text(n, out) { out.push(n) } }
-            for n in scheme_alone().names { if !has_text(n, out) { out.push(n) } }
+            for n in scheme_alone(me).names { if !has_text(n, out) { out.push(n) } }
             return out
         }
         at = at.parent
@@ -742,14 +710,14 @@ forget(e: *Env, name: string) {
 
 // Gives the environment a procedure of the program's own, which takes from
 // least to most arguments (most -1 for any number).
-give(e: *Env, name: string, least: int, most: int, run: @keep fn) {
-    define(e, name, built_in(name, least, most, run))
+give(me: *Turn, e: *Env, name: string, least: int, most: int, run: @keep fn) {
+    define(e, name, built_in(me, name, least, most, run))
 }
 
 // A procedure of the program's own, which takes from least to most arguments,
 // or any more when most is -1.
-built_in(name: string, least: int, most: int, run: @keep fn) -> *Val {
-    v = new_val(PRIMITIVE)
+built_in(me: *Turn, name: string, least: int, most: int, run: @keep fn) -> *Val {
+    v = new_val(me, PRIMITIVE)
     v.text = name
     v.run = run
     v.least = least
@@ -759,24 +727,22 @@ built_in(name: string, least: int, most: int, run: @keep fn) -> *Val {
 
 // ---- from one heap to another
 
-struct Copying { of: int, into: *Env, procedures: bool, wrong: string }
+struct Copying { of: int, heap: *Heap, into: *Env, procedures: bool, wrong: string }
 var copyings: int = 0
 
-// A copy of v for t, whose heap is another's, and "", or null and why there is
-// none: only data goes, and with `procedures` also those. One of those takes
+// A copy of v in the heap h, which is another's, and "", or null and why there
+// is none: only data goes, and with `procedures` also those. One of those takes
 // along the variables that it closed over, and finds the names it uses
 // otherwise from `into` on. Nobody may be at work in either heap.
-copy_to(t: *Turn, into: @keep *Env, v: *Val, procedures: bool) -> (*Val, string) {
-    before = turn()
-    take_turn(t)
+copy_to(h: @keep *Heap, into: @keep *Env, v: *Val, procedures: bool) -> (*Val, string) {
     copyings = copyings + 1
     c = heap.new(Copying)
     c.of = copyings
+    c.heap = h
     c.into = into
     c.procedures = procedures
     c.wrong = ""
     out = copied(c, v)
-    take_turn(before)
     if c.wrong != "" { return (null, c.wrong) }
     return (out, "")
 }
@@ -787,19 +753,19 @@ copied(c: *Copying, v: *Val) -> *Val {
     if v.kind == PAIR { return copied_list(c, v) }
     let out: *Val = null
     if v.kind == NIL {
-        out = nil()
+        out = c.heap.nil_
     } else if v.kind == NOTHING {
-        out = nothing()
+        out = c.heap.nothing_
     } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT {
-        if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_alone(), v.text) }
-        if v.kind == LAMBDA && c.procedures { out = new_val(LAMBDA) }
+        if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_of(c.heap), v.text) }
+        if v.kind == LAMBDA && c.procedures { out = val_in(c.heap, LAMBDA) }
         if out == null {
             c.wrong = if c.procedures { "${show_val(v)} is the world's alone" } else {
                 "${show_val(v)}: only data goes, and no procedure" }
             return null
         }
     } else {
-        out = new_val(v.kind)
+        out = val_in(c.heap, v.kind)
         out.number = v.number
         out.exact = v.exact
     }
@@ -820,7 +786,7 @@ copied(c: *Copying, v: *Val) -> *Val {
 
 // Along the list, which may be longer than the stack is deep.
 copied_list(c: *Copying, v: *Val) -> *Val {
-    first = new_val(PAIR)
+    first = val_in(c.heap, PAIR)
     to = first
     at = v
     while true {
@@ -833,7 +799,7 @@ copied_list(c: *Copying, v: *Val) -> *Val {
             to.tail = copied(c, next)
             return first
         }
-        to.tail = new_val(PAIR)
+        to.tail = val_in(c.heap, PAIR)
         to = to.tail
         at = next
     }
@@ -843,7 +809,7 @@ copied_env(c: *Copying, e: *Env) -> *Env {
     // one of the tree's stands for all that the copy's own place has
     if e == null || e.name != "" || e.parent == null { return c.into }
     if e.twin_of == c.of { return e.twin }
-    out = new_env("", null)
+    out = env_in(c.heap, "", null)
     e.twin = out
     e.twin_of = c.of
     out.parent = copied_env(c, e.parent)
@@ -879,14 +845,14 @@ is_end_of_word(c: int) -> bool {
         c == 34 || c == 59 || c == 39
 }
 
-read_string(r: *Reader) -> *Val {
+read_string(me: *Turn, r: *Reader) -> *Val {
     out = ""
     r.at = r.at + 1
     while r.at < string.length(r.text) {
         c = r.text[r.at]
         if c == 34 {
             r.at = r.at + 1
-            return str(out)
+            return str(me, out)
         }
         if c == 92 && r.at + 1 < string.length(r.text) {
             r.at = r.at + 1
@@ -913,12 +879,12 @@ hex_of(s: string) -> int {
     return n
 }
 
-word_value(w: string) -> *Val {
-    if w == "#t" || w == "#true" { return boolean(true) }
-    if w == "#f" || w == "#false" { return boolean(false) }
+word_value(me: *Turn, w: string) -> *Val {
+    if w == "#t" || w == "#true" { return boolean(me, true) }
+    if w == "#f" || w == "#false" { return boolean(me, false) }
     if string.starts_with(w, "#x") == 1 {
         n = hex_of(string.substring(w, 2, string.length(w)))
-        if n >= 0 { return whole(n) }
+        if n >= 0 { return whole(me, n) }
     }
     c = w[0]
     digit = c >= 48 && c <= 57
@@ -928,16 +894,16 @@ word_value(w: string) -> *Val {
         x, err = string.to_float(w)
         if err == "" {
             point = string.contains(w, ".") == 1 || string.contains(w, "e") == 1
-            return num(x, !point)
+            return num(me, x, !point)
         }
     }
-    return sym(w)
+    return sym(me, w)
 }
 
-read_list(r: *Reader, close: int) -> *Val {
+read_list(me: *Turn, r: *Reader, close: int) -> *Val {
     r.at = r.at + 1
     xs = make([]ptr, 0)
-    last = nil()
+    last = nil(me)
     while true {
         skip_space(r)
         if r.at >= string.length(r.text) {
@@ -953,64 +919,64 @@ read_list(r: *Reader, close: int) -> *Val {
             r.at = r.at + 1
             break
         }
-        v = read_one(r)
+        v = read_one(me, r)
         if v == null { return null }
         if v.kind == SYMBOL && v.text == "." && xs.len > 0 {
-            last = read_one(r)
+            last = read_one(me, r)
             if last == null { return null }
         } else {
             xs.push(v as ptr)
         }
     }
     out = last
-    for (i = xs.len - 1; i >= 0; i--) { out = cons(xs[i] as *Val, out) }
+    for (i = xs.len - 1; i >= 0; i--) { out = cons(me, xs[i] as *Val, out) }
     return out
 }
 
 // The next value of the text, or null with why in bad: "more" when the text
 // ends too soon.
-read_one(r: *Reader) -> *Val {
+read_one(me: *Turn, r: *Reader) -> *Val {
     skip_space(r)
     if r.at >= string.length(r.text) {
         r.bad = "more"
         return null
     }
     c = r.text[r.at]
-    if c == 40 { return read_list(r, 41) }
-    if c == 91 { return read_list(r, 93) }
+    if c == 40 { return read_list(me, r, 41) }
+    if c == 91 { return read_list(me, r, 93) }
     if c == 41 || c == 93 {
         r.bad = "a parenthesis that closes nothing"
         return null
     }
-    if c == 34 { return read_string(r) }
+    if c == 34 { return read_string(me, r) }
     if c == 39 {
         r.at = r.at + 1
-        v = read_one(r)
+        v = read_one(me, r)
         if v == null { return null }
-        return cons(sym("quote"), cons(v, nil()))
+        return cons(me, sym(me, "quote"), cons(me, v, nil(me)))
     }
     start = r.at
     while r.at < string.length(r.text) && !is_end_of_word(r.text[r.at]) {
         r.at = r.at + 1
     }
-    return word_value(string.substring(r.text, start, r.at))
+    return word_value(me, string.substring(r.text, start, r.at))
 }
 
 // Whether the text holds whole forms, so that Enter runs it rather than
 // adding a line.
-is_complete(text: string) -> bool {
+is_complete(me: *Turn, text: string) -> bool {
     r = Reader { text: text, at: 0, bad: "" }
     while true {
         skip_space(&r)
         if r.at >= string.length(text) { return true }
-        if read_one(&r) == null { return r.bad != "more" }
+        if read_one(me, &r) == null { return r.bad != "more" }
     }
 }
 
 // ---- running
 
-begin_turn() -> *Turn {
-    t = turn()
+begin_turn(me: *Turn) -> *Turn {
+    t = me
     t.error = ""
     t.depth = 0
     t.entered = null
@@ -1024,65 +990,65 @@ begin_turn() -> *Turn {
 }
 
 // A form that is there already, as text is by eval_text.
-eval_val(e: *Env, form: *Val) -> Result {
-    t = begin_turn()
-    v = eval_form(form, e)
-    return Result { value: if v == null { nothing() } else { v }, printed: t.printed, error: t.error }
+eval_val(me: *Turn, e: *Env, form: *Val) -> Result {
+    t = begin_turn(me)
+    v = eval_form(me, form, e)
+    return Result { value: if v == null { nothing(me) } else { v }, printed: t.printed, error: t.error }
 }
 
 // Evaluates each form of the text in turn, and gives the last one's value.
-eval_text(e: *Env, text: string) -> Result {
-    t = begin_turn()
+eval_text(me: *Turn, e: *Env, text: string) -> Result {
+    t = begin_turn(me)
     r = Reader { text: text, at: 0, bad: "" }
-    value = nothing()
+    value = nothing(me)
     while true {
         skip_space(&r)
         if r.at >= string.length(text) { break }
-        form = read_one(&r)
+        form = read_one(me, &r)
         if form == null {
             says = if r.bad == "more" { "the text ends inside a form" } else {
                 r.bad }
-            _f = fail(says)
+            _f = fail(me, says)
             break
         }
-        value = eval_form(form, e)
-        if failed() { break }
+        value = eval_form(me, form, e)
+        if failed(me) { break }
     }
-    if failed() { value = nothing() }
+    if failed(me) { value = nothing(me) }
     return Result { value: value, printed: t.printed, error: t.error }
 }
 
 // The last thing a form does is left to whoever asked for its value, so that
 // a loop takes no more room than one turn of it: `later` notes the form and
 // where it runs, and gives a mark in place of a value.
-later(x: *Val, e: *Env) -> *Val {
-    t = turn()
+later(me: *Turn, x: *Val, e: *Env) -> *Val {
+    t = me
     t.later_form = x
     t.later_env = e
     return t.heap.mark
 }
 
-is_later(v: *Val) -> bool { return v as ptr == turn().heap.mark as ptr }
+is_later(me: *Turn, v: *Val) -> bool { return v as ptr == me.heap.mark as ptr }
 
 // v, or the value of what was left for later; null for null.
-settled(v: *Val) -> *Val {
+settled(me: *Turn, v: *Val) -> *Val {
     if v == null { return null }
-    if is_later(v) {
-        t = turn()
-        return eval_form(t.later_form, t.later_env)
+    if is_later(me, v) {
+        t = me
+        return eval_form(me, t.later_form, t.later_env)
     }
     return v
 }
 
 // Evaluates the forms of a body in turn, and leaves the last for later.
-eval_body(body: *Val, e: *Env) -> *Val {
-    if body.kind != PAIR { return nothing() }
+eval_body(me: *Turn, body: *Val, e: *Env) -> *Val {
+    if body.kind != PAIR { return nothing(me) }
     at = body
     while at.tail.kind == PAIR {
-        if eval_form(at.head, e) == null { return null }
+        if eval_form(me, at.head, e) == null { return null }
         at = at.tail
     }
-    return later(at.head, e)
+    return later(me, at.head, e)
 }
 
 // How many steps go by between looks at whether to stop.
@@ -1097,8 +1063,8 @@ second(x: *Val) -> *Val { return x.tail.head }
 third(x: *Val) -> *Val { return x.tail.tail.head }
 size_of(x: *Val) -> int { return items(x).len }
 
-make_lambda(name: string, params: *Val, body: *Val, e: *Env) -> *Val {
-    v = new_val(LAMBDA)
+make_lambda(me: *Turn, name: string, params: *Val, body: *Val, e: *Env) -> *Val {
+    v = new_val(me, LAMBDA)
     v.text = name
     v.head = params
     v.tail = body
@@ -1106,11 +1072,11 @@ make_lambda(name: string, params: *Val, body: *Val, e: *Env) -> *Val {
     return v
 }
 
-eval_form(x0: *Val, e0: *Env) -> *Val {
-    t = turn()
+eval_form(me: *Turn, x0: *Val, e0: *Env) -> *Val {
+    t = me
     t.depth = t.depth + 1
-    out = if t.depth > DEEPEST { fail("the calls are too deep") } else {
-        eval_loop(x0, e0) }
+    out = if t.depth > DEEPEST { fail(me, "the calls are too deep") } else {
+        eval_loop(me, x0, e0) }
     t.depth = t.depth - 1
     return out
 }
@@ -1133,19 +1099,19 @@ pause_now(t: *Turn) {
     call(f)
 }
 
-eval_loop(x0: *Val, e0: *Env) -> *Val {
+eval_loop(me: *Turn, x0: *Val, e0: *Env) -> *Val {
     x = x0
     e = e0
     let running: *Val = null
     let inside_: *Env = null
-    t = turn()
+    t = me
     while true {
-        v = eval_once(x, e)
+        v = eval_once(me, x, e)
         if v == null {
-            if running != null { note_trace(running, vars_of(inside_), inside_) }
+            if running != null { note_trace(me, running, vars_of(inside_), inside_) }
             return null
         }
-        if !is_later(v) { return v }
+        if !is_later(me, v) { return v }
         x = t.later_form
         e = t.later_env
         if t.entered != null {
@@ -1156,7 +1122,7 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
         // no other form waits for this one's value, so all it needs is here
         if t.depth == 1 {
             wants = t.pauses && t.steps >= PAUSE_EVERY
-            full = t.heap.keeps && made_count() > t.heap.sweep_at
+            full = t.heap.keeps && made_count(me) > t.heap.sweep_at
             if wants || full {
                 park(t, x, e, running, inside_)
                 if full { sweep(t) }
@@ -1167,13 +1133,13 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
     }
 }
 
-eval_once(x: *Val, e: *Env) -> *Val {
-    t = turn()
+eval_once(me: *Turn, x: *Val, e: *Env) -> *Val {
+    t = me
     if t.error != "" { return null }
     t.fuel = t.fuel - 1
-    if t.fuel < 0 && t.limit > 0 { return fail("stopped: it ran for too long") }
+    if t.fuel < 0 && t.limit > 0 { return fail(me, "stopped: it ran for too long") }
     if t.heap.keeps && t.heap.vals.len + t.heap.envs.len > t.heap.most {
-        return fail("stopped: it ran out of memory")
+        return fail(me, "stopped: it ran out of memory")
     }
     if t.pauses {
         // it waits a while for a place where all that it needs is known
@@ -1185,50 +1151,50 @@ eval_once(x: *Val, e: *Env) -> *Val {
     }
     // another thread's word is looked for now and then, as looking costs
     if t.stop != null && t.fuel % STOP_EVERY == 0 && sync.atomic_load(t.stop) != 0 {
-        return fail("stopped")
+        return fail(me, "stopped")
     }
     if x.kind == SYMBOL {
-        v = lookup(e, x.text)
-        if v == null { return fail("variable ${x.text} is not bound") }
+        v = lookup(me, e, x.text)
+        if v == null { return fail(me, "variable ${x.text} is not bound") }
         return v
     }
     if x.kind != PAIR { return x }
-    if x.head.kind == SYMBOL && lookup(e, x.head.text) == null {
-        v = eval_special(x.head.text, x, e)
-        if v != null || failed() { return v }
+    if x.head.kind == SYMBOL && lookup(me, e, x.head.text) == null {
+        v = eval_special(me, x.head.text, x, e)
+        if v != null || failed(me) { return v }
     }
-    f = eval_form(x.head, e)
+    f = eval_form(me, x.head, e)
     if f == null { return null }
     args = make([]ptr, 0)
     at = x.tail
     while at.kind == PAIR {
-        v = eval_form(at.head, e)
+        v = eval_form(me, at.head, e)
         if v == null { return null }
         args.push(v as ptr)
         at = at.tail
     }
-    return enter(f, args)
+    return enter(me, f, args)
 }
 
 // The value of a form in e, for a procedure of the program's own.
-eval_here(x: *Val, e: *Env) -> *Val { return eval_form(x, e) }
+eval_here(me: *Turn, x: *Val, e: *Env) -> *Val { return eval_form(me, x, e) }
 
 // Calls f, for a procedure of the program's own.
-apply_val(f: *Val, args: ptr[]) -> *Val {
-    v = enter(f, args)
-    if v != null && is_later(v) {
-        t = turn()
+apply_val(me: *Turn, f: *Val, args: ptr[]) -> *Val {
+    v = enter(me, f, args)
+    if v != null && is_later(me, v) {
+        t = me
         t.entered = null
         inside_ = t.entered_env
-        v = settled(v)
-        if v == null { note_trace(f, vars_of(inside_), inside_) }
+        v = settled(me, v)
+        if v == null { note_trace(me, f, vars_of(inside_), inside_) }
     }
     return v
 }
 
-run_built_in(f: *Val, args: ptr[]) -> *Val {
+run_built_in(me: *Turn, f: *Val, args: ptr[]) -> *Val {
     run = f.run
-    let got: ptr = call(run, args)
+    let got: ptr = call(run, me, args)
     return got as *Val
 }
 
@@ -1240,49 +1206,49 @@ asked(t: *Turn, f: *Val, args: ptr[]) -> *Val {
 }
 
 // Calls f: gives its value, or leaves the end of its body for later.
-enter(f: *Val, args: ptr[]) -> *Val {
+enter(me: *Turn, f: *Val, args: ptr[]) -> *Val {
     if f.kind == PRIMITIVE {
         if args.len < f.least || f.most >= 0 && args.len > f.most {
-            return fail("incorrect number of arguments ${args.len} to ${f.text}")
+            return fail(me, "incorrect number of arguments ${args.len} to ${f.text}")
         }
-        t0 = turn()
-        v = if f.outside && t0.asks { asked(t0, f, args) } else { run_built_in(f, args) }
-        if v == null && !failed() { return nothing() }
-        if v == null { note_trace(f, args_text(args), null) }
+        t0 = me
+        v = if f.outside && t0.asks { asked(t0, f, args) } else { run_built_in(me, f, args) }
+        if v == null && !failed(me) { return nothing(me) }
+        if v == null { note_trace(me, f, args_text(args), null) }
         return v
     }
     if f.kind != LAMBDA {
-        return fail("attempt to apply non-procedure ${show_val(f)}")
+        return fail(me, "attempt to apply non-procedure ${show_val(f)}")
     }
-    e = new_env("", f.env)
+    e = new_env(me, "", f.env)
     at = f.head
     for (i = 0; i < args.len; i++) {
         if at.kind == SYMBOL { break }
         if at.kind != PAIR {
-            return fail("incorrect number of arguments ${args.len} to ${show_val(f)}")
+            return fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
         }
         define(e, at.head.text, args[i] as *Val)
         at = at.tail
     }
     if at.kind == PAIR {
-        return fail("incorrect number of arguments ${args.len} to ${show_val(f)}")
+        return fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
     }
     if at.kind == SYMBOL {
         // the rest of the arguments, as one list
         rest = make([]ptr, 0)
         for (i = size_of(f.head); i < args.len; i++) { rest.push(args[i]) }
-        define(e, at.text, list_of(rest))
+        define(e, at.text, list_of(me, rest))
     }
-    out = eval_body(f.tail, e)
-    if out == null { note_trace(f, vars_of(e), e) }
-    t = turn()
+    out = eval_body(me, f.tail, e)
+    if out == null { note_trace(me, f, vars_of(e), e) }
+    t = me
     t.entered = f
     t.entered_env = e
     return out
 }
 
-note_trace(f: *Val, vars: string, e: @keep *Env) {
-    t = turn()
+note_trace(me: *Turn, f: *Val, vars: string, e: @keep *Env) {
+    t = me
     if t.trace.len >= 40 { return }
     t.trace.push(show_val(f))
     t.trace_vars.push(vars)
@@ -1310,9 +1276,9 @@ args_text(args: ptr[]) -> string {
     return out
 }
 
-need(x: *Val, n: int) -> bool {
+need(me: *Turn, x: *Val, n: int) -> bool {
     if size_of(x) < n {
-        _f = fail("invalid syntax ${show_val(x)}")
+        _f = fail(me, "invalid syntax ${show_val(x)}")
         return false
     }
     return true
@@ -1320,113 +1286,113 @@ need(x: *Val, n: int) -> bool {
 
 // A form that is no call, by its first word; null, with nothing failed, if
 // it is none.
-eval_special(word: string, x: *Val, e: *Env) -> *Val {
+eval_special(me: *Turn, word: string, x: *Val, e: *Env) -> *Val {
     match word {
         "quote" -> {
-            if !need(x, 2) { return null }
+            if !need(me, x, 2) { return null }
             return second(x)
         }
         "if" -> {
-            if !need(x, 3) { return null }
-            t = eval_form(second(x), e)
+            if !need(me, x, 3) { return null }
+            t = eval_form(me, second(x), e)
             if t == null { return null }
-            if is_true(t) { return later(third(x), e) }
-            if size_of(x) < 4 { return nothing() }
-            return later(x.tail.tail.tail.head, e)
+            if is_true(t) { return later(me, third(x), e) }
+            if size_of(x) < 4 { return nothing(me) }
+            return later(me, x.tail.tail.tail.head, e)
         }
-        "define" -> { return eval_define(x, e) }
+        "define" -> { return eval_define(me, x, e) }
         "set!" -> {
-            if !need(x, 3) { return null }
-            v = eval_form(third(x), e)
+            if !need(me, x, 3) { return null }
+            v = eval_form(me, third(x), e)
             if v == null { return null }
             name = second(x).text
-            why = assign(e, name, v)
-            if why != "" { return fail(why) }
-            return nothing()
+            why = assign(me, e, name, v)
+            if why != "" { return fail(me, why) }
+            return nothing(me)
         }
         "lambda" -> {
-            if !need(x, 3) { return null }
-            return make_lambda("", second(x), x.tail.tail, e)
+            if !need(me, x, 3) { return null }
+            return make_lambda(me, "", second(x), x.tail.tail, e)
         }
-        "begin" -> { return eval_body(x.tail, e) }
-        "let" -> { return eval_let(x, e) }
+        "begin" -> { return eval_body(me, x.tail, e) }
+        "let" -> { return eval_let(me, x, e) }
         "let*" -> {
-            if !need(x, 3) { return null }
+            if !need(me, x, 3) { return null }
             inner = e
             for b in items(second(x)) {
-                v = eval_form(second(b as *Val), inner)
+                v = eval_form(me, second(b as *Val), inner)
                 if v == null { return null }
-                inner = new_env("", inner)
+                inner = new_env(me, "", inner)
                 define(inner, (b as *Val).head.text, v)
             }
-            return eval_body(x.tail.tail, new_env("", inner))
+            return eval_body(me, x.tail.tail, new_env(me, "", inner))
         }
         "letrec" -> {
-            if !need(x, 3) { return null }
-            inner = new_env("", e)
+            if !need(me, x, 3) { return null }
+            inner = new_env(me, "", e)
             for b in items(second(x)) {
-                v = eval_form(second(b as *Val), inner)
+                v = eval_form(me, second(b as *Val), inner)
                 if v == null { return null }
                 define(inner, (b as *Val).head.text, v)
             }
-            return eval_body(x.tail.tail, inner)
+            return eval_body(me, x.tail.tail, inner)
         }
-        "cond" -> { return eval_cond(x, e) }
-        "case" -> { return eval_case(x, e) }
-        "and" -> { return eval_until(x.tail, e, true) }
-        "or" -> { return eval_until(x.tail, e, false) }
-        "when" -> { return eval_when(x, e, true) }
-        "unless" -> { return eval_when(x, e, false) }
-        "do" -> { return eval_do(x, e) }
+        "cond" -> { return eval_cond(me, x, e) }
+        "case" -> { return eval_case(me, x, e) }
+        "and" -> { return eval_until(me, x.tail, e, true) }
+        "or" -> { return eval_until(me, x.tail, e, false) }
+        "when" -> { return eval_when(me, x, e, true) }
+        "unless" -> { return eval_when(me, x, e, false) }
+        "do" -> { return eval_do(me, x, e) }
         _ -> { return null }
     }
 }
 
 // The first of the forms whose value isn't `going` (true or not), or the
 // last one: `and` goes on while they are true, `or` while they are not.
-eval_until(forms: *Val, e: *Env, going: bool) -> *Val {
-    if forms.kind != PAIR { return boolean(going) }
+eval_until(me: *Turn, forms: *Val, e: *Env, going: bool) -> *Val {
+    if forms.kind != PAIR { return boolean(me, going) }
     at = forms
     while at.tail.kind == PAIR {
-        v = eval_form(at.head, e)
+        v = eval_form(me, at.head, e)
         if v == null || is_true(v) != going { return v }
         at = at.tail
     }
-    return later(at.head, e)
+    return later(me, at.head, e)
 }
 
-eval_when(x: *Val, e: *Env, wanted: bool) -> *Val {
-    if !need(x, 2) { return null }
-    t = eval_form(second(x), e)
+eval_when(me: *Turn, x: *Val, e: *Env, wanted: bool) -> *Val {
+    if !need(me, x, 2) { return null }
+    t = eval_form(me, second(x), e)
     if t == null { return null }
-    return if is_true(t) == wanted { eval_body(x.tail.tail, e) } else {
-        nothing() }
+    return if is_true(t) == wanted { eval_body(me, x.tail.tail, e) } else {
+        nothing(me) }
 }
 
-eval_define(x: *Val, e: *Env) -> *Val {
-    if !need(x, 2) { return null }
+eval_define(me: *Turn, x: *Val, e: *Env) -> *Val {
+    if !need(me, x, 2) { return null }
     head = second(x)
     if head.kind == PAIR {
-        if head.head.kind != SYMBOL || !need(x, 3) {
-            return fail("invalid syntax ${show_val(x)}")
+        if head.head.kind != SYMBOL || !need(me, x, 3) {
+            return fail(me, "invalid syntax ${show_val(x)}")
         }
         define(e, head.head.text,
-               make_lambda(head.head.text, head.tail, x.tail.tail, e))
-        return nothing()
+               make_lambda(me, head.head.text, head.tail, x.tail.tail, e))
+        return nothing(me)
     }
-    if head.kind != SYMBOL { return fail("invalid syntax ${show_val(x)}") }
-    v = nothing()
-    if size_of(x) > 2 { v = eval_form(third(x), e) }
+    if head.kind != SYMBOL { return fail(me, "invalid syntax ${show_val(x)}") }
+    v = nothing(me)
+    if size_of(x) > 2 { v = eval_form(me, third(x), e) }
     if v == null { return null }
     if v.kind == LAMBDA && v.text == "" { v.text = head.text }
     define(e, head.text, v)
-    return nothing()
+    return nothing(me)
 }
 
-eval_let(x: *Val, e: *Env) -> *Val {
-    if !need(x, 3) { return null }
+eval_let(me: *Turn, x: *Val, e: *Env) -> *Val {
+    if !need(me, x, 3) { return null }
     named = second(x).kind == SYMBOL
-    if named && !need(x, 4) { return null }
+    if named && !need(me, x, 4) { return null }
     binds = if named { items(third(x)) } else { items(second(x)) }
     body = if named { x.tail.tail.tail } else { x.tail.tail }
     names = make([]ptr, 0)
@@ -1434,85 +1400,85 @@ eval_let(x: *Val, e: *Env) -> *Val {
     for b in binds {
         bind = b as *Val
         if bind.kind != PAIR || size_of(bind) < 2 {
-            return fail("invalid syntax ${show_val(x)}")
+            return fail(me, "invalid syntax ${show_val(x)}")
         }
-        v = eval_form(second(bind), e)
+        v = eval_form(me, second(bind), e)
         if v == null { return null }
         names.push(bind.head as ptr)
         values.push(v as ptr)
     }
-    inner = new_env("", e)
-    f = make_lambda(if named { second(x).text } else { "" }, list_of(names),
+    inner = new_env(me, "", e)
+    f = make_lambda(me, if named { second(x).text } else { "" }, list_of(me, names),
                     body, inner)
     if named { define(inner, f.text, f) }
-    return enter(f, values)
+    return enter(me, f, values)
 }
 
-eval_cond(x: *Val, e: *Env) -> *Val {
+eval_cond(me: *Turn, x: *Val, e: *Env) -> *Val {
     for c in items(x.tail) {
         clause = c as *Val
-        if clause.kind != PAIR { return fail("invalid syntax ${show_val(x)}") }
+        if clause.kind != PAIR { return fail(me, "invalid syntax ${show_val(x)}") }
         if clause.head.kind == SYMBOL && clause.head.text == "else" {
-            return eval_body(clause.tail, e)
+            return eval_body(me, clause.tail, e)
         }
-        t = eval_form(clause.head, e)
+        t = eval_form(me, clause.head, e)
         if t == null { return null }
         if is_true(t) {
             if clause.tail.kind != PAIR { return t }
             next = clause.tail.head
             if next.kind == SYMBOL && next.text == "=>" {
-                f = eval_form(second(clause.tail), e)
+                f = eval_form(me, second(clause.tail), e)
                 if f == null { return null }
                 args = make([]ptr, 0)
                 args.push(t as ptr)
-                return enter(f, args)
+                return enter(me, f, args)
             }
-            return eval_body(clause.tail, e)
+            return eval_body(me, clause.tail, e)
         }
     }
-    return nothing()
+    return nothing(me)
 }
 
-eval_case(x: *Val, e: *Env) -> *Val {
-    if !need(x, 3) { return null }
-    v = eval_form(second(x), e)
+eval_case(me: *Turn, x: *Val, e: *Env) -> *Val {
+    if !need(me, x, 3) { return null }
+    v = eval_form(me, second(x), e)
     if v == null { return null }
     for c in items(x.tail.tail) {
         clause = c as *Val
         if clause.head.kind == SYMBOL && clause.head.text == "else" {
-            return eval_body(clause.tail, e)
+            return eval_body(me, clause.tail, e)
         }
         for d in items(clause.head) {
-            if same(d as *Val, v) { return eval_body(clause.tail, e) }
+            if same(d as *Val, v) { return eval_body(me, clause.tail, e) }
         }
     }
-    return nothing()
+    return nothing(me)
 }
 
-eval_do(x: *Val, e: *Env) -> *Val {
-    if !need(x, 3) { return null }
+eval_do(me: *Turn, x: *Val, e: *Env) -> *Val {
+    if !need(me, x, 3) { return null }
     binds = items(second(x))
-    inner = new_env("", e)
+    inner = new_env(me, "", e)
     for b in binds {
-        v = eval_form(second(b as *Val), e)
+        v = eval_form(me, second(b as *Val), e)
         if v == null { return null }
         define(inner, (b as *Val).head.text, v)
     }
     while true {
-        t = eval_form(third(x).head, inner)
+        t = eval_form(me, third(x).head, inner)
         if t == null { return null }
-        if is_true(t) { return eval_body(third(x).tail, inner) }
+        if is_true(t) { return eval_body(me, third(x).tail, inner) }
         if x.tail.tail.tail.kind == PAIR &&
-            settled(eval_body(x.tail.tail.tail, inner)) == null { return null }
+            settled(me, eval_body(me, x.tail.tail.tail, inner)) == null { return null }
         next = make([]ptr, 0)
         for b in binds {
             bind = b as *Val
-            v = if size_of(bind) > 2 { eval_form(third(bind), inner) } else {
-                lookup(inner, bind.head.text) }
+            v = if size_of(bind) > 2 { eval_form(me, third(bind), inner) } else {
+                lookup(me, inner, bind.head.text) }
             if v == null { return null }
             next.push(v as ptr)
         }
-        inner = new_env("", e)
+        inner = new_env(me, "", e)
         for (i = 0; i < binds.len; i++) {
             define(inner, (binds[i] as *Val).head.text, next[i] as *Val)
         }
@@ -1535,14 +1501,14 @@ same(a: *Val, b: *Val) -> bool {
     }
 }
 
-number_of(v: *Val, who: string) -> float {
+number_of(me: *Turn, v: *Val, who: string) -> float {
     if v.kind != NUMBER {
-        _f = fail("${who}: ${show_val(v)} is not a number")
+        _f = fail(me, "${who}: ${show_val(v)} is not a number")
         return 0.0
     }
     return v.number
 }
-int_of(v: *Val, who: string) -> int { return number_of(v, who) as int }
+int_of(me: *Turn, v: *Val, who: string) -> int { return number_of(me, v, who) as int }
 
 at(args: ptr[], i: int) -> *Val { return args[i] as *Val }
 
@@ -1551,10 +1517,10 @@ all_exact(args: ptr[]) -> bool {
     return true
 }
 
-fold(args: ptr[], who: string, op: int) -> *Val {
-    x = number_of(at(args, 0), who)
+fold(me: *Turn, args: ptr[], who: string, op: int) -> *Val {
+    x = number_of(me, at(args, 0), who)
     for (i = 1; i < args.len; i++) {
-        y = number_of(at(args, i), who)
+        y = number_of(me, at(args, i), who)
         x = match op {
             0 -> x + y
             1 -> x * y
@@ -1564,15 +1530,15 @@ fold(args: ptr[], who: string, op: int) -> *Val {
             _ -> x / y
         }
     }
-    if failed() { return null }
-    return num(x, all_exact(args) && (op != 5 || x == math.floor(x)))
+    if failed(me) { return null }
+    return num(me, x, all_exact(args) && (op != 5 || x == math.floor(x)))
 }
 
-ordered(args: ptr[], who: string, op: int) -> *Val {
+ordered(me: *Turn, args: ptr[], who: string, op: int) -> *Val {
     for (i = 0; i + 1 < args.len; i++) {
-        x = number_of(at(args, i), who)
-        y = number_of(at(args, i + 1), who)
-        if failed() { return null }
+        x = number_of(me, at(args, i), who)
+        y = number_of(me, at(args, i + 1), who)
+        if failed(me) { return null }
         ok = match op {
             0 -> x == y
             1 -> x < y
@@ -1580,20 +1546,20 @@ ordered(args: ptr[], who: string, op: int) -> *Val {
             3 -> x <= y
             _ -> x >= y
         }
-        if !ok { return boolean(false) }
+        if !ok { return boolean(me, false) }
     }
-    return boolean(true)
+    return boolean(me, true)
 }
 
-pair_part(v: *Val, who: string) -> *Val {
-    if v.kind != PAIR { return fail("${who}: ${show_val(v)} is not a pair") }
+pair_part(me: *Turn, v: *Val, who: string) -> *Val {
+    if v.kind != PAIR { return fail(me, "${who}: ${show_val(v)} is not a pair") }
     return v
 }
 
-math_call(e: *Env, name: string, which: int) {
-    give(e, name, 1, 1) callback |args: ptr[]| {
-        x = number_of(at(args, 0), name)
-        if failed() { return null as *Val }
+math_call(me: *Turn, e: *Env, name: string, which: int) {
+    give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+        x = number_of(me, at(args, 0), name)
+        if failed(me) { return null as *Val }
         y = match which {
             0 -> math.sin(x)
             1 -> math.cos(x)
@@ -1605,68 +1571,68 @@ math_call(e: *Env, name: string, which: int) {
         }
         keep = at(args, 0).exact && (which >= 2 && which <= 5) &&
             y == math.floor(y)
-        return num(y, keep)
+        return num(me, y, keep)
     }
 }
 
-test_kind(e: *Env, name: string, kind: int) {
-    give(e, name, 1, 1) callback |args: ptr[]| {
-        return boolean(at(args, 0).kind == kind)
+test_kind(me: *Turn, e: *Env, name: string, kind: int) {
+    give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+        return boolean(me, at(args, 0).kind == kind)
     }
 }
 
-arithmetic(e: *Env) {
-    give(e, "+", 0, -1) callback |args: ptr[]| {
-        if args.len == 0 { return whole(0) }
-        return fold(args, "+", 0)
+arithmetic(me: *Turn, e: *Env) {
+    give(me, e, "+", 0, -1) callback |me: *Turn, args: ptr[]| {
+        if args.len == 0 { return whole(me, 0) }
+        return fold(me, args, "+", 0)
     }
-    give(e, "*", 0, -1) callback |args: ptr[]| {
-        if args.len == 0 { return whole(1) }
-        return fold(args, "*", 1)
+    give(me, e, "*", 0, -1) callback |me: *Turn, args: ptr[]| {
+        if args.len == 0 { return whole(me, 1) }
+        return fold(me, args, "*", 1)
     }
-    give(e, "-", 1, -1) callback |args: ptr[]| {
+    give(me, e, "-", 1, -1) callback |me: *Turn, args: ptr[]| {
         if args.len == 1 {
-            x = number_of(at(args, 0), "-")
-            return num(0.0 - x, at(args, 0).exact)
+            x = number_of(me, at(args, 0), "-")
+            return num(me, 0.0 - x, at(args, 0).exact)
         }
-        return fold(args, "-", 2)
+        return fold(me, args, "-", 2)
     }
-    give(e, "/", 2, -1) callback |args: ptr[]| {
+    give(me, e, "/", 2, -1) callback |me: *Turn, args: ptr[]| {
         for (i = 1; i < args.len; i++) {
             if at(args, i).kind == NUMBER && at(args, i).number == 0.0 {
-                return fail("/: undefined for 0")
+                return fail(me, "/: undefined for 0")
             }
         }
-        return fold(args, "/", 5)
+        return fold(me, args, "/", 5)
     }
-    give(e, "min", 1, -1) callback |args: ptr[]| { return fold(args, "min", 3) }
-    give(e, "max", 1, -1) callback |args: ptr[]| { return fold(args, "max", 4) }
-    give(e, "=", 1, -1) callback |args: ptr[]| { return ordered(args, "=", 0) }
-    give(e, "<", 1, -1) callback |args: ptr[]| { return ordered(args, "<", 1) }
-    give(e, ">", 1, -1) callback |args: ptr[]| { return ordered(args, ">", 2) }
-    give(e, "<=", 1, -1) callback |args: ptr[]| { return ordered(args, "<=", 3) }
-    give(e, ">=", 1, -1) callback |args: ptr[]| { return ordered(args, ">=", 4) }
-    whole_op(e, "quotient", 0)
-    whole_op(e, "remainder", 1)
-    whole_op(e, "modulo", 2)
-    whole_op(e, "mod", 2)
+    give(me, e, "min", 1, -1) callback |me: *Turn, args: ptr[]| { return fold(me, args, "min", 3) }
+    give(me, e, "max", 1, -1) callback |me: *Turn, args: ptr[]| { return fold(me, args, "max", 4) }
+    give(me, e, "=", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, "=", 0) }
+    give(me, e, "<", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, "<", 1) }
+    give(me, e, ">", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, ">", 2) }
+    give(me, e, "<=", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, "<=", 3) }
+    give(me, e, ">=", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, ">=", 4) }
+    whole_op(me, e, "quotient", 0)
+    whole_op(me, e, "remainder", 1)
+    whole_op(me, e, "modulo", 2)
+    whole_op(me, e, "mod", 2)
     names = ["sin", "cos", "sqrt", "floor", "round", "abs", "exp"]
-    for (i = 0; i < names.len; i++) { math_call(e, names[i], i) }
-    give(e, "random", 1, 1) callback |args: ptr[]| {
-        x = number_of(at(args, 0), "random")
-        if failed() { return null as *Val }
-        if at(args, 0).exact { return whole(random_int(imax(1, x as int))) }
-        return num(random_float(x), false)
+    for (i = 0; i < names.len; i++) { math_call(me, e, names[i], i) }
+    give(me, e, "random", 1, 1) callback |me: *Turn, args: ptr[]| {
+        x = number_of(me, at(args, 0), "random")
+        if failed(me) { return null as *Val }
+        if at(args, 0).exact { return whole(me, random_int(imax(1, x as int))) }
+        return num(me, random_float(x), false)
     }
 }
 
-whole_op(e: *Env, name: string, which: int) {
-    give(e, name, 2, 2) callback |args: ptr[]| {
-        a = int_of(at(args, 0), name)
-        b = int_of(at(args, 1), name)
-        if failed() { return null as *Val }
-        if b == 0 { return fail("${name}: undefined for 0") }
-        return whole(match which {
+whole_op(me: *Turn, e: *Env, name: string, which: int) {
+    give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+        a = int_of(me, at(args, 0), name)
+        b = int_of(me, at(args, 1), name)
+        if failed(me) { return null as *Val }
+        if b == 0 { return fail(me, "${name}: undefined for 0") }
+        return whole(me, match which {
             0 -> a / b
             1 -> a % b
             _ -> imod(a, b)
@@ -1674,190 +1640,190 @@ whole_op(e: *Env, name: string, which: int) {
     }
 }
 
-lists(e: *Env) {
-    give(e, "cons", 2, 2) callback |args: ptr[]| {
-        return cons(at(args, 0), at(args, 1))
+lists(me: *Turn, e: *Env) {
+    give(me, e, "cons", 2, 2) callback |me: *Turn, args: ptr[]| {
+        return cons(me, at(args, 0), at(args, 1))
     }
-    give(e, "car", 1, 1) callback |args: ptr[]| {
-        p = pair_part(at(args, 0), "car")
+    give(me, e, "car", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = pair_part(me, at(args, 0), "car")
         return if p == null { p } else { p.head }
     }
-    give(e, "cdr", 1, 1) callback |args: ptr[]| {
-        p = pair_part(at(args, 0), "cdr")
+    give(me, e, "cdr", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = pair_part(me, at(args, 0), "cdr")
         return if p == null { p } else { p.tail }
     }
-    give(e, "cadr", 1, 1) callback |args: ptr[]| {
-        p = pair_part(at(args, 0), "cadr")
+    give(me, e, "cadr", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = pair_part(me, at(args, 0), "cadr")
         if p == null { return p }
-        q = pair_part(p.tail, "cadr")
+        q = pair_part(me, p.tail, "cadr")
         return if q == null { q } else { q.head }
     }
-    give(e, "list", 0, -1) callback |args: ptr[]| { return list_of(args) }
-    give(e, "length", 1, 1) callback |args: ptr[]| {
-        return whole(items(at(args, 0)).len)
+    give(me, e, "list", 0, -1) callback |me: *Turn, args: ptr[]| { return list_of(me, args) }
+    give(me, e, "length", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return whole(me, items(at(args, 0)).len)
     }
-    give(e, "append", 0, -1) callback |args: ptr[]| {
+    give(me, e, "append", 0, -1) callback |me: *Turn, args: ptr[]| {
         out = make([]ptr, 0)
         for a in args { for x in items(a as *Val) { out.push(x) } }
-        return list_of(out)
+        return list_of(me, out)
     }
-    give(e, "reverse", 1, 1) callback |args: ptr[]| {
-        out = nil()
-        for x in items(at(args, 0)) { out = cons(x as *Val, out) }
+    give(me, e, "reverse", 1, 1) callback |me: *Turn, args: ptr[]| {
+        out = nil(me)
+        for x in items(at(args, 0)) { out = cons(me, x as *Val, out) }
         return out
     }
-    give(e, "list-ref", 2, 2) callback |args: ptr[]| {
+    give(me, e, "list-ref", 2, 2) callback |me: *Turn, args: ptr[]| {
         xs = items(at(args, 0))
-        i = int_of(at(args, 1), "list-ref")
-        if failed() { return null as *Val }
+        i = int_of(me, at(args, 1), "list-ref")
+        if failed(me) { return null as *Val }
         if i < 0 || i >= xs.len {
-            return fail("list-ref: ${i} is not an index of ${show_val(at(args, 0))}")
+            return fail(me, "list-ref: ${i} is not an index of ${show_val(at(args, 0))}")
         }
         return xs[i] as *Val
     }
-    give(e, "iota", 1, 1) callback |args: ptr[]| {
+    give(me, e, "iota", 1, 1) callback |me: *Turn, args: ptr[]| {
         out = make([]ptr, 0)
-        for (i = 0; i < int_of(at(args, 0), "iota"); i++) {
-            out.push(whole(i) as ptr)
+        for (i = 0; i < int_of(me, at(args, 0), "iota"); i++) {
+            out.push(whole(me, i) as ptr)
         }
-        return list_of(out)
+        return list_of(me, out)
     }
-    give(e, "memq", 2, 2) callback |args: ptr[]| {
+    give(me, e, "memq", 2, 2) callback |me: *Turn, args: ptr[]| {
         rest = at(args, 1)
         while rest.kind == PAIR {
             if same(rest.head, at(args, 0)) { return rest }
             rest = rest.tail
         }
-        return boolean(false)
+        return boolean(me, false)
     }
-    give(e, "assq", 2, 2) callback |args: ptr[]| {
+    give(me, e, "assq", 2, 2) callback |me: *Turn, args: ptr[]| {
         for p in items(at(args, 1)) {
             pair = p as *Val
             if pair.kind == PAIR && same(pair.head, at(args, 0)) { return pair }
         }
-        return boolean(false)
+        return boolean(me, false)
     }
 }
 
 // The procedures that call one they are given.
-callers(e: *Env) {
-    give(e, "map", 2, -1) callback |args: ptr[]| {
-        return over_lists(args, true)
+callers(me: *Turn, e: *Env) {
+    give(me, e, "map", 2, -1) callback |me: *Turn, args: ptr[]| {
+        return over_lists(me, args, true)
     }
-    give(e, "for-each", 2, -1) callback |args: ptr[]| {
-        return over_lists(args, false)
+    give(me, e, "for-each", 2, -1) callback |me: *Turn, args: ptr[]| {
+        return over_lists(me, args, false)
     }
-    give(e, "filter", 2, 2) callback |args: ptr[]| {
+    give(me, e, "filter", 2, 2) callback |me: *Turn, args: ptr[]| {
         out = make([]ptr, 0)
         for x in items(at(args, 1)) {
             one = make([]ptr, 0)
             one.push(x)
-            v = apply_val(at(args, 0), one)
+            v = apply_val(me, at(args, 0), one)
             if v == null { return v }
             if is_true(v) { out.push(x) }
         }
-        return list_of(out)
+        return list_of(me, out)
     }
-    give(e, "apply", 2, -1) callback |args: ptr[]| {
+    give(me, e, "apply", 2, -1) callback |me: *Turn, args: ptr[]| {
         all = make([]ptr, 0)
         for (i = 1; i < args.len - 1; i++) { all.push(args[i]) }
         for x in items(at(args, args.len - 1)) { all.push(x) }
-        return apply_val(at(args, 0), all)
+        return apply_val(me, at(args, 0), all)
     }
-    give(e, "fold-left", 3, 3) callback |args: ptr[]| {
+    give(me, e, "fold-left", 3, 3) callback |me: *Turn, args: ptr[]| {
         out = at(args, 1)
         for x in items(at(args, 2)) {
             two = make([]ptr, 0)
             two.push(out as ptr)
             two.push(x)
-            out = apply_val(at(args, 0), two)
+            out = apply_val(me, at(args, 0), two)
             if out == null { return out }
         }
         return out
     }
 }
 
-over_lists(args: ptr[], keep: bool) -> *Val {
+over_lists(me: *Turn, args: ptr[], keep: bool) -> *Val {
     out = make([]ptr, 0)
     first = items(at(args, 1))
     for (i = 0; i < first.len; i++) {
         one = make([]ptr, 0)
         for (k = 1; k < args.len; k++) {
             xs = items(at(args, k))
-            if i >= xs.len { return fail("the lists differ in length") }
+            if i >= xs.len { return fail(me, "the lists differ in length") }
             one.push(xs[i])
         }
-        v = apply_val(at(args, 0), one)
+        v = apply_val(me, at(args, 0), one)
         if v == null { return null }
         out.push(v as ptr)
     }
-    return if keep { list_of(out) } else { nothing() }
+    return if keep { list_of(me, out) } else { nothing(me) }
 }
 
-texts(e: *Env) {
-    give(e, "display", 1, 1) callback |args: ptr[]| {
-        set_printer(display_val(at(args, 0)))
-        return nothing()
+texts(me: *Turn, e: *Env) {
+    give(me, e, "display", 1, 1) callback |me: *Turn, args: ptr[]| {
+        set_printer(me, display_val(at(args, 0)))
+        return nothing(me)
     }
-    give(e, "write", 1, 1) callback |args: ptr[]| {
-        set_printer(show_val(at(args, 0)))
-        return nothing()
+    give(me, e, "write", 1, 1) callback |me: *Turn, args: ptr[]| {
+        set_printer(me, show_val(at(args, 0)))
+        return nothing(me)
     }
-    give(e, "newline", 0, 0) callback |_args: ptr[]| {
-        set_printer("\n")
-        return nothing()
+    give(me, e, "newline", 0, 0) callback |me: *Turn, _args: ptr[]| {
+        set_printer(me, "\n")
+        return nothing(me)
     }
-    give(e, "string-append", 0, -1) callback |args: ptr[]| {
+    give(me, e, "string-append", 0, -1) callback |me: *Turn, args: ptr[]| {
         out = ""
         for a in args { out = "${out}${display_val(a as *Val)}" }
-        return str(out)
+        return str(me, out)
     }
-    give(e, "string-length", 1, 1) callback |args: ptr[]| {
-        return whole(letters(at(args, 0).text))
+    give(me, e, "string-length", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return whole(me, letters(at(args, 0).text))
     }
-    give(e, "string-upcase", 1, 1) callback |args: ptr[]| {
-        return str(string.to_upper(at(args, 0).text))
+    give(me, e, "string-upcase", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return str(me, string.to_upper(at(args, 0).text))
     }
-    give(e, "symbol->string", 1, 1) callback |args: ptr[]| {
-        return str(at(args, 0).text)
+    give(me, e, "symbol->string", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return str(me, at(args, 0).text)
     }
-    give(e, "string->symbol", 1, 1) callback |args: ptr[]| {
-        return sym(at(args, 0).text)
+    give(me, e, "string->symbol", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return sym(me, at(args, 0).text)
     }
-    give(e, "number->string", 1, 1) callback |args: ptr[]| {
-        return str(show_val(at(args, 0)))
+    give(me, e, "number->string", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return str(me, show_val(at(args, 0)))
     }
-    give(e, "error", 1, -1) callback |args: ptr[]| {
+    give(me, e, "error", 1, -1) callback |me: *Turn, args: ptr[]| {
         out = ""
         for a in args {
             gap = if out == "" { "" } else { " " }
             out = "${out}${gap}${display_val(a as *Val)}"
         }
-        return fail(out)
+        return fail(me, out)
     }
 }
 
-builtins(e: *Env) {
-    arithmetic(e)
-    lists(e)
-    callers(e)
-    texts(e)
-    test_kind(e, "null?", NIL)
-    test_kind(e, "pair?", PAIR)
-    test_kind(e, "string?", STRING)
-    test_kind(e, "symbol?", SYMBOL)
-    test_kind(e, "number?", NUMBER)
-    test_kind(e, "boolean?", BOOL)
-    give(e, "procedure?", 1, 1) callback |args: ptr[]| {
-        return boolean(is_procedure(at(args, 0)))
+builtins(me: *Turn, e: *Env) {
+    arithmetic(me, e)
+    lists(me, e)
+    callers(me, e)
+    texts(me, e)
+    test_kind(me, e, "null?", NIL)
+    test_kind(me, e, "pair?", PAIR)
+    test_kind(me, e, "string?", STRING)
+    test_kind(me, e, "symbol?", SYMBOL)
+    test_kind(me, e, "number?", NUMBER)
+    test_kind(me, e, "boolean?", BOOL)
+    give(me, e, "procedure?", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return boolean(me, is_procedure(at(args, 0)))
     }
-    give(e, "not", 1, 1) callback |args: ptr[]| {
-        return boolean(!is_true(at(args, 0)))
+    give(me, e, "not", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return boolean(me, !is_true(at(args, 0)))
     }
     for name in ["eq?", "eqv?", "equal?"] {
-        give(e, name, 2, 2) callback |args: ptr[]| {
-            return boolean(same(at(args, 0), at(args, 1)))
+        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+            return boolean(me, same(at(args, 0), at(args, 1)))
         }
     }
-    define(e, "pi", num(PI, false))
+    define(e, "pi", num(me, PI, false))
 }

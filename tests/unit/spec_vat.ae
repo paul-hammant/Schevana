@@ -4,8 +4,9 @@
 import std.heap
 import std.os
 import std.spec
+import turns (*)
 import std.worker
-import sch_lisp (turn, sweep_all, Val, define, lookup, made_count, Env, new_env, builtins, fork, eval_text, show_val, own_names)
+import sch_lisp (sweep_all, Val, define, lookup, made_count, Env, new_env, builtins, fork, eval_text, show_val, own_names)
 import sch_vat (*)
 
 // The work that was handed over and isn't done yet.
@@ -36,13 +37,13 @@ go(h: *Hand) {
 }
 
 top() -> *Env {
-    e = new_env("", null)
-    builtins(e)
+    e = new_env(cur(), "", null)
+    builtins(cur(), e)
     return e
 }
 
 vat_by(h: *Hand, name: string) -> *Vat {
-    return vat_start_by(fork(top(), "thread", name), |work: @keep fn, done: @keep fn| {
+    return vat_start_by(cur(), fork(cur(), top(), "thread", name), |work: @keep fn, done: @keep fn| {
         h.work.push(work)
         h.done.push(done)
     })
@@ -109,10 +110,10 @@ main() {
             o = heard()
             here = top()
             _1 = ask_for(v, "(car 1)", o)
-            r = eval_text(here, "(cdr 1)")
+            r = eval_text(cur(), here, "(cdr 1)")
             go(h)
             spec.assert_contains(r.error, "cdr", "its own error")
-            spec.assert_str_eq(show_val(eval_text(here, "(+ 2 3)").value), "5", "and it goes on")
+            spec.assert_str_eq(show_val(eval_text(cur(), here, "(+ 2 3)").value), "5", "and it goes on")
         }
         spec.it("is found by its environment until that is dropped") callback {
             h = hand()
@@ -126,20 +127,20 @@ main() {
             spec.assert_true(ask_for(v, "1", o) == null, "and takes no more jobs")
         }
         spec.it("keeps its values when the world that it came from is swept") callback {
-            turn().heap.keeps = true
+            cur().heap.keeps = true
             h = hand()
             v = vat_by(h, "a")
             o = heard()
-            sweep_all()
+            sweep_all(cur())
             _1 = ask_for(v, "(list (eq? '() (cdr '(1))) (if #f 1 '()))", o)
             go(h)
-            turn().heap.keeps = false
+            cur().heap.keeps = false
             spec.assert_str_eq(o.says, "[(#t ())]", "its own nothing, too")
         }
         spec.it("goes with the environment that it is under") callback {
             h = hand()
-            above = fork(top(), "sandbox", "s")
-            v = vat_start_by(fork(above, "thread", "t"), |work: @keep fn, done: @keep fn| {
+            above = fork(cur(), top(), "sandbox", "s")
+            v = vat_start_by(cur(), fork(cur(), above, "thread", "t"), |work: @keep fn, done: @keep fn| {
                 h.work.push(work)
                 h.done.push(done)
             })
@@ -153,7 +154,7 @@ main() {
             v = vat_by(h, "a")
             here = top()
             o = heard()
-            form = eval_text(here, "'(map (lambda (x) (* x x)) '(1 2 3))").value
+            form = eval_text(cur(), here, "'(map (lambda (x) (* x x)) '(1 2 3))").value
             _j, err = vat_eval(v, form, 1) callback |j: *Job| {
                 got, wrong = vat_result(j)
                 o.says = "${show_val(got)}${wrong}"
@@ -167,11 +168,11 @@ main() {
             v = vat_by(h, "a")
             here = top()
             o = heard()
-            with_one = eval_text(here, "(list 'quote (list 1 car))").value
+            with_one = eval_text(cur(), here, "(list 'quote (list 1 car))").value
             j, err = vat_eval(v, with_one, 1) callback |_j: *Job| { o.says = "answered" }
             spec.assert_true(j == null, "it is not sent")
             spec.assert_contains(err, "no procedure", "and says why")
-            _k, _e = vat_eval(v, eval_text(here, "'(lambda (x) x)").value, 1) callback |k: *Job| {
+            _k, _e = vat_eval(v, eval_text(cur(), here, "'(lambda (x) x)").value, 1) callback |k: *Job| {
                 got, wrong = vat_result(k)
                 o.says = "${got == null} ${wrong}"
             }
@@ -180,21 +181,21 @@ main() {
             spec.assert_contains(o.says, "no procedure", "but the reason")
         }
         spec.it("keeps what it is sent, and what it gives, however the two are swept") callback {
-            turn().heap.keeps = true
+            cur().heap.keeps = true
             h = hand()
             v = vat_by(h, "a")
             here = top()
             o = heard()
             _1 = ask_for(v, "1", o)
-            _j, _e = vat_eval(v, eval_text(here, "'(cons 'a '(b c))").value, 1) callback |j: *Job| {
-                sweep_all()
+            _j, _e = vat_eval(v, eval_text(cur(), here, "'(cons 'a '(b c))").value, 1) callback |j: *Job| {
+                sweep_all(cur())
                 got, _w = vat_result(j)
                 o.says = show_val(got)
             }
-            sweep_all()
+            sweep_all(cur())
             go(h)
             go(h)
-            turn().heap.keeps = false
+            cur().heap.keeps = false
             spec.assert_str_eq(o.says, "(a b c)", "both")
         }
     }
@@ -202,20 +203,20 @@ main() {
         spec.it("is a copy of what it is now, a procedure too") callback {
             h = hand()
             here = top()
-            _d = eval_text(here, "(define base 10) (define (up x) (+ base x))")
-            v = vat_start_by(fork(here, "thread", "t"), |work: @keep fn, done: @keep fn| {
+            _d = eval_text(cur(), here, "(define base 10) (define (up x) (+ base x))")
+            v = vat_start_by(cur(), fork(cur(), here, "thread", "t"), |work: @keep fn, done: @keep fn| {
                 h.work.push(work)
                 h.done.push(done)
             })
             o = heard()
-            spec.assert_str_eq(vat_share(v, "up", "up"), "", "the procedure")
-            spec.assert_str_eq(vat_share(v, "start", "base"), "", "and a number, as another name")
+            spec.assert_str_eq(vat_share(cur(), v, "up", "up"), "", "the procedure")
+            spec.assert_str_eq(vat_share(cur(), v, "start", "base"), "", "and a number, as another name")
             _1 = ask_for(v, "(up start)", o)
             go(h)
             spec.assert_contains(o.says, "base is not bound", "what it uses is looked for there")
             o.says = ""
-            spec.assert_str_eq(vat_share(v, "base", "base"), "", "so that goes too")
-            _d2 = eval_text(here, "(set! base 99)")
+            spec.assert_str_eq(vat_share(cur(), v, "base", "base"), "", "so that goes too")
+            _d2 = eval_text(cur(), here, "(set! base 99)")
             _2 = ask_for(v, "(up start)", o)
             go(h)
             spec.assert_str_eq(o.says, "[20]", "as it was when it was shared")
@@ -223,17 +224,17 @@ main() {
         spec.it("can't be shared while its thread is at work, nor be what isn't there") callback {
             h = hand()
             here = top()
-            _d = eval_text(here, "(define n 1)")
-            v = vat_start_by(fork(here, "thread", "t"), |work: @keep fn, done: @keep fn| {
+            _d = eval_text(cur(), here, "(define n 1)")
+            v = vat_start_by(cur(), fork(cur(), here, "thread", "t"), |work: @keep fn, done: @keep fn| {
                 h.work.push(work)
                 h.done.push(done)
             })
-            spec.assert_contains(vat_share(v, "x", "x"), "no x", "none of that name")
+            spec.assert_contains(vat_share(cur(), v, "x", "x"), "no x", "none of that name")
             o = heard()
             _1 = ask_for(v, "1", o)
-            spec.assert_contains(vat_share(v, "n", "n"), "at work", "not now")
+            spec.assert_contains(vat_share(cur(), v, "n", "n"), "at work", "not now")
             go(h)
-            spec.assert_str_eq(vat_share(v, "n", "n"), "", "but later")
+            spec.assert_str_eq(vat_share(cur(), v, "n", "n"), "", "but later")
         }
     }
     spec.describe(fw, "what went wrong on a vat") {
@@ -312,14 +313,14 @@ main() {
     }
     spec.describe(fw, "a vat with a thread of its own") {
         spec.it("answers while this one evaluates, and neither upsets the other") callback {
-            v = vat_start(fork(top(), "thread", "a"))
+            v = vat_start(cur(), fork(cur(), top(), "thread", "a"))
             o = heard()
             here = top()
             sum = "(define (sum n) (let loop ([i 0] [s 0]) (if (= i n) s (loop (+ i 1) (+ s i))))) (sum 20000)"
             for (k = 0; k < 5; k++) { _j = ask_for(v, sum, o) }
             wrong = 0
             for (k = 0; k < 20; k++) {
-                if show_val(eval_text(here, sum).value) != "199990000" { wrong = wrong + 1 }
+                if show_val(eval_text(cur(), here, sum).value) != "199990000" { wrong = wrong + 1 }
             }
             spec.assert_eq(wrong, 0, "here")
             began = os.now_monotonic_ms()
@@ -330,8 +331,35 @@ main() {
             spec.assert_str_eq(o.says, "[199990000][199990000][199990000][199990000][199990000]", "there")
             vat_drop_env(v.env)
         }
+        spec.it("and another, and this thread: three evaluate at once, and each is right") callback {
+            a = vat_start(cur(), fork(cur(), top(), "thread", "a"))
+            b = vat_start(cur(), fork(cur(), top(), "thread", "b"))
+            oa = heard()
+            ob = heard()
+            here = top()
+            // each counts in its own way, with its own names
+            for (k = 0; k < 4; k++) {
+                _a = ask_for(a, "(define (tri n) (let loop ([i 0] [s 0]) (if (> i n) s (loop (+ i 1) (+ s i))))) (tri 30000)", oa)
+                _b = ask_for(b, "(define (sq n) (let loop ([i 0] [s 0]) (if (= i n) s (loop (+ i 1) (+ s (* i i)))))) (sq 3000)", ob)
+            }
+            wrong = 0
+            for (k = 0; k < 20; k++) {
+                r = eval_text(cur(), here, "(define (down n) (if (= n 0) 'done (down (- n 1)))) (down 20000)")
+                if show_val(r.value) != "done" { wrong = wrong + 1 }
+            }
+            spec.assert_eq(wrong, 0, "this one")
+            began = os.now_monotonic_ms()
+            while (jobs_of(a).len > 0 || jobs_of(b).len > 0) && os.now_monotonic_ms() - began < 20000 {
+                _n = worker.drain(0)
+                sleep(1)
+            }
+            spec.assert_str_eq(oa.says, "[450015000][450015000][450015000][450015000]", "the one")
+            spec.assert_str_eq(ob.says, "[8995500500][8995500500][8995500500][8995500500]", "the other")
+            vat_drop_env(a.env)
+            vat_drop_env(b.env)
+        }
         spec.it("has no end to how long it may run, but for being killed") callback {
-            v = vat_start(fork(top(), "thread", "a"))
+            v = vat_start(cur(), fork(cur(), top(), "thread", "a"))
             o = heard()
             endless = ask_for(v, "(let loop () (loop))", o)
             _2 = ask_for(v, "'after", o)
@@ -343,7 +371,7 @@ main() {
             vat_drop_env(v.env)
         }
         spec.it("says so when calls go too deep, on its smaller stack too") callback {
-            v = vat_start(fork(top(), "thread", "a"))
+            v = vat_start(cur(), fork(cur(), top(), "thread", "a"))
             o = heard()
             _1 = ask_for(v, "(define (f n) (+ 1 (f n))) (f 1)", o)
             wait_for(o)

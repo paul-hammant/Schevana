@@ -9,7 +9,7 @@
 //   (spawn "count" (lambda () (sleep-ms 500) (notify "done")))
 
 exports (
-    world, last_error, last_trace, last_trace_with, last_place, went_wrong, went_wrong_on,
+    world, main_turn, last_error, last_trace, last_trace_with, last_place, went_wrong, went_wrong_on,
     ask_frame, start, open_repl_in, take_env
 )
 
@@ -31,21 +31,30 @@ import sch_vat (Vat, Job)
 import tasks.app_tasks
 
 var the_world: ptr = null
+var own_turn: ptr = null
+
+// The Turn of the window's own thread: what the desktop evaluates with, and
+// whose heap the world's values are in.
+main_turn() -> *Turn {
+    if own_turn == null { own_turn = new_turn() as ptr }
+    return own_turn as *Turn
+}
 
 // The environment "/", made the first time it is asked for.
 world() -> *Env {
     if the_world == null {
         // what its forms leave behind is freed: nobody keeps their values
-        turn().heap.keeps = true
-        e = new_env("/", null)
-        builtins(e)
-        own = names_of(e).len
-        apps(e)
-        windows(e)
-        looks(e)
-        tasks(e)
-        processes(e)
-        sch_envs.env_words(e, || { keep_going() }, |p: *Proc| { told(p) })
+        me = main_turn()
+        me.heap.keeps = true
+        e = new_env(me, "/", null)
+        builtins(me, e)
+        own = names_of(me, e).len
+        apps(me, e)
+        windows(me, e)
+        looks(me, e)
+        tasks(me, e)
+        processes(me, e)
+        sch_envs.env_words(me, e, || { keep_going() }, |p: *Proc| { told(p) })
         // these touch the desktop, so a process has it run them
         for (i = own; i < e.values.len; i++) { (e.values[i] as *Val).outside = true }
         // but it sleeps, waits and evaluates by itself
@@ -95,7 +104,7 @@ keep_wrong(says: string, at_: string[], with_: string[], e: @keep *Env) {
 // or, for a built-in's, where the form was. answer(printed, value, error) hears.
 ask_frame(i: int, text: string, from: int, answer: @keep fn) {
     v = on_vat as *Vat
-    frames = if v != null { sch_vat.vat_frames(v) } else { kept_frames(turn().heap) }
+    frames = if v != null { sch_vat.vat_frames(v) } else { kept_frames(main_turn().heap) }
     if v != null && sch_vat.is_busy(v) {
         call(answer, "", "", "Its thread is at work")
         return
@@ -118,7 +127,8 @@ var rounds: int = 0                 // the timer, while there is any process
 
 // Runs a form as a process. A short one has answered when this returns.
 start(e: *Env, text: string, from: int, answer: @keep fn) -> *Proc {
-    p = proc_text(e, one_line(text), text, from, answer)
+    me = main_turn()
+    p = proc_text(me, e, one_line(text), text, from, answer)
     keep_going()
     proc_turn(p, FIRST_NS)
     return p
@@ -142,7 +152,7 @@ keep_going() {
 }
 
 // (its number is less than 0, so that it is no window's)
-proc_val(p: *Proc) -> *Val { return object("proc ${p.id} ${p.name}", -p.id) }
+proc_val(me: *Turn, p: *Proc) -> *Val { return object(me, "proc ${p.id} ${p.name}", -p.id) }
 
 // What a process that no window waits for came to.
 told(p: *Proc) {
@@ -153,34 +163,34 @@ told(p: *Proc) {
     }
 }
 
-processes(e: *Env) {
-    give(e, "spawn", 2, 2) callback |args: ptr[]| {
+processes(me: *Turn, e: *Env) {
+    give(me, e, "spawn", 2, 2) callback |me: *Turn, args: ptr[]| {
         f = at(args, 1)
-        if !is_procedure(f) { return fail("spawn: ${show_val(f)} is not a procedure") }
-        p = proc_call(e, display_val(at(args, 0)), f, 0) callback |p: *Proc| {
+        if !is_procedure(f) { return fail(me, "spawn: ${show_val(f)} is not a procedure") }
+        p = proc_call(me, e, display_val(at(args, 0)), f, 0) callback |p: *Proc| {
             told(p)
         }
         keep_going()
-        return proc_val(p)
+        return proc_val(me, p)
     }
-    give(e, "procs", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "procs", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
-        for p in procs() { out.push(proc_val(p as *Proc) as ptr) }
-        return list_of(out)
+        for p in procs() { out.push(proc_val(me, p as *Proc) as ptr) }
+        return list_of(me, out)
     }
     // a process, or its number; one that is gone is no error
-    give(e, "kill!", 1, 1) callback |args: ptr[]| {
+    give(me, e, "kill!", 1, 1) callback |me: *Turn, args: ptr[]| {
         v = at(args, 0)
         n = v.number as int
         p = find_proc(if n < 0 { -n } else { n })
         if p != null { proc_kill(p) }
-        return nothing()
+        return nothing(me)
     }
-    give(e, "sleep-ms", 1, 1) callback |args: ptr[]| {
-        ms = int_of(at(args, 0), "sleep-ms")
-        if failed() { return null as *Val }
-        if !proc_sleep(ms) { return fail("sleep-ms: only a process sleeps") }
-        return nothing()
+    give(me, e, "sleep-ms", 1, 1) callback |me: *Turn, args: ptr[]| {
+        ms = int_of(me, at(args, 0), "sleep-ms")
+        if failed(me) { return null as *Val }
+        if !proc_sleep(me, ms) { return fail(me, "sleep-ms: only a process sleeps") }
+        return nothing(me)
     }
 }
 
@@ -198,123 +208,123 @@ take_env() -> *Env {
 
 at(args: ptr[], i: int) -> *Val { return args[i] as *Val }
 
-apps(e: *Env) {
+apps(me: *Turn, e: *Env) {
     for name in app_names(shell()) {
         app = name
         if name != "repl" {
-            give(e, name, 0, 0) callback |_args: ptr[]| {
+            give(me, e, name, 0, 0) callback |me: *Turn, _args: ptr[]| {
                 p = launch(shell(), app)
-                return if p == null { nothing() } else { window_val(p) }
+                return if p == null { nothing(me) } else { window_val(me, p) }
             }
         }
     }
     // (repl) is in "/"; (repl 'sandbox) in a new child of that kind, and
     // (repl 'thread) in one that evaluates on a thread of its own; and (repl
     // "/lab"), or with an environment, in one that there is
-    give(e, "repl", 0, 1) callback |args: ptr[]| {
+    give(me, e, "repl", 0, 1) callback |me: *Turn, args: ptr[]| {
         if args.len > 0 {
             v = at(args, 0)
             if v.kind == SYMBOL {
-                if !sch_envs.allows(world(), v.text) { return fail("no kind of environment ${v.text}") }
-                open_repl_in(sch_envs.fork_named(world(), v.text, ""))
-                return nothing()
+                if !sch_envs.allows(world(), v.text) { return fail(me, "no kind of environment ${v.text}") }
+                open_repl_in(sch_envs.fork_named(me, world(), v.text, ""))
+                return nothing(me)
             }
-            there = sch_envs.env_of(world(), v, "repl")
+            there = sch_envs.env_of(me, world(), v, "repl")
             if there == null { return null as *Val }
             open_repl_in(there)
         } else {
             open_repl_in(world())
         }
-        return nothing()
+        return nothing(me)
     }
-    give(e, "apps", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "apps", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
-        for name in app_names(shell()) { out.push(sym(name) as ptr) }
-        return list_of(out)
+        for name in app_names(shell()) { out.push(sym(me, name) as ptr) }
+        return list_of(me, out)
     }
 }
 
-window_val(p: *Pane) -> *Val {
-    return object("window ${pane_id(p)} ${pane_title(p)}", pane_id(p))
+window_val(me: *Turn, p: *Pane) -> *Val {
+    return object(me, "window ${pane_id(p)} ${pane_title(p)}", pane_id(p))
 }
 
 // The window a value names, or null once it has said there is none.
-window_of(v: *Val, who: string) -> *Pane {
+window_of(me: *Turn, v: *Val, who: string) -> *Pane {
     is_one = v.kind == OBJECT && string.starts_with(v.text, "window ") == 1
     p = if is_one { find_pane(shell(), v.number as int) } else { null as *Pane }
     if p == null {
-        _f = fail("${who}: ${show_val(v)} is no window that is open")
+        _f = fail(me, "${who}: ${show_val(v)} is no window that is open")
         return null
     }
     return p
 }
 
-on_window(e: *Env, name: string, more: int, act: @keep fn) {
-    give(e, name, 1 + more, 1 + more) callback |args: ptr[]| {
-        p = window_of(at(args, 0), name)
+on_window(me: *Turn, e: *Env, name: string, more: int, act: @keep fn) {
+    give(me, e, name, 1 + more, 1 + more) callback |me: *Turn, args: ptr[]| {
+        p = window_of(me, at(args, 0), name)
         if p == null { return null as *Val }
-        a = if more > 0 { int_of(at(args, 1), name) } else { 0 }
-        b = if more > 1 { int_of(at(args, 2), name) } else { 0 }
-        if failed() { return null as *Val }
+        a = if more > 0 { int_of(me, at(args, 1), name) } else { 0 }
+        b = if more > 1 { int_of(me, at(args, 2), name) } else { 0 }
+        if failed(me) { return null as *Val }
         call(act, p, a, b)
-        return nothing()
+        return nothing(me)
     }
 }
 
-windows(e: *Env) {
-    give(e, "windows", 0, 0) callback |_args: ptr[]| {
+windows(me: *Turn, e: *Env) {
+    give(me, e, "windows", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
-        for p in panes(shell()) { out.push(window_val(p as *Pane) as ptr) }
-        return list_of(out)
+        for p in panes(shell()) { out.push(window_val(me, p as *Pane) as ptr) }
+        return list_of(me, out)
     }
-    give(e, "find-window", 1, 1) callback |args: ptr[]| {
+    give(me, e, "find-window", 1, 1) callback |me: *Turn, args: ptr[]| {
         for q in panes(shell()) {
             p = q as *Pane
-            if pane_app(p) == at(args, 0).text { return window_val(p) }
+            if pane_app(p) == at(args, 0).text { return window_val(me, p) }
         }
-        return boolean(false)
+        return boolean(me, false)
     }
-    give(e, "window-title", 1, 1) callback |args: ptr[]| {
-        p = window_of(at(args, 0), "window-title")
-        return if p == null { null as *Val } else { str(pane_title(p)) }
+    give(me, e, "window-title", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = window_of(me, at(args, 0), "window-title")
+        return if p == null { null as *Val } else { str(me, pane_title(p)) }
     }
-    give(e, "window-box", 1, 1) callback |args: ptr[]| {
-        p = window_of(at(args, 0), "window-box")
+    give(me, e, "window-box", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = window_of(me, at(args, 0), "window-box")
         if p == null { return null as *Val }
         x, y, w, h = pane_box(p)
         out = make([]ptr, 0)
-        for n in [x, y, w, h] { out.push(whole(n) as ptr) }
-        return list_of(out)
+        for n in [x, y, w, h] { out.push(whole(me, n) as ptr) }
+        return list_of(me, out)
     }
-    give(e, "set-window-title!", 2, 2) callback |args: ptr[]| {
-        p = window_of(at(args, 0), "set-window-title!")
+    give(me, e, "set-window-title!", 2, 2) callback |me: *Turn, args: ptr[]| {
+        p = window_of(me, at(args, 0), "set-window-title!")
         if p == null { return null as *Val }
         set_title(p, display_val(at(args, 1)))
-        return nothing()
+        return nothing(me)
     }
-    on_window(e, "close-window!", 0, |p: *Pane, _a: int, _b: int| { close_pane(p) })
-    on_window(e, "focus-window!", 0, |p: *Pane, _a: int, _b: int| { focus_pane(p) })
-    on_window(e, "minimize-window!", 0, |p: *Pane, _a: int, _b: int| { minimize_pane(p) })
-    on_window(e, "toggle-maximize!", 0, |p: *Pane, _a: int, _b: int| { maximize_pane(p) })
-    on_window(e, "move-window!", 2, |p: *Pane, x: int, y: int| { move_pane(p, x, y) })
-    on_window(e, "resize-window!", 2, |p: *Pane, w: int, h: int| { resize_pane(p, w, h) })
-    give(e, "tile-windows!", 0, 0) callback |_args: ptr[]| {
+    on_window(me, e, "close-window!", 0, |p: *Pane, _a: int, _b: int| { close_pane(p) })
+    on_window(me, e, "focus-window!", 0, |p: *Pane, _a: int, _b: int| { focus_pane(p) })
+    on_window(me, e, "minimize-window!", 0, |p: *Pane, _a: int, _b: int| { minimize_pane(p) })
+    on_window(me, e, "toggle-maximize!", 0, |p: *Pane, _a: int, _b: int| { maximize_pane(p) })
+    on_window(me, e, "move-window!", 2, |p: *Pane, x: int, y: int| { move_pane(p, x, y) })
+    on_window(me, e, "resize-window!", 2, |p: *Pane, w: int, h: int| { resize_pane(p, w, h) })
+    give(me, e, "tile-windows!", 0, 0) callback |me: *Turn, _args: ptr[]| {
         tile_panes(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "cascade-windows!", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "cascade-windows!", 0, 0) callback |me: *Turn, _args: ptr[]| {
         cascade_panes(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "cycle-windows!", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "cycle-windows!", 0, 0) callback |me: *Turn, _args: ptr[]| {
         next_pane(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "notify", 1, 2) callback |args: ptr[]| {
+    give(me, e, "notify", 1, 2) callback |me: *Turn, args: ptr[]| {
         color = if args.len > 1 { at(args, 1).text } else { "accent" }
-        if !sch_theme.is_color(color) { return fail("unknown theme key ${color}") }
+        if !sch_theme.is_color(color) { return fail(me, "unknown theme key ${color}") }
         note(shell(), display_val(at(args, 0)), color)
-        return nothing()
+        return nothing(me)
     }
 }
 
@@ -324,91 +334,91 @@ setting_text(v: *Val) -> string {
     return display_val(v)
 }
 
-looks(e: *Env) {
-    give(e, "theme", 1, 1) callback |args: ptr[]| {
+looks(me: *Turn, e: *Env) {
+    give(me, e, "theme", 1, 1) callback |me: *Turn, args: ptr[]| {
         key = at(args, 0).text
-        if !sch_theme.is_color(key) { return fail("unknown theme key ${key}") }
-        return whole(sch_theme.theme_color(key))
+        if !sch_theme.is_color(key) { return fail(me, "unknown theme key ${key}") }
+        return whole(me, sch_theme.theme_color(key))
     }
-    give(e, "set-theme!", 2, 2) callback |args: ptr[]| {
+    give(me, e, "set-theme!", 2, 2) callback |me: *Turn, args: ptr[]| {
         key = at(args, 0).text
-        if !sch_theme.is_color(key) { return fail("unknown theme key ${key}") }
-        c = int_of(at(args, 1), "set-theme!")
-        if failed() { return null as *Val }
+        if !sch_theme.is_color(key) { return fail(me, "unknown theme key ${key}") }
+        c = int_of(me, at(args, 1), "set-theme!")
+        if failed(me) { return null as *Val }
         change_color(key, c & 0xffffff)
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "reset-theme!", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "reset-theme!", 0, 0) callback |me: *Turn, _args: ptr[]| {
         drop_colors()
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "palettes", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "palettes", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
-        for p in sch_palettes.palette_names() { out.push(sym(p) as ptr) }
-        return list_of(out)
+        for p in sch_palettes.palette_names() { out.push(sym(me, p) as ptr) }
+        return list_of(me, out)
     }
-    give(e, "styles", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "styles", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
-        for n in look_names() { out.push(sym(n) as ptr) }
-        return list_of(out)
+        for n in look_names() { out.push(sym(me, n) as ptr) }
+        return list_of(me, out)
     }
-    give(e, "set-style!", 1, 1) callback |args: ptr[]| {
+    give(me, e, "set-style!", 1, 1) callback |me: *Turn, args: ptr[]| {
         name = at(args, 0).text
-        if !restyle(shell(), name) { return fail("no style ${name}") }
-        return nothing()
+        if !restyle(shell(), name) { return fail(me, "no style ${name}") }
+        return nothing(me)
     }
-    give(e, "reset-style!", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "reset-style!", 0, 0) callback |me: *Turn, _args: ptr[]| {
         reset_style()
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
     // (override! 'ui-font-size 15) holds in every style that honors it, and
     // (override! 'ui-font-size) is gone again; a color is a number
-    give(e, "override!", 1, 2) callback |args: ptr[]| {
+    give(me, e, "override!", 1, 2) callback |me: *Turn, args: ptr[]| {
         key = at(args, 0).text
         value = if args.len < 2 { "" } else { setting_text(at(args, 1)) }
         color = sch_theme.is_color(key)
-        if color && args.len > 1 && at(args, 1).kind != NUMBER { return fail("override!: ${key} is a color, #xRRGGBB") }
+        if color && args.len > 1 && at(args, 1).kind != NUMBER { return fail(me, "override!: ${key} is a color, #xRRGGBB") }
         override(if color { "color:${key}" } else { key },
-                 if color && args.len > 1 { hex_color(int_of(at(args, 1), "override!")) } else { value })
+                 if color && args.len > 1 { hex_color(int_of(me, at(args, 1), "override!")) } else { value })
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "theme-overrides", 0, 0) callback |_args: ptr[]| {
+    give(me, e, "theme-overrides", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
         for k in overrides() {
             pair = make([]ptr, 0)
-            pair.push(sym(k) as ptr)
-            pair.push(str(override_of(k)) as ptr)
-            out.push(list_of(pair) as ptr)
+            pair.push(sym(me, k) as ptr)
+            pair.push(str(me, override_of(k)) as ptr)
+            out.push(list_of(me, pair) as ptr)
         }
-        return list_of(out)
+        return list_of(me, out)
     }
     // your changes to the style in use, as a style of their own
-    give(e, "save-style-as!", 1, 1) callback |args: ptr[]| {
+    give(me, e, "save-style-as!", 1, 1) callback |me: *Turn, args: ptr[]| {
         name, err = save_style_as(display_val(at(args, 0)))
-        if err != "" { return fail("save-style-as!: ${err}") }
+        if err != "" { return fail(me, "save-style-as!: ${err}") }
         look_changed(shell())
-        return sym(name)
+        return sym(me, name)
     }
-    give(e, "remove-style!", 1, 1) callback |args: ptr[]| {
+    give(me, e, "remove-style!", 1, 1) callback |me: *Turn, args: ptr[]| {
         name = display_val(at(args, 0))
-        if !remove_style(name) { return fail("remove-style!: ${name} isn't yours, or another is made from it") }
+        if !remove_style(name) { return fail(me, "remove-style!: ${name} isn't yours, or another is made from it") }
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
-    give(e, "set-palette!", 1, 1) callback |args: ptr[]| {
+    give(me, e, "set-palette!", 1, 1) callback |me: *Turn, args: ptr[]| {
         name = at(args, 0).text
-        if !is_palette(name) { return fail("no palette ${name}") }
+        if !is_palette(name) { return fail(me, "no palette ${name}") }
         change("palette", name)
         look_changed(shell())
-        return nothing()
+        return nothing(me)
     }
     // the integer a mix of two colors is
-    give(e, "mix", 3, 3) callback |args: ptr[]| {
-        return mixed(at(args, 0), at(args, 1), number_of(at(args, 2), "mix"))
+    give(me, e, "mix", 3, 3) callback |me: *Turn, args: ptr[]| {
+        return mixed(me, at(args, 0), at(args, 1), number_of(me, at(args, 2), "mix"))
     }
 }
 
@@ -417,7 +427,7 @@ color_of(v: *Val) -> int {
         sch_theme.theme_color(v.text) } else { v.number as int }
 }
 
-mixed(a: *Val, b: *Val, t: float) -> *Val {
+mixed(me: *Turn, a: *Val, b: *Val, t: float) -> *Val {
     x = color_of(a)
     y = color_of(b)
     out = 0
@@ -426,33 +436,33 @@ mixed(a: *Val, b: *Val, t: float) -> *Val {
         q = ((y >> by) & 255) as float
         out = out | (round_even(p + t * (q - p)) as int) << by
     }
-    return whole(out)
+    return whole(me, out)
 }
 
 // The task whose number is the first argument.
-task_of(v: *Val, who: string) -> *sch_tasks.Task {
+task_of(me: *Turn, v: *Val, who: string) -> *sch_tasks.Task {
     t = sch_tasks.find_task(app_tasks.the_tasks(), v.number as int)
     if v.kind != NUMBER || t == null {
-        _f = fail("${who}: no task ${show_val(v)}")
+        _f = fail(me, "${who}: no task ${show_val(v)}")
         return null
     }
     return t
 }
 
-task_val(t: *sch_tasks.Task) -> *Val {
-    return object("task ${sch_tasks.label_of(t)} ${t.status} ${t.priority} ${t.title}", t.id)
+task_val(me: *Turn, t: *sch_tasks.Task) -> *Val {
+    return object(me, "task ${sch_tasks.label_of(t)} ${t.status} ${t.priority} ${t.title}", t.id)
 }
 
-choice(v: *Val, choices: string[], what: string) -> bool {
+choice(me: *Turn, v: *Val, choices: string[], what: string) -> bool {
     if has_text(v.text, choices) { return true }
     says = ""
     for c in choices { says = if says == "" { c } else { "${says} ${c}" } }
-    _f = fail("${what} must be one of ${says}, not ${show_val(v)}")
+    _f = fail(me, "${what} must be one of ${says}, not ${show_val(v)}")
     return false
 }
 
 // Sets fields of a task from 'key value pairs, from the i-th argument on.
-set_fields(t: *sch_tasks.Task, args: ptr[], from: int) -> bool {
+set_fields(me: *Turn, t: *sch_tasks.Task, args: ptr[], from: int) -> bool {
     b = app_tasks.the_tasks()
     for (i = from; i + 1 < args.len; i += 2) {
         v = at(args, i + 1)
@@ -461,28 +471,28 @@ set_fields(t: *sch_tasks.Task, args: ptr[], from: int) -> bool {
             "description" -> { t.about = v.text }
             "assignee" -> { t.assignee = v.text }
             "status" -> {
-                if !choice(v, sch_tasks.statuses(), "status") { return false }
+                if !choice(me, v, sch_tasks.statuses(), "status") { return false }
                 sch_tasks.set_status(b, t.id, v.text)
             }
             "kind" -> {
-                if !choice(v, sch_tasks.kinds(), "kind") { return false }
+                if !choice(me, v, sch_tasks.kinds(), "kind") { return false }
                 t.kind = v.text
             }
             "priority" -> {
-                if !choice(v, sch_tasks.priorities(), "priority") { return false }
+                if !choice(me, v, sch_tasks.priorities(), "priority") { return false }
                 t.priority = v.text
             }
             "blocked-by" -> {
                 for w in items(v) {
                     why = sch_tasks.waits_for(b, t.id, (w as *Val).number as int)
                     if why != "" {
-                        _f = fail(why)
+                        _f = fail(me, why)
                         return false
                     }
                 }
             }
             _ -> {
-                _f = fail("${show_val(at(args, i))} is not a field")
+                _f = fail(me, "${show_val(at(args, i))} is not a field")
                 return false
             }
         }
@@ -491,44 +501,44 @@ set_fields(t: *sch_tasks.Task, args: ptr[], from: int) -> bool {
     return true
 }
 
-tasks(e: *Env) {
-    give(e, "tasks-list", 0, 2) callback |args: ptr[]| {
+tasks(me: *Turn, e: *Env) {
+    give(me, e, "tasks-list", 0, 2) callback |me: *Turn, args: ptr[]| {
         out = make([]ptr, 0)
         for p in sch_tasks.board_order(app_tasks.the_tasks()) {
             t = p as *sch_tasks.Task
             if args.len < 2 || t.status == at(args, 1).text {
-                out.push(task_val(t) as ptr)
+                out.push(task_val(me, t) as ptr)
             }
         }
-        return list_of(out)
+        return list_of(me, out)
     }
-    give(e, "add-task!", 1, -1) callback |args: ptr[]| {
+    give(me, e, "add-task!", 1, -1) callback |me: *Turn, args: ptr[]| {
         t = sch_tasks.new_task(app_tasks.the_tasks(), display_val(at(args, 0)))
-        if !set_fields(t, args, 1) { return null as *Val }
-        return task_val(t)
+        if !set_fields(me, t, args, 1) { return null as *Val }
+        return task_val(me, t)
     }
-    give(e, "set-task!", 3, -1) callback |args: ptr[]| {
-        t = task_of(at(args, 0), "set-task!")
-        if t == null || !set_fields(t, args, 1) { return null as *Val }
-        return task_val(t)
+    give(me, e, "set-task!", 3, -1) callback |me: *Turn, args: ptr[]| {
+        t = task_of(me, at(args, 0), "set-task!")
+        if t == null || !set_fields(me, t, args, 1) { return null as *Val }
+        return task_val(me, t)
     }
-    give(e, "move-task!", 2, 3) callback |args: ptr[]| {
-        t = task_of(at(args, 0), "move-task!")
+    give(me, e, "move-task!", 2, 3) callback |me: *Turn, args: ptr[]| {
+        t = task_of(me, at(args, 0), "move-task!")
         if t == null { return null as *Val }
-        if !choice(at(args, 1), sch_tasks.statuses(), "status") {
+        if !choice(me, at(args, 1), sch_tasks.statuses(), "status") {
             return null as *Val
         }
         before = if args.len > 2 { at(args, 2).number as int } else { 0 }
         sch_tasks.place(app_tasks.the_tasks(), t.id, at(args, 1).text, before)
         app_tasks.tasks_changed()
-        return nothing()
+        return nothing(me)
     }
-    give(e, "delete-task!", 1, 1) callback |args: ptr[]| {
-        t = task_of(at(args, 0), "delete-task!")
+    give(me, e, "delete-task!", 1, 1) callback |me: *Turn, args: ptr[]| {
+        t = task_of(me, at(args, 0), "delete-task!")
         if t == null { return null as *Val }
         sch_tasks.remove(app_tasks.the_tasks(), t.id)
         app_tasks.tasks_changed()
-        return nothing()
+        return nothing(me)
     }
 }
 

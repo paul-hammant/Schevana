@@ -2,6 +2,7 @@
 import std.heap
 import std.os
 import std.spec
+import turns (*)
 import sch_lisp
 import sch_lisp (Env, Val, eval_text, show_val)
 import sch_proc (*)
@@ -18,29 +19,29 @@ heard() -> *Heard {
 
 // A top with a built-in that is for the first thread, and one to sleep with.
 top(o: *Heard) -> *Env {
-    sch_lisp.take_turn(sch_lisp.new_turn())
-    sch_lisp.turn().heap.keeps = true
-    e = sch_lisp.new_env("/", null)
-    sch_lisp.builtins(e)
-    sch_lisp.give(e, "knock", 0, 0) callback |_a: ptr[]| {
+    use(sch_lisp.new_turn())
+    cur().heap.keeps = true
+    e = sch_lisp.new_env(cur(), "/", null)
+    sch_lisp.builtins(cur(), e)
+    sch_lisp.give(cur(), e, "knock", 0, 0) callback |me: *Turn, _a: ptr[]| {
         o.thread = pthread_self()
         o.calls = o.calls + 1
-        return sch_lisp.whole(o.calls)
+        return sch_lisp.whole(me, o.calls)
     }
     sch_lisp.own_value(e, "knock").outside = true
-    sch_lisp.give(e, "sleep-ms", 1, 1) callback |a: ptr[]| {
-        _s = proc_sleep(sch_lisp.int_of(a[0] as *Val, "sleep-ms"))
-        return sch_lisp.nothing()
+    sch_lisp.give(cur(), e, "sleep-ms", 1, 1) callback |me: *Turn, a: ptr[]| {
+        _s = proc_sleep(me, sch_lisp.int_of(me, a[0] as *Val, "sleep-ms"))
+        return sch_lisp.nothing(me)
     }
     return e
 }
 
 waits(e: *Env) {
-    sch_lisp.give(e, "proc-wait", 2, 2) callback |a: ptr[]| { return proc_wait(a[1] as *Val, "proc-wait") }
+    sch_lisp.give(cur(), e, "proc-wait", 2, 2) callback |me: *Turn, a: ptr[]| { return proc_wait(me, a[1] as *Val, "proc-wait") }
 }
 
 begin(e: *Env, text: string, o: *Heard) -> *Proc {
-    return proc_text(e, "a form", text, 1) callback |p: *Proc| {
+    return proc_text(cur(), e, "a form", text, 1) callback |p: *Proc| {
         o.says = "${o.says}[${p.printed}${p.value}${p.error}]"
     }
 }
@@ -106,9 +107,9 @@ main() {
         spec.it("can call a procedure that is there") callback {
             o = heard()
             e = top(o)
-            f = eval_text(e, "(define n 1) (define (go) (set! n (+ n 1)) n) go").value
-            _p = proc_call(e, "go", f, 0) callback |p: *Proc| { o.says = p.value }
-            sch_lisp.sweep_all()
+            f = eval_text(cur(), e, "(define n 1) (define (go) (set! n (+ n 1)) n) go").value
+            _p = proc_call(cur(), e, "go", f, 0) callback |p: *Proc| { o.says = p.value }
+            sch_lisp.sweep_all(cur())
             settle(5000)
             spec.assert_str_eq(o.says, "2", "with nothing")
         }
@@ -125,9 +126,9 @@ main() {
         spec.it("may kill the process that asked for it") callback {
             o = heard()
             e = top(o)
-            sch_lisp.give(e, "suicide", 0, 0) callback |_a: ptr[]| {
+            sch_lisp.give(cur(), e, "suicide", 0, 0) callback |me: *Turn, _a: ptr[]| {
                 kill_procs_from(1)
-                return sch_lisp.nothing()
+                return sch_lisp.nothing(me)
             }
             sch_lisp.own_value(e, "suicide").outside = true
             p = begin(e, "(suicide) (knock)", o)
@@ -159,7 +160,7 @@ main() {
             spec.assert_eq(procs().len, 0, "it is gone")
         }
         spec.it("is only a process: anyone else may not") callback {
-            spec.assert_true(!proc_sleep(10), "this thread")
+            spec.assert_true(!proc_sleep(cur(), 10), "this thread")
         }
     }
     spec.describe(fw, "a process that waits for something") {
@@ -167,12 +168,12 @@ main() {
             o = heard()
             e = top(o)
             waits(e)
-            _d = eval_text(e, "(define kept #f)")
+            _d = eval_text(cur(), e, "(define kept #f)")
             p = begin(e, "(+ 1 (proc-wait 'me (lambda (done) (set! kept done))))", o)
             run_procs(5)
             spec.assert_str_eq(proc_state(p), "waiting", "it waits")
             spec.assert_true(!any_ready(), "and wants no turn")
-            sch_lisp.sweep_all()
+            sch_lisp.sweep_all(cur())
             _2 = begin(e, "(kept (car (list 41)))", o)
             settle(5000)
             spec.assert_contains(o.says, "[42]", "it had it")
@@ -194,11 +195,11 @@ main() {
         spec.it("has them as they are, not as forms") callback {
             o = heard()
             e = top(o)
-            f = eval_text(e, "(lambda (a b) (list b a))").value
+            f = eval_text(cur(), e, "(lambda (a b) (list b a))").value
             args = make([]ptr, 0)
-            args.push(eval_text(e, "'(car x)").value as ptr)
-            args.push(eval_text(e, "'sym").value as ptr)
-            _p = proc_apply(e, "f", f, args, 0) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
+            args.push(eval_text(cur(), e, "'(car x)").value as ptr)
+            args.push(eval_text(cur(), e, "'sym").value as ptr)
+            _p = proc_apply(cur(), e, "f", f, args, 0) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
             settle(5000)
             spec.assert_str_eq(o.says, "(sym (car x))", "both")
         }
@@ -212,7 +213,7 @@ main() {
             most = 0
             while proc_steps(a) + proc_steps(b) < 6000000 {
                 run_procs(10)
-                n = sch_lisp.made_count()
+                n = sch_lisp.made_count(cur())
                 if n > most { most = n }
             }
             spec.assert_true(most < 1000000, "it is swept as they go: ${most}")
@@ -220,7 +221,7 @@ main() {
             proc_kill(b)
             _c = begin(e, "'x", o)
             settle(5000)
-            spec.assert_true(sch_lisp.made_count() < 1000, "and after them: ${sch_lisp.made_count()}")
+            spec.assert_true(sch_lisp.made_count(cur()) < 1000, "and after them: ${sch_lisp.made_count(cur())}")
         }
     }
     spec.describe(fw, "one that sleeps in the middle of something") {
@@ -235,12 +236,12 @@ main() {
             while o.says == "" && proc_steps(busy) < 40000000 {
                 run_procs(10)
                 // the world wakes it once it was swept some more
-                if sch_lisp.turn().heap.sweeps > swept + 2 {
-                    swept = sch_lisp.turn().heap.sweeps
+                if cur().heap.sweeps > swept + 2 {
+                    swept = cur().heap.sweeps
                     naps = naps + 1
                     nap.wake = 0
                 }
-                n = sch_lisp.made_count()
+                n = sch_lisp.made_count(cur())
                 if n > most { most = n }
             }
             spec.assert_str_eq(o.says, "[((1 2) (3 4) c)]", "it has it all")
@@ -256,7 +257,7 @@ main() {
             most = 0
             while proc_steps(busy) < 12000000 && procs().len == 2 {
                 run_procs(5)
-                n = sch_lisp.made_count()
+                n = sch_lisp.made_count(cur())
                 if n > most { most = n }
             }
             spec.assert_eq(procs().len, 2, "both go on")

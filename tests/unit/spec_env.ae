@@ -1,19 +1,20 @@
 // spec_env: environments: what each kind of child has of its parent, and that
 // it changes nothing there.
 import std.spec
+import turns (*)
 import sch_lisp (*)
 
 world() -> *Env {
-    e = new_env("/", null)
-    builtins(e)
-    _a = eval_text(e, "(define secret 7)")
-    _b = eval_text(e, "(define (tell) secret)")
-    _c = eval_text(e, "(define count 0)")
+    e = new_env(cur(), "/", null)
+    builtins(cur(), e)
+    _a = eval_text(cur(), e, "(define secret 7)")
+    _b = eval_text(cur(), e, "(define (tell) secret)")
+    _c = eval_text(cur(), e, "(define count 0)")
     return e
 }
 
 says(e: *Env, text: string) -> string {
-    r = eval_text(e, text)
+    r = eval_text(cur(), e, text)
     if r.error != "" { return "error: ${r.error}" }
     return "${r.printed}${show_val(r.value)}"
 }
@@ -22,78 +23,78 @@ main() {
     fw = spec.init()
     spec.describe(fw, "a sandbox") {
         spec.it("has Scheme, and nothing of the world's") callback {
-            s = fork(world(), "sandbox", "box")
+            s = fork(cur(), world(), "sandbox", "box")
             spec.assert_str_eq(says(s, "(map car '((1) (2)))"), "(1 2)", "Scheme")
             spec.assert_str_eq(says(s, "secret"), "error: variable secret is not bound", "no more")
         }
         spec.it("has what is shared with it, by the name it is given") callback {
             w = world()
-            s = fork(w, "sandbox", "box")
-            spec.assert_str_eq(share(s, "ask", "tell"), "", "shared")
+            s = fork(cur(), w, "sandbox", "box")
+            spec.assert_str_eq(share(cur(), s, "ask", "tell"), "", "shared")
             spec.assert_str_eq(says(s, "(ask)"), "7", "which reads the world")
             spec.assert_str_eq(says(s, "tell"), "error: variable tell is not bound", "by that name alone")
-            _r = eval_text(w, "(set! secret 8)")
+            _r = eval_text(cur(), w, "(set! secret 8)")
             spec.assert_str_eq(says(s, "(ask)"), "8", "live")
         }
         spec.it("can't be shared what its parent hasn't") callback {
-            s = fork(world(), "sandbox", "box")
-            spec.assert_str_eq(share(s, "x", "nothing"), "/ has no nothing", "it says so")
+            s = fork(cur(), world(), "sandbox", "box")
+            spec.assert_str_eq(share(cur(), s, "x", "nothing"), "/ has no nothing", "it says so")
         }
         spec.it("changes nothing that it was given, but may have its own") callback {
             w = world()
-            s = fork(w, "sandbox", "box")
-            _s = share(s, "count", "count")
+            s = fork(cur(), w, "sandbox", "box")
+            _s = share(cur(), s, "count", "count")
             spec.assert_str_eq(says(s, "(set! count 1)"), "error: attempt to assign read-only variable count", "refused")
             spec.assert_str_eq(says(s, "(set! car 1)"), "error: attempt to assign read-only variable car", "Scheme's too")
-            _d = eval_text(s, "(define count 5)")
+            _d = eval_text(cur(), s, "(define count 5)")
             spec.assert_str_eq(says(s, "(begin (set! count 6) count)"), "6", "its own")
             spec.assert_str_eq(says(w, "count"), "0", "and the world's as it was")
         }
         spec.it("sees no more from within a procedure") callback {
-            s = fork(world(), "sandbox", "box")
+            s = fork(cur(), world(), "sandbox", "box")
             spec.assert_str_eq(says(s, "((lambda (x) (+ x secret)) 1)"), "error: variable secret is not bound", "none")
         }
         spec.it("gives its own forks no more than it has") callback {
-            s = fork(world(), "sandbox", "box")
-            t = fork(s, "sandbox", "inner")
-            spec.assert_str_eq(share(t, "secret", "secret"), "/box has no secret", "not the world's")
+            s = fork(cur(), world(), "sandbox", "box")
+            t = fork(cur(), s, "sandbox", "inner")
+            spec.assert_str_eq(share(cur(), t, "secret", "secret"), "/box has no secret", "not the world's")
         }
     }
     spec.describe(fw, "a namespace") {
         spec.it("of the world has every name of its, and those it gains") callback {
             w = world()
-            n = fork(w, "world", "mine")
-            _d = eval_text(w, "(define late 3)")
+            n = fork(cur(), w, "world", "mine")
+            _d = eval_text(cur(), w, "(define late 3)")
             spec.assert_str_eq(says(n, "(+ secret late)"), "10", "both")
             spec.assert_str_eq(says(n, "(set! secret 1)"), "error: attempt to assign read-only variable secret", "read-only")
         }
         spec.it("that is pure has none") callback {
-            spec.assert_str_eq(says(fork(world(), "pure", "p"), "secret"), "error: variable secret is not bound", "none")
+            spec.assert_str_eq(says(fork(cur(), world(), "pure", "p"), "secret"), "error: variable secret is not bound", "none")
         }
     }
     spec.describe(fw, "the tree") {
         spec.it("allows each kind the forks that Schevana does") callback {
             w = world()
             spec.assert_str_eq(kinds_for(w), "private world pure sandbox thread", "all of them")
-            spec.assert_str_eq(kinds_for(fork(w, "sandbox", "a")), "sandbox thread", "two")
-            spec.assert_str_eq(kinds_for(fork(w, "pure", "b")), "", "none")
+            spec.assert_str_eq(kinds_for(fork(cur(), w, "sandbox", "a")), "sandbox thread", "two")
+            spec.assert_str_eq(kinds_for(fork(cur(), w, "pure", "b")), "", "none")
         }
         spec.it("knows a child by its name, and lets it go") callback {
             w = world()
-            s = fork(w, "sandbox", "box")
-            _t = fork(s, "sandbox", "inner")
+            s = fork(cur(), w, "sandbox", "box")
+            _t = fork(cur(), s, "sandbox", "inner")
             spec.assert_true(child_named(w, "box") == s, "there")
             drop(s)
             spec.assert_eq(children_of(w).len, 0, "gone, and what was under it")
         }
         spec.it("says what a child was given, apart from its own") callback {
-            s = fork(world(), "sandbox", "box")
-            _s = share(s, "ask", "tell")
-            _d = eval_text(s, "(define x 1)")
+            s = fork(cur(), world(), "sandbox", "box")
+            _s = share(cur(), s, "ask", "tell")
+            _d = eval_text(cur(), s, "(define x 1)")
             spec.assert_eq(shared_names(s).len, 1, "one")
             spec.assert_str_eq(shared_from(s, "ask"), "tell", "from this")
             spec.assert_eq(own_names(s).len, 1, "and one")
-            spec.assert_true(names_of(s).len > 50, "completed with Scheme's")
+            spec.assert_true(names_of(cur(), s).len > 50, "completed with Scheme's")
         }
     }
     return spec.run_summary(fw)

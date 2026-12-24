@@ -204,7 +204,7 @@ cell(x: float, y: float, w: float, h: float, s: string, color: string) {
 
 name_cell(l: *Look, name: string, key: string) -> string {
     if at_work(l.env) { return if key == "name" { name } else { "…" } }
-    v = sch_lisp.lookup(l.env, name)
+    v = sch_lisp.lookup(sch_world.main_turn(), l.env, name)
     return match key {
         "name" -> name
         "from" -> "${sch_lisp.env_path(l.env.parent)} ${sch_lisp.shared_from(l.env, name)}"
@@ -315,7 +315,7 @@ fork_it(l: *Look, kind: string) {
         note(shell(), "A name has no space or / in it", "red")
         return
     }
-    e = sch_envs.fork_named(l.env, kind, l.name)
+    e = sch_envs.fork_named(sch_world.main_turn(), l.env, kind, l.name)
     l.name = ""
     show_env(l, e)
 }
@@ -324,12 +324,12 @@ fork_it(l: *Look, kind: string) {
 // that have what is typed under Find in them.
 share_menu(l: *Look) {
     items = make([]Entry, 0)
-    for n in sch_lisp.names_of(l.env.parent) {
+    for n in sch_lisp.names_of(sch_world.main_turn(), l.env.parent) {
         if items.len >= 14 { break }
-        if sch_lisp.lookup(l.env, n) != null || !has_find(l, n) { continue }
+        if sch_lisp.lookup(sch_world.main_turn(), l.env, n) != null || !has_find(l, n) { continue }
         name = n
         items.push(sch_menu.entry(n, "", || {
-            wrong = sch_envs.share_name(l.env, name, name)
+            wrong = sch_envs.share_name(sch_world.main_turn(), l.env, name, name)
             if wrong != "" { note(shell(), "${name}: ${wrong}", "yellow") }
             l.shows = "shared"
             refresh(l)

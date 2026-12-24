@@ -30,23 +30,23 @@ allows(e: *Env, kind: string) -> bool {
 
 // A child of a kind, with what its kind is shared: by its name, or for "" by
 // its kind and the first number that is free.
-fork_named(parent: *Env, kind: string, name: string) -> *Env {
+fork_named(me: *Turn, parent: *Env, kind: string, name: string) -> *Env {
     called = name
     if called == "" {
         n = 1
         while child_named(parent, "${kind}-${n}") != null { n = n + 1 }
         called = "${kind}-${n}"
     }
-    e = fork(parent, kind, called)
-    if kind == "thread" { _v = vat_start(e) }
-    if kind == "private" { for r in READS { if lookup(parent, r) != null { _w = share(e, r, r) } } }
+    e = fork(me, parent, kind, called)
+    if kind == "thread" { _v = vat_start(me, e) }
+    if kind == "private" { for r in READS { if lookup(me, parent, r) != null { _w = share(me, e, r, r) } } }
     return e
 }
 
 // Shares target, a name above e, with it, as name. "", or why not.
-share_name(e: *Env, name: string, target: string) -> string {
+share_name(me: *Turn, e: *Env, name: string, target: string) -> string {
     v = vat_of(e)
-    return if v != null { vat_share(v, name, target) } else { share(e, name, target) }
+    return if v != null { vat_share(me, v, name, target) } else { share(me, e, name, target) }
 }
 
 env_by_id(top: *Env, id: int) -> *Env {
@@ -64,9 +64,9 @@ at(args: ptr[], i: int) -> *Val { return args[i] as *Val }
 is_a(v: *Val, what: string) -> bool {
     return v.kind == OBJECT && string.starts_with(v.text, "${what} ") == 1
 }
-env_val(e: *Env) -> *Val { return object("env ${env_path(e)}", e.id) }
-vat_val(v: *Vat) -> *Val { return object("vat ${env_path(v.env)}", v.env.id) }
-job_val(j: *Job) -> *Val { return object("job ${j.id} of ${env_path(j.vat.env)}", j.id) }
+env_val(me: *Turn, e: *Env) -> *Val { return object(me, "env ${env_path(e)}", e.id) }
+vat_val(me: *Turn, v: *Vat) -> *Val { return object(me, "vat ${env_path(v.env)}", v.env.id) }
+job_val(me: *Turn, j: *Job) -> *Val { return object(me, "job ${j.id} of ${env_path(j.vat.env)}", j.id) }
 
 env_at(top: *Env, path: string) -> *Env {
     e = top
@@ -81,22 +81,22 @@ env_at(top: *Env, path: string) -> *Env {
 
 // The environment that a value names, itself or by its path; or null, once it
 // has said that there is none.
-env_of(top: *Env, v: *Val, who: string) -> *Env {
+env_of(me: *Turn, top: *Env, v: *Val, who: string) -> *Env {
     e = if is_a(v, "env") { env_by_id(top, v.number as int) } else if v.kind == STRING {
         env_at(top, v.text) } else { null }
-    if e == null { _f = fail("${who}: ${show_val(v)} is no environment that there is") }
+    if e == null { _f = fail(me, "${who}: ${show_val(v)} is no environment that there is") }
     return e
 }
-vat_named(top: *Env, v: *Val, who: string) -> *Vat {
+vat_named(me: *Turn, top: *Env, v: *Val, who: string) -> *Vat {
     e = if is_a(v, "vat") { env_by_id(top, v.number as int) } else { null }
     out = if e == null { null as *Vat } else { vat_of(e) }
-    if out == null { _f = fail("${who}: ${show_val(v)} is no vat, or was dropped") }
+    if out == null { _f = fail(me, "${who}: ${show_val(v)} is no vat, or was dropped") }
     return out
 }
 
 // The window of the process that asks, or 0: its jobs go with it.
-asker() -> int {
-    p = turn().owner as *Proc
+asker(me: *Turn) -> int {
+    p = me.owner as *Proc
     return if p == null { 0 } else { p.from }
 }
 
@@ -104,132 +104,132 @@ asker() -> int {
 
 // begins is called once a process was begun, and ended with each when it is
 // done.
-env_words(top: @keep *Env, begins: @keep fn, ended: @keep fn) {
-    give(top, "env-root", 0, 0) callback |_a: ptr[]| { return env_val(top) }
-    give(top, "env-find", 1, 1) callback |a: ptr[]| {
+env_words(me: *Turn, top: @keep *Env, begins: @keep fn, ended: @keep fn) {
+    give(me, top, "env-root", 0, 0) callback |me: *Turn, _a: ptr[]| { return env_val(me, top) }
+    give(me, top, "env-find", 1, 1) callback |me: *Turn, a: ptr[]| {
         e = env_at(top, display_val(at(a, 0)))
-        return if e == null { boolean(false) } else { env_val(e) }
+        return if e == null { boolean(me, false) } else { env_val(me, e) }
     }
-    give(top, "env-path", 1, 1) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "env-path")
-        return if e == null { null as *Val } else { str(env_path(e)) }
+    give(me, top, "env-path", 1, 1) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-path")
+        return if e == null { null as *Val } else { str(me, env_path(e)) }
     }
-    give(top, "env-kind", 1, 1) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "env-kind")
-        return if e == null { null as *Val } else if e.kind == "" { boolean(false) } else { sym(e.kind) }
+    give(me, top, "env-kind", 1, 1) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-kind")
+        return if e == null { null as *Val } else if e.kind == "" { boolean(me, false) } else { sym(me, e.kind) }
     }
-    give(top, "env-children", 1, 1) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "env-children")
+    give(me, top, "env-children", 1, 1) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-children")
         if e == null { return null as *Val }
         out = make([]ptr, 0)
-        for c in children_of(e) { out.push(env_val(c as *Env) as ptr) }
-        return list_of(out)
+        for c in children_of(e) { out.push(env_val(me, c as *Env) as ptr) }
+        return list_of(me, out)
     }
-    give(top, "env-fork", 2, -1) callback |a: ptr[]| { return fork_words(top, a) }
-    give(top, "env-share!", 2, 3) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "env-share!")
+    give(me, top, "env-fork", 2, -1) callback |me: *Turn, a: ptr[]| { return fork_words(me, top, a) }
+    give(me, top, "env-share!", 2, 3) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-share!")
         if e == null { return null as *Val }
         name = display_val(at(a, 1))
-        wrong = share_name(e, name, if a.len > 2 { display_val(at(a, 2)) } else { name })
-        return if wrong != "" { fail("env-share!: ${wrong}") } else { nothing() }
+        wrong = share_name(me, e, name, if a.len > 2 { display_val(at(a, 2)) } else { name })
+        return if wrong != "" { fail(me, "env-share!: ${wrong}") } else { nothing(me) }
     }
-    give(top, "env-drop!", 1, 1) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "env-drop!")
+    give(me, top, "env-drop!", 1, 1) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-drop!")
         if e == null { return null as *Val }
-        if e.parent == null { return fail("env-drop!: / stays") }
+        if e.parent == null { return fail(me, "env-drop!: / stays") }
         vat_drop_env(e)
-        return nothing()
+        return nothing(me)
     }
-    give(top, "env-eval", 2, 2) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "env-eval")
+    give(me, top, "env-eval", 2, 2) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-eval")
         if e == null { return null as *Val }
-        if vat_of(e) != null { return fail("env-eval: ${env_path(e)} is its thread's: vat-eval! sends it a form") }
-        return eval_here(at(a, 1), e)
+        if vat_of(e) != null { return fail(me, "env-eval: ${env_path(e)} is its thread's: vat-eval! sends it a form") }
+        return eval_here(me, at(a, 1), e)
     }
-    give(top, "vat-of", 1, 1) callback |a: ptr[]| {
-        e = env_of(top, at(a, 0), "vat-of")
+    give(me, top, "vat-of", 1, 1) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "vat-of")
         if e == null { return null as *Val }
         v = vat_of(e)
-        return if v == null { boolean(false) } else { vat_val(v) }
+        return if v == null { boolean(me, false) } else { vat_val(me, v) }
     }
-    give(top, "vat-eval!", 3, 4) callback |a: ptr[]| {
-        return post_job(top, "vat-eval!", a, at(a, 1), 2, begins, ended)
+    give(me, top, "vat-eval!", 3, 4) callback |me: *Turn, a: ptr[]| {
+        return post_job(me, top, "vat-eval!", a, at(a, 1), 2, begins, ended)
     }
-    give(top, "vat-send!", 4, 5) callback |a: ptr[]| {
+    give(me, top, "vat-send!", 4, 5) callback |me: *Turn, a: ptr[]| {
         name = at(a, 1)
-        if name.kind != SYMBOL { return fail("vat-send!: ${show_val(name)} is not the name of a procedure of the vat's") }
+        if name.kind != SYMBOL { return fail(me, "vat-send!: ${show_val(name)} is not the name of a procedure of the vat's") }
         form = make([]ptr, 0)
         form.push(name as ptr)
-        for v in items(at(a, 2)) { form.push(quoted(v as *Val) as ptr) }
-        return post_job(top, "vat-send!", a, list_of(form), 3, begins, ended)
+        for v in items(at(a, 2)) { form.push(quoted(me, v as *Val) as ptr) }
+        return post_job(me, top, "vat-send!", a, list_of(me, form), 3, begins, ended)
     }
-    give(top, "vat-jobs-of", 1, 1) callback |a: ptr[]| {
-        v = vat_named(top, at(a, 0), "vat-jobs-of")
+    give(me, top, "vat-jobs-of", 1, 1) callback |me: *Turn, a: ptr[]| {
+        v = vat_named(me, top, at(a, 0), "vat-jobs-of")
         if v == null { return null as *Val }
         out = make([]ptr, 0)
-        for j in jobs_of(v) { out.push(job_val(j as *Job) as ptr) }
-        return list_of(out)
+        for j in jobs_of(v) { out.push(job_val(me, j as *Job) as ptr) }
+        return list_of(me, out)
     }
-    give(top, "vat-job-kill!", 1, 1) callback |a: ptr[]| {
+    give(me, top, "vat-job-kill!", 1, 1) callback |me: *Turn, a: ptr[]| {
         // (one that is done is no error)
         j = if is_a(at(a, 0), "job") { find_job(at(a, 0).number as int) } else { null as *Job }
         if j != null { job_kill(j) }
-        return nothing()
+        return nothing(me)
     }
-    give(top, "proc-wait", 2, 2) callback |a: ptr[]| {
-        if !is_procedure(at(a, 1)) { return fail("proc-wait: ${show_val(at(a, 1))} is not a procedure") }
-        return proc_wait(at(a, 1), "proc-wait")
+    give(me, top, "proc-wait", 2, 2) callback |me: *Turn, a: ptr[]| {
+        if !is_procedure(at(a, 1)) { return fail(me, "proc-wait: ${show_val(at(a, 1))} is not a procedure") }
+        return proc_wait(me, at(a, 1), "proc-wait")
     }
 }
 
-quoted(v: *Val) -> *Val { return cons(sym("quote"), cons(v, nil())) }
+quoted(me: *Turn, v: *Val) -> *Val { return cons(me, sym(me, "quote"), cons(me, v, nil(me))) }
 
 // (env-fork e 'sandbox 'name 'lab 'share '(tasks-list (now clock)))
-fork_words(top: *Env, a: ptr[]) -> *Val {
-    e = env_of(top, at(a, 0), "env-fork")
+fork_words(me: *Turn, top: *Env, a: ptr[]) -> *Val {
+    e = env_of(me, top, at(a, 0), "env-fork")
     if e == null { return null }
     kind = display_val(at(a, 1))
-    if !allows(e, kind) { return fail("env-fork: ${env_path(e)} forks no ${kind}") }
+    if !allows(e, kind) { return fail(me, "env-fork: ${env_path(e)} forks no ${kind}") }
     name = ""
-    let shares: *Val = nil()
+    let shares: *Val = nil(me)
     for (i = 2; i + 1 < a.len; i += 2) {
         match display_val(at(a, i)) {
             "name" -> { name = display_val(at(a, i + 1)) }
             "share" -> { shares = at(a, i + 1) }
-            _ -> { return fail("env-fork: ${show_val(at(a, i))} is neither name nor share") }
+            _ -> { return fail(me, "env-fork: ${show_val(at(a, i))} is neither name nor share") }
         }
     }
     if string.contains(name, "/") == 1 || string.contains(name, " ") == 1 {
-        return fail("env-fork: a name has no space or / in it")
+        return fail(me, "env-fork: a name has no space or / in it")
     }
-    if name != "" && child_named(e, name) != null { return fail("env-fork: ${env_path(e)} has a ${name} already") }
-    made = fork_named(e, kind, name)
+    if name != "" && child_named(e, name) != null { return fail(me, "env-fork: ${env_path(e)} has a ${name} already") }
+    made = fork_named(me, e, kind, name)
     for s in items(shares) {
         one = s as *Val
         both = one.kind == PAIR && one.tail.kind == PAIR
         mine = display_val(if both { one.head } else { one })
-        wrong = share_name(made, mine, if both { display_val(one.tail.head) } else { mine })
+        wrong = share_name(me, made, mine, if both { display_val(one.tail.head) } else { mine })
         if wrong != "" {
             vat_drop_env(made)
-            return fail("env-fork: ${wrong}")
+            return fail(me, "env-fork: ${wrong}")
         }
     }
-    return env_val(made)
+    return env_val(me, made)
 }
 
 // Sends form to the vat that the first argument is. The one at `then` is called
 // with what it gives, and the one after it with what went wrong; either may be
 // #f.
-post_job(top: *Env, who: string, a: ptr[], form: *Val, then: int, begins: @keep fn, ended: @keep fn) -> *Val {
-    v = vat_named(top, at(a, 0), who)
+post_job(me: *Turn, top: *Env, who: string, a: ptr[], form: *Val, then: int, begins: @keep fn, ended: @keep fn) -> *Val {
+    v = vat_named(me, top, at(a, 0), who)
     if v == null { return null }
     let on_value: *Val = at(a, then)
-    let on_error: *Val = if a.len > then + 1 { at(a, then + 1) } else { boolean(false) }
+    let on_error: *Val = if a.len > then + 1 { at(a, then + 1) } else { boolean(me, false) }
     for f in [on_value as ptr, on_error as ptr] {
         g = f as *Val
-        if is_true(g) && !is_procedure(g) { return fail("${who}: ${show_val(g)} is not a procedure") }
+        if is_true(g) && !is_procedure(g) { return fail(me, "${who}: ${show_val(g)} is not a procedure") }
     }
-    from = asker()
+    from = asker(me)
     name = "${who} ${env_path(v.env)}"
     j, err = vat_eval(v, form, from) callback |j: *Job| {
         got, stray = if j.error == "" { vat_result(j) } else { (null as *Val, "") }
@@ -237,21 +237,21 @@ post_job(top: *Env, who: string, a: ptr[], form: *Val, then: int, begins: @keep 
         f = if wrong == "" { on_value } else { on_error }
         if is_true(f) {
             args = make([]ptr, 0)
-            args.push((if wrong == "" { got } else { str(wrong) }) as ptr)
-            _p = proc_apply(top, name, f, args, from) callback |p: *Proc| { call(ended, p) }
+            args.push((if wrong == "" { got } else { str(me, wrong) }) as ptr)
+            _p = proc_apply(me, top, name, f, args, from) callback |p: *Proc| { call(ended, p) }
             call(begins)
         } else if wrong != "" {
             // nobody asked to hear of it, so everybody does
-            _q = proc_apply(top, name, own_value(top, "error"), one_arg(str(wrong)), from) callback |p: *Proc| {
+            _q = proc_apply(me, top, name, own_value(top, "error"), one_arg(str(me, wrong)), from) callback |p: *Proc| {
                 call(ended, p)
             }
             call(begins)
         }
     }
-    if err != "" { return fail("${who}: ${err}") }
+    if err != "" { return fail(me, "${who}: ${err}") }
     job_keep(j, on_value)
     job_keep(j, on_error)
-    return job_val(j)
+    return job_val(me, j)
 }
 one_arg(v: *Val) -> ptr[] {
     out = make([]ptr, 0)

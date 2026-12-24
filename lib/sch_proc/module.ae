@@ -2,7 +2,7 @@
 // at a time between the desktop's frames, so that an endless one holds nothing
 // up and can be killed.
 //
-//   p = proc_text(e, "a form", "(fib 25)", pane_id(q)) callback |p: *Proc| {
+//   p = proc_text(me, e, "a form", "(fib 25)", pane_id(q)) callback |p: *Proc| {
 //       ... p.printed, p.value or p.error ...
 //   }
 //   run_procs(6)         // now and then, for as long as any_ready()
@@ -66,30 +66,30 @@ on_turn_taken(cb: @keep fn) {
 now_ns() -> long { return os.now_monotonic_ns() }
 now() -> long { return now_ns() / 1000000 }
 
-proc_text(e: @keep *Env, name: string, text: string, from: int, answer: @keep fn) -> *Proc {
-    return proc_new(e, name, text, null, from, answer)
+proc_text(me: *Turn, e: @keep *Env, name: string, text: string, from: int, answer: @keep fn) -> *Proc {
+    return proc_new(me, e, name, text, null, from, answer)
 }
 
 // Calls f, a procedure with no arguments.
-proc_call(e: @keep *Env, name: string, f: @keep *Val, from: int, answer: @keep fn) -> *Proc {
-    return proc_apply(e, name, f, make([]ptr, 0), from, answer)
+proc_call(me: *Turn, e: @keep *Env, name: string, f: @keep *Val, from: int, answer: @keep fn) -> *Proc {
+    return proc_apply(me, e, name, f, make([]ptr, 0), from, answer)
 }
 
 // Calls f with these values.
-proc_apply(e: @keep *Env, name: string, f: @keep *Val, args: ptr[], from: int,
+proc_apply(me: *Turn, e: @keep *Env, name: string, f: @keep *Val, args: ptr[], from: int,
            answer: @keep fn) -> *Proc {
     form = make([]ptr, 0)
     form.push(f as ptr)
     for a in args {
         quoted = make([]ptr, 0)
-        quoted.push(sch_lisp.sym("quote") as ptr)
+        quoted.push(sch_lisp.sym(me, "quote") as ptr)
         quoted.push(a)
-        form.push(sch_lisp.list_of(quoted) as ptr)
+        form.push(sch_lisp.list_of(me, quoted) as ptr)
     }
-    return proc_new(e, name, "", sch_lisp.list_of(form), from, answer)
+    return proc_new(me, e, name, "", sch_lisp.list_of(me, form), from, answer)
 }
 
-proc_new(e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
+proc_new(me: *Turn, e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
          answer: @keep fn) -> *Proc {
     p = heap.new(Proc)
     p.id = next_id
@@ -105,7 +105,7 @@ proc_new(e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
     p.printed = ""
     p.value = ""
     p.error = ""
-    t = sch_lisp.turn_on(sch_lisp.turn().heap)
+    t = sch_lisp.turn_on(me.heap)
     t.limit = 0
     t.owner = p as ptr
     t.pauses = true
@@ -125,10 +125,10 @@ proc_new(e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
 // ---- on its fiber
 
 run(p: *Proc) {
-    sch_lisp.take_turn(p.turn)
-    p.turn.parked = false
-    r = if p.form != null { sch_lisp.eval_val(p.env, p.form) } else {
-        sch_lisp.eval_text(p.env, p.text) }
+    me = p.turn
+    me.parked = false
+    r = if p.form != null { sch_lisp.eval_val(me, p.env, p.form) } else {
+        sch_lisp.eval_text(me, p.env, p.text) }
     p.printed = r.printed
     p.error = r.error
     if r.error == "" && r.value.kind != sch_lisp.NOTHING { p.value = sch_lisp.show_val(r.value) }
@@ -142,56 +142,58 @@ rest(p: *Proc) {
 }
 
 paused(p: *Proc) {
+    me = p.turn
     if !p.killed && now_ns() >= p.until { rest(p) }
-    if p.killed { _f = sch_lisp.fail("killed") }
+    if p.killed { _f = sch_lisp.fail(me, "killed") }
 }
 
 ask(p: *Proc, f: *Val, args: ptr[]) -> *Val {
+    me = p.turn
     p.asked = f
     p.args = args
     p.got = null
     p.asks = true
     rest(p)
-    if p.killed { return sch_lisp.fail("killed") }
+    if p.killed { return sch_lisp.fail(me, "killed") }
     return p.got
 }
 
 // Has the process that calls this wait. False if no process does.
-proc_sleep(ms: long) -> bool {
-    p = sch_lisp.turn().owner as *Proc
+proc_sleep(me: *Turn, ms: long) -> bool {
+    p = me.owner as *Proc
     if p == null { return false }
     p.wake = now() + ms
     while now() < p.wake && !p.killed { rest(p) }
-    if p.killed { _f = sch_lisp.fail("killed") }
+    if p.killed { _f = sch_lisp.fail(me, "killed") }
     return true
 }
 
 // Has the process that calls this wait until somebody calls the procedure that
 // it hands to start, and gives what that is given: its value, null once it has
 // said what is wrong.
-proc_wait(start: *Val, who: string) -> *Val {
-    p = sch_lisp.turn().owner as *Proc
-    if p == null { return sch_lisp.fail("${who}: only a process waits") }
+proc_wait(me: *Turn, start: *Val, who: string) -> *Val {
+    p = me.owner as *Proc
+    if p == null { return sch_lisp.fail(me, "${who}: only a process waits") }
     w = heap.new(Wait)
-    done = sch_lisp.built_in("done", 0, 1, |args: ptr[]| {
+    done = sch_lisp.built_in(me, "done", 0, 1, |me: *Turn, args: ptr[]| {
         if !w.over && !p.killed {
             w.over = true
-            w.got = if args.len > 0 { args[0] as *Val } else { sch_lisp.nothing() }
-            sch_lisp.hold(w.got)
+            w.got = if args.len > 0 { args[0] as *Val } else { sch_lisp.nothing(me) }
+            sch_lisp.hold(p.turn.heap, w.got)
             p.wake = 0
         }
-        return sch_lisp.nothing()
+        return sch_lisp.nothing(me)
     })
     args = make([]ptr, 0)
     args.push(done as ptr)
-    if sch_lisp.apply_val(start, args) == null { return null }
+    if sch_lisp.apply_val(me, start, args) == null { return null }
     while !w.over && !p.killed {
         p.wake = NEVER
         rest(p)
     }
     p.wake = 0
-    if p.killed { return sch_lisp.fail("killed") }
-    sch_lisp.let_go(w.got)
+    if p.killed { return sch_lisp.fail(me, "killed") }
+    sch_lisp.let_go(p.turn.heap, w.got)
     return w.got
 }
 
@@ -257,15 +259,12 @@ proc_turn(p: *Proc, ns: long) {
 serve(p: *Proc) {
     p.asks = false
     if p.killed { return }
-    before = sch_lisp.turn()
-    t = p.turn
-    sch_lisp.take_turn(t)
-    t.pauses = false
-    t.asks = false
-    p.got = sch_lisp.run_built_in(p.asked, p.args)
-    t.pauses = true
-    t.asks = true
-    sch_lisp.take_turn(before)
+    me = p.turn
+    me.pauses = false
+    me.asks = false
+    p.got = sch_lisp.run_built_in(me, p.asked, p.args)
+    me.pauses = true
+    me.asks = true
 }
 
 without(those: ptr[], one: ptr) -> ptr[] {
@@ -281,13 +280,14 @@ leave(p: *Proc) {
 }
 
 finish(p: *Proc) {
+    me = p.turn
     leave(p)
     if !p.killed {
         answer = p.answer
         call(answer, p)
     }
     // its answer is text by now, so what it made can go
-    sch_lisp.sweep_all()
+    sch_lisp.sweep_all(me)
 }
 
 // It never answers.

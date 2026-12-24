@@ -1,17 +1,18 @@
 // spec_lisp: the REPL's Scheme. `says` is what the REPL would print for a
 // form; the answers are Chez Scheme's.
 import std.spec
+import turns (*)
 import std.string
 import sch_lisp (*)
 
 world() -> *Env {
-    e = new_env("/", null)
-    builtins(e)
+    e = new_env(cur(), "/", null)
+    builtins(cur(), e)
     return e
 }
 
 says(e: *Env, text: string) -> string {
-    r = eval_text(e, text)
+    r = eval_text(cur(), e, text)
     if r.error != "" { return "error: ${r.error}" }
     return "${r.printed}${show_val(r.value)}"
 }
@@ -87,40 +88,40 @@ main() {
         }
         spec.it("says with what they were running") callback {
             e = world()
-            _a = eval_text(e, "(define (total xs) (if (null? xs) 0 (+ (car xs) (total (cdr xs)))))")
-            _b = eval_text(e, "(total '(1 two))")
-            spec.assert_str_eq(trace_with()[0], "two 0", "a procedure of Scheme's, its arguments")
-            spec.assert_str_eq(trace_with()[1], "xs = (two)", "one of yours, by name")
-            spec.assert_str_eq(trace_with()[2], "xs = (1 two)", "each call its own")
+            _a = eval_text(cur(), e, "(define (total xs) (if (null? xs) 0 (+ (car xs) (total (cdr xs)))))")
+            _b = eval_text(cur(), e, "(total '(1 two))")
+            spec.assert_str_eq(trace_with(cur())[0], "two 0", "a procedure of Scheme's, its arguments")
+            spec.assert_str_eq(trace_with(cur())[1], "xs = (two)", "one of yours, by name")
+            spec.assert_str_eq(trace_with(cur())[2], "xs = (1 two)", "each call its own")
         }
         spec.it("has what was set and defined since, and cuts what is long") callback {
             e = world()
-            _a = eval_text(e, "(define (f n) (define m 2) (set! n (iota 60)) (car m))")
-            _b = eval_text(e, "(f 1)")
-            vars = trace_with()[1]
+            _a = eval_text(cur(), e, "(define (f n) (define m 2) (set! n (iota 60)) (car m))")
+            _b = eval_text(cur(), e, "(f 1)")
+            vars = trace_with(cur())[1]
             spec.assert_true(string.starts_with(vars, "n = (0 1 2") == 1, "as it is now")
             spec.assert_contains(vars, "…", "cut")
             spec.assert_contains(vars, "m = 2", "and its own")
         }
         spec.it("has the call that is running, where others were left for it") callback {
             e = world()
-            _a = eval_text(e, "(define (down n) (if (= n 0) (car n) (down (- n 1))))")
-            _b = eval_text(e, "(down 3)")
-            spec.assert_str_eq(trace_with()[1], "n = 0", "the last")
+            _a = eval_text(cur(), e, "(define (down n) (if (= n 0) (car n) (down (- n 1))))")
+            _b = eval_text(cur(), e, "(down 3)")
+            spec.assert_str_eq(trace_with(cur())[1], "n = 0", "the last")
         }
         spec.it("says who was running") callback {
             e = world()
-            _a = eval_text(e, "(define (f x) (list (g x))) (define (g x) (+ 0 (car x)))")
-            r = eval_text(e, "(f 5)")
+            _a = eval_text(cur(), e, "(define (f x) (list (g x))) (define (g x) (+ 0 (car x)))")
+            r = eval_text(cur(), e, "(f 5)")
             spec.assert_str_eq(r.error, "car: 5 is not a pair", "why")
-            spec.assert_eq(trace_of().len, 3, "three deep")
-            spec.assert_str_eq(trace_of()[0], "#<procedure car>", "innermost first")
-            spec.assert_str_eq(trace_of()[2], "#<procedure f>", "outermost last")
+            spec.assert_eq(trace_of(cur()).len, 3, "three deep")
+            spec.assert_str_eq(trace_of(cur())[0], "#<procedure car>", "innermost first")
+            spec.assert_str_eq(trace_of(cur())[2], "#<procedure f>", "outermost last")
         }
         spec.it("ends a form that never would") callback {
-            stop_after(20000)
+            stop_after(cur(), 20000)
             check("(let loop () (loop))", "error: stopped: it ran for too long")
-            stop_after(2000000)
+            stop_after(cur(), 2000000)
         }
         spec.it("ends one whose calls go too deep") callback {
             check("(define (f n) (+ 1 (f n))) (f 0)", "error: the calls are too deep")
@@ -138,18 +139,18 @@ main() {
 
     spec.describe(fw, "a form being typed") {
         spec.it("is whole, or wants another line") callback {
-            spec.assert_true(is_complete("(+ 1 2)"), "whole")
-            spec.assert_false(is_complete("(+ 1"), "open")
-            spec.assert_false(is_complete("\"abc"), "an open string")
-            spec.assert_true(is_complete("(a) ; (b"), "a comment is nothing")
-            spec.assert_true(is_complete(")"), "wrong, but not for want of more")
+            spec.assert_true(is_complete(cur(), "(+ 1 2)"), "whole")
+            spec.assert_false(is_complete(cur(), "(+ 1"), "open")
+            spec.assert_false(is_complete(cur(), "\"abc"), "an open string")
+            spec.assert_true(is_complete(cur(), "(a) ; (b"), "a comment is nothing")
+            spec.assert_true(is_complete(cur(), ")"), "wrong, but not for want of more")
         }
     }
 
     spec.describe(fw, "the tree of environments") {
         spec.it("lets a node see what is above it, and keep its own") callback {
             top = world()
-            mine = new_env("mine", top)
+            mine = new_env(cur(), "mine", top)
             _a = says(top, "(define shared 1)")
             _b = says(mine, "(define own 2) (define shared 10)")
             spec.assert_str_eq(says(mine, "(+ shared own)"), "12", "its own first")

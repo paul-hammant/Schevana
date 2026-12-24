@@ -15,7 +15,7 @@
 cd "$(dirname "$0")/.." || exit 2
 root=$PWD
 out=build
-libs="--lib . --lib lib --lib vendor/ae3d/src --lib vendor/aether-ui"
+libs="--lib . --lib lib --lib tests/lib --lib vendor/ae3d/src --lib vendor/aether-ui"
 scenarios="prism glass frames bars controls menus boards cards tables edit
            popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete"
 port=${AETHER_UI_TEST_PORT:-9731}

@@ -1,7 +1,7 @@
 // sch_vat: vats, from (schevana services vat): an environment whose forms a
 // thread of its own evaluates, so that a long one holds nothing up.
 //
-//   v = vat_start(fork(e, "thread", "tally"))
+//   v = vat_start(me, fork(e, "thread", "tally"))
 //   j = vat_send(v, "(fib 30)", pane_id(p)) callback |j: *Job| {
 //       ... j.printed, j.value or j.error ...
 //   }
@@ -28,11 +28,12 @@ import std.string
 import std.sync
 import std.worker
 import sch_lisp
-import sch_lisp (Env, Turn, Val, Result)
+import sch_lisp (Env, Turn, Heap, Val, Result)
 
 struct Vat {
     env: *Env
     turn: *Turn     // the evaluator's state, which goes from thread to thread
+    above: *Heap    // the heap of those who send it jobs
     waiting: ptr[]  // its jobs, the oldest first
     running: *Job   // the one that a thread has, or null
     dropped: bool
@@ -61,13 +62,14 @@ var vats: ptr[] = []
 var next_job: int = 1
 
 // A vat with real threads.
-vat_start(e: @keep *Env) -> *Vat { return vat_start_by(e, on_thread) }
+vat_start(me: *Turn, e: @keep *Env) -> *Vat { return vat_start_by(me, e, on_thread) }
 
 // hand(work, done) has work done somewhere, and then done called here.
-vat_start_by(e: @keep *Env, hand: @keep fn(@keep fn, @keep fn)) -> *Vat {
+vat_start_by(me: *Turn, e: @keep *Env, hand: @keep fn(@keep fn, @keep fn)) -> *Vat {
     v = heap.new(Vat)
     v.env = e
-    v.turn = sch_lisp.turn_apart(e)
+    v.above = me.heap
+    v.turn = sch_lisp.turn_apart(me, e)
     v.waiting = make([]ptr, 0)
     v.hand = hand
     vats.push(v as ptr)
@@ -124,21 +126,21 @@ stray_in(v: *Val) -> *Val {
 // What a job gave, as the sender's own: for its answer to ask. Null and why,
 // where that is no data.
 vat_result(j: *Job) -> (*Val, string) {
-    return sch_lisp.copy_to(sch_lisp.turn(), null, j.result, false)
+    return sch_lisp.copy_to(j.vat.above, null, j.result, false)
 }
 
 // What target is above the vat is from now on `name` in it too: a copy of what
 // it is now. "", or why not.
-vat_share(v: *Vat, name: string, target: string) -> string {
+vat_share(me: *Turn, v: *Vat, name: string, target: string) -> string {
     if v.dropped { return "it was dropped" }
     if is_busy(v) { return "its thread is at work" }
     e = v.env
-    value = if e.parent == null { null } else { sch_lisp.lookup(e.parent, target) }
+    value = if e.parent == null { null } else { sch_lisp.lookup(me, e.parent, target) }
     if value == null { return "there is no ${target} to share" }
-    c, err = sch_lisp.copy_to(v.turn, e, value, true)
+    c, err = sch_lisp.copy_to(v.turn.heap, e, value, true)
     if err != "" { return err }
     sch_lisp.define(e, string.copy(name), c)
-    return sch_lisp.share(e, string.copy(name), string.copy(target))
+    return sch_lisp.share(me, e, string.copy(name), string.copy(target))
 }
 
 // The variables of the procedures that were running when a job went wrong last,
@@ -157,7 +159,7 @@ post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: 
     // a copy, since the thread that reads it counts who else has it
     j.text = string.copy(text)
     j.form = form
-    if form != null { sch_lisp.hold(form) }
+    if form != null { sch_lisp.hold(v.above, form) }
     j.env = e
     j.from = from
     j.answer = answer
@@ -179,9 +181,9 @@ next(v: *Vat) {
     // nobody is at work there, so it can have its own copy
     if j.form != null {
         mine = j.form
-        c, _none = sch_lisp.copy_to(v.turn, v.env, mine, false)
+        c, _none = sch_lisp.copy_to(v.turn.heap, v.env, mine, false)
         j.form = c
-        sch_lisp.let_go(mine)
+        sch_lisp.let_go(v.above, mine)
     }
     hand = v.hand
     call(hand, || { work(j) }, || { finished(j) })
@@ -189,13 +191,12 @@ next(v: *Vat) {
 
 // On the vat's thread.
 work(j: *Job) {
-    before = sch_lisp.turn()
-    t = j.vat.turn
-    sch_lisp.take_turn(t)
+    me = j.vat.turn
+    t = me
     t.stop = j.stop
     t.parked = false
-    r = if j.form != null { sch_lisp.eval_val(j.env, j.form) } else {
-        sch_lisp.eval_text(j.env, j.text) }
+    r = if j.form != null { sch_lisp.eval_val(me, j.env, j.form) } else {
+        sch_lisp.eval_text(me, j.env, j.text) }
     j.printed = r.printed
     j.error = r.error
     if r.error == "" && r.value.kind != sch_lisp.NOTHING { j.value = sch_lisp.show_val(r.value) }
@@ -209,8 +210,7 @@ work(j: *Job) {
     t.at_running = null
     t.at_inside = null
     t.parked = true
-    sch_lisp.sweep_all()
-    sch_lisp.take_turn(before)
+    sch_lisp.sweep_all(me)
 }
 
 finished(j: *Job) {
@@ -239,11 +239,11 @@ is_busy(v: *Vat) -> bool { return v.running != null }
 
 // Holds a value of the sender's until j has answered, or never will.
 job_keep(j: *Job, v: @keep *Val) {
-    sch_lisp.hold(v)
+    sch_lisp.hold(j.vat.above, v)
     j.kept.push(v as ptr)
 }
 let_kept_go(j: *Job) {
-    for v in j.kept { sch_lisp.let_go(v as *Val) }
+    for v in j.kept { sch_lisp.let_go(j.vat.above, v as *Val) }
     j.kept = make([]ptr, 0)
 }
 
@@ -259,7 +259,7 @@ job_kill(j: *Job) {
     if j.killed { return }
     j.killed = true
     if j.vat.running as ptr != j as ptr {
-        if j.form != null { sch_lisp.let_go(j.form) }
+        if j.form != null { sch_lisp.let_go(j.vat.above, j.form) }
         let_kept_go(j)
     }
     j.vat.waiting = without(j.vat.waiting, j)

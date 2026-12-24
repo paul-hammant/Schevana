@@ -283,7 +283,7 @@ complete(s: *Session) {
         label_set(s.offers, "Its thread is at work, and has the names")
         return
     }
-    names = sch_complete.rank(word, sch_lisp.names_of(s.env))
+    names = sch_complete.rank(word, sch_lisp.names_of(sch_world.main_turn(), s.env))
     if names.len == 0 {
         label_set(s.offers, "No completions")
         return
@@ -310,7 +310,7 @@ press_key(s: *Session, key: string, mods: int) -> int {
     ctrl = (mods & 2) != 0
     if key == "return" && !shift {
         form = written(s.typed)
-        if !sch_lisp.is_complete(form) { return 0 }
+        if !sch_lisp.is_complete(sch_world.main_turn(), form) { return 0 }
         evaluate(s, form)
         return 1
     }

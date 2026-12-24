@@ -3,6 +3,7 @@
 import std.heap
 import std.os
 import std.spec
+import turns (*)
 import std.worker
 import sch_envs (*)
 import sch_lisp
@@ -14,12 +15,12 @@ struct Told { says: string }
 
 // "/", and what came of the processes that nobody waits for.
 world(t: *Told) -> *Env {
-    sch_lisp.take_turn(sch_lisp.new_turn())
-    sch_lisp.turn().heap.keeps = true
-    top = sch_lisp.new_env("/", null)
-    sch_lisp.builtins(top)
+    use(sch_lisp.new_turn())
+    cur().heap.keeps = true
+    top = sch_lisp.new_env(cur(), "/", null)
+    sch_lisp.builtins(cur(), top)
     own = top.values.len
-    env_words(top, || { nothing_more() }, |p: *Proc| { t.says = "${t.says}<${p.value}${p.error}>" })
+    env_words(cur(), top, || { nothing_more() }, |p: *Proc| { t.says = "${t.says}<${p.value}${p.error}>" })
     for (i = own; i < top.values.len; i++) { (top.values[i] as *sch_lisp.Val).outside = true }
     for name in ["proc-wait", "env-eval"] { sch_lisp.own_value(top, name).outside = false }
     return top
@@ -41,7 +42,7 @@ told() -> *Told {
 // What a form gives, once every process and job that it began is done.
 says(top: *Env, text: string) -> string {
     o = told()
-    _p = proc_text(top, "a form", text, 1) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
+    _p = proc_text(cur(), top, "a form", text, 1) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
     began = os.now_monotonic_ms()
     quiet = 0
     while (o.says == "" && procs().len > 0 || quiet < 5) && os.now_monotonic_ms() - began < 10000 {

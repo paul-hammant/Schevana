@@ -36,7 +36,7 @@ The port's:
 **`lib/sch_lisp/module.ae`**
 
 ```aether
-lookup(e: *Env, name: string) -> *Val {
+lookup(me: *Turn, e: *Env, name: string) -> *Val {
     at = e
     while at != null {
         v = own_value(at, name)
@@ -44,16 +44,16 @@ lookup(e: *Env, name: string) -> *Val {
         if at.sealed {
             target = shared_from(at, name)
             // (what a thread was shared is a copy, among its own)
-            return if target != "" && at.kind != "thread" { lookup(at.parent, target) } else {
-                own_value(scheme_alone(), name) }
+            return if target != "" && at.kind != "thread" { lookup(me, at.parent, target) } else {
+                own_value(scheme_alone(me), name) }
         }
         at = at.parent
     }
     return null
 }
 ...
-fork(parent: *Env, kind: string, name: string) -> *Env {
-    e = new_env(name, parent)
+fork(me: *Turn, parent: *Env, kind: string, name: string) -> *Env {
+    e = new_env(me, name, parent)
     e.kind = kind
     e.sealed = kind != "world"
     return e
