@@ -65,7 +65,8 @@ Only Linux with GTK 4 has been run.
   system. Its environments are of Schevana's kinds: a sandbox, a private and a
   pure namespace have Scheme and what is shared with them, and none changes
   what it was given. They have no threads of their own yet, a name is shared
-  under itself, and the Debug REPL keeps names only.
+  under itself, and the Debug REPL says a frame's
+  variables but evaluates nothing in it.
 - Paints and compute shaders run on the CPU, on four threads, at half the
   size. Boids 3D takes up to 2000 birds, not 4096.
 - Settings has no typefaces to choose, no Overrides that hold in every style,

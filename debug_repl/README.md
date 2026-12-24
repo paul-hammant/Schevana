@@ -1,19 +1,19 @@
 # Debug REPL
 
-What went wrong last at a REPL, and the procedures that were running, the innermost first.
+What went wrong last at a REPL, and the procedures that were running, the innermost first, each with its variables as they were.
 
 The original is [schevana/apps/debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
 
-![A sum over a list that has a word in it, and who was adding](debug_repl.png)
+![A sum over a list that has a word in it: who was adding, and what was left to add](debug_repl.png)
 
-*A sum over a list that has a word in it, and who was adding*
+*A sum over a list that has a word in it: who was adding, and what was left to add*
 
 | | |
 |---|---|
 | Original | `schevana/apps/debug-repl.sls` |
 | Port | [`app_debug_repl.ae`](app_debug_repl.ae), by hand |
 | Stands on | `sch_lisp`, `sch_world` |
-| Checked by | unit `spec_lisp` |
+| Checked by | unit `spec_lisp`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -41,13 +41,17 @@ The port's:
             scrollview() {
                 weight(1)
                 vstack(4) {
-                    n = 0
-                    for t in sch_world.last_trace() {
+                    names = sch_world.last_trace()
+                    vars = sch_world.last_trace_with()
+                    for (i = 0; i < names.len; i++) {
                         hstack(8) {
-                            _i = faintly("${n}")
-                            _t = mono(t)
+                            number = faintly("${i}")
+                            label_width(number, 18)
+                            who = mono(names[i])
+                            label_width(who, 170)
+                            with = says(vars[i])
+                            label_cut(with)
                         }
-                        n = n + 1
                     }
                 }
             }
@@ -67,7 +71,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_lisp` has the errors and who was running. The window was looked at. It keeps the procedures' names alone, not their variables, and there is no socket.
+`spec_lisp` has the errors, who was running and with what. The desktop spec makes an error at the REPL and finds its cause here. A procedure's own variables are said, not those of what is around it, and nothing can be evaluated in a frame; there is no socket.
 
 ## The picture
 

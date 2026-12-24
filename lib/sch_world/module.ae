@@ -7,7 +7,7 @@
 //   (move-window! (find-window 'clock) 40 40)
 //   (add-task! "Fix the menu" 'priority 'high)
 
-exports (world, last_error, last_trace, run, open_repl_in, take_env, fork_named, allows)
+exports (world, last_error, last_trace, last_trace_with, run, open_repl_in, take_env, fork_named, allows)
 
 import std.string
 import sch_core (*)
@@ -41,6 +41,9 @@ var error: string = ""
 var trace: string[] = []
 last_error() -> string { return error }
 last_trace() -> string[] { return trace }
+// The variables of each, or a built-in's arguments.
+var trace_vars: string[] = []
+last_trace_with() -> string[] { return trace_vars }
 
 run(e: *Env, text: string) -> Result {
     r = eval_text(e, text)
@@ -49,6 +52,9 @@ run(e: *Env, text: string) -> Result {
         kept = make([]string, 0)
         for t in trace_of() { kept.push(t) }
         trace = kept
+        vars = make([]string, 0)
+        for t in trace_with() { vars.push(t) }
+        trace_vars = vars
     }
     return r
 }

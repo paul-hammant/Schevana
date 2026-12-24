@@ -253,6 +253,18 @@ main() {
         }
     }
 
+    spec.describe(fw, "the Debug REPL") {
+        spec.it("says who was running, and with what") callback {
+            run_form("(define (half x) (/ x 2))")
+            run_form("(half 'cake)")
+            run_form("(debug-repl)")
+            settle()
+            spec.assert_true(shown("#<procedure half>"), "the procedure")
+            spec.assert_true(shown("x = cake"), "and its variable")
+            on_spine("Debug REPL", CLOSE, 0, 0)
+        }
+    }
+
     spec.describe(fw, "a notice") {
         spec.it("comes up over the windows, and goes by itself") callback {
             launch(["w", "i", "d", "g"])

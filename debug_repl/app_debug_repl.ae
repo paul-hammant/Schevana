@@ -1,6 +1,6 @@
 // app_debug_repl: the Debug REPL: what went wrong last at a REPL, and the
-// procedures that were running, the innermost first. Chez's inspector goes
-// into a frame's variables; this Scheme keeps the procedures' names alone.
+// procedures that were running, the innermost first, each with its variables,
+// or a built-in's arguments. Chez's inspector goes into any frame's.
 
 exports (open)
 
@@ -45,13 +45,17 @@ build(p: *Pane) {
             scrollview() {
                 weight(1)
                 vstack(4) {
-                    n = 0
-                    for t in sch_world.last_trace() {
+                    names = sch_world.last_trace()
+                    vars = sch_world.last_trace_with()
+                    for (i = 0; i < names.len; i++) {
                         hstack(8) {
-                            _i = faintly("${n}")
-                            _t = mono(t)
+                            number = faintly("${i}")
+                            label_width(number, 18)
+                            who = mono(names[i])
+                            label_width(who, 170)
+                            with = says(vars[i])
+                            label_cut(with)
                         }
-                        n = n + 1
                     }
                 }
             }
