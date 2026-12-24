@@ -8,7 +8,7 @@
 // are made from those.
 
 exports (Rule, palette_names, palette_title, palette_color,
-         color_rule, base_keys)
+         palette_pattern, color_rule, base_keys)
 
 // A color made from two others: t of the way from one to the next.
 struct Rule { from: string, into: string, t: float }
@@ -645,6 +645,21 @@ colors_terracotta(key: string) -> int {
 }
 
 colors_tokyo_night(key: string) -> int { return -1 }
+
+// The pattern that the palette gives key, or "": its ink, its
+// paper, or none, and its rows.
+palette_pattern(palette: string, key: string) -> string {
+    return match "${palette}/${key}" {
+        "p4/chart-1" -> "%text||#.|#."
+        "p4/chart-2" -> "%text||#..|...|..."
+        "p4/chart-3" -> "%text||##|.."
+        "p4/chart-4" -> "%text||#..|.#.|..#"
+        "p4/chart-5" -> "%text||#.|.#"
+        "p4/chart-6" -> "%text||#...|....|..#.|...."
+        "p4/chart-7" -> "%text||##|.#"
+        _ -> ""
+    }
+}
 
 // How the color key is made, when no palette gives it.
 color_rule(key: string) -> Rule {

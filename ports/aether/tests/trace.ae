@@ -24,6 +24,8 @@ import sch_board (sign)
 import sch_boards
 import sch_tables
 import sch_popups
+import sch_charts
+import sch_charts (Bar, Rule, Part, Series, part)
 import sch_popup_words
 import sch_text_draw (*)
 import sch_edit
@@ -448,6 +450,60 @@ say_dialog(title: string, words_: string, labels: string[]) {
     say_size("size", w, h)
     say_areas(sch_popups.dialog_areas(10.0, 20.0, w, h, labels))
     sch_popups.draw_dialog(10.0, 20.0, w, h, make([]string, 0), title, words_)
+    print_drawing()
+}
+
+charts() {
+    for s in ["spine", "interlisp", "adwaita", "cons", "genera", "cadr"] { say_charts(s) }
+}
+
+bar_of(names: string, values: float[], share: float, marked: bool, flagged: bool) -> Bar {
+    parts = make([]Part, 0)
+    ns = words_of(names)
+    for (i = 0; i < ns.len; i++) { parts.push(part(ns[i], values[i])) }
+    return Bar { parts: parts, share: share, marked: marked, flagged: flagged }
+}
+
+say_charts(style: string) {
+    _u = use_style(style)
+    println("charts ${style} ")
+    record_drawing()
+    bars = make([]Bar, 0)
+    bars.push(bar_of("chart-1 chart-2 chart-muted-1", [5.0, 3.0, 8.0], -1.0, false, false))
+    bars.push(bar_of("chart-1 chart-3 chart-muted-2", [2.0, 0.0, 14.0], 3.0, true, false))
+    bars.push(bar_of("chart-2 chart-1", [30.0, 9.0], 0.0, false, true))
+    bars.push(bar_of("", [0.0], -1.0, true, false))
+    rules = make([]Rule, 0)
+    rules.push(Rule { at: 16.0, label: "16.7" })
+    rules.push(Rule { at: 33.0, label: "33.3" })
+    sch_charts.draw_bars(10.0, 20.0, 200.0, 90.0, bars, 33.0, rules)
+    print_drawing()
+    record_drawing()
+    many = make([]Bar, 0)
+    for (i = 0; i < 70; i++) {
+        many.push(bar_of("chart-4", [((i * 7) % 20) as float], -1.0, false, i == 60))
+    }
+    sch_charts.draw_bars(10.0, 20.0, 120.0, 60.0, many, 20.0, make([]Rule, 0))
+    print_drawing()
+    record_drawing()
+    lines = make([]Series, 0)
+    lines.push(Series { color: "chart-5", values: floats([1.0, 4.0, 2.0, 8.0, 3.0]) })
+    lines.push(Series { color: "chart-6", values: floats([0.0, 0.0, 0.0]) })
+    lines.push(Series { color: "chart-7", values: floats([3.0]) })
+    sch_charts.draw_lines(10.0, 20.0, 200.0, 60.0, lines)
+    sch_charts.draw_sparkline(10.0, 20.0, 60.0, 20.0, false, floats([1.0, 3.0, 2.0, 9.0]))
+    sch_charts.draw_sparkline(10.0, 20.0, 60.0, 20.0, true, floats([1.0, 3.0, 2.0, 9.0]))
+    print_drawing()
+    record_drawing()
+    colors = strings(["chart-1", "chart-8", "chart-level-3", "chart-ok"])
+    labels = strings(["Runs", "Draws", "Waits", "A longer name"])
+    w, h = sch_charts.legend_size(labels)
+    say_size("size", w, h)
+    sch_charts.draw_legend(10.0, 20.0, 400.0, 18.0, colors, labels)
+    sch_charts.draw_legend(10.0, 20.0, 120.0, 18.0, colors, labels)
+    for k in ["chart-level-1", "chart-level-2", "chart-level-5", "chart-level-7",
+              "chart-level-8", "chart-mark", "chart-share", "chart-rule", "chart-flag",
+              "text-disabled"] { fill_box(0.0, 0.0, 8.0, 8.0, ink(k), 0.0) }
     print_drawing()
 }
 
@@ -988,6 +1044,7 @@ main() {
         "boards" -> { boards() }
         "tables" -> { tables() }
         "popups" -> { popups() }
+        "charts" -> { charts() }
         "edit" -> { edits() }
         "cards" -> { cards() }
         "frames" -> { frames() }

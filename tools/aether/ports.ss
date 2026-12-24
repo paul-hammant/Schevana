@@ -257,6 +257,10 @@
   (if (null? plist) '()
       (cons (cons (car plist) (cadr plist)) (pairs-of (cddr plist)))))
 
+;; A pattern as the port has it: its ink, its paper or none, and its rows.
+(define (pattern-text ink paper rows)
+  (format "%~a|~a|~a" ink (or paper "") (join-strings rows "|")))
+
 ;; The palettes: the built-in colors, each palette's own over them, and how
 ;; every other color is made of those.
 (data-port! 'sch_palettes
@@ -309,7 +313,7 @@
                    "built-in ones, Tokyo Night's. The rest of a look's colors"
                    "are made from those.")
       '("" "exports (Rule, palette_names, palette_title, palette_color,"
-        "         color_rule, base_keys)" ""
+        "         palette_pattern, color_rule, base_keys)" ""
         "// A color made from two others: t of the way from one to the next."
         "struct Rule { from: string, into: string, t: float }" ""
         "palette_names() -> string[] {" "    names = make([]string, 0)")
@@ -343,6 +347,19 @@
                                          (hex6 (solid (cdr c) (caddr p))))))
                          '("        _ -> -1" "    }" "}" ""))))
                   (cons (list "built-in" "" base) palettes)))
+      '("// The pattern that the palette gives key, or \"\": its ink, its"
+        "// paper, or none, and its rows."
+        "palette_pattern(palette: string, key: string) -> string {"
+        "    return match \"${palette}/${key}\" {")
+      (apply append
+             (map (lambda (p)
+                    (map (lambda (c)
+                           (format "        \"~a/~a\" -> \"~a\"" (car p) (car c)
+                                   (pattern-text (caddr c) (cadddr c)
+                                                 (cddddr c))))
+                         (filter (lambda (c) (pair? (cdr c))) (caddr p))))
+                  palettes))
+      '("        _ -> \"\"" "    }" "}" "")
       '("// How the color key is made, when no palette gives it."
         "color_rule(key: string) -> Rule {" "    return match key {")
       (arms rules (lambda (r)
@@ -443,6 +460,11 @@
                                        (and (pair? x) (eq? (car x) 'quote))))
                        (cdr v))
               (format "~a|~a" (cadr v) (caddr v)))]
+        ;; a pattern, its ink, its paper or none, and its rows:
+        ;; "%text||#.|.#"
+        [(and (pair? v) (eq? (car v) 'stipple))
+         (pattern-text (cadr (cadr v)) (and (caddr v) (cadr (caddr v)))
+                       (cdddr v))]
         ;; a font made from another role's: "+ui|-3|bold"
         [(and (pair? v) (eq? (car v) 'theme-font-rule))
          (format "+~a|~a~a" (cadr (cadr v)) (caddr v)
@@ -968,7 +990,12 @@
     (ui-draw-toggle . mark) (ui-toggle-size . size)
     (ui-draw-tab . tab) (ui-tabs-size . tabs-size))
   '(own-colors (ui-own-colors text-disabled accent-ink primary-pressed
-                              primary-hover))
+                              primary-hover chart-1 chart-2 chart-3 chart-4
+                              chart-5 chart-6 chart-7 chart-8 chart-muted-1
+                              chart-muted-2 chart-mark chart-share chart-rule
+                              chart-flag chart-ok chart-level-1 chart-level-2
+                              chart-level-3 chart-level-4 chart-level-5
+                              chart-level-6 chart-level-7 chart-level-8))
   '(values ui-own-colors-names)
   '(roots (ui-own-colors symbol)))
 (control-port! 'controls_adwaita

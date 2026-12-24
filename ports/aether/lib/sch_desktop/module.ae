@@ -26,7 +26,7 @@
 exports (
     works_by_key, takes_keys, key_name, open_choices, open_menu_over,
     open_over, close_over, rect_in_layer, tip_shows, tip_goes,
-    on_look_change,
+    on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
@@ -48,6 +48,8 @@ import ui (Widget, NO_WIDGET, vstack, hstack, zstack, text, btn, spacer, width,
     height, weight, bg_color, corner_radius, window)
 import sch_core (*)
 import sch_draw (*)
+import sch_profile (Profile, new_profile, tick, charge, sample_memory, EVENT,
+                    TIMERS, FRAME, RENDER)
 import sch_theme
 import sch_wm
 import sch_clock
@@ -97,6 +99,7 @@ struct Desktop {
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
     busy: float
+    profile: *Profile   // whose time it was
     over_bar: string    // the bar under the pointer, and which of its areas
     over_area: string
     top_h: int
@@ -161,6 +164,7 @@ new_desktop() -> ptr {
     d.begin_x = make([]int, 0)
     d.begin_y = make([]int, 0)
     d.launcher = NO_WIDGET
+    d.profile = new_profile()
     d.toasts = NO_WIDGET
     d.over = NO_WIDGET
     d.tip = NO_WIDGET
@@ -247,6 +251,8 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
 }
 
 begin(d: *Desktop) {
+    // the style may be the one it has without being asked for one
+    refresh_colors()
     paint_wall(d)
     for (i = 0; i < d.begin.len; i++) {
         p = launch(d, d.begin[i])
@@ -402,7 +408,9 @@ desktop_key(d: *Desktop, key: string, mods: int) {
     } else if (held & CTRL) == 0 && !control_takes(k) {
         p = focused_pane(d)
         if p != null && p.keys && !(is_typing() && k != "escape") {
+            began = os.now_monotonic_ns()
             call(p.key, k)
+            spent_by(p, EVENT, began)
         }
     }
 }
@@ -412,15 +420,22 @@ desktop_key(d: *Desktop, key: string, mods: int) {
 frame(d: *Desktop) {
     start = os.now_monotonic_ns()
     if start < d.rest { return }
+    tick(d.profile, start)
     for q in copy_of(d.panes) {
         p = q as *Pane
-        if p.frames && sch_wm.is_visible(p.win) { call(p.frame) }
+        if p.frames && sch_wm.is_visible(p.win) {
+            began = os.now_monotonic_ns()
+            call(p.frame)
+            spent_by(p, FRAME, began)
+        }
     }
     for q in d.panes {
         p = q as *Pane
         if p.dirty && sch_wm.is_visible(p.win) {
             p.dirty = false
+            began = os.now_monotonic_ns()
             paint_pane(p)
+            spent_by(p, RENDER, began)
         }
     }
     end = os.now_monotonic_ns()
@@ -434,6 +449,7 @@ frame(d: *Desktop) {
     if now.at.second != d.second {
         d.second = now.at.second
         memory = process_mb()
+        if memory > 0.0 { sample_memory(d.profile, memory) }
         room = if memory > 0.0 { "process ${fixed(memory, 1)} MB" } else {
             "" }
         d.status = make([]string, 0)
@@ -443,8 +459,15 @@ frame(d: *Desktop) {
         d.short_clock = sch_clock.short_text(now)
         paint_top(d)
         if d.top_h == 0 { paint_bar(d) }   // a who line says the status
+        charge(d.profile, 0, RENDER, os.now_monotonic_ns() - end)
     }
 }
+
+// Notes what a window did since then.
+spent_by(p: *Pane, phase: int, began: long) {
+    charge(p.shell.profile, p.win.id, phase, os.now_monotonic_ns() - began)
+}
+profile_of(d: *Desktop) -> *Profile { return d.profile }
 
 copy_of(xs: ptr[]) -> ptr[] {
     out = make([]ptr, 0)
@@ -874,14 +897,20 @@ surface(_ctx: ptr, paint: @keep fn) {
     }
     ui.canvas_on_click(p.canvas) callback |x: float, y: float| {
         focus_pane(p)
-        if p.presses { call(p.press, x, y) }
+        if p.presses { event_at(p, p.press, x, y) }
     }
     ui.canvas_on_move(p.canvas) callback |x: float, y: float| {
-        if p.moves { call(p.move, x, y) }
+        if p.moves { event_at(p, p.move, x, y) }
     }
     ui.canvas_on_release(p.canvas) callback |x: float, y: float| {
-        if p.releases { call(p.release, x, y) }
+        if p.releases { event_at(p, p.release, x, y) }
     }
+}
+
+event_at(p: *Pane, does: fn, x: float, y: float) {
+    began = os.now_monotonic_ns()
+    call(does, x, y)
+    spent_by(p, EVENT, began)
 }
 
 on_press(_ctx: ptr, cb: @keep fn) {
@@ -910,9 +939,13 @@ on_keys(_ctx: ptr, cb: @keep fn) {
 }
 
 // Every ms milliseconds, until the window closes.
-each(_ctx: ptr, ms: int, cb: fn) {
+each(_ctx: ptr, ms: int, cb: @keep fn) {
     p = _ctx as *Pane
-    p.timers.push(ui.timer(ms, cb))
+    p.timers.push(ui.timer(ms, || {
+        began = os.now_monotonic_ns()
+        call(cb)
+        spent_by(p, TIMERS, began)
+    }))
 }
 
 // Before each frame, while the window is to be seen.

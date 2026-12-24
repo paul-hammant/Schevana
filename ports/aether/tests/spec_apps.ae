@@ -1,0 +1,229 @@
+// spec_apps: the desktop's apps, and what they put over their windows.
+
+import std.spec
+import uidriver
+import driving (*)
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(700)
+
+    spec.describe(fw, "the board of tasks") {
+        spec.it("takes a card dragged to another column") callback {
+            press("F1")
+            settle()
+            for k in ["t", "a", "s", "k"] { press(k) }
+            press("Return")
+            settle()
+            id = named("Board")
+            spec.assert_true(id != 0, "nothing is chosen yet")
+            at = f(id, "canvas")
+            wide = f(id, "w")
+            uidriver.post_ok("/canvas/${at}/click?x=60&y=70", "press the first card")
+            settle()
+            first = named_like("Board: TASK-16")
+            spec.assert_true(first != 0, "it is chosen")
+            uidriver.post_ok("/canvas/${at}/move?x=90&y=90", "drag it")
+            uidriver.post_ok("/canvas/${at}/move?x=${wide * 3 / 8}&y=70", "over the next column")
+            uidriver.post_ok("/canvas/${at}/release?x=${wide * 3 / 8}&y=70", "let go")
+            settle()
+            spec.assert_true(named_like("In progress") != 0, "it is there")
+        }
+        spec.it("has a menu for each card, which moves it or makes another") callback {
+            at = f(named_like("Board: TASK"), "canvas")
+            n = tasks_shown()
+            uidriver.post_ok("/canvas/${at}/rightclick?x=60&y=70", "the first card")
+            settle()
+            spec.assert_true(named("Menu: Open") != 0, "its menu")
+            for _i in [1, 2, 3, 4] { press("Down") }
+            spec.assert_true(named("Menu: Duplicate") != 0, "over the lines between")
+            press("Return")
+            settle()
+            spec.assert_eq(tasks_shown(), n + 1, "one more")
+            press("Delete")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_eq(tasks_shown(), n, "and it is gone again")
+            uidriver.post_ok("/canvas/${at}/click?x=300&y=170", "the one that was moved")
+            settle()
+        }
+        spec.it("is a list too, sorted by the heading that is pressed") callback {
+            press("v")
+            settle()
+            spec.assert_true(named_like("List: TASK-16") != 0, "the same task is chosen")
+            at = f(named_like("List: TASK"), "canvas")
+            // it is scrolled to the chosen one: back to the top
+            uidriver.post_ok("/canvas/${at}/scroll?dx=0&dy=-9999", "the wheel")
+            // the first row, and again once the ids go up from 1
+            uidriver.post_ok("/canvas/${at}/click?x=40&y=40", "the first row")
+            settle()
+            spec.assert_eq(named_like("List: TASK-1 "), 0, "the board's order")
+            uidriver.post_ok("/canvas/${at}/click?x=20&y=10", "the heading ID")
+            settle()
+            uidriver.post_ok("/canvas/${at}/click?x=40&y=40", "the first row")
+            settle()
+            spec.assert_true(named_like("List: TASK-1 ") != 0, "the ids' order")
+        }
+        spec.it("shows what a filter's menu lets through") callback {
+            uidriver.focus_widget(named("Filter by Kind: Kind"))
+            press("space")
+            settle()
+            spec.assert_true(named("Menu: Any") != 0, "the menu, at none of them")
+            press("Down")
+            press("Return")
+            settle()
+            spec.assert_true(named("Filter by Kind: Bug") != 0, "it says which")
+            uidriver.focus_widget(named("Filter by Kind: Bug"))
+            press("space")
+            settle()
+            press("Up")
+            press("Return")
+            settle()
+            spec.assert_true(named("Filter by Kind: Kind") != 0, "and any again")
+        }
+        spec.it("finds what is typed in its field") callback {
+            uidriver.post_ok("/widget/${search_field()}/set_text?v=zebra", "nothing has it")
+            settle()
+            spec.assert_true(uidriver.widget_id_by_text("0 tasks") != 0, "none")
+            uidriver.post_ok("/widget/${search_field()}/set_text?v=", "all again")
+            settle()
+            spec.assert_eq(uidriver.widget_id_by_text("0 tasks"), 0, "some")
+        }
+    }
+
+    spec.describe(fw, "what lies over a window") {
+        spec.it("asks before a task is deleted, and Escape keeps it") callback {
+            // (Tasks is in front, with one chosen)
+            n = tasks_shown()
+            press("Delete")
+            settle()
+            spec.assert_true(named_like("Delete TASK-") != 0, "it asks")
+            press("Escape")
+            settle()
+            spec.assert_eq(tasks_shown(), n, "none is gone")
+            press("Delete")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_eq(tasks_shown(), n - 1, "one is")
+            spec.assert_eq(named_like("Delete TASK-"), 0, "and the question with it")
+        }
+        spec.it("has a calendar, whose keys choose a task's date") callback {
+            at = f(named_like("List: "), "canvas")
+            uidriver.post_ok("/canvas/${at}/click?x=60&y=70", "a task")
+            settle()
+            uidriver.focus_widget(named_like("Due: "))
+            press("space")
+            settle()
+            spec.assert_true(named("Choose a date") != 0, "it is open")
+            press("Home")
+            press("Return")
+            settle()
+            spec.assert_true(named("Due: Today") != 0, "today")
+            uidriver.focus_widget(named("Due: Today"))
+            press("space")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_true(named("Due: Tomorrow") != 0, "a day on")
+        }
+    }
+
+    spec.describe(fw, "Monitor") {
+        spec.it("has the facts, and who spends the time, on its tabs") callback {
+            launch(["m", "o", "n", "i"])
+            spec.assert_true(uidriver.widget_id_by_text("Spine") != 0, "the style in use")
+            // (until Overview, which has a fact called Ticks, is gone)
+            for tab in ["Flags", "Ticks"] {
+                uidriver.focus_widget(named(tab))
+                press("space")
+                settle()
+            }
+            spec.assert_true(named("Consumers") != 0, "a table of them")
+            spec.assert_true(named("Memory") != 0, "and the memory")
+        }
+        spec.it("says so when profiling is off") callback {
+            uidriver.focus_widget(named("Profiling"))
+            press("space")
+            settle()
+            spec.assert_eq(named("Consumers"), 0, "nothing to tell")
+            press("space")
+            settle()
+        }
+    }
+
+    spec.describe(fw, "a notice") {
+        spec.it("comes up over the windows, and goes by itself") callback {
+            launch(["w", "i", "d", "g"])
+            uidriver.focus_widget(named("Toast"))
+            press("space")
+            settle()
+            uidriver.focus_widget(named("Error"))
+            press("space")
+            settle()
+            spec.assert_true(named("A toast. Something went wrong") != 0, "both show")
+            sleep(5500)
+            spec.assert_eq(named("Something went wrong"), 0, "and are gone")
+            spec.assert_eq(named("A toast. Something went wrong"), 0, "both")
+        }
+    }
+
+    spec.describe(fw, "a picture that moves") {
+        spec.it("goes on, for as long as it is open") callback {
+            launch(["r", "i", "n", "g"])
+            sleep(4000)
+            spec.assert_true(pane("Rings") != 0, "Rings still answers")
+        }
+    }
+
+    spec.describe(fw, "a style whose font is a bitmap") {
+        spec.it("has the same window, with its text drawn") callback {
+            press("F1")
+            settle()
+            for k in ["r", "e", "p", "l"] { press(k) }
+            press("Return")
+            settle()
+            run_form("(set-style! 'genera)")
+            spec.assert_true(canvas_named("A form to run") > 0, "it is a canvas now")
+        }
+        spec.it("is typed in as before") callback {
+            uidriver.focus_widget(named("A form to run"))
+            write_there("(+ 40 3")
+            press("BackSpace")
+            write_there("2)")
+            press("Return")
+            settle()
+            // (the answer is drawn: what it did is what can be told)
+            write_there("(set-style! 'spine)")
+            press("Return")
+            settle()
+            settle()
+            spec.assert_eq(canvas_named("A form to run"), 0, "the toolkit's again")
+        }
+        spec.it("goes back and again, a word at a time") callback {
+            run_form("(set-style! 'cadr)")
+            uidriver.focus_widget(named("A form to run"))
+            for k in ["x", "y"] { write_there(k) }
+            press("ctrl%2Bz")
+            write_there("(set-style! 'spine)")
+            press("Return")
+            settle()
+            settle()
+            spec.assert_eq(canvas_named("A form to run"), 0, "x and y had gone")
+        }
+    }
+
+    spec.describe(fw, "closing") {
+        spec.it("takes the window away by its spine's button") callback {
+            on_spine("Rings", CLOSE, 0, 0)
+            spec.assert_eq(pane("Rings"), 0, "gone")
+            spec.assert_true(pane("REPL — /") != 0, "and only it")
+        }
+    }
+    return spec.run_summary(fw)
+}

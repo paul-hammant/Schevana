@@ -88,6 +88,8 @@ scheme --script tools/aether.ss --all
 | `sch_write` | a text to type in: the toolkit's, or `sch_textbox`, a drawn one with any font | yes |
 | `sch_dialog`, `sch_month` | a question over a window, a calendar, and the month it shows | yes |
 | `sch_popups` | dialogs, calendars, tooltips, banners and radio buttons in the style in use | |
+| `sch_profile` | whose time each tick was, and which came late: what Monitor tells | yes |
+| `sch_charts` | stacked bars, lines, a sparkline and a legend, in the style's colors or patterns | |
 | `sch_saved` | the look, kept from one run to the next with `std.recoverable` | |
 | `sch_text` | text wrapped in rows as Schevana's editor wraps it | yes |
 | `app_*` | an app each | |
@@ -101,12 +103,13 @@ ports/aether/tests/run.sh
 - **translator**: the written files are what the translator writes now.
 - **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
   what they compute and draw; `trace.ae` does the same with the ports;
-  `compare.ss` holds the lists to each other, line by line. About 67,000
-  lines, over twenty-one scenarios.
+  `compare.ss` holds the lists to each other, line by line. About 68,000
+  lines, over twenty-two scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew, the clock, the
   notices, a board's lanes, scroll bars, undo,
-  a month, the look's file.
-- **desktop**: the real program, driven by presses, drags and keys.
+  a month, the look's file, the profiler.
+- **desktop**: the real program, driven by presses, drags and keys: two
+  specs, each with a desktop of its own, side by side.
 
 The oracle doesn't cover Springies' and Boids' own random kicks (Schevana
 draws them in an order Scheme leaves open), the icons, the pixels that reach
@@ -136,6 +139,10 @@ even compiled.
   names only.
 - Paints and compute shaders run on the CPU, on four threads, at half the
   size. Boids 3D takes up to 2000 birds, not 4096.
+- Monitor tells a window's time by its events, timers, frames and drawing.
+  What a control in it does, the toolkit's own work and the wait are one band,
+  as nothing here can tell them apart. Late is past one and a half sixtieths
+  of a second on any screen. It has no processes to list yet.
 - Pipeline shows the drawing's records; there is no GPU tape to show.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.

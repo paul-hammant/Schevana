@@ -606,6 +606,38 @@
      '(() (hover) (selected) (today) (outside) (cursor) (disabled)
        (selected today cursor) (outside hover)))))
 
+;; The charts in the style that is on: only their colors, their text and what
+;; they lie on are the style's.
+(define (say-charts name)
+  ((eval 'set-style!) name)
+  (say "charts" name)
+  ((eval 'ui-draw-bar-chart) 10 20 200 90 '()
+   (list (list '((chart-1 . 5) (chart-2 . 3) (chart-muted-1 . 8)) #f #f #f)
+         (list '((chart-1 . 2) (chart-3 . 0) (chart-muted-2 . 14)) 3 #t #f)
+         (list '((chart-2 . 30) (chart-1 . 9)) 0 #f #t)
+         (list '() #f #t #f))
+   33 '((16 . "16.7") (33 . "33.3")))
+  ((eval 'ui-draw-bar-chart) 10 20 120 60 '()
+   (map (lambda (i) (list (list (cons 'chart-4 (mod (* i 7) 20))) #f #f
+                          (= i 60)))
+        (iota 70))
+   20 '())
+  ((eval 'ui-draw-line-chart) 10 20 200 60 '()
+   '((chart-5 1 4 2 8 3) (chart-6 0 0 0) (chart-7 3)))
+  (for-each
+   (lambda (flags) ((eval 'ui-draw-sparkline) 10 20 60 20 flags '(1 3 2 9)))
+   '(() (selected)))
+  (let ([keys '((chart-1 . "Runs") (chart-8 . "Draws") (chart-level-3 . "Waits")
+                (chart-ok . "A longer name"))])
+    (let-values ([(w h) ((eval 'ui-legend-size) keys)])
+      (say "size" (inexact w) (inexact h)))
+    (for-each (lambda (w) ((eval 'ui-draw-legend) 10 20 w 18 '() keys))
+              '(400 120)))
+  (for-each
+   (lambda (k) ((eval 'fill-box) 0 0 8 8 k))
+   '(chart-level-1 chart-level-2 chart-level-5 chart-level-7 chart-level-8
+     chart-mark chart-share chart-rule chart-flag text-disabled)))
+
 (define long-text
   "one two three four five six seven eight nine ten\neleven, and so on to \
    the end of it")
@@ -1403,6 +1435,40 @@
                       (ui-draw-focus . genera-focus)
                       (ui-button-size . genera-button-size))
           (lambda () (for-each say-popups '(genera cadr))))))
+    (charts .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana styles adwaita)
+                                   (schevana styles cons)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)
+                                   (schevana styles interlisp)))
+        (take-library! "schevana/kits/px.sls")
+        (for-each   ; its procedures: its tables need more of the kit
+         (lambda (x)
+           (when (and (pair? x) (memq (car x) '(define define-part))
+                      (pair? (cadr x)))
+             (eval x)))
+         (library-forms "schevana/kits/ui.sls"))
+        (frame-words!)
+        (eval '(define (text-widest texts font)
+                 (fold-left (lambda (w t) (max w (text-width t font))) 0
+                            texts)))
+        (for-each say-charts '(spine interlisp))
+        (for-each take-library! '("schevana/styles/adwaita/colors.sls"
+                                  "schevana/styles/adwaita/text.sls"
+                                  "schevana/styles/adwaita/controls.sls"))
+        (with-parts '((ui-draw-surface . adwaita-surface)
+                      (ui-text-y . adwaita-text-y))
+          (lambda () (say-charts 'adwaita)))
+        (for-each take-library! '("schevana/styles/cons/cells.sls"
+                                  "schevana/styles/cons/widgets.sls"))
+        (with-parts '((ui-draw-surface . cons-surface))
+          (lambda () (say-charts 'cons)))
+        (for-each take-library! '("schevana/styles/genera.sls"
+                                  "schevana/styles/cadr.sls"))
+        (with-parts '((ui-draw-surface . genera-surface))
+          (lambda () (for-each say-charts '(genera cadr))))))
     (cards .
      ,(lambda ()
         (frame-world!)

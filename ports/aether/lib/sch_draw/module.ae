@@ -124,14 +124,15 @@ row(p: Ink, cells: string) -> Ink {
             if r[i] == 35 { inked = inked + 1 }
         }
     }
-    k = inked as float / all
+    // each by how much of the pattern it has, and by how solid it is
     c = p.paper
-    if c[7] == 0.0 {
-        out.a = c[3] * k
-    } else {
-        out.r = c[4] + k * (c[0] - c[4])
-        out.g = c[5] + k * (c[1] - c[5])
-        out.b = c[6] + k * (c[2] - c[6])
+    ink_share = c[3] * inked / all
+    paper_share = c[7] * (all - inked) / all
+    out.a = ink_share + paper_share
+    if out.a > 0.0 {
+        out.r = (ink_share * c[0] + paper_share * c[4]) / out.a
+        out.g = (ink_share * c[1] + paper_share * c[5]) / out.a
+        out.b = (ink_share * c[2] + paper_share * c[6]) / out.a
     }
     return out
 }

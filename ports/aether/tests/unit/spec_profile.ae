@@ -1,0 +1,116 @@
+// spec_profile: whose time it was, by a clock that the spec moves.
+import std.spec
+import sch_profile
+import sch_profile (*)
+
+const MS: long = 1000000
+
+// Two windows for some ticks of 10 ms: 1 draws 3 ms in each and has a frame
+// of 1 ms; 2 draws 5 ms in every other one.
+two_windows(ticks: int) -> *Profile {
+    p = new_profile()
+    for (i = 0; i < ticks; i++) {
+        tick(p, i * 10 * MS)
+        charge(p, 1, FRAME, 1 * MS)
+        charge(p, 1, RENDER, 3 * MS)
+        if i % 2 == 0 { charge(p, 2, RENDER, 5 * MS) }
+    }
+    tick(p, ticks * 10 * MS)
+    return p
+}
+
+near(x: float, y: float) -> bool { return x - y < 0.01 && y - x < 0.01 }
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a tick") {
+        spec.it("is all the time to the next, and says who had it") callback {
+            p = two_windows(4)
+            spec.assert_eq(newest(p) as int, 3, "the one under way isn't over")
+            spec.assert_eq((tick_ns(p, 2) / MS) as int, 10, "all of it")
+            spec.assert_eq((tick_phase(p, 2, RENDER) / MS) as int, 8, "both draw")
+            spec.assert_eq((tick_phase(p, 3, RENDER) / MS) as int, 3, "one does")
+            spec.assert_eq((tick_subject(p, 2, 1, -1) / MS) as int, 4, "a window's")
+            spec.assert_eq((tick_waited(p, 2) / MS) as int, 1, "and nobody's")
+        }
+        spec.it("is late past one and a half periods, and who made it so") callback {
+            p = new_profile()
+            tick(p, 0)
+            charge(p, 1, RENDER, 2 * MS)
+            tick(p, 15 * MS)
+            charge(p, 1, RENDER, 2 * MS)
+            charge(p, 7, TIMERS, 20 * MS)
+            tick(p, 45 * MS)
+            tick(p, 90 * MS)
+            late = late_ticks(p, 10 * MS + 1, 9)
+            spec.assert_eq(late.len, 2, "not the first")
+            spec.assert_eq(late[0] as int, 2, "the newest first")
+            who, what, took = biggest_in(p, 1)
+            spec.assert_eq(who, 7, "a window")
+            spec.assert_eq(what, TIMERS, "its timer")
+            spec.assert_eq((took / MS) as int, 20, "so long")
+            _w, none_, _t = biggest_in(p, 2)
+            spec.assert_eq(none_, -1, "or a wait")
+        }
+    }
+    spec.describe(fw, "the consumers") {
+        spec.it("are told by the second, the most first") callback {
+            p = two_windows(200)
+            cs = consumers(p, 1)
+            spec.assert_eq(cs.len, 2, "two")
+            spec.assert_eq(cs[0].subject, 1, "400 ms a second")
+            spec.assert_true(near(cs[0].rate, 400.0), "its rate")
+            spec.assert_true(near(cs[1].rate, 250.0), "the other's")
+            spec.assert_true(near(cs[1].average, 5.0), "over the ticks it ran in")
+            spec.assert_true(near(cs[0].longest, 4.0), "both its phases")
+            spec.assert_true(near(cs[0].calls, 200.0), "its calls")
+        }
+        spec.it("open to their phases") callback {
+            ps = parts_of(two_windows(200), 1, 1)
+            spec.assert_eq(ps.len, 2, "a frame and its drawing")
+            spec.assert_eq(ps[0].phase, RENDER, "the most first")
+        }
+        spec.it("have a sum for each second") callback {
+            m = minute_spent(two_windows(350), 1, -1)
+            spec.assert_eq(m.len, 4, "three and a half")
+            spec.assert_true(near(m[3], 400.0), "a whole one")
+            spec.assert_true(near(m[0], 200.0), "the half")
+        }
+    }
+    spec.describe(fw, "a long run") {
+        spec.it("keeps the last ticks, with all their charges") callback {
+            p = two_windows(9000)
+            spec.assert_true(newest(p) - oldest(p) > 4000, "about a minute's")
+            spec.assert_eq((tick_subject(p, oldest(p), 1, -1) / MS) as int, 4, "whole")
+            spec.assert_eq(minute_spent(p, 1, -1).len <= 60, 1, "no more than a minute")
+        }
+        spec.it("loses ticks before it tells half of one") callback {
+            p = new_profile()
+            for (i = 0; i < 100; i++) {
+                tick(p, i * MS)
+                for (k = 0; k < 1000; k++) { charge(p, k, EVENT, 1) }
+            }
+            spec.assert_true(newest(p) - oldest(p) < 33, "as many as there is room for")
+            spec.assert_eq(tick_subject(p, oldest(p), -1, -1) as int, 1000, "all of the oldest")
+        }
+        spec.it("starts again when it is cleared, and rests when it is off") callback {
+            p = two_windows(20)
+            sch_profile.clear(p)
+            spec.assert_true(newest(p) < oldest(p), "none")
+            spec.assert_eq(consumers(p, 5).len, 0, "nobody")
+            p.on = false
+            tick(p, 0)
+            charge(p, 1, EVENT, 1)
+            tick(p, MS)
+            spec.assert_true(newest(p) < oldest(p), "still none")
+        }
+    }
+    spec.describe(fw, "a time in words") {
+        spec.it("has a tenth where there is one") callback {
+            spec.assert_str_eq(ns_label(250 * MS), "250 ms", "whole")
+            spec.assert_str_eq(ns_label(1600000), "1.6 ms", "a tenth")
+            spec.assert_str_eq(ns_label(3200 * MS), "3.2 s", "seconds")
+        }
+    }
+    return spec.run_summary(fw)
+}

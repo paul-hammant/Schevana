@@ -1,0 +1,168 @@
+// sch_charts: stacked bars, lines, a sparkline and a legend, as Schevana's kit
+// draws them. A series is told by its color, a key of the theme.
+
+exports (
+    Bar, Rule, Part, Series, part, draw_bars, bars_areas, bar_place,
+    draw_lines, draw_sparkline, draw_legend, legend_size
+)
+
+import std.math
+import sch_core (*)
+import sch_draw (*)
+import sch_look (look)
+import sch_boards (draw_surface)
+
+struct Part { color: string, value: float }
+part(color: string, value: float) -> Part { return Part { color: color, value: value } }
+
+// A bar: its parts from the bottom up, how much of it a chosen thing has, or
+// less than 0 for none, a mark behind it, and a flag at its top.
+struct Bar { parts: Part[], share: float, marked: bool, flagged: bool }
+
+// A line across the bars at a value, with a word.
+struct Rule { at: float, label: string }
+
+struct Series { color: string, values: float[] }
+
+text_y(top: float, f: Font) -> float {
+    if look() != "adwaita" && look() != "gnome" { return top }
+    ascent, _d = text_face_extent(f)
+    return top + (ascent - font_ascent(f))
+}
+
+// Where the bars go in a chart: x, y, w, h, and how wide each of n is.
+bars_areas(x: float, y: float, w: float, h: float, n: int, rules: Rule[]) -> (float[], float) {
+    words = 0.0
+    for r in rules { words = fmax(words, text_width(r.label, font("ui-small"))) }
+    px = math.ceil(x + 12.0 + words)
+    py = math.ceil(y + 4.0)
+    pw = fmax(0.0, math.floor(x + w - 4.0 - px))
+    ph = fmax(0.0, math.floor(y + h - py))
+    wide = fmax(1.0, fmin(6.0, math.floor(pw / imax(n, 1))))
+    return (floats([px, py, pw, ph]), wide)
+}
+
+// The x of the i-th of n bars: the newest is at the right.
+bar_place(plot: float[], wide: float, n: int, i: int) -> float {
+    return plot[0] + plot[2] - wide * (n - i)
+}
+
+struct Rect { color: string, x: float, y: float, w: float, h: float }
+
+draw_bars(x: float, y: float, w: float, h: float, bars: Bar[], top: float, rules: Rule[]) {
+    n = bars.len
+    plot, wide = bars_areas(x, y, w, h, n, rules)
+    bottom = plot[1] + plot[3]
+    rects = make([]Rect, 0)
+    colors = make([]string, 0)
+    gap = if wide >= 3.0 { 1.0 } else { 0.0 }
+    draw_surface(x, y, w, h, strings(["well"]))
+    for (i = 0; i < n; i++) {
+        b = bars[i]
+        bx = bar_place(plot, wide, n, i)
+        if bx < plot[0] { continue }
+        if b.marked {
+            rects.push(Rect { color: "chart-mark", x: bx, y: plot[1], w: wide, h: plot[3] })
+        }
+        sum = 0.0
+        for p in b.parts {
+            below = high(sum, top, plot[3])
+            above = high(sum + p.value, top, plot[3])
+            if above > below {
+                if !has_text(p.color, colors) { colors.push(p.color) }
+                rects.push(Rect { color: p.color, x: bx, y: bottom - above, w: wide - gap,
+                                  h: above - below })
+            }
+            sum = sum + p.value
+        }
+        if b.share >= 0.0 {
+            sh = high(b.share, top, plot[3])
+            rects.push(Rect { color: "chart-share", x: bx, y: bottom - sh, w: wide - gap,
+                              h: sh })
+        }
+        if b.flagged {
+            rects.push(Rect { color: "chart-flag", x: bx, y: plot[1], w: wide - gap, h: 3.0 })
+        }
+    }
+    // the marks under the series, and the shares and the flags over them
+    paint_of(rects, "chart-mark")
+    for c in colors { paint_of(rects, c) }
+    paint_of(rects, "chart-share")
+    paint_of(rects, "chart-flag")
+    small = font("ui-small")
+    for r in rules {
+        ly = bottom - high(r.at, top, plot[3]) + 0.5
+        draw_line(plot[0], ly, plot[0] + plot[2], ly, ink("chart-rule"))
+        _e = draw_text(x + 6.0, text_y(ly - font_line_height(small) / 2.0, small), r.label,
+                       ink("text-faint"), small)
+    }
+}
+
+// How high a value is in a chart whose top is `top`, in whole pixels.
+high(v: float, top: float, h: float) -> float {
+    return if top > 0.0 { math.floor(h * fmin(v, top) / top) } else { 0.0 }
+}
+
+paint_of(rects: Rect[], color: string) {
+    c = ink(color)
+    // the last one first, as the kit has them
+    for (i = rects.len - 1; i >= 0; i--) {
+        r = rects[i]
+        if r.color == color { fill_box(r.x, r.y, r.w, r.h, c, 0.0) }
+    }
+}
+
+points_of(x: float, y: float, w: float, h: float, values: float[]) -> Pt[] {
+    top = 0.0
+    for v in values { top = fmax(top, v) }
+    out = make([]Pt, 0)
+    for (i = 0; i < values.len; i++) {
+        share = if top > 0.0 { fmin(values[i], top) / top } else { 0.0 }
+        out.push(Pt { x: x + w * i / imax(1, values.len - 1),
+                      y: y + h - 1.0 - (h - 2.0) * share })
+    }
+    return out
+}
+
+// Each series against its own highest value.
+draw_lines(x: float, y: float, w: float, h: float, series: Series[]) {
+    draw_surface(x, y, w, h, strings(["well"]))
+    for s in series {
+        if s.values.len > 1 {
+            draw_polyline(points_of(x + 4.0, y + 4.0, w - 8.0, h - 8.0, s.values),
+                          ink(s.color), 1.0)
+        }
+    }
+}
+
+draw_sparkline(x: float, y: float, w: float, h: float, selected: bool, values: float[]) {
+    if values.len > 1 {
+        draw_polyline(points_of(x, y, w, h, values),
+                      ink(if selected { "chart-share" } else { "text-dim" }), 1.0)
+    }
+}
+
+key_width(label: string) -> float {
+    f = font("ui-small")
+    return font_line_height(f) + 4.0 + text_width(label, f)
+}
+
+legend_size(labels: string[]) -> (float, float) {
+    w = 0.0
+    for l in labels { w = w + key_width(l) }
+    return (w + 12.0 * imax(0, labels.len - 1), font_line_height(font("ui-small")))
+}
+
+// The series' colors and names, as many as there is room for.
+draw_legend(x: float, y: float, w: float, h: float, colors: string[], labels: string[]) {
+    f = font("ui-small")
+    lh = font_line_height(f)
+    lx = x
+    for (i = 0; i < labels.len; i++) {
+        kw = key_width(labels[i])
+        if lx + kw > x + w { return }
+        fill_box(lx, y + (h - lh) / 2.0 + 2.0, lh - 4.0, lh - 4.0, ink(colors[i]), 0.0)
+        _e = draw_text(lx + lh, text_y(y + (h - lh) / 2.0, f), labels[i], ink("text-dim"), f)
+        lx = lx + kw + 12.0
+    }
+}

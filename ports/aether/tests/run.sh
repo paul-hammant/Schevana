@@ -15,8 +15,8 @@ cd "$(dirname "$0")/../../.." || exit 2
 here=ports/aether
 out=$here/build
 libs="--lib $here/lib --lib vendor/aether-ui"
-scenarios="prism glass frames bars controls menus boards cards tables edit popups rings boids3d rules springies
-           boids life fireflies clock palettes complete"
+scenarios="prism glass frames bars controls menus boards cards tables edit
+           popups charts rings boids3d rules springies boids life fireflies clock palettes complete"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
 mkdir -p $out
@@ -47,20 +47,8 @@ desktop() {
   ae build $here/schevana.ae $libs -DAETHER_UI_WITH_DRIVER --units=auto -o $out/driven \
     >$out/driven.log 2>&1 ||
     { cat $out/driven.log; fail "building schevana"; return; }
-  screen=
-  [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
-    screen="xvfb-run -a -s '-screen 0 1600x1000x24'"
-  rm -f $out/look $out/look.prev   # a look that a run before kept
-  # the program's own process, not the screen's, is the one to end
-  eval "$screen sh -c 'echo \$\$ >$out/pid; exec \"\$@\"' sh \
-    env AETHER_UI_TEST_PORT=$port SCHEVANA_LOOK=$out/look $out/driven Clock REPL" \
-    >$out/desktop.log 2>&1 &
-  AETHER_UI_TEST_PORT=$port ae run $here/tests/spec_desktop.ae \
-    --lib vendor/aether-ui/tests/lib >$out/spec_desktop.log 2>&1 ||
-    fail desktop
-  grep -E '✗|passing|failing' $out/spec_desktop.log
-  kill "$(cat $out/pid)"
-  wait
+  # each drives a desktop of its own
+  each desktop windows:$port apps:$((port + 1)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -79,6 +67,25 @@ if [ "$1" = --one ]; then
       echo "$(basename "$3" .ae): $(grep -E 'passing|failing' "$log" |
         tr -s ' \n' ' ')"
       [ $ended = 0 ] || { grep -A3 '✗\|^error' "$log"; exit 1; } ;;
+    desktop)
+      name=${3%:*}
+      port=${3#*:}
+      screen=
+      [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
+        screen="xvfb-run -a -s '-screen 0 1600x1000x24'"
+      rm -f $out/look_$name $out/look_$name.prev   # what a run before kept
+      # the program's own process, not the screen's, is the one to end
+      eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
+        env AETHER_UI_TEST_PORT=$port SCHEVANA_LOOK=$out/look_$name \
+        $out/driven Clock REPL" >$out/desktop_$name.log 2>&1 &
+      log=$out/spec_$name.log
+      AETHER_UI_TEST_PORT=$port ae run $here/tests/spec_$name.ae \
+        --lib vendor/aether-ui/tests/lib --lib $here/tests/lib >"$log" 2>&1
+      ended=$?
+      echo "$name: $(grep -E 'passing|failing' "$log" | tr -s ' \n' ' ')"
+      kill "$(cat $out/pid_$name)"
+      wait
+      [ $ended = 0 ] || { grep -A3 '✗\|FAIL\|^error' "$log"; exit 1; } ;;
   esac
   exit
 fi

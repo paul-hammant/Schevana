@@ -1,0 +1,261 @@
+// spec_windows: the windows, the keys and the menus of the running desktop.
+
+import std.spec
+import std.url
+import uidriver
+import driving (*)
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(700)
+
+    spec.describe(fw, "a window's spine") {
+        spec.it("moves the window as it is dragged by its title") callback {
+            clock = pane("Clock")
+            x = f(clock, "x")
+            y = f(clock, "y")
+            on_spine("Clock", TITLE, 640, 200)
+            spec.assert_eq(f(clock, "x"), x + 640, "right")
+            spec.assert_eq(f(clock, "y"), y + 200, "and down")
+        }
+        spec.it("maximizes it and puts it back") callback {
+            clock = pane("Clock")
+            was = box(clock)
+            on_spine("Clock", MAXIMIZE, 0, 0)
+            spec.assert_eq(f(clock, "w"), 1200, "as wide as the desktop")
+            on_spine("Clock", MAXIMIZE, 0, 0)
+            spec.assert_str_eq(box(clock), was, "back where it was")
+        }
+        spec.it("does nothing when the press ends off the button") callback {
+            on_spine("Clock", CLOSE, 0, 60)
+            spec.assert_true(pane("Clock") != 0, "it is still open")
+        }
+        spec.it("minimizes it, and the taskbar brings it back") callback {
+            on_spine("Clock", MINIMIZE, 0, 0)
+            spec.assert_eq(uidriver.widget_bool_by_id(pane("Clock"), "visible"), 0, "away")
+            uidriver.post_ok("/canvas/3/click?x=40&y=20", "its button")
+            settle()
+            spec.assert_eq(uidriver.widget_bool_by_id(pane("Clock"), "visible"), 1, "and back")
+        }
+    }
+
+    spec.describe(fw, "a window's edges") {
+        spec.it("resize it by the corner, and what it holds with it") callback {
+            clock = pane("Clock")
+            w = f(clock, "w")
+            corner = named("Corner of Clock")
+            uidriver.post_ok("/widget/${corner}/drag?x=5&y=5&dx=60&dy=40", "drag the corner")
+            settle()
+            spec.assert_eq(f(clock, "w"), w + 60, "wider")
+            spec.assert_eq(f(named("Content of Clock"), "w"), w + 60 - 28, "its content too")
+        }
+    }
+
+    spec.describe(fw, "the REPL") {
+        spec.it("says a form's value") callback {
+            run_form("(map (lambda (x) (* x x)) '(1 2 3))")
+            spec.assert_contains(said(), "(1 4 9)", "squares")
+            spec.assert_str_eq(typed(), "", "and is ready for another")
+        }
+        spec.it("says what went wrong, and goes on") callback {
+            run_form("(car 5)")
+            spec.assert_contains(said(), "car: 5 is not a pair", "why")
+            run_form("(+ 40 2)")
+            spec.assert_contains(said(), "42", "still there")
+        }
+        spec.it("has the last form back on Up") callback {
+            uidriver.focus_widget(text_area(0))
+            press("Up")
+            spec.assert_str_eq(typed(), "(+ 40 2)", "the last")
+            press("Up")
+            spec.assert_str_eq(typed(), "(car 5)", "the one before")
+            press("Down")
+            press("Down")
+            spec.assert_str_eq(typed(), "", "and none after the last")
+        }
+        spec.it("completes a name by its parts on Tab") callback {
+            id = text_area(0)
+            uidriver.post_ok("/widget/${id}/set_text?v=${url.encode("(swt")}", "type")
+            uidriver.focus_widget(id)
+            press("End")
+            press("Tab")
+            spec.assert_str_eq(typed(), "(set-window-title!", "the only one")
+        }
+        spec.it("moves and tiles the windows it is among") callback {
+            run_form("(move-window! (find-window 'clock) 500 40)")
+            spec.assert_eq(f(pane("Clock"), "x"), 500, "where it was told")
+            run_form("(tile-windows!)")
+            spec.assert_eq(f(pane("Clock"), "x"), 8, "tiled")
+            spec.assert_eq(f(pane("Clock"), "h"), f(pane("REPL — /"), "h"), "as tall as the other")
+        }
+        spec.it("recolors the world") callback {
+            before = uidriver.widget_str_field_by_id(named("A form to run"), "bg")
+            run_form("(set-palette! 'sakura)")
+            after = uidriver.widget_str_field_by_id(named("A form to run"), "bg")
+            spec.assert_str_eq(before, "#1f2335", "Tokyo Night")
+            spec.assert_true(after != before, "Sakura: ${after}")
+            run_form("(set-palette! 'tokyo-night)")
+        }
+        spec.it("opens an app by its name") callback {
+            n = windows_open()
+            run_form("(sketch)")
+            spec.assert_eq(windows_open(), n + 1, "one more")
+            spec.assert_true(pane("Sketch") != 0, "Sketch")
+        }
+    }
+
+    spec.describe(fw, "a control") {
+        spec.it("acts when it is pressed, and let go of on it") callback {
+            run_form("(widgets)")
+            at_control("Press", 0, 0)
+            spec.assert_true(shown("Pressed"), "a button")
+            at_control("Grid", 0, 0)
+            spec.assert_true(shown("Grid 1"), "a switch goes on")
+            at_control("Grid", 0, 0)
+            spec.assert_true(shown("Grid 0"), "and off")
+        }
+        spec.it("does nothing when it is off, or let go of elsewhere") callback {
+            at_control("Primary", 0, 90)
+            at_control("Off", 0, 0)
+            spec.assert_true(shown("Grid 0"), "still what was said last")
+        }
+        spec.it("works by the keyboard") callback {
+            uidriver.focus_widget(named("Primary"))
+            press("space")
+            settle()
+            spec.assert_true(shown("The one that matters"), "Space presses")
+            uidriver.focus_widget(named("Amount"))
+            press("Right")
+            settle()
+            spec.assert_true(shown("Amount 0.45"), "an arrow moves a slider")
+        }
+        spec.it("is what the style draws, and works in each") callback {
+            for name in ["adwaita", "cons", "genera", "cadr", "open-look", "spine"] {
+                run_form("(set-style! '${name})")
+                at_control("Press", 0, 0)
+                spec.assert_true(shown("Pressed"), "${name}")
+                at_control("Gravity", 0, 0)
+            }
+            on_spine("Widgets", CLOSE, 0, 0)
+        }
+    }
+
+    spec.describe(fw, "a style") {
+        spec.it("changes every window's frame, and keeps what is in it") callback {
+            hold = named("Content of Clock")
+            w = f(hold, "w")
+            h = f(hold, "h")
+            run_form("(set-style! 'windows)")
+            spec.assert_eq(f(hold, "w"), w, "as wide as before")
+            spec.assert_eq(f(hold, "h"), h, "and as high")
+            clock = pane("Clock")
+            spec.assert_eq(f(hold, "x"), f(clock, "x"), "no spine at the left")
+            spec.assert_eq(f(hold, "y"), f(clock, "y") + 30, "a title bar on top")
+        }
+        spec.it("puts the buttons where its frame draws them") callback {
+            clock = pane("Clock")
+            face = named("Frame of Clock")
+            // Windows' maximize is the second from the right, 46 wide
+            at = f(clock, "w") - 69
+            was = box(clock)
+            uidriver.post_ok("/widget/${face}/drag?x=${at}&y=15&dx=0&dy=0", "maximize")
+            settle()
+            spec.assert_eq(f(clock, "w"), 1200, "as wide as the desktop")
+            uidriver.post_ok("/widget/${face}/drag?x=1131&y=15&dx=0&dy=0", "and back")
+            settle()
+            spec.assert_str_eq(box(clock), was, "back where it was")
+        }
+        spec.it("may be any of Schevana's, and Spine again") callback {
+            for name in ["adwaita", "cadr", "cons", "curses", "draft", "fold", "genera",
+                         "gnome", "halo", "interlisp", "lambda", "mac", "open-look",
+                         "reticle", "slab"] {
+                run_form("(set-style! '${name})")
+                spec.assert_true(pane("Clock") != 0, "${name}")
+            }
+            run_form("(set-style! 'spine)")
+            hold = named("Content of Clock")
+            spec.assert_eq(f(hold, "x"), f(pane("Clock"), "x") + 28, "the spine is back")
+        }
+    }
+
+    spec.describe(fw, "the keys") {
+        spec.it("go round from where one types, one window for each press") callback {
+            run_form("(+ 1 1)")
+            uidriver.focus_widget(text_area(0))
+            top = uidriver.get_body("/window/pick?x=600&y=400")
+            n = windows_open()
+            // as many presses as there are windows lead back to the first
+            for (i = 0; i < n; i++) { press("Ctrl%2BTab") }
+            settle()
+            spec.assert_str_eq(uidriver.get_body("/window/pick?x=600&y=400"), top, "the same on top")
+        }
+        spec.it("go round the windows on Ctrl+Tab") callback {
+            press("Ctrl%2BTab")
+            // the clock was at the bottom, and is now where it can be hit
+            clock = pane("Clock")
+            x = f(clock, "x") + 100
+            y = f(clock, "y") + 100
+            body = uidriver.get_body("/window/pick?x=${x}&y=${y}")
+            // a pane's canvas is made after its corner, right behind it
+            face = named("Corner of Clock") + 1
+            spec.assert_contains(body, "\"handle\":${face},", "the clock's face is on top")
+        }
+        spec.it("close the window that has the keyboard on Ctrl+Shift+W") callback {
+            on_spine("Clock", TITLE, 0, 0)
+            n = windows_open()
+            press("Ctrl%2BShift%2BW")
+            settle()
+            spec.assert_eq(windows_open(), n - 1, "one fewer")
+            spec.assert_eq(pane("Clock"), 0, "the clock")
+        }
+        spec.it("open the launcher on F1, which finds an app and opens it") callback {
+            press("F1")
+            settle()
+            spec.assert_true(named("Menu: Clock") != 0, "the first app is chosen")
+            press("Down")
+            spec.assert_true(named("Menu: REPL") != 0, "and then the next")
+            for k in ["r", "i", "n", "g"] { press(k) }
+            settle()
+            // Springies has "ring" in it too, but no part of it starts so
+            spec.assert_true(named("Menu: Rings") != 0, "Rings is found")
+            press("Down")
+            spec.assert_true(named("Menu: Rings") != 0, "and nothing else")
+            press("Return")
+            settle()
+            spec.assert_true(pane("Rings") != 0, "it opened")
+            spec.assert_eq(menus_open(), 0, "and the launcher went")
+        }
+        spec.it("close a menu on Escape, and choose nothing") callback {
+            n = windows_open()
+            press("F1")
+            settle()
+            spec.assert_eq(menus_open(), 1, "open")
+            press("Escape")
+            settle()
+            spec.assert_eq(menus_open(), 0, "closed")
+            spec.assert_eq(windows_open(), n, "as many windows")
+        }
+    }
+
+    spec.describe(fw, "a window's menu") {
+        spec.it("opens by a right click on its taskbar button, and does what it says") callback {
+            // the window opened last is the bar's last button, each 216 on
+            at = 8 + 216 * (windows_open() - 1) + 20
+            was = box(pane("Rings"))
+            uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "right click")
+            settle()
+            spec.assert_true(named("Menu: Maximize") != 0, "it is open")
+            press("Return")
+            settle()
+            spec.assert_eq(f(pane("Rings"), "w"), 1200, "maximized")
+            uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "again")
+            settle()
+            spec.assert_true(named("Menu: Restore") != 0, "it says the way back")
+            press("Return")
+            settle()
+            spec.assert_str_eq(box(pane("Rings")), was, "restored")
+        }
+    }
+    return spec.run_summary(fw)
+}
