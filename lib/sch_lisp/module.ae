@@ -25,13 +25,15 @@ exports (
     STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
-    children_of, apply_val, set_printer, stop_after
+    children_of, apply_val, set_printer, stop_after, Turn, new_turn, take_turn
 )
 
 import std.heap
 import std.math
 import std.string
 import std.map
+import std.mem
+import std.sync
 import sch_core (*)
 
 const NIL: int = 0
@@ -85,16 +87,12 @@ new_val(kind: int) -> *Val {
     return v
 }
 
-var the_nil: ptr = null
-var the_nothing: ptr = null
 
 nil() -> *Val {
-    if the_nil == null { the_nil = new_val(NIL) as ptr }
-    return the_nil as *Val
+    return turn().nil_
 }
 nothing() -> *Val {
-    if the_nothing == null { the_nothing = new_val(NOTHING) as ptr }
-    return the_nothing as *Val
+    return turn().nothing_
 }
 num(x: float, exact: bool) -> *Val {
     v = new_val(NUMBER)
@@ -227,30 +225,92 @@ display_val(v: *Val) -> string { return text_of_val(v, false) }
 
 // ---- what goes wrong, and how far a run may go
 
-var error: string = ""
-var trace: string[] = []
-var printed: string = ""
-var fuel: long = 0
-var limit: long = 2000000
+// What an evaluation keeps as it goes, and the values that there is one of.
+// Each thread that evaluates has a Turn, and works on values of its own, so
+// two of them share nothing (but the random numbers) and need no lock.
+struct Turn {
+    error: string
+    trace: string[]         // the procedures that were running when it went wrong
+    trace_vars: string[]
+    printed: string
+    fuel: long
+    limit: long             // how many steps a form may take; 0 for no end
+    stop: ptr               // another thread's word that it is to stop, or null
+    depth: int
+    nil_: *Val
+    nothing_: *Val
+    mark: *Val              // see later
+    later_form: *Val
+    later_env: *Env
+    entered: *Val           // the procedure whose body was just left for later,
+    entered_env: *Env       // and its variables, for the trace
+    scheme: *Env            // see scheme_alone
+}
+
+new_turn() -> *Turn {
+    t = heap.new(Turn)
+    t.error = ""
+    t.trace = make([]string, 0)
+    t.trace_vars = make([]string, 0)
+    t.printed = ""
+    t.limit = 2000000
+    t.nil_ = new_val(NIL)
+    t.nothing_ = new_val(NOTHING)
+    t.mark = new_val(NOTHING)
+    return t
+}
+
+// Where a thread keeps its Turn: Aether's variables are every thread's.
+extern pthread_key_create(key: ptr, gone: ptr) -> int
+extern pthread_getspecific(key: int) -> ptr
+extern pthread_setspecific(key: int, v: ptr) -> int
+extern calloc(n: int, size: int) -> ptr
+extern free(p: ptr)
+var turn_key: int = -1
+
+// This thread's. The first to ask is the program's first thread.
+turn() -> *Turn {
+    if turn_key >= 0 {
+        t = pthread_getspecific(turn_key)
+        if t != null { return t as *Turn }
+    }
+    fresh = new_turn()
+    take_turn(fresh)
+    return fresh
+}
+
+// Has this thread go on with t from now on.
+take_turn(t: @keep *Turn) {
+    if turn_key < 0 {
+        at = calloc(1, 8)
+        _k = pthread_key_create(at, null)
+        turn_key = mem.get_int(at, 0)
+        free(at)
+    }
+    _s = pthread_setspecific(turn_key, t as ptr)
+}
 
 // Says that something is wrong; whoever is in the middle of anything gives
 // up. Gives null, for the caller to return.
 fail(says: string) -> *Val {
-    if error == "" { error = says }
+    t = turn()
+    if t.error == "" { t.error = says }
     return null
 }
-failed() -> bool { return error != "" }
+failed() -> bool { return turn().error != "" }
 
 // The procedures that were running when it went wrong, the innermost first.
-trace_of() -> string[] { return trace }
+trace_of() -> string[] { return turn().trace }
 // And with what, as many: "n = 5  xs = (1 2)", or a built-in's arguments.
-var trace_vars: string[] = []
-trace_with() -> string[] { return trace_vars }
+trace_with() -> string[] { return turn().trace_vars }
 
 // How many steps a form may take before it is stopped.
-stop_after(steps: long) { limit = steps }
+stop_after(steps: long) { turn().limit = steps }
 
-set_printer(s: string) { printed = "${printed}${s}" }
+set_printer(s: string) {
+    t = turn()
+    t.printed = "${t.printed}${s}"
+}
 
 // ---- environments
 
@@ -339,14 +399,14 @@ assign(e: *Env, name: string, v: *Val) -> string {
 // ---- the tree's kinds, as (schevana services env) has them
 
 // Scheme's own names, which every sealed environment has.
-var scheme: ptr = null
 scheme_alone() -> *Env {
-    if scheme == null {
+    t = turn()
+    if t.scheme == null {
         made = new_env("", null)
         builtins(made)
-        scheme = made as ptr
+        t.scheme = made
     }
-    return scheme as *Env
+    return t.scheme
 }
 
 // A child of a kind. A world namespace sees all that is above it; the others
@@ -621,14 +681,15 @@ is_complete(text: string) -> bool {
 
 // Evaluates each form of the text in turn, and gives the last one's value.
 eval_text(e: *Env, text: string) -> Result {
-    error = ""
-    depth = 0
-    entered = null
-    trace = make([]string, 0)
-    trace_vars = make([]string, 0)
-    entered_env = null
-    printed = ""
-    fuel = limit
+    t = turn()
+    t.error = ""
+    t.depth = 0
+    t.entered = null
+    t.entered_env = null
+    t.trace = make([]string, 0)
+    t.trace_vars = make([]string, 0)
+    t.printed = ""
+    t.fuel = t.limit
     r = Reader { text: text, at: 0, bad: "" }
     value = nothing()
     while true {
@@ -645,29 +706,28 @@ eval_text(e: *Env, text: string) -> Result {
         if failed() { break }
     }
     if failed() { value = nothing() }
-    return Result { value: value, printed: printed, error: error }
+    return Result { value: value, printed: t.printed, error: t.error }
 }
 
 // The last thing a form does is left to whoever asked for its value, so that
 // a loop takes no more room than one turn of it: `later` notes the form and
 // where it runs, and gives a mark in place of a value.
-var the_mark: ptr = null
-var later_form: ptr = null
-var later_env: ptr = null
-
 later(x: *Val, e: *Env) -> *Val {
-    if the_mark == null { the_mark = new_val(NOTHING) as ptr }
-    later_form = x as ptr
-    later_env = e as ptr
-    return the_mark as *Val
+    t = turn()
+    t.later_form = x
+    t.later_env = e
+    return t.mark
 }
 
-is_later(v: *Val) -> bool { return the_mark != null && v as ptr == the_mark }
+is_later(v: *Val) -> bool { return v as ptr == turn().mark as ptr }
 
 // v, or the value of what was left for later; null for null.
 settled(v: *Val) -> *Val {
     if v == null { return null }
-    if is_later(v) { return eval_form(later_form as *Val, later_env as *Env) }
+    if is_later(v) {
+        t = turn()
+        return eval_form(t.later_form, t.later_env)
+    }
     return v
 }
 
@@ -682,9 +742,11 @@ eval_body(body: *Val, e: *Env) -> *Val {
     return later(at.head, e)
 }
 
+// How many steps go by between looks at whether to stop.
+const STOP_EVERY: int = 1000
+
 // How deep a form may be inside others: past this the C stack would end.
 const DEEPEST: int = 4000
-var depth: int = 0
 
 second(x: *Val) -> *Val { return x.tail.head }
 third(x: *Val) -> *Val { return x.tail.tail.head }
@@ -700,10 +762,11 @@ make_lambda(name: string, params: *Val, body: *Val, e: *Env) -> *Val {
 }
 
 eval_form(x0: *Val, e0: *Env) -> *Val {
-    depth = depth + 1
-    out = if depth > DEEPEST { fail("the calls are too deep") } else {
+    t = turn()
+    t.depth = t.depth + 1
+    out = if t.depth > DEEPEST { fail("the calls are too deep") } else {
         eval_loop(x0, e0) }
-    depth = depth - 1
+    t.depth = t.depth - 1
     return out
 }
 
@@ -712,6 +775,7 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
     e = e0
     let running: *Val = null
     let inside_: *Env = null
+    t = turn()
     while true {
         v = eval_once(x, e)
         if v == null {
@@ -719,25 +783,25 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
             return null
         }
         if !is_later(v) { return v }
-        x = later_form as *Val
-        e = later_env as *Env
-        if entered != null {
-            running = entered as *Val
-            inside_ = entered_env as *Env
-            entered = null
+        x = t.later_form
+        e = t.later_env
+        if t.entered != null {
+            running = t.entered
+            inside_ = t.entered_env
+            t.entered = null
         }
     }
 }
 
-// The procedure whose body was just left for later, for the trace.
-// And its variables.
-var entered: ptr = null
-var entered_env: ptr = null
-
 eval_once(x: *Val, e: *Env) -> *Val {
-    if failed() { return null }
-    fuel = fuel - 1
-    if fuel < 0 { return fail("stopped: it ran for too long") }
+    t = turn()
+    if t.error != "" { return null }
+    t.fuel = t.fuel - 1
+    if t.fuel < 0 && t.limit > 0 { return fail("stopped: it ran for too long") }
+    // another thread's word is looked for now and then, as looking costs
+    if t.stop != null && t.fuel % STOP_EVERY == 0 && sync.atomic_load(t.stop) != 0 {
+        return fail("stopped")
+    }
     if x.kind == SYMBOL {
         v = lookup(e, x.text)
         if v == null { return fail("variable ${x.text} is not bound") }
@@ -765,8 +829,9 @@ eval_once(x: *Val, e: *Env) -> *Val {
 apply_val(f: *Val, args: ptr[]) -> *Val {
     v = enter(f, args)
     if v != null && is_later(v) {
-        entered = null
-        inside_ = entered_env as *Env
+        t = turn()
+        t.entered = null
+        inside_ = t.entered_env
         v = settled(v)
         if v == null { note_trace(f, vars_of(inside_)) }
     }
@@ -810,15 +875,17 @@ enter(f: *Val, args: ptr[]) -> *Val {
     }
     out = eval_body(f.tail, e)
     if out == null { note_trace(f, vars_of(e)) }
-    entered = f as ptr
-    entered_env = e as ptr
+    t = turn()
+    t.entered = f
+    t.entered_env = e
     return out
 }
 
 note_trace(f: *Val, vars: string) {
-    if trace.len >= 40 { return }
-    trace.push(show_val(f))
-    trace_vars.push(vars)
+    t = turn()
+    if t.trace.len >= 40 { return }
+    t.trace.push(show_val(f))
+    t.trace_vars.push(vars)
 }
 
 // A value as far as a line of a trace has room for it.
