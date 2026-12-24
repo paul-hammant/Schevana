@@ -1,7 +1,7 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
-2026-12-24, with Aether 0.1027.0, aether-ui at `a9e3fc0` and ae3d at `1044cb5`.
+2026-12-24, with Aether 0.1029.0, aether-ui at `51eb1a2` and ae3d at `1044cb5`.
 What has been fixed is taken out: the history of this file has it.
 
 ## Aether: bugs
@@ -71,13 +71,6 @@ What has been fixed is taken out: the history of this file has it.
 - The guide to closures says that they capture by value. Closures share a
   local that one of them sets, which is what a program wants of them.
 
-## aether-ui: bugs
-
-- **`focus` on a textarea doesn't let it be typed in (GTK).** The focus goes to
-  the scrolled window around the text, and typing goes nowhere until the text is
-  clicked. Fixed in `vendor/aether-ui` here, in a commit of its own with a spec
-  that fails without it (`textarea_demo`), to be taken upstream.
-
 ## aether-ui: missing
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn
@@ -90,10 +83,6 @@ What has been fixed is taken out: the history of this file has it.
   window's title does has no check.
 - An app can't be drawn bigger or smaller than the desktop's own scale, as
   Schevana's Settings lets one choose from 100% to 300%.
-- **`gpuview` hands over a view with depth testing on and a depth buffer that
-  nobody has cleared (GTK).** A shader over the whole view then draws nothing,
-  with no error. The guide could say so, or the view could begin with it off;
-  `sch_gpu` turns it off.
 
 ## ae3d
 
