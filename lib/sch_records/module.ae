@@ -1,0 +1,149 @@
+// sch_records: what a recorded shape is. sch_draw's recorder writes a line for
+// each shape, its kind, its numbers and its color; this reads one back, and
+// says what it may cover, which of them may touch a point, and how many lie
+// over each part of a picture. It draws nothing.
+
+exports (Shape, shape_of, shapes_of, covers, touching, heat, most_in, area_of, told)
+
+import std.string
+import sch_core (*)
+
+// x, y, w and h are the box that it may cover.
+struct Shape {
+    kind: string
+    words: string       // a text's
+    color: string       // as the record has it: red, green, blue and alpha
+    x: float
+    y: float
+    w: float
+    h: float
+}
+
+shapes_of(records: string[]) -> Shape[] {
+    out = make([]Shape, 0)
+    for r in records { out.push(shape_of(r)) }
+    return out
+}
+
+shape_of(record: string) -> Shape {
+    kind = record
+    rest = ""
+    cut = string.index_of(record, " ")
+    if cut >= 0 {
+        kind = string.substring(record, 0, cut)
+        rest = string.substring(record, cut + 1, string.length(record))
+    }
+    said = ""
+    if kind == "text" {
+        // the words end at the last bar, as they may have one in them
+        at = last_bar(rest)
+        if at >= 0 {
+            said = string.substring(rest, 0, at)
+            rest = string.substring(rest, at + 3, string.length(rest))
+        }
+    }
+    numbers, color = numbers_of(rest)
+    x, y, w, h = box_of(kind, numbers, letters(said))
+    return Shape { kind: kind, words: said, color: color, x: x, y: y, w: w, h: h }
+}
+
+// Where the last " | " is, or -1.
+last_bar(s: string) -> int {
+    for (i = string.length(s) - 3; i >= 0; i--) {
+        if s[i] == 32 && s[i + 1] == 124 && s[i + 2] == 32 { return i }
+    }
+    return -1
+}
+
+// The numbers that a record begins with, and what comes after them.
+numbers_of(s: string) -> (float[], string) {
+    out = make([]float, 0)
+    parts = string.split(s, " ")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        part = string.array_get(parts, i)
+        n, err = string.to_float(part)
+        if err != "" { return (out, string.copy(part)) }
+        out.push(n)
+    }
+    return (out, "")
+}
+
+at(ns: float[], i: int) -> float { return if i < ns.len { ns[i] } else { 0.0 } }
+
+box_of(kind: string, ns: float[], n_letters: int) -> (float, float, float, float) {
+    match kind {
+        "disc" -> { return round_box(at(ns, 0), at(ns, 1), at(ns, 2)) }
+        "ring" -> { return round_box(at(ns, 0), at(ns, 1), at(ns, 2) + at(ns, 3) / 2.0) }
+        // a letter is about half as wide as it is high
+        "text" -> { return (at(ns, 0), at(ns, 1), 0.55 * at(ns, 2) * n_letters, 1.25 * at(ns, 2)) }
+        "line" -> { return around(ns) }
+        "polyline" -> { return around(ns) }
+        "polygon" -> { return around(ns) }
+        "icon" -> { return (at(ns, 0), at(ns, 1), at(ns, 2), at(ns, 2)) }
+        _ -> { }
+    }
+    return (at(ns, 0), at(ns, 1), at(ns, 2), at(ns, 3))
+}
+
+round_box(x: float, y: float, r: float) -> (float, float, float, float) {
+    return (x - r, y - r, 2.0 * r, 2.0 * r)
+}
+
+// Around points, x and y by turns, and then the width of the line.
+around(ns: float[]) -> (float, float, float, float) {
+    if ns.len < 3 { return (0.0, 0.0, 0.0, 0.0) }
+    half = ns[ns.len - 1] / 2.0
+    x0 = ns[0]
+    x1 = ns[0]
+    y0 = ns[1]
+    y1 = ns[1]
+    for (i = 0; i + 1 < ns.len - 1; i += 2) {
+        x0 = fmin(x0, ns[i])
+        x1 = fmax(x1, ns[i])
+        y0 = fmin(y0, ns[i + 1])
+        y1 = fmax(y1, ns[i + 1])
+    }
+    return (x0 - half, y0 - half, x1 - x0 + 2.0 * half, y1 - y0 + 2.0 * half)
+}
+
+covers(s: Shape, x: float, y: float) -> bool {
+    return x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h
+}
+
+// Which of them may touch a point, by their places, the topmost first.
+touching(shapes: Shape[], x: float, y: float) -> int[] {
+    out = make([]int, 0)
+    for (i = shapes.len - 1; i >= 0; i--) { if covers(shapes[i], x, y) { out.push(i) } }
+    return out
+}
+
+area_of(s: Shape) -> float { return s.w * s.h }
+
+// How many of the first `upto` lie over the middle of each cell of a picture
+// w by h that is cut across by down, row by row.
+heat(shapes: Shape[], upto: int, w: float, h: float, across: int, down: int) -> int[] {
+    out = make([]int, across * down)
+    for (i = 0; i < imin(upto, shapes.len); i++) {
+        s = shapes[i]
+        for (row = 0; row < down; row++) {
+            for (col = 0; col < across; col++) {
+                if covers(s, (col + 0.5) * w / across, (row + 0.5) * h / down) {
+                    out[row * across + col] = out[row * across + col] + 1
+                }
+            }
+        }
+    }
+    return out
+}
+most_in(counts: int[]) -> int {
+    most = 0
+    for c in counts { most = imax(most, c) }
+    return most
+}
+
+// A shape in a few words: "line 40 × 2 at 115, 24" or "text “10:24:16”".
+told(s: Shape) -> string {
+    if s.kind == "text" { return "“${s.words}”" }
+    return "${fixed(s.w, 0)} × ${fixed(s.h, 0)} at ${fixed(s.x, 0)}, ${fixed(s.y, 0)}"
+}
