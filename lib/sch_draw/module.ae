@@ -782,9 +782,8 @@ draw_text(x: float, y: float, s: string, c: Ink, f: Font) -> float {
     if skipped() { return end }
     if turn != 0.0 {
         up = vg.font_ascent(f.size)
-        pp = vg.text_polypath(s, 0.0, 0.0, scale * f.size)
-        turned_path(pp, mx(x, y + up), my(x, y + up))
-        ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
+        ui.canvas_fill_text_turned(canvas, turn * 180.0 / PI, s, mx(x, y + up), my(x, y + up),
+                                   scale * f.size, f.flags, f.family, c.r, c.g, c.b, c.a)
         return end
     }
     b = bitmap_face(f.family)
@@ -828,30 +827,4 @@ text_draw_centered(x: float, y: float, w: float, h: float, s: string, c: Ink,
         f: Font) {
     _end = draw_text(x + (w - text_width(s, f)) / 2.0,
               y + (h - font_line_height(f)) / 2.0, s, c, f)
-}
-
-// Lays the outline pp as the canvas's path, turned as the drawing is about
-// its origin, which goes to (x, y): a canvas has no turned text.
-turned_path(pp: ptr, x: float, y: float) {
-    ui.canvas_begin_path(canvas)
-    i = 0
-    for (c = 0; c < polypath.pp_nctrs(pp); c++) {
-        last = polypath.pp_ctr_end(pp, c)
-        first = true
-        while i <= last {
-            dx = polypath.pp_x(pp, i)
-            dy = polypath.pp_y(pp, i)
-            px = x + dx * math.cos(turn) - dy * math.sin(turn)
-            py = y + dx * math.sin(turn) + dy * math.cos(turn)
-            if first {
-                ui.canvas_move_to(canvas, px, py)
-            } else {
-                ui.canvas_line_to(canvas, px, py)
-            }
-            first = false
-            i = i + 1
-        }
-        ui.canvas_close_path(canvas)
-    }
-    polypath.pp_free(pp)
 }
