@@ -21,7 +21,7 @@ exports (
     own_names, eval_text, is_complete, show_val, display_val, fail, failed,
     num, whole, str, sym, boolean, nothing, nil, cons, list_of, is_null,
     is_pair, is_symbol, is_string, is_number, is_procedure, is_true, items,
-    number_of, int_of, text_of_val, forget, trace_of, NIL, BOOL, NUMBER,
+    number_of, int_of, text_of_val, forget, trace_of, trace_with, NIL, BOOL, NUMBER,
     STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
@@ -243,6 +243,9 @@ failed() -> bool { return error != "" }
 
 // The procedures that were running when it went wrong, the innermost first.
 trace_of() -> string[] { return trace }
+// And with what, as many: "n = 5  xs = (1 2)", or a built-in's arguments.
+var trace_vars: string[] = []
+trace_with() -> string[] { return trace_vars }
 
 // How many steps a form may take before it is stopped.
 stop_after(steps: long) { limit = steps }
@@ -622,6 +625,8 @@ eval_text(e: *Env, text: string) -> Result {
     depth = 0
     entered = null
     trace = make([]string, 0)
+    trace_vars = make([]string, 0)
+    entered_env = null
     printed = ""
     fuel = limit
     r = Reader { text: text, at: 0, bad: "" }
@@ -706,10 +711,11 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
     x = x0
     e = e0
     let running: *Val = null
+    let inside_: *Env = null
     while true {
         v = eval_once(x, e)
         if v == null {
-            if running != null { note_trace(running) }
+            if running != null { note_trace(running, vars_of(inside_)) }
             return null
         }
         if !is_later(v) { return v }
@@ -717,13 +723,16 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
         e = later_env as *Env
         if entered != null {
             running = entered as *Val
+            inside_ = entered_env as *Env
             entered = null
         }
     }
 }
 
 // The procedure whose body was just left for later, for the trace.
+// And its variables.
 var entered: ptr = null
+var entered_env: ptr = null
 
 eval_once(x: *Val, e: *Env) -> *Val {
     if failed() { return null }
@@ -757,8 +766,9 @@ apply_val(f: *Val, args: ptr[]) -> *Val {
     v = enter(f, args)
     if v != null && is_later(v) {
         entered = null
+        inside_ = entered_env as *Env
         v = settled(v)
-        if v == null { note_trace(f) }
+        if v == null { note_trace(f, vars_of(inside_)) }
     }
     return v
 }
@@ -773,7 +783,7 @@ enter(f: *Val, args: ptr[]) -> *Val {
         let got: ptr = call(run, args)
         v = got as *Val
         if v == null && !failed() { return nothing() }
-        if v == null { note_trace(f) }
+        if v == null { note_trace(f, args_text(args)) }
         return v
     }
     if f.kind != LAMBDA {
@@ -799,12 +809,38 @@ enter(f: *Val, args: ptr[]) -> *Val {
         define(e, at.text, list_of(rest))
     }
     out = eval_body(f.tail, e)
-    if out == null { note_trace(f) }
+    if out == null { note_trace(f, vars_of(e)) }
     entered = f as ptr
+    entered_env = e as ptr
     return out
 }
 
-note_trace(f: *Val) { if trace.len < 40 { trace.push(show_val(f)) } }
+note_trace(f: *Val, vars: string) {
+    if trace.len >= 40 { return }
+    trace.push(show_val(f))
+    trace_vars.push(vars)
+}
+
+// A value as far as a line of a trace has room for it.
+const LONG_VALUE: int = 60
+short_val(v: *Val) -> string {
+    s = show_val(v)
+    return if letters(s) <= LONG_VALUE { s } else { "${first_letters(s, LONG_VALUE)}…" }
+}
+
+vars_of(e: *Env) -> string {
+    if e == null { return "" }
+    out = ""
+    for (i = 0; i < e.names.len; i++) {
+        out = "${out}${if out == "" { "" } else { "  " }}${e.names[i]} = ${short_val(e.values[i] as *Val)}"
+    }
+    return out
+}
+args_text(args: ptr[]) -> string {
+    out = ""
+    for a in args { out = "${out}${if out == "" { "" } else { " " }}${short_val(a as *Val)}" }
+    return out
+}
 
 need(x: *Val, n: int) -> bool {
     if size_of(x) < n {

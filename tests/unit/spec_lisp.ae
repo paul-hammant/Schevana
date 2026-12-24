@@ -85,6 +85,29 @@ main() {
             check("(+ 'a 1)", "error: +: a is not a number")
             check("(/ 1 0)", "error: /: undefined for 0")
         }
+        spec.it("says with what they were running") callback {
+            e = world()
+            _a = eval_text(e, "(define (total xs) (if (null? xs) 0 (+ (car xs) (total (cdr xs)))))")
+            _b = eval_text(e, "(total '(1 two))")
+            spec.assert_str_eq(trace_with()[0], "two 0", "a procedure of Scheme's, its arguments")
+            spec.assert_str_eq(trace_with()[1], "xs = (two)", "one of yours, by name")
+            spec.assert_str_eq(trace_with()[2], "xs = (1 two)", "each call its own")
+        }
+        spec.it("has what was set and defined since, and cuts what is long") callback {
+            e = world()
+            _a = eval_text(e, "(define (f n) (define m 2) (set! n (iota 60)) (car m))")
+            _b = eval_text(e, "(f 1)")
+            vars = trace_with()[1]
+            spec.assert_true(string.starts_with(vars, "n = (0 1 2") == 1, "as it is now")
+            spec.assert_contains(vars, "…", "cut")
+            spec.assert_contains(vars, "m = 2", "and its own")
+        }
+        spec.it("has the call that is running, where others were left for it") callback {
+            e = world()
+            _a = eval_text(e, "(define (down n) (if (= n 0) (car n) (down (- n 1))))")
+            _b = eval_text(e, "(down 3)")
+            spec.assert_str_eq(trace_with()[1], "n = 0", "the last")
+        }
         spec.it("says who was running") callback {
             e = world()
             _a = eval_text(e, "(define (f x) (list (g x))) (define (g x) (+ 0 (car x)))")
