@@ -60,6 +60,10 @@ taken out: the history of this file has it.
 
 - The guide to closures says that they capture by value. Closures share a
   local that one of them sets, which is what a program wants of them.
+- **A program can't have a variable for each thread.** A module's `var` is every
+  thread's. `std` has thread-locals of its own, but a program that runs one
+  interpreter on several threads must call `pthread_getspecific` by `extern`, as
+  `sch_lisp` does, which isn't Windows'. A `@thread_local var` would do.
 
 ## aether-ui: bugs
 
