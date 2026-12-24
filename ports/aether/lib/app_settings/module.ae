@@ -9,6 +9,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_look (*)
 import sch_palettes
 import sch_theme
 
@@ -68,10 +69,35 @@ palette_card(_ctx: ptr, name: string) {
     }
 }
 
+// The styles numbered from a up to b.
+some_looks(a: int, b: int) -> string[] {
+    out = make([]string, 0)
+    i = 0
+    for n in look_names() {
+        if i >= a && i < b { out.push(n) }
+        i++
+    }
+    return out
+}
+
+style_button(_ctx: ptr, name: string) {
+    style = name
+    b = press(_ctx, look_title(name)) callback {
+        // when the press is over, since the button is made anew
+        _t = ui.timer_once(1) callback { _r = restyle(shell(), style) }
+    }
+    _c = chosen(b, look() == name)
+}
+
 build(p: *Pane) {
     scrollview(body(p)) {
         weight(1)
         panel() {
+            heading("Style")
+            faintly("How the windows' frames are drawn, each with its palette.")
+            hstack(6) { for n in some_looks(0, 6) { style_button(n) } }
+            hstack(6) { for n in some_looks(6, 12) { style_button(n) } }
+            hstack(6) { for n in some_looks(12, 18) { style_button(n) } }
             heading("Palette")
             faintly("Pick one: every window, bar and mark takes its colors.")
             grid(4, 8, 8) {

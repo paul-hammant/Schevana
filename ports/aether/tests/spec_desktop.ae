@@ -26,10 +26,10 @@ named(label: string) -> int {
     return found
 }
 
-// The window titled so: what holds its spine's row. 0 if there is none.
+// The window titled so: what holds its frame. 0 if there is none.
 pane(title: string) -> int {
-    spine = named("Spine of ${title}")
-    return if spine == 0 { 0 } else { f(f(spine, "parent"), "parent") }
+    spine = named("Frame of ${title}")
+    return if spine == 0 { 0 } else { f(spine, "parent") }
 }
 
 // How many windows are open: each has a spine.
@@ -38,7 +38,7 @@ windows_open() -> int {
     n = 0
     for (i = 0; i < json.json_array_size(v); i++) {
         w = json.json_array_get_raw(v, i)
-        if string.starts_with(uidriver.field_str(w, "a11y_name"), "Spine of ") == 1 { n = n + 1 }
+        if string.starts_with(uidriver.field_str(w, "a11y_name"), "Frame of ") == 1 { n = n + 1 }
     }
     json.json_free(v)
     return n
@@ -49,7 +49,7 @@ box(id: int) -> string { return "${f(id, "x")} ${f(id, "y")} ${f(id, "w")} ${f(i
 // Presses the spine of the window titled so at height y, and lets go dx, dy
 // further on.
 on_spine(title: string, y: int, dx: int, dy: int) {
-    id = named("Spine of ${title}")
+    id = named("Frame of ${title}")
     uidriver.post_ok("/widget/${id}/drag?x=14&y=${y}&dx=${dx}&dy=${dy}", "drag ${title}'s spine")
     settle()
 }
@@ -134,13 +134,11 @@ main() {
         spec.it("resize it by the corner, and what it holds with it") callback {
             clock = pane("Clock")
             w = f(clock, "w")
-            // the corner is the fourth canvas of a pane, after its spine
-            // and its right and bottom edges
-            corner = named("Spine of Clock") + 4
+            corner = named("Corner of Clock")
             uidriver.post_ok("/widget/${corner}/drag?x=5&y=5&dx=60&dy=40", "drag the corner")
             settle()
             spec.assert_eq(f(clock, "w"), w + 60, "wider")
-            spec.assert_eq(f(corner + 1, "w"), w + 60 - 30, "its face too")
+            spec.assert_eq(f(named("Content of Clock"), "w"), w + 60 - 28, "its content too")
         }
     }
 
@@ -182,10 +180,10 @@ main() {
             spec.assert_eq(f(pane("Clock"), "h"), f(pane("REPL — /"), "h"), "as tall as the other")
         }
         spec.it("recolors the world") callback {
-            before = uidriver.widget_str_field_by_id(pane("Clock"), "bg")
+            before = uidriver.widget_str_field_by_id(named("A form to run"), "bg")
             run_form("(set-palette! 'sakura)")
-            after = uidriver.widget_str_field_by_id(pane("Clock"), "bg")
-            spec.assert_str_eq(before, "#1a1b26", "Tokyo Night")
+            after = uidriver.widget_str_field_by_id(named("A form to run"), "bg")
+            spec.assert_str_eq(before, "#1f2335", "Tokyo Night")
             spec.assert_true(after != before, "Sakura: ${after}")
             run_form("(set-palette! 'tokyo-night)")
         }
@@ -197,7 +195,55 @@ main() {
         }
     }
 
+    spec.describe(fw, "a style") {
+        spec.it("changes every window's frame, and keeps what is in it") callback {
+            hold = named("Content of Clock")
+            w = f(hold, "w")
+            h = f(hold, "h")
+            run_form("(set-style! 'windows)")
+            spec.assert_eq(f(hold, "w"), w, "as wide as before")
+            spec.assert_eq(f(hold, "h"), h, "and as high")
+            clock = pane("Clock")
+            spec.assert_eq(f(hold, "x"), f(clock, "x"), "no spine at the left")
+            spec.assert_eq(f(hold, "y"), f(clock, "y") + 30, "a title bar on top")
+        }
+        spec.it("puts the buttons where its frame draws them") callback {
+            clock = pane("Clock")
+            face = named("Frame of Clock")
+            // Windows' maximize is the second from the right, 46 wide
+            at = f(clock, "w") - 69
+            was = box(clock)
+            uidriver.post_ok("/widget/${face}/drag?x=${at}&y=15&dx=0&dy=0", "maximize")
+            settle()
+            spec.assert_eq(f(clock, "w"), 1200, "as wide as the desktop")
+            uidriver.post_ok("/widget/${face}/drag?x=1131&y=15&dx=0&dy=0", "and back")
+            settle()
+            spec.assert_str_eq(box(clock), was, "back where it was")
+        }
+        spec.it("may be any of Schevana's, and Spine again") callback {
+            for name in ["adwaita", "cadr", "cons", "curses", "draft", "fold", "genera",
+                         "gnome", "halo", "interlisp", "lambda", "mac", "open-look",
+                         "reticle", "slab"] {
+                run_form("(set-style! '${name})")
+                spec.assert_true(pane("Clock") != 0, "${name}")
+            }
+            run_form("(set-style! 'spine)")
+            hold = named("Content of Clock")
+            spec.assert_eq(f(hold, "x"), f(pane("Clock"), "x") + 28, "the spine is back")
+        }
+    }
+
     spec.describe(fw, "the keys") {
+        spec.it("go round from where one types, one window for each press") callback {
+            run_form("(+ 1 1)")
+            uidriver.focus_widget(text_area(0))
+            top = uidriver.get_body("/window/pick?x=600&y=400")
+            n = windows_open()
+            // as many presses as there are windows lead back to the first
+            for (i = 0; i < n; i++) { press("Ctrl%2BTab") }
+            settle()
+            spec.assert_str_eq(uidriver.get_body("/window/pick?x=600&y=400"), top, "the same on top")
+        }
         spec.it("go round the windows on Ctrl+Tab") callback {
             press("Ctrl%2BTab")
             // the clock was at the bottom, and is now where it can be hit
@@ -205,10 +251,12 @@ main() {
             x = f(clock, "x") + 100
             y = f(clock, "y") + 100
             body = uidriver.get_body("/window/pick?x=${x}&y=${y}")
-            face = named("Spine of Clock") + 5
+            // a pane's canvas is made after its corner, right behind it
+            face = named("Corner of Clock") + 1
             spec.assert_contains(body, "\"handle\":${face},", "the clock's face is on top")
         }
         spec.it("close the window that has the keyboard on Ctrl+Shift+W") callback {
+            on_spine("Clock", TITLE, 0, 0)
             n = windows_open()
             press("Ctrl%2BShift%2BW")
             settle()

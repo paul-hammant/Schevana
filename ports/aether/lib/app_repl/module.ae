@@ -167,6 +167,11 @@ complete(s: *Session) {
 }
 
 press_key(s: *Session, key: string, mods: int) -> int {
+    if key == "Tab" && (mods & 2) != 0 {
+        // the text would keep Ctrl+Tab for itself
+        next_pane(shell())
+        return 1
+    }
     shift = (mods & 1) != 0
     ctrl = (mods & 2) != 0
     if key == "Return" && !shift {

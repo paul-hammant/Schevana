@@ -1,0 +1,208 @@
+// sch_style: the style in use, asked for a window's frame. Each style is a
+// module of its own (style_*), translated from Schevana's; this knows which
+// of the six procedures each has, and what stands for those it lacks.
+
+exports (
+    use_style, refresh_colors, frame_insets, frame_regions, frame_radius,
+    frame_bleed, draw_under, draw_over, region_at
+)
+
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (*)
+import sch_look (*)
+import sch_theme
+import style_adwaita
+import style_cons
+import style_curses
+import style_draft
+import style_fold
+import style_genera
+import style_halo
+import style_interlisp
+import style_lambda
+import style_mac
+import style_open_look
+import style_reticle
+import style_slab
+import style_spine
+import style_windows
+
+// The module that draws the style in use: GNOME's windows are Adwaita's, and
+// the CADR's are Genera's with other settings.
+drawer() -> string {
+    return match look() {
+        "gnome" -> "adwaita"
+        "cadr" -> "genera"
+        _ -> look()
+    }
+}
+
+// Takes up a style, with its palette and the sizes of its text; false if
+// there is none of that name.
+use_style(name: string) -> bool {
+    if !set_look(name) { return false }
+    palette = look_text("palette")
+    _p = sch_theme.set_palette(if palette == "" { "tokyo-night" } else { palette })
+    ui_size = look_number("ui-font-size")
+    mono_size = look_number("mono-font-size")
+    sch_theme.set_font_size("ui", if ui_size > 0.0 { ui_size } else { 13.0 })
+    sch_theme.set_font_size("mono", if mono_size > 0.0 { mono_size } else { 14.0 })
+    refresh_colors()
+    return true
+}
+
+names_of() -> string[] {
+    return match drawer() {
+        "adwaita" -> style_adwaita.own_colors_names()
+        "genera" -> style_genera.own_colors_names()
+        "interlisp" -> style_interlisp.own_colors_names()
+        "mac" -> style_mac.own_colors_names()
+        "open-look" -> style_open_look.own_colors_names()
+        _ -> make([]string, 0)
+    }
+}
+own_color(key: string) -> Ink? {
+    return match drawer() {
+        "adwaita" -> style_adwaita.own_colors(key)
+        "genera" -> style_genera.own_colors(key)
+        "interlisp" -> style_interlisp.own_colors(key)
+        "mac" -> style_mac.own_colors(key)
+        "open-look" -> style_open_look.own_colors(key)
+        _ -> none
+    }
+}
+
+// Makes the style's own colors from the palette's, each from those before
+// it. Asked for when either changes.
+refresh_colors() {
+    names = make([]string, 0)
+    inks = make([]Ink, 0)
+    set_own_inks(names, inks)
+    for n in names_of() {
+        c = own_color(n)
+        if c != none {
+            names.push(n)
+            inks.push(c!)
+            set_own_inks(names, inks)
+        }
+    }
+}
+
+// How thick the frame is: left, top, right and bottom.
+frame_insets(win: Frame) -> (float, float, float, float) {
+    l = 0
+    t = title_height()
+    r = 0
+    b = 0
+    match drawer() {
+        "adwaita" -> { l, t, r, b = style_adwaita.insets(win) }
+        "curses" -> { l, t, r, b = style_curses.insets(win) }
+        "draft" -> { l, t, r, b = style_draft.insets(win) }
+        "fold" -> { l, t, r, b = style_fold.insets(win) }
+        "genera" -> { l, t, r, b = style_genera.insets(win) }
+        "halo" -> { l, t, r, b = style_halo.insets(win) }
+        "interlisp" -> { l, t, r, b = style_interlisp.insets(win) }
+        "lambda" -> { l, t, r, b = style_lambda.insets(win) }
+        "open-look" -> { l, t, r, b = style_open_look.insets(win) }
+        "reticle" -> { l, t, r, b = style_reticle.insets(win) }
+        "slab" -> { l, t, r, b = style_slab.insets(win) }
+        "spine" -> { l, t, r, b = style_spine.insets(win) }
+        _ -> { }
+    }
+    return (l as float, t as float, r as float, b as float)
+}
+
+frame_regions(win: Frame) -> Region[] {
+    return match drawer() {
+        "adwaita" -> style_adwaita.regions(win)
+        "cons" -> style_cons.regions(win)
+        "curses" -> style_curses.regions(win)
+        "draft" -> style_draft.regions(win)
+        "fold" -> style_fold.regions(win)
+        "genera" -> style_genera.regions(win)
+        "halo" -> style_halo.regions(win)
+        "interlisp" -> style_interlisp.regions(win)
+        "lambda" -> style_lambda.regions(win)
+        "mac" -> style_mac.regions(win)
+        "open-look" -> style_open_look.regions(win)
+        "reticle" -> style_reticle.regions(win)
+        "slab" -> style_slab.regions(win)
+        "spine" -> style_spine.regions(win)
+        "windows" -> style_windows.regions(win)
+        _ -> make([]Region, 0)
+    }
+}
+
+frame_radius(win: Frame) -> float {
+    return match drawer() {
+        "adwaita" -> style_adwaita.radius(win) as float
+        "halo" -> style_halo.radius(win) as float
+        "mac" -> style_mac.radius(win) as float
+        "spine" -> style_spine.radius(win) as float
+        "windows" -> style_windows.radius(win) as float
+        _ -> 0.0
+    }
+}
+
+// How far past the window its frame draws, besides its shadow.
+frame_bleed(win: Frame) -> float {
+    return if drawer() == "halo" { style_halo.bleed(win) as float } else { 0.0 }
+}
+
+// What lies under the window's content; the shadow it asks for is taken with
+// take_shadow.
+draw_under(win: Frame, x: float, y: float, focused: bool, hover: string,
+        pressed: string) {
+    w = win.w
+    h = win.h
+    no_shadow()
+    match drawer() {
+        "adwaita" -> { style_adwaita.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "cons" -> { style_cons.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "curses" -> { style_curses.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "draft" -> { style_draft.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "fold" -> { style_fold.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "genera" -> { style_genera.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "halo" -> { style_halo.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "interlisp" -> { style_interlisp.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "lambda" -> { style_lambda.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "mac" -> { style_mac.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "open-look" -> { style_open_look.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "reticle" -> { style_reticle.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "slab" -> { style_slab.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "spine" -> { style_spine.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        "windows" -> { style_windows.draw_under(win, x, y, w, h, focused, hover, pressed) }
+        _ -> { }
+    }
+}
+
+// What lies over it.
+draw_over(win: Frame, x: float, y: float, focused: bool, hover: string,
+        pressed: string) {
+    w = win.w
+    h = win.h
+    if look_text("frame-over") == "frame-over*" { return }
+    match drawer() {
+        "adwaita" -> { style_adwaita.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "cons" -> { style_cons.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "genera" -> { style_genera.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "halo" -> { style_halo.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "interlisp" -> { style_interlisp.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "mac" -> { style_mac.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "spine" -> { style_spine.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        "windows" -> { style_windows.draw_over(win, x, y, w, h, focused, hover, pressed) }
+        _ -> { }
+    }
+}
+
+// The region at (x, y) of the window: a button's kind, a corner's, or title
+// for the rest of the frame, by which the window is moved.
+region_at(win: Frame, x: float, y: float) -> string {
+    for r in frame_regions(win) {
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
+            return r.kind
+        }
+    }
+    return "title"
+}

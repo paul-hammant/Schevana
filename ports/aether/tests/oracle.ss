@@ -171,17 +171,197 @@
     [(ps c) (draw-polyline ps c 1)]
     [(ps c k) (shape "polyline" (append (flat ps) (list (sk k))) c)]))
 (define (fill-polygon ps c) (shape "polygon" (flat ps) c))
+(define (text-width s f) (* 0.6 (size-of f) (string-length s)))
 (define (draw-text x y s c f)
-  (shape (format "text ~a |" s) (list (sx x) (sy y) (sk (size-of f))) c))
+  (shape (format "text ~a |" s) (list (sx x) (sy y) (sk (size-of f))) c)
+  (+ x (text-width s f)))
 (define (font family size . more) (list family size))
 (define (font-line-height f) (* 1.2 (size-of f)))
-(define (text-width s f) (* 0.6 (size-of f) (string-length s)))
 (define (text-draw-centered x y w h s c f)
   (draw-text (+ x (/ (- w (text-width s f)) 2))
              (+ y (/ (- h (font-line-height f)) 2)) s c f))
 (define (fill-glow x y r c)
   (fill-circle x y r ((eval 'radial-gradient) x y r c
                       ((eval 'alpha) c 0))))
+
+;;; ------------------------------------------------------ windows' frames
+
+;; A window as a frame sees it, and what the core would say of it.
+(define-record-type fw
+  (fields app title w h max? covered? pop-up? icon?))
+
+(define (frame-world!)
+  (for-each invoke-library
+            '((schevana kits app) (schevana kits color) (schevana kits ui)))
+  ;; the core's own, before what stands in for them has their names
+  (for-each eval
+            '((import (only (schevana kits app) app-color)
+                      (only (schevana kits color) color-readable-on
+                            color->fixnum))
+              (define core-theme theme)
+              (define core-font-size font-size)
+              (define core-get-font get-font)
+              (define (role-size f) (core-font-size (core-get-font f)))))
+  (eval
+   '(begin
+      (define-syntax with-clip
+        (syntax-rules () [(_ box body ...) (let () body ...)]))
+      (define-syntax with-turn
+        (syntax-rules () [(_ angle body ...) (let () body ...)]))
+      (define-syntax with-translation
+        (syntax-rules ()
+          [(_ (dx dy) body ...)
+           (shifted (list (sx dx) (sy dy) (sk 1)) (lambda () body ...))]))
+      (define-syntax with-scale
+        (syntax-rules ()
+          [(_ (k) body ...)
+           (shifted (list (sx 0) (sy 0) (sk k)) (lambda () body ...))]))
+      (define-syntax define-made
+        (syntax-rules () [(_ name v) (define name v)]))
+      (define (shifted s draw)
+        (set! shifts (cons s shifts))
+        (draw)
+        (set! shifts (cdr shifts)))
+      (define (draw-scale) (inexact (sk 1)))
+      (define window-w fw-w)
+      (define window-h fw-h)
+      (define window-title fw-title)
+      (define window-app fw-app)
+      (define (window-bg win) 'window-bg)
+      (define maximized? fw-max?)
+      (define (shaded? win) #f)
+      (define window-covered? fw-covered?)
+      (define (window-ref win key . default)
+        (and (eq? key 'above) (fw-pop-up? win)))
+      (define (ui-title-icon win)
+        (and (fw-icon? win)
+             (lambda (x y s flags) (shape "icon" (list x y s) 'text))))
+      (define (window-shadow win x y w h r focused?)
+        (let ([size (theme 'shadow)])
+          (unless (maximized? win)
+            (shape "shadow" (list x y w h r (if focused? size
+                                                (quotient size 2)))
+                   0))))
+      (define (get-font f) f)
+      (define (font-family f) "")
+      (define (font-size f) (size-of f))
+      (define (font-ascent f) (* 0.95 (size-of f)))
+      (define (font-char-width f) (* 0.6 (size-of f)))
+      (define (text-face-extent f)
+        (values (* 0.95 (size-of f)) (* 0.25 (size-of f))))
+      (define (text-ink s f)
+        (values 0.0 (* -0.7 (size-of f)) (text-width s f)
+                (* 0.7 (size-of f))))
+      (define (title-height)
+        (exact (max (theme 'title-height)
+                    (round (+ 7 (font-line-height 'title))))))
+      (define (ui-control-height)
+        (exact
+         (if (theme 'adwaita?)
+             (+ 10 (max 24 (round (font-line-height 'ui))))
+             (max 28 (round (+ (font-line-height 'ui) 13))))))
+      (define (ui-glyph-size)
+        (if (theme 'adwaita?) 16 (round (* 4/5 (font-line-height 'ui)))))
+      (define (ui-frame-scrollbar win) (void))
+      (define (fill-gradient x y w h top bottom)
+        (fill-box x y w h (linear-gradient x y x (+ y h) top bottom)))
+      (define (theme key)
+        (case key
+          [(adwaita?) (memq (core-theme 'window-style) '(adwaita gnome))]
+          [else (core-theme key)]))))
+  ;; the roles' sizes are the style's
+  (set! size-of
+    (lambda (f)
+      (cond [(pair? f) (cadr f)]
+            [(symbol? f) ((eval 'role-size) f)]
+            [else ((eval 'core-font-size) f)])))
+  (for-each (lambda (x)
+              (when (and (pair? x) (memq (car x) '(define-part define))
+                         (pair? (cadr x))
+                         (memq (caadr x) '(ui-draw-glyph ui-frame-glyph
+                                           ui-fade)))
+                (eval (cons 'define (cdr x)))))
+            (library-forms "schevana/kits/ui.sls"))
+  (for-each (lambda (x)
+              (when (and (pair? x) (eq? (car x) 'define) (pair? (cadr x))
+                         (memq (caadr x) '(text-within text-fit)))
+                (eval x)))
+            (library-forms "schevana/kits/text.sls")))
+
+(define frame-files
+  '((adwaita "adwaita/colors" "adwaita/text" "adwaita/window")
+    (cadr "genera") (cons "cons/cells") (gnome "adwaita/colors" "adwaita/text"
+                                               "adwaita/window")
+    (open-look "open-look/fonts" "open-look")))
+
+(define long-title "A window with quite a long title, as a browser's may be")
+(define frame-cases   ; app title w h max covered pop-up icon focus hover press
+  `((clock "Clock" 400 300 #f #f #f #f #t #f #f)
+    (clock "Clock" 400 300 #f #f #f #f #f #f #f)
+    (clock "Clock" 401 299 #f #f #f #t #t #f #f)
+    (life "Life" 400 300 #f #t #f #t #f close #f)
+    (life "Life" 400 300 #f #f #f #f #t close close)
+    (life "Life" 400 300 #f #f #f #f #t minimize #f)
+    (rings "Rings" 500 300 #f #f #f #f #t maximize maximize)
+    (rings "Rings" 500 300 #f #f #f #f #t title move)
+    (rings "Rings" 1200 734 #t #f #f #f #t maximize #f)
+    (rings "Rings" 1200 734 #t #f #f #t #f #f #f)
+    (tasks ,long-title 420 200 #f #f #f #f #t #f #f)
+    (tasks ,long-title 230 160 #f #f #t #t #f close #f)
+    (tasks "Tasks: a board" 150 90 #f #f #t #f #t #f close)
+    (repl "" 300 200 #f #f #f #f #t #f #f)
+    (repl "a: b" 90 60 #f #f #f #f #f #f #f)))
+
+(define (say-frames name)
+  (invoke-library (list 'schevana 'styles name))
+  ((eval 'set-style!) name)
+  (for-each (lambda (f)
+              (take-library! (format "schevana/styles/~a.sls" f)))
+            (cond [(assq name frame-files) => cdr] [else (list name)]))
+  (let* ([theme-part (eval 'theme-part)]
+         ;; the style's own procedure, as it is defined here
+         [part (lambda (key)
+                 (let ([n (car (style-gives name key))])
+                   (and n (symbol? n) (not (eq? n 'frame-over*)) (eval n))))])
+    (for-each
+     (lambda (c n)
+       (apply
+        (lambda (app title w h max? covered? pop-up? icon? focus hover press)
+          (let ([win (make-fw app title w h max? covered? pop-up? icon?)])
+            (say "frame" name n)
+            (let-values ([(l t r b)
+                          (if (part 'frame-insets)
+                              ((part 'frame-insets) win)
+                              (values 0 ((eval 'title-height)) 0 0))])
+              (for-each (lambda (v) (say "inset" (inexact v)))
+                        (list l t r b)))
+            (when (part 'frame-regions)
+              (for-each (lambda (r)
+                          (apply say (car r) (map inexact (cdr r))))
+                        ((part 'frame-regions) win)))
+            (when (part 'frame-radius)
+              (say "radius" (inexact ((part 'frame-radius) win))))
+            (when (part 'frame-under)
+              ((part 'frame-under) win 10 20 w h focus hover press))
+            (when (part 'frame-over)
+              ((part 'frame-over) win 10 20 w h focus hover press))))
+        c))
+     frame-cases (iota (length frame-cases)))))
+
+;; What the style named gives for key, or its parent does, as a list: a
+;; part's name or #f.
+(define (style-gives name key)
+  (let* ([x (let find ([x (library-forms (format "schevana/styles/~a.sls"
+                                                 name))])
+              (cond [(not (pair? x)) #f]
+                    [(eq? (car x) 'define-style) x]
+                    [else (or (find (car x)) (find (cdr x)))]))]
+         [given (cdddr x)])
+    (let ([at (member (list 'quote key) given)])
+      (cond [at (list (cadr (cadr at)))]
+            [(member ''parent given)
+             => (lambda (p) (style-gives (cadr (cadr p)) key))]
+            [else '(#f)]))))
 
 ;;; ------------------------------------------------------------- scenarios
 
@@ -262,6 +442,12 @@
                   (pixel (rings-metaballs x y 210 180 1.5 60.0 70.0))
                   (pixel (rings-cells x y 210 180 1.5))
                   (pixel (rings-fire x y 210 180 1.5)))))))))
+    (frames .
+     ,(lambda ()
+        (frame-world!)
+        (for-each say-frames
+                  '(slab spine windows mac lambda fold draft cons halo reticle
+                    curses genera cadr interlisp open-look adwaita gnome))))
     (boids3d .
      ,(lambda ()
         (words-of-32!)

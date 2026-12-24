@@ -1,0 +1,231 @@
+// sch_frame: what a style draws a window's frame from: the window as its
+// frame sees it, the parts of a frame that the pointer works, the glyphs of
+// its buttons, and the settings of the style in use. The translated styles
+// (style_*) are written on this; sch_style chooses between them.
+
+exports (
+    Frame, Region, Mark, Shadow, no_region, region_of, mark_ink, mark_width,
+    window_w, window_h, window_title, window_app, window_bg, is_maximized,
+    is_shaded, is_covered, is_pop_up, window_shadow, take_shadow, no_shadow,
+    draw_shadow,
+    title_height, app_color, draw_icon, frame_glyph, ui_draw_glyph,
+    ui_control_height, ui_glyph_size, ui_frame_scrollbar, has_title_icon,
+    draw_title_icon, theme, theme_font, theme_symbol, glyph_string
+)
+
+import std.string
+import std.math
+import sch_core (*)
+import sch_draw (*)
+import sch_look (look_text, look_number, look_yes, look)
+import sch_wm
+import sch_icons
+import glyphs_open_look
+
+struct Frame {
+    app: string
+    title: string
+    w: float
+    h: float
+    maximized: bool
+    covered: bool
+    pop_up: bool
+    icon: bool
+}
+
+// A part of a frame that the pointer works, in the window's coordinates:
+// close, minimize, maximize, title, resize-br and so on.
+struct Region { kind: string, x: float, y: float, w: float, h: float }
+
+no_region() -> Region {
+    return Region { kind: "", x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+region_of(kind: string, box: int[]) -> Region {
+    return Region { kind: kind, x: box[0] as float, y: box[1] as float,
+                    w: box[2] as float, h: box[3] as float }
+}
+
+// One of a glyph's flags: its ink, or how wide its lines are.
+struct Mark { of_ink: bool, c: Ink, width: float }
+mark_ink(c: Ink) -> Mark { return Mark { of_ink: true, c: c, width: 0.0 } }
+mark_width(w: float) -> Mark {
+    return Mark { of_ink: false, c: rgb(0), width: w }
+}
+
+window_w(win: Frame) -> float { return win.w }
+window_h(win: Frame) -> float { return win.h }
+window_title(win: Frame) -> string { return win.title }
+window_app(win: Frame) -> string { return win.app }
+is_maximized(win: Frame) -> bool { return win.maximized }
+is_shaded(_win: Frame) -> bool { return false }
+is_covered(win: Frame) -> bool { return win.covered }
+is_pop_up(win: Frame) -> bool { return win.pop_up }
+
+window_bg(_win: Frame) -> Ink {
+    return if look() == "open-look" && theme_symbol("open-look-depth") == "3d" {
+        ink("open-look-window") } else { ink("window-bg") }
+}
+
+// ---- the shadow
+
+// Where a frame wants its window's shadow. A window's own canvas ends with
+// the window, so the shadow is asked for here and drawn on the canvas
+// behind it.
+struct Shadow { x: float, y: float, w: float, h: float, r: float, size: float }
+var wanted: Shadow? = none
+none_wanted() -> Shadow {
+    return Shadow { x: 0.0, y: 0.0, w: 0.0, h: 0.0, r: 0.0, size: 0.0 }
+}
+
+no_shadow() { wanted = none }
+take_shadow() -> Shadow { return wanted ?? none_wanted() }
+
+window_shadow(win: Frame, x: float, y: float, w: float, h: float, r: float,
+        is_focused: bool) {
+    if win.maximized { return }
+    size = look_number("shadow")
+    size = if is_focused { size } else { math.floor(size / 2.0) }
+    if size > 0.0 {
+        wanted = Shadow { x: x, y: y, w: w, h: h, r: r, size: size }
+    }
+    note_shape("shadow", [x, y, w, h, r, size], rgb(0))
+}
+
+// A soft shadow: boxes over one another, each a pixel further out and
+// fainter, a third of its size lower than the box it is of.
+draw_shadow(s: Shadow) {
+    if s.size <= 0.0 { return }
+    n = s.size as int
+    for (k = n; k > 0; k--) {
+        // the edge's darkness falls off as a blur's does, by its square
+        a = 0.11 * (1.0 - k as float / n) * 2.2 / n * 2.0
+        fill_box(s.x - k, s.y + s.size / 3.0 - k, s.w + 2 * k, s.h + 2 * k,
+                 faint(rgb(0), fmax(0.004, a)), s.r + k)
+    }
+}
+
+// ---- settings
+
+theme(key: string) -> float {
+    if key == "adwaita-dark" {
+        c = ink("bg-1")
+        dark = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5
+        return if dark { 1.0 } else { 0.0 }
+    }
+    return look_number(key)
+}
+theme_symbol(key: string) -> string { return look_text(key) }
+theme_font(key: string) -> Font { return font(key) }
+
+// A title bar's height, grown to the room its text needs.
+title_height() -> int {
+    text = round_even(font_line_height(font("title")) + 7.0)
+    return fmax(look_number("title-height"), text) as int
+}
+
+ui_control_height() -> int {
+    lh = font_line_height(font("ui"))
+    if look_text("adwaita-header") != "flat" || look() == "adwaita" || look() == "gnome" {
+        return 10 + fmax(24.0, round_even(lh)) as int
+    }
+    return fmax(28.0, round_even(lh + 13.0)) as int
+}
+ui_glyph_size() -> float {
+    own = look_number("glyph-size")
+    return if own > 0.0 { own } else {
+        round_even(0.8 * font_line_height(font("ui"))) }
+}
+
+// ---- glyphs and icons
+
+frame_glyph(win: Frame, kind: string) -> string {
+    return if kind == "maximize" && win.maximized { "restore" } else { kind }
+}
+
+// A frame button's glyph, which fills a square box, in lines of 1 pixel or
+// as wide as a mark says. From (schevana kits ui)'s ui-draw-glyph.
+ui_draw_glyph(x: float, y: float, w: float, h: float, marks: Mark[],
+        name: string) {
+    s = fmin(w, h)
+    ox = x + (w - s) / 2.0
+    oy = y + (h - s) / 2.0
+    c = ink("text-dim")
+    t = 1.0
+    for m in marks { if m.of_ink { c = m.c } else { t = m.width } }
+    match name {
+        "close" -> {
+            draw_line(ox, oy, ox + s, oy + s, c, t)
+            draw_line(ox + s, oy, ox, oy + s, c, t)
+        }
+        "minimize" -> { fill_box(ox, oy + math.ceil((s - t) / 2.0), s, t, c) }
+        "maximize" -> { stroke_box(ox, oy, s, s, c, t) }
+        "restore" -> {
+            stroke_box(ox, oy + 2.0, s - 2.0, s - 2.0, c)
+            fill_box(ox + 2.0, oy, s - 2.0, 1.0, c)
+            fill_box(ox + s - 1.0, oy, 1.0, s - 2.0, c)
+        }
+        _ -> { panic("no glyph ${name}") }
+    }
+}
+
+// The one character of an OLGX glyph font that is the glyph named.
+glyph_string(name: string) -> string? {
+    c = glyphs_open_look.glyph_code(name)
+    if c == 0 { return none }
+    return letter(c)
+}
+
+// Medley's scroll bar stands outside the frame; what scrolls here has the
+// toolkit's own.
+ui_frame_scrollbar(_win: Frame) { }
+
+has_title_icon(win: Frame) -> bool { return win.icon }
+draw_title_icon(win: Frame, x: float, y: float, s: float, is_focused: bool) {
+    // (an icon is noted as one thing: its own shapes are its app's)
+    if is_recording() {
+        note_shape("icon", [x, y, s], ink("text"))
+        return
+    }
+    draw_icon(win.app, x, y, s, !is_focused)
+}
+
+app_colors() -> string[] {
+    return strings(["accent", "accent-2", "green", "orange", "cyan", "red",
+                    "yellow", "teal", "magenta"])
+}
+
+app_color(name: string) -> Ink {
+    names = app_colors()
+    return ink(names[sch_wm.app_color_index(name, names.len)])
+}
+
+// An app's own icon, or a tile of its color with its first letter.
+draw_icon(name: string, x: float, y: float, s: float, away: bool) {
+    flags = make([]string, 0)
+    if away { flags.push("dim") }
+    match name {
+        "clock" -> { sch_icons.clock_draw_icon(x, y, s, flags) }
+        "repl" -> { sch_icons.repl_draw_icon(x, y, s, flags) }
+        "tasks" -> { sch_icons.tasks_draw_icon(x, y, s, flags) }
+        "settings" -> { sch_icons.settings_draw_icon(x, y, s, flags) }
+        "monitor" -> { sch_icons.monitor_draw_icon(x, y, s, flags) }
+        "pipeline" -> { sch_icons.pipeline_draw_icon(x, y, s, flags) }
+        "debug-repl" -> { sch_icons.debug_repl_draw_icon(x, y, s, flags) }
+        "boids" -> { sch_icons.boids_draw_icon(x, y, s, flags) }
+        "boids-3d" -> { sch_icons.boids3d_draw_icon(x, y, s, flags) }
+        "life" -> { sch_icons.life_draw_icon(x, y, s, flags) }
+        "rings" -> { sch_icons.rings_draw_icon(x, y, s, flags) }
+        "sketch" -> { sch_icons.sketch_draw_icon(x, y, s, flags) }
+        "springies" -> { sch_icons.springies_draw_icon(x, y, s, flags) }
+        "widgets" -> { sch_icons.widgets_draw_icon(x, y, s, flags) }
+        "fireflies" -> { sch_icons.fireflies_draw_icon(x, y, s, flags) }
+        "prism-relay" -> { sch_icons.prism_draw_icon(x, y, s, flags) }
+        _ -> {
+            c = app_color(name)
+            fill_box(x, y, s, s, faint(c, if away { 0.5 } else { 1.0 }), 4.0)
+            letter = string.to_upper(first_letters(name, 1))
+            text_draw_centered(x, y, s, s, letter, readable_on(c),
+                               font("ui-bold"))
+        }
+    }
+}

@@ -411,3 +411,331 @@
                   forms))
       '("}"))
      "\n")))
+
+;;; ---------------------------------------------------------------- styles
+
+(define style-names
+  '(adwaita cadr cons curses draft fold genera gnome halo interlisp lambda
+    mac open-look reticle slab spine windows))
+(define (style-file name) (format "schevana/styles/~a.sls" name))
+
+;; Each style's settings that are plain values. One that is a rule, a list
+;; or a procedure's name isn't here: sch_look gives the rules it needs.
+(data-port! 'sch_looks
+  (lambda ()
+    (define (value v)   ; a setting as text, or #f
+      (cond
+        [(string? v) v]
+        [(number? v) (number->string (if (integer? v) v (inexact v)))]
+        [(boolean? v) (if v "yes" "no")]
+        [(and (pair? v) (eq? (car v) 'quote) (symbol? (cadr v)))
+         (symbol->string (cadr v))]
+        [(and (pair? v) (eq? (car v) 'font))
+         ;; a face, its size and how it is drawn
+         (and (for-all (lambda (x) (or (string? x) (number? x)
+                                       (and (pair? x) (eq? (car x) 'quote))))
+                       (cdr v))
+              (format "~a|~a" (cadr v) (caddr v)))]
+        [else #f]))
+    (define looks
+      (map (lambda (name)
+             (let ([x (car (forms-of 'define-style
+                                     (list (style-file name))))])
+               (list name (caddr x)
+                     (filter cdr
+                             (map (lambda (p) (cons (cadr (car p))
+                                                    (value (cdr p))))
+                                  (pairs-of (cdddr x)))))))
+           style-names))
+    (define (looks-lines)
+      (apply append
+             (map (lambda (l)
+                    (append
+                     (list "" (format "look_~a(key: string) -> string {"
+                                      (snake (symbol->string (car l))))
+                           "    return match key {")
+                     (map (lambda (p) (format "        \"~a\" -> \"~a\""
+                                              (car p) (escape (cdr p))))
+                          (caddr l))
+                     '("        _ -> \"\"" "    }" "}")))
+                  looks)))
+    (join-strings
+     (append
+      (data-header "schevana/styles"
+                   "The styles: their titles, and the settings each gives"
+                   "that are plain values, as text.")
+      '("" "exports (style_names, style_title, style_setting)" ""
+        "style_names() -> string[] {" "    names = make([]string, 0)")
+      (map (lambda (l) (format "    names.push(\"~a\")" (car l))) looks)
+      '("    return names" "}" "" "style_title(name: string) -> string {"
+        "    return match name {")
+      (map (lambda (l) (format "        \"~a\" -> \"~a\"" (car l) (cadr l)))
+           looks)
+      '("        _ -> \"\"" "    }" "}" ""
+        "// What the style named gives key, or \"\" if it gives nothing."
+        "style_setting(name: string, key: string) -> string {"
+        "    return match name {")
+      (map (lambda (l) (format "        \"~a\" -> look_~a(key)" (car l)
+                               (snake (symbol->string (car l)))))
+           looks)
+      '("        _ -> \"\"" "    }" "}")
+      (looks-lines))
+     "\n")))
+
+;; The bitmap fonts of the machines that some styles follow, each with its
+;; own terms, which are written with it. A font is text, a glyph to a line:
+;; its character, how far it moves the pen, where its box is, and its rows.
+(define (font-terms path)
+  (call-with-input-file (at-root path)
+    (lambda (p)
+      (let loop ([lines '()])
+        (let ([l (get-line p)])
+          (if (or (eof-object? l) (and (> (string-length l) 7)
+                                         (string=? (substring l 0 8)
+                                                   "(library")))
+              (reverse lines)
+              (loop (cons (string-append
+                           "//" (let trim ([i 0])
+                                  (if (and (< i (string-length l))
+                                           (char=? (string-ref l i) #\;))
+                                      (trim (+ i 1))
+                                      (substring l i (string-length l)))))
+                          lines))))))))
+
+(define (font-port! module path name)
+  (data-port! module
+    (lambda ()
+      (define fonts (cadr (made-value path name)))
+      (define (glyph g)
+        (join-strings
+         (append (list (if (car g) (number->string (car g)) "-1"))
+                 (map number->string (cdr g)))
+         " "))
+      (define (hex-rows g)
+        (if (> (length g) 5)
+            (string-append
+             (join-strings (append (list (if (car g)
+                                             (number->string (car g)) "-1"))
+                                   (map number->string
+                                        (list-head (cdr g) 4)))
+                           " ")
+             " "
+             (join-strings (map (lambda (r) (number->string r 16))
+                                (list-tail g 5))
+                           " "))
+            (glyph g)))
+      (join-strings
+       (append
+        (data-header path)
+        (font-terms path)
+        '("" "exports (faces, face_text)" "" "import sch_core (*)" "")
+        '("faces() -> string[] {" "    names = make([]string, 0)")
+        (map (lambda (f) (format "    names.push(\"~a\")" (car f))) fonts)
+        '("    return names" "}" ""
+          "// The font's size, ascent and descent, then its glyphs."
+          "face_text(name: string) -> string {" "    return match name {")
+        (map (lambda (f n) (format "        \"~a\" -> face_~a()" (car f) n))
+             fonts (iota (length fonts)))
+        '("        _ -> \"\"" "    }" "}")
+        (apply append
+               (map (lambda (f n)
+                      (list "" (format "face_~a() -> string {" n)
+                            (format "    return \"~a ~a ~a;~a\"" (cadr f)
+                                    (caddr f) (cadddr f)
+                                    (join-strings (map hex-rows (cddddr f))
+                                                  ";"))
+                            "}"))
+                    fonts (iota (length fonts)))))
+       "\n"))))
+
+(font-port! 'font_cadr "schevana/styles/cadr/fonts.sls" 'cadr-fonts)
+(font-port! 'font_genera "schevana/styles/genera/fonts.sls" 'genera-fonts)
+(font-port! 'font_interlisp "schevana/styles/interlisp/fonts.sls"
+            'interlisp-fonts)
+;; OLGX's glyphs by name: the character each is in its fonts.
+(data-port! 'glyphs_open_look
+  (lambda ()
+    (define path "schevana/styles/open-look/fonts.sls")
+    (join-strings
+     (append
+      (data-header path)
+      (font-terms path)
+      '("" "exports (glyph_code)" ""
+        "// The character of the glyph named, or 0."
+        "glyph_code(name: string) -> int {" "    return match name {")
+      (map (lambda (g) (format "        \"~a\" -> ~a" (car g)
+                               (char->integer (string-ref (cdr g) 0))))
+           (cadr (made-value path 'open-look-glyph-strings)))
+      '("        _ -> 0" "    }" "}"))
+     "\n")))
+(font-port! 'font_open_look "schevana/styles/open-look/fonts.sls"
+            'open-look-fonts)
+
+;; What a style's frame is drawn with, besides the core's drawing: the
+;; window as sch_frame knows it, and the settings of the style in use.
+(define frame-words
+  '((draw-text (float float string ink font) plain float)
+    (window-w (win) plain float)
+    (window-h (win) plain float)
+    (window-title (win) plain string)
+    (window-app (win) plain string)
+    (window-bg (win) plain ink)
+    (maximized? (win) plain bool "is_maximized")
+    (shaded? (win) plain bool "is_shaded")
+    (window-covered? (win) plain bool "is_covered")
+    (window-shadow (win float float float float float bool) plain void)
+    (title-height () plain int)
+    (app-color (string) plain ink)
+    (color-readable-on (ink) plain ink "readable_on")
+    (text-fit (string float font) plain string)
+    (text-within (string float) plain string)
+    (text-ink (string font) plain (tuple float float float float))
+    (text-face-extent (font) plain (tuple float float))
+    (font-ascent (font) plain float)
+    (font-size (font) plain float)
+    (font-family (font) plain string "font_face")
+    (font (string float) plain font "face_of")
+    (font-char-width (font) plain float)
+    (get-font (font) plain font "font_itself")
+    (draw-scale () plain float)
+    (fill-gradient (float float float float ink ink) plain void)
+    (stipple (ink ink string ...) stops ink 2 "stipple" "row")
+    (rgb (int int int) plain ink "rgb_of")
+    (color->fixnum (ink) plain int "ink_code")
+    (ui-draw-glyph (float float float float (slice mark) symbol) plain void)
+    (ui-control-height () plain int)
+    (ui-glyph-size () plain float)
+    (ui-frame-glyph (win symbol) plain symbol "frame_glyph")
+    (ui-frame-scrollbar (win) plain void)
+    (title-icon? (win) plain bool "has_title_icon")
+    (title-icon (win float float float bool) plain void "draw_title_icon")
+    (pop-up? (win) plain bool "is_pop_up")
+    (theme (symbol) keyed
+     ((adwaita-header symbol) (adwaita-window-buttons symbol)
+      (adwaita-dark bool) (scrollbar-side symbol)
+      (genera-label-font font) (genera-label-under symbol)
+      (genera-label-align symbol) (genera-border int) (genera-margin int)
+      (open-look-depth symbol) (open-look-focus symbol))
+     "theme")))
+
+;; A style's frame: its procedures, whichever of the six it has.
+(define (frame-port! name files parts . more)
+  (define (given key)   ; what more says for key, besides
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (define (part p) (symbol-append name '- p))
+  (define frame-types '(win float float float float bool symbol symbol))
+  (apply port! (symbol-append 'style_ (string->symbol
+                                       (snake (symbol->string name))))
+         (cons 'from files)
+         (list 'says (format "The ~a style's window frame." name))
+         (list 'strip (format "~a-" name))
+         '(imports sch_core sch_draw sch_frame)
+         (cons 'extern (append (given 'extern-too) frame-words))
+         (cons 'roots
+               (append (map (lambda (p)
+                              (cons (part p)
+                                    (if (memq p '(draw-under draw-over))
+                                        frame-types '(win))))
+                            parts)
+                       (given 'roots)))
+         (cons 'values   ; the names of the colors it adds
+               (map (lambda (c) (symbol-append (car c) '-names))
+                    (given 'own-colors)))
+         (remp (lambda (c) (memq (car c) '(extern-too roots))) more)))
+
+(frame-port! 'slab '("schevana/styles/slab.sls")
+             '(insets regions draw-under)
+             '(as (slab-font "font_px")))
+(frame-port! 'windows '("schevana/styles/windows.sls")
+  '(radius regions draw-under draw-over)
+  '(replace ((ui-title-icon win) (title-icon? win))
+            (((ui-title-icon win) (+ x 12) (+ y (quotient (- th is) 2)) is
+              (if focused? '() '(dim)))
+             (title-icon win (+ x 12) (+ y (quotient (- th is) 2)) is
+                         focused?))))
+
+(frame-port! 'mac '("schevana/styles/mac.sls")
+  '(radius regions draw-under draw-over)
+  '(own-colors (mac-own-colors))
+  '(roots (mac-own-colors symbol))
+  '(replace ((ui-title-icon win) (title-icon? win))
+            ((icon tx (+ y (/ (- th s) 2)) s (if focused? '() '(dim)))
+             (title-icon win tx (+ y (/ (- th s) 2)) s focused?))))
+(frame-port! 'lambda '("schevana/styles/lambda.sls")
+             '(insets regions draw-under)
+             '(as (lambda-lambda "mark_l")))
+(frame-port! 'fold '("schevana/styles/fold.sls")
+             '(insets regions draw-under))
+(frame-port! 'draft '("schevana/styles/draft.sls")
+             '(insets regions draw-under))
+(frame-port! 'spine '("schevana/styles/spine.sls")
+             '(insets radius regions draw-under draw-over))
+(frame-port! 'cons '("schevana/styles/cons/cells.sls")
+             '(regions draw-under draw-over))
+(frame-port! 'halo '("schevana/styles/halo.sls")
+  '(insets bleed radius regions draw-under draw-over)
+  '(replace
+    ((apply linear-gradient x y (+ x w) (+ y h)
+            (map (lambda (key) (alpha (if focused? key 'window-border) a))
+                 '(accent accent-2)))
+     (linear-gradient x y (+ x w) (+ y h)
+                      (alpha (if focused? 'accent 'window-border) a)
+                      (alpha (if focused? 'accent-2 'window-border) a)))))
+(frame-port! 'reticle '("schevana/styles/reticle.sls")
+  '(insets regions draw-under)
+  '(as (reticle-font "label_font"))
+  '(extern-too (text-fit-spaced (string float font float) plain string))
+  '(replace
+    ((define (reticle-snap v . how)
+       (let ([k (reticle-k)])
+         (/ ((if (pair? how) (car how) round) (* v k)) k)))
+     (define (reticle-snap v) (let ([k (reticle-k)]) (/ (round (* v k)) k))))
+    ((reticle-snap x ceiling) (reticle-snap-up x))
+    ((reticle-snap y ceiling) (reticle-snap-up y))
+    ((reticle-snap cx ceiling) (reticle-snap-up cx))
+    ((reticle-snap cy ceiling) (reticle-snap-up cy))
+    ((reticle-snap (+ x w) floor) (reticle-snap-down (+ x w)))
+    ((reticle-snap (+ y h) floor) (reticle-snap-down (+ y h)))
+    ((reticle-snap (+ cx cw) floor) (reticle-snap-down (+ cx cw)))
+    ((reticle-snap (+ cy ch) floor) (reticle-snap-down (+ cy ch)))
+    ((text-fit (string-upcase title) room reticle-font
+               (lambda (s) (+ (text-width s reticle-font)
+                              (* t (- (string-length s) 1)))))
+     (text-fit-spaced (string-upcase title) room reticle-font t)))
+  '(also (define (reticle-snap-up v)
+           (let ([k (reticle-k)]) (/ (ceiling (* v k)) k)))
+         (define (reticle-snap-down v)
+           (let ([k (reticle-k)]) (/ (floor (* v k)) k)))))
+(frame-port! 'curses '("schevana/styles/curses.sls")
+             '(insets regions draw-under)
+             '(inline-inner group))
+(frame-port! 'genera '("schevana/styles/genera.sls")
+             '(insets regions draw-under draw-over)
+             '(own-colors (genera-own-colors))
+             '(roots (genera-own-colors symbol)))
+(frame-port! 'interlisp '("schevana/styles/interlisp.sls")
+             '(insets regions draw-under draw-over)
+             '(own-colors (interlisp-own-colors))
+             '(roots (interlisp-own-colors symbol)))
+(frame-port! 'open-look '("schevana/styles/open-look.sls")
+  '(insets regions draw-under)
+  '(extern-too (open-look-glyph-string (symbol) plain (opt string)
+                                       "glyph_string"))
+  '(replace ((and (window-ref win 'above #f) #t) (pop-up? win))
+            ;; no window here has a footer
+            ((if (window-ref win 'footer #f) (+ a (open-look-footer-h)) a) a))
+  '(also (define (open-look-draw-footer win x y w h) (void)))
+  '(as (open-look-pop-up? "is_pinned"))
+  '(own-colors (open-look-own-colors))
+  '(roots (open-look-own-colors symbol)))
+(frame-port! 'adwaita '("schevana/styles/adwaita/window.sls"
+                        "schevana/styles/adwaita/text.sls"
+                        "schevana/styles/adwaita/colors.sls"
+                        "schevana/styles/adwaita.sls")
+  '(insets radius regions draw-under draw-over)
+  '(own-colors (adwaita-own-colors adwaita-headerbar
+                                  adwaita-headerbar-shade))
+  '(roots (adwaita-own-colors symbol))
+  '(replace ((ui-title-icon win) (title-icon? win))
+            ((icon tx (adwaita-center y hh s) s (if focused? '() '(dim)))
+             (title-icon win tx (adwaita-center y hh s) s focused?))))

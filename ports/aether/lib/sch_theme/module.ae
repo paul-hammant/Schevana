@@ -61,7 +61,7 @@ color_changed(key: string) -> bool {
 }
 
 is_color(key: string) -> bool {
-    return color_changed(key) || key == "panel-accent" ||
+    return color_changed(key) || key == "panel-accent" || key == "accent-ink" ||
         sch_palettes.palette_color(palette, key) >= 0 ||
         sch_palettes.color_rule(key).from != ""
 }
@@ -98,6 +98,10 @@ theme_color(key: string) -> int {
         far = light(theme_color("accent")) - light(theme_color("panel"))
         return theme_color(if fabs_of(far) < 0.2 { "panel-text" }
                            else { "accent" })
+    }
+    // what lies on the accent: near black or near white
+    if key == "accent-ink" {
+        return if light(theme_color("accent")) > 0.45 { 0x111111 } else { 0xf4f4f4 }
     }
     rule = sch_palettes.color_rule(key)
     if rule.from == "" { panic("no color ${key}") }

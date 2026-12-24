@@ -24,7 +24,7 @@
 // nothing of widgets; this module shows what it says.
 
 exports (
-    Desktop, Pane, desktop, app, starts, use_palette, shell,
+    begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
     repaint, close_pane, set_title, focus_pane, launch, open_beside,
@@ -48,15 +48,16 @@ import sch_draw (*)
 import sch_theme
 import sch_wm
 import sch_clock
-import sch_icons
+import sch_frame (*)
+import sch_look (look, look_text)
+import sch_style (*)
 import sch_complete
 
-const SPINE: int = 28
-const CELL: int = 20
 const TOP: int = 28
 const BAR: int = 38
-const ROUND: float = 10.0
 const EDGE: int = 6
+// How far behind a window its shadow and its frame's glow may reach.
+const REACH: int = 44
 
 struct App { name: string, title: string, w: int, h: int, open: fn }
 
@@ -88,7 +89,9 @@ struct Pane {
     shell: *Desktop
     win: *sch_wm.Win
     root: Widget
-    spine: int
+    back: int           // the frame, and its shadow, behind the window
+    face: int           // where the pointer works the frame
+    over: int           // what the frame draws over the content
     hold: Widget
     right: Widget
     bottom: Widget
@@ -96,10 +99,10 @@ struct Pane {
     canvas: int
     cw: float
     ch: float
-    hot: int
+    hover: string       // the frame's region under the pointer
+    pressed: string
     drag_x: int
     drag_y: int
-    held: int
     timers: int[]
     paints: bool
     paint: fn
@@ -156,6 +159,19 @@ starts(_ctx: ptr, title: string, x: int, y: int) {
     d.begin_y.push(y)
 }
 
+// The style that the windows' frames begin with.
+begins_in(_ctx: ptr, name: string) {
+    if !use_style(name) { panic("no style ${name}") }
+}
+
+// Changes the style of every window, at once.
+restyle(d: *Desktop, name: string) -> bool {
+    if !use_style(name) { return false }
+    look_changed(d)
+    show(d)
+    return true
+}
+
 use_palette(_ctx: ptr, name: string) {
     if !sch_theme.set_palette(name) { panic("no palette ${name}") }
 }
@@ -193,7 +209,8 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
         ui.canvas_size(d.bar, w, BAR)
         _f = ui.fill_width(ui.canvas_widget(d.top))
         _g = ui.fill_width(ui.canvas_widget(d.bar))
-        d.desk = sch_wm.new_desk(0, 0, w, h - TOP - BAR, SPINE)
+        d.desk = sch_wm.new_desk(0, 0, w, h - TOP - BAR, 0)
+        measure_frame(d)
         listen(d)
         if os.getenv("AETHER_UI_TEST_PORT") != null {
             ui.enable_test_server(root as int, 9222)
@@ -249,6 +266,7 @@ listen(d: *Desktop) {
             paint_bar(d)
         }
     }
+    desktop_shortcuts(d)
     ui.window_on_key() callback |key: string, mods: int| {
         desktop_key(d, key, mods)
     }
@@ -296,8 +314,28 @@ typing(w: Widget) -> Widget {
 
 is_typing() -> bool { return has_int(ui.focused_widget() as int, fields) }
 
-// The desktop's keys, and whatever else goes to the window that has the
-// keyboard.
+// The keys that are the desktop's whatever has the keyboard, a text field
+// too, which would keep them for itself.
+desktop_shortcuts(d: *Desktop) {
+    ui.shortcut("Ctrl+Tab") callback { next_pane(d) }
+    ui.shortcut("Ctrl+Shift+W") callback {
+        p = focused_pane(d)
+        if p != null { close_pane(p) }
+    }
+    ui.shortcut("Ctrl+Shift+M") callback {
+        p = focused_pane(d)
+        if p != null { maximize_pane(p) }
+    }
+    ui.shortcut("Ctrl+Shift+N") callback {
+        p = focused_pane(d)
+        if p != null { minimize_pane(p) }
+    }
+    ui.shortcut("Ctrl+Shift+T") callback { tile_panes(d) }
+    ui.shortcut("Ctrl+Shift+R") callback { _p = launch(d, "repl") }
+}
+
+// The desktop's other keys, and whatever else goes to the window that has
+// the keyboard.
 desktop_key(d: *Desktop, key: string, mods: int) {
     k = key_name(key)
     held = mods & (SHIFT | CTRL)
@@ -307,18 +345,6 @@ desktop_key(d: *Desktop, key: string, mods: int) {
         close_launcher(d)
     } else if k == "return" && launcher_open(d) {
         launch_first(d)
-    } else if k == "tab" && (held & CTRL) != 0 {
-        next_pane(d)
-    } else if held == (SHIFT | CTRL) {
-        p = focused_pane(d)
-        match k {
-            "w" -> { if p != null { close_pane(p) } }
-            "m" -> { if p != null { maximize_pane(p) } }
-            "n" -> { if p != null { minimize_pane(p) } }
-            "t" -> { tile_panes(d) }
-            "r" -> { _p = launch(d, "repl") }
-            _ -> { }
-        }
     } else if (held & CTRL) == 0 && !launcher_open(d) {
         p = focused_pane(d)
         if p != null && p.keys && !(is_typing() && k != "escape") {
@@ -442,26 +468,46 @@ open_beside(p: *Pane, title: string, w: int, h: int) -> *Pane {
     return q
 }
 
-// A window's look, from the inside out: what it holds beside its spine,
-// then the edges by which it is resized, over them.
+// The window as its style's frame sees it.
+frame_of(p: *Pane) -> Frame {
+    w = p.win
+    return Frame { app: w.app, title: w.title, w: w.w as float, h: w.h as float,
+                   maximized: w.state == sch_wm.MAXIMIZED,
+                   covered: sch_wm.is_under(p.shell.desk, w),
+                   pop_up: w.owner != 0, icon: w.owner == 0 }
+}
+
+// How much of a new window is its frame, by the style in use.
+measure_frame(d: *Desktop) {
+    plain = Frame { app: "", title: "", w: 400.0, h: 300.0, maximized: false,
+                    covered: false, pop_up: false, icon: false }
+    l, t, r, b = frame_insets(plain)
+    sch_wm.set_frame(d.desk, l as int, t as int, r as int, b as int)
+}
+
+// A window's look, from the back to the front: its frame and its shadow,
+// which reach past it and let the pointer through; then in the window's own
+// box where the pointer works the frame, what it holds, what the frame
+// draws over that, and the edges by which it is resized.
 new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     p = heap.new(Pane)
     p.shell = d
     p.win = sch_wm.open_win(d.desk, name, title, w, h)
     p.timers = make([]int, 0)
-    p.hot = -1
-    p.held = -1
+    p.hover = ""
+    p.pressed = ""
+    p.back = ui.canvas_create(d.layer as int, w, h)
+    _b = ui.click_through(ui.canvas_widget(p.back), 1)
     p.root = zstack(d.layer as int) {
-        hstack(0) {
-            p.spine = ui.canvas_create(SPINE, h)
-            p.hold = vstack(0) { weight(1) }
-        }
+        p.face = ui.canvas_create(w, h)
+        p.hold = vstack(0) { weight(1) }
+        p.over = ui.canvas_create(w, h)
     }
+    _o = ui.click_through(ui.canvas_widget(p.over), 1)
     p.right = edge_strip(p, "ew-resize", 1, 0)
     p.bottom = edge_strip(p, "ns-resize", 0, 1)
     p.corner = edge_strip(p, "nwse-resize", 1, 1)
-    wire_spine(p)
-    dress(p)
+    wire_frame(p)
     name_pane(p)
     _r = ui.on_click(p.root) callback { focus_pane(p) }
     // typing in a window, or a press that a widget of its own takes, brings
@@ -474,23 +520,14 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     return p
 }
 
-// A canvas says nothing to a screen reader, so what is drawn on a spine is
+// A canvas says nothing to a screen reader, so what is drawn on a frame is
 // said of it too.
 name_pane(p: *Pane) {
     ui.a11y_role(p.root, "group")
     ui.a11y_label(p.root, p.win.title)
-    ui.a11y_label(ui.canvas_widget(p.spine), "Spine of ${p.win.title}")
-}
-
-// The colors a pane's own widgets stand on.
-dress(p: *Pane) {
-    c = ink("window-bg")
-    e = ink("window-border")
-    ui.style_bg_color(p.root, c.r, c.g, c.b, 1.0)
-    ui.style_bg_color(p.hold, c.r, c.g, c.b, 1.0)
-    ui.style_corner_radius(p.root, ROUND)
-    _b = ui.style_border(p.root, 1.0, e.r, e.g, e.b)
-    _s = ui.style_shadow(p.root, 0, 4, 14, "rgba(0,0,0,0.35)")
+    ui.a11y_label(ui.canvas_widget(p.face), "Frame of ${p.win.title}")
+    ui.a11y_label(p.corner, "Corner of ${p.win.title}")
+    ui.a11y_label(p.hold, "Content of ${p.win.title}")
 }
 
 // A strip along an edge that resizes the window as it is dragged.
@@ -512,77 +549,100 @@ edge_strip(p: *Pane, cursor: string, dx: int, dy: int) -> Widget {
     return strip
 }
 
-// The button of the spine at height y: 0 close, 1 minimize, 2 maximize, or
-// -1 for the rest of it, the title, by which the window is moved.
-spine_button(y: float) -> int {
-    k = ((y - 4.0) / CELL) as int
-    return if y >= 4.0 && k < 3 { k } else { -1 }
+is_button(kind: string) -> bool {
+    return kind == "close" || kind == "minimize" || kind == "maximize"
 }
 
-wire_spine(p: *Pane) {
-    strip = ui.canvas_widget(p.spine)
-    _d = ui.on_drag(strip) callback |phase: int, x: float, y: float| {
+wire_frame(p: *Pane) {
+    face = ui.canvas_widget(p.face)
+    _d = ui.on_drag(face) callback |phase: int, x: float, y: float| {
         if phase == 0 {
-            p.held = spine_button(y)
+            p.pressed = region_at(frame_of(p), x, y)
+            if p.pressed == "title" { p.pressed = "move" }
             focus_pane(p)
+            paint_frame(p)
             p.drag_x = p.win.x
             p.drag_y = p.win.y
-        } else if p.held < 0 {
+        } else if p.pressed == "move" {
             sch_wm.move_win(p.shell.desk, p.win, p.drag_x + x as int,
                             p.drag_y + y as int)
-            _p = ui.zstack_place(p.root, p.win.x, p.win.y)
-        } else if phase == 2 {
+            put_pane(p)
+        }
+        if phase == 2 {
             // a press that ends where it began is the button's
-            if fabs_of(x) < 8.0 && fabs_of(y) < 8.0 {
-                spine_press(p, p.held)
+            kind = p.pressed
+            p.pressed = ""
+            if is_button(kind) && fabs_of(x) < 8.0 && fabs_of(y) < 8.0 {
+                frame_press(p, kind)
+            } else {
+                paint_frame(p)
             }
-            p.held = -1
         }
     }
-    ui.canvas_on_move(p.spine) callback |_x: float, y: float| {
-        now = spine_button(y)
-        if now != p.hot {
-            p.hot = now
-            paint_spine(p)
-        }
+    ui.canvas_on_move(p.face) callback |x: float, y: float| {
+        hover_at(p, region_at(frame_of(p), x, y))
     }
-    ui.canvas_on_hover(p.spine) callback |inside: int| {
-        if inside == 0 && p.hot >= 0 {
-            p.hot = -1
-            paint_spine(p)
-        }
+    ui.canvas_on_hover(p.face) callback |inside: int| {
+        if inside == 0 { hover_at(p, "") }
     }
-    ui.canvas_on_double_click(p.spine) callback |_x: float, y: float| {
-        if spine_button(y) < 0 { maximize_pane(p) }
+    ui.canvas_on_double_click(p.face) callback |x: float, y: float| {
+        if region_at(frame_of(p), x, y) == "title" { maximize_pane(p) }
     }
 }
 
-spine_press(p: *Pane, button: int) {
-    match button {
-        0 -> { close_pane(p) }
-        1 -> { minimize_pane(p) }
-        2 -> { maximize_pane(p) }
+hover_at(p: *Pane, kind: string) {
+    if kind == p.hover { return }
+    p.hover = kind
+    paint_frame(p)
+}
+
+frame_press(p: *Pane, kind: string) {
+    match kind {
+        "close" -> { close_pane(p) }
+        "minimize" -> { minimize_pane(p) }
+        "maximize" -> { maximize_pane(p) }
         _ -> { }
     }
+}
+
+// Puts a window and what lies behind it in their place.
+put_pane(p: *Pane) {
+    _r = ui.zstack_place(p.root, p.win.x, p.win.y)
+    _b = ui.zstack_place(ui.canvas_widget(p.back), p.win.x - REACH,
+                         p.win.y - REACH)
 }
 
 // Puts a pane's widgets where its window is.
 settle(p: *Pane) {
     w = p.win.w
     h = p.win.h
+    l, t, r, b = frame_insets(frame_of(p))
+    cw = imax(1, w - (l + r) as int)
+    ch = imax(1, h - (t + b) as int)
     _w = ui.set_width(p.root, w)
     _h = ui.set_height(p.root, h)
-    ui.canvas_size(p.spine, SPINE, h - 2)
-    _sw = ui.set_width(p.hold, w - SPINE - 2)
-    _sh = ui.set_height(p.hold, h - 2)
-    if p.canvas != 0 { ui.canvas_size(p.canvas, w - SPINE - 2, h - 2) }
-    _p = ui.zstack_place(p.root, p.win.x, p.win.y)
-    place_edge(p.right, w - EDGE, 0, EDGE, h - 14)
-    place_edge(p.bottom, SPINE, h - EDGE, w - SPINE - 14, EDGE)
+    ui.canvas_size(p.back, w + 2 * REACH, h + 2 * REACH)
+    ui.canvas_size(p.face, w, h)
+    ui.canvas_size(p.over, w, h)
+    _c = ui.zstack_place(p.hold, l as int, t as int)
+    _sw = ui.set_width(p.hold, cw)
+    _sh = ui.set_height(p.hold, ch)
+    if p.canvas != 0 { ui.canvas_size(p.canvas, cw, ch) }
+    put_pane(p)
+    place_edge(p.right, w - EDGE, title_height(), EDGE,
+               imax(1, h - title_height() - 14))
+    place_edge(p.bottom, 32, h - EDGE, imax(1, w - 46), EDGE)
     place_edge(p.corner, w - 14, h - 14, 14, 14)
-    ui.set_hidden(p.root, if sch_wm.is_visible(p.win) { 0 } else { 1 })
-    paint_spine(p)
+    hide_pane(p)
+    paint_frame(p)
     repaint(p)
+}
+
+// Shows a pane or puts it away, by its window's state.
+hide_pane(p: *Pane) {
+    away = if sch_wm.is_visible(p.win) { 0 } else { 1 }
+    ui.set_hidden(p.root, away)
+    ui.set_hidden(ui.canvas_widget(p.back), away)
 }
 
 place_edge(strip: Widget, x: int, y: int, w: int, h: int) {
@@ -597,8 +657,9 @@ show(d: *Desktop) {
     for (k = 0; k < sch_wm.window_count(d.desk); k++) {
         p = find_pane(d, sch_wm.window_at_rank(d.desk, k).id)
         if p != null {
+            _b = ui.zstack_raise(ui.canvas_widget(p.back))
             _r = ui.zstack_raise(p.root)
-            ui.set_hidden(p.root, if sch_wm.is_visible(p.win) { 0 } else { 1 })
+            hide_pane(p)
         }
     }
     if d.launcher != NO_WIDGET { _l = ui.zstack_raise(d.launcher) }
@@ -644,6 +705,7 @@ forget_closed(d: *Desktop) {
             p.keys = false
             if p.closes { call(p.closed) }
             ui.detach(p.root)
+            ui.detach(ui.canvas_widget(p.back))
         }
     }
     d.panes = kept
@@ -698,7 +760,7 @@ next_pane(d: *Desktop) {
 set_title(p: *Pane, title: string) {
     p.win.title = title
     name_pane(p)
-    paint_spine(p)
+    paint_frame(p)
     paint_bars(p.shell)
 }
 
@@ -717,8 +779,9 @@ surface_id(p: *Pane) -> int { return p.canvas }
 // to be painted again (repaint).
 surface(_ctx: ptr, paint: @keep fn) {
     p = _ctx as *Pane
-    w = p.win.w - SPINE - 2
-    h = p.win.h - 2
+    l, t, r, b = frame_insets(frame_of(p))
+    w = p.win.w - (l + r) as int
+    h = p.win.h - (t + b) as int
     p.canvas = ui.canvas_create(p.hold as int, w, h)
     p.cw = w as float
     p.ch = h as float
@@ -801,8 +864,10 @@ repaint(p: *Pane) { p.dirty = true }
 paint_pane(p: *Pane) {
     if !p.paints { return }
     _c = painting(p.canvas)
-    // the window's right corners are round, and what it draws is not
-    push_clip(-ROUND, 0.0, p.cw + ROUND, p.ch, ROUND - 1.0)
+    // a window's corners may be round, and what it draws is not
+    win = frame_of(p)
+    l, t, _r, _b = frame_insets(win)
+    push_clip(-l, -t, win.w, win.h, frame_radius(win))
     draw = p.paint
     call(draw, p.cw, p.ch)
     pop_frame()
@@ -839,7 +904,7 @@ paint_first(p: *Pane, canvas: int, w: float, k: int) {
 }
 
 paint_all(d: *Desktop) {
-    for q in d.panes { paint_spine(q as *Pane) }
+    for q in d.panes { paint_frame(q as *Pane) }
     paint_bars(d)
 }
 
@@ -849,10 +914,12 @@ paint_bars(d: *Desktop) {
 }
 
 look_changed(d: *Desktop) {
+    refresh_colors()
+    measure_frame(d)
     paint_wall(d)
     for q in d.panes {
         p = q as *Pane
-        dress(p)
+        settle(p)
         if p.looks { call(p.look) }
         repaint(p)
     }
@@ -860,96 +927,59 @@ look_changed(d: *Desktop) {
     paint_all(d)
 }
 
-// The gradient, its two glows, and the desktop's name in the middle.
+// The wallpaper of the style: its gradient with two glows, one color, or
+// Medley's shade; and the desktop's name in the middle, but on Medley's,
+// which is its shade alone.
 paint_wall(d: *Desktop) {
     w = d.desk.w as float
     h = d.desk.h as float
+    top = ink("desktop-top")
+    bottom = ink("desktop-bottom")
     _c = painting(d.wall)
-    fill_box(0.0, 0.0, w, h, linear_gradient(0.0, 0.0, 0.0, h)
-        .stop(ink("desktop-top")).stop(ink("desktop-bottom")))
-    fill_glow(w * 0.8, h * 0.22, 0.55 * fmax(w, h), faint(ink("accent-2"), 0.1))
-    fill_glow(w * 0.12, h * 0.9, 0.5 * fmax(w, h), faint(ink("accent"), 0.08))
-    text_draw_centered(0.0, h / 2.0 + 150.0, w, 30.0, "S C H E V A N A",
-                       faint(ink("watermark"), 0.1), font("ui-bold"))
+    match look_text("wallpaper") {
+        "flat" -> { fill_box(0.0, 0.0, w, h, top) }
+        "shade" -> {
+            fill_box(0.0, 0.0, w, h, stipple(bottom, top).row("#...")
+                .row("#...").row("..#.").row("..#."))
+        }
+        _ -> {
+            fill_box(0.0, 0.0, w, h, linear_gradient(0.0, 0.0, 0.0, h)
+                .stop(top).stop(bottom))
+            far = fmax(w, h)
+            fill_glow(w * 0.8, h * 0.22, 0.55 * far, faint(ink("accent-2"), 0.1))
+            fill_glow(w * 0.12, h * 0.9, 0.5 * far, faint(ink("accent"), 0.08))
+        }
+    }
+    if look() != "interlisp" {
+        text_draw_centered(0.0, h / 2.0 + 150.0, w, 30.0, "S C H E V A N A",
+                           faint(ink("watermark"), 0.1), font("ui-bold"))
+    }
     ui.canvas_redraw(d.wall)
 }
 
-app_colors() -> string[] {
-    return strings(["accent", "accent-2", "green", "orange", "cyan", "red",
-                    "yellow", "teal", "magenta"])
-}
-
-app_color(name: string) -> Ink {
-    names = app_colors()
-    return ink(names[sch_wm.app_color_index(name, names.len)])
-}
-
-// The spine of a window: its app's color, bright when it has the keyboard,
-// with the buttons at its head, the title reading upward between two pairs
-// of rules, and the λ at its foot, where a publisher prints its mark.
-// From (schevana styles spine).
-paint_spine(p: *Pane) {
-    s = SPINE as float
-    c = CELL as float
-    h = (p.win.h - 2) as float
+// A window's frame, as its style draws it: the shadow it asks for and what
+// lies under the content on the canvas behind, and the rest on the one over.
+paint_frame(p: *Pane) {
+    win = frame_of(p)
     focused = p.shell.desk.focus == p.win.id
-    color = app_color(p.win.app)
-    band = if focused { color } else { blend(ink("title-bg"), color, 0.24) }
-    mark = if focused { readable_on(color) } else {
-        blend(band, ink("title-text"), 0.5) }
-    _c = painting(p.spine)
-    push_clip(0.0, 0.0, s + ROUND, h, ROUND - 1.0)
-    fill_box(0.0, 0.0, s, h, band)
-    fill_box(s - 1.0, 0.0, 1.0, h, faint(rgb(0), 0.18))
-    cx = 14.0
-    for (k = 0; k < 3; k++) {
-        paint_button(k, cx, 4.0 + c * k + c / 2.0, p.hot == k, focused, mark)
-    }
-    title_font = font("title")
-    head = 7.0 + 3.0 * c
-    tail = h - 11.0 - c
-    foot = tail - head > 12.0 + fmin(100.0, text_width(p.win.title, title_font))
-    end = if foot { tail } else { h - 4.0 }
-    if foot {
-        spine_rules(tail, s, faint(mark, 0.35))
-        text_draw_centered(0.0, tail + 6.0, s, c, "λ", mark, title_font)
-    }
-    title = text_fit(p.win.title, end - head - 12.0, title_font)
-    if title != "…" {
-        spine_rules(head, s, faint(mark, 0.35))
-        // turned to read upward, its capitals (about 3/4 of the ascent)
-        // centered across the spine
-        draw_text_turned(cx + 0.375 * font_ascent(title_font),
-            (head + 4.0 + end) / 2.0 + text_width(title, title_font) / 2.0,
-            title, mark, title_font)
-    }
+    at = REACH as float
+    // a first time for the shadow alone, which lies under everything
+    _n = painting(p.back)
+    only_first(0)
+    draw_under(win, at, at, focused, p.hover, p.pressed)
+    only_first(-1)
+    _c = painting(p.back)
+    draw_shadow(take_shadow())
+    draw_under(win, at, at, focused, p.hover, p.pressed)
+    // the content stands on the window's own color, whatever it fills of it
+    l, t, r, b = frame_insets(win)
+    push_clip(at, at, win.w, win.h, frame_radius(win))
+    fill_box(at + l, at + t, win.w - l - r, win.h - t - b, window_bg(win))
     pop_frame()
-    ui.canvas_redraw(p.spine)
-}
-
-// Two thin rules across the spine, like gilt on a binding.
-spine_rules(y: float, s: float, c: Ink) {
-    fill_box(0.0, y, s - 1.0, 1.0, c)
-    fill_box(0.0, y + 3.0, s - 1.0, 1.0, c)
-}
-
-paint_button(kind: int, cx: float, cy: float, hot: bool, focused: bool,
-        mark: Ink) {
-    if hot {
-        fill_circle(cx, cy, 9.0, if kind == 0 { ink("button-close") } else {
-            faint(mark, 0.16) })
-    }
-    c = if hot && kind == 0 { readable_on(ink("button-close")) }
-        else if hot { mark }
-        else { faint(mark, if focused { 0.7 } else { 0.55 }) }
-    if kind == 0 {
-        draw_line(cx - 4.0, cy - 4.0, cx + 4.0, cy + 4.0, c, 1.25)
-        draw_line(cx + 4.0, cy - 4.0, cx - 4.0, cy + 4.0, c, 1.25)
-    } else if kind == 1 {
-        fill_box(cx - 4.0, cy - 0.5, 8.0, 1.0, c)
-    } else {
-        stroke_box(cx - 4.0, cy - 4.0, 8.0, 8.0, c, 1.0)
-    }
+    ui.canvas_redraw(p.back)
+    _o = painting(p.over)
+    draw_over(win, 0.0, 0.0, focused, p.hover, p.pressed)
+    ui.canvas_redraw(p.over)
 }
 
 // The top bar: the launcher, the title of the window with the keyboard, and
@@ -1037,37 +1067,6 @@ paint_bar(d: *Desktop) {
         x = x + bw + 6.0
     }
     ui.canvas_redraw(d.bar)
-}
-
-// An app's own icon, or a tile of its color with its first letter.
-draw_icon(name: string, x: float, y: float, s: float, away: bool) {
-    flags = make([]string, 0)
-    if away { flags.push("dim") }
-    match name {
-        "clock" -> { sch_icons.clock_draw_icon(x, y, s, flags) }
-        "repl" -> { sch_icons.repl_draw_icon(x, y, s, flags) }
-        "tasks" -> { sch_icons.tasks_draw_icon(x, y, s, flags) }
-        "settings" -> { sch_icons.settings_draw_icon(x, y, s, flags) }
-        "monitor" -> { sch_icons.monitor_draw_icon(x, y, s, flags) }
-        "pipeline" -> { sch_icons.pipeline_draw_icon(x, y, s, flags) }
-        "debug-repl" -> { sch_icons.debug_repl_draw_icon(x, y, s, flags) }
-        "boids" -> { sch_icons.boids_draw_icon(x, y, s, flags) }
-        "boids-3d" -> { sch_icons.boids3d_draw_icon(x, y, s, flags) }
-        "life" -> { sch_icons.life_draw_icon(x, y, s, flags) }
-        "rings" -> { sch_icons.rings_draw_icon(x, y, s, flags) }
-        "sketch" -> { sch_icons.sketch_draw_icon(x, y, s, flags) }
-        "springies" -> { sch_icons.springies_draw_icon(x, y, s, flags) }
-        "widgets" -> { sch_icons.widgets_draw_icon(x, y, s, flags) }
-        "fireflies" -> { sch_icons.fireflies_draw_icon(x, y, s, flags) }
-        "prism-relay" -> { sch_icons.prism_draw_icon(x, y, s, flags) }
-        _ -> {
-            c = app_color(name)
-            fill_box(x, y, s, s, faint(c, if away { 0.5 } else { 1.0 }), 4.0)
-            letter = string.to_upper(first_letters(name, 1))
-            text_draw_centered(x, y, s, s, letter, readable_on(c),
-                               font("ui-bold"))
-        }
-    }
 }
 
 // Shows text in the top bar in place of its status, or the status for "".

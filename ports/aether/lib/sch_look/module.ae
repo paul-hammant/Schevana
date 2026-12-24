@@ -1,0 +1,100 @@
+// sch_look: the style in use and what it sets. A style gives some settings,
+// its parent others (the CADR's is Genera), and what neither gives has a
+// default here. It draws nothing, so that whatever draws may ask it.
+
+exports (
+    look, set_look, look_text, look_number, look_yes, look_names, look_title,
+    look_version, look_family, ui_family, set_look_number
+)
+
+import std.string
+import sch_core (*)
+import sch_looks
+
+var style: string = "spine"
+var version: int = 0
+// numbers changed by hand, over the style's
+var own_keys: string[] = []
+var own_values: float[] = []
+
+look() -> string { return style }
+look_version() -> int { return version }
+look_names() -> string[] { return sch_looks.style_names() }
+look_title(name: string) -> string { return sch_looks.style_title(name) }
+
+// Chooses the style named; false if there is none.
+set_look(name: string) -> bool {
+    if sch_looks.style_title(name) == "" { return false }
+    style = name
+    version = version + 1
+    return true
+}
+
+// The style in use, then its parent, then its parent's.
+look_family() -> string[] {
+    out = make([]string, 0)
+    s = style
+    while s != "" {
+        out.push(s)
+        s = sch_looks.style_setting(s, "parent")
+    }
+    return out
+}
+
+default_text(key: string) -> string {
+    return match key {
+        "corner-radius" -> "9"
+        "title-height" -> "30"
+        "shadow" -> "14"
+        "scrollbar-side" -> "right"
+        "adwaita-header" -> "flat"
+        "adwaita-window-buttons" -> "close"
+        "open-look-depth" -> "3d"
+        "open-look-focus" -> "band"
+        "genera-border" -> "2"
+        "genera-margin" -> "4"
+        "genera-label-font" -> "ui-italic"
+        "genera-label-under" -> "margin"
+        "genera-label-align" -> "center"
+        "wallpaper" -> "gradient"
+        _ -> ""
+    }
+}
+
+// What the style sets key to, as text: "" if nothing does.
+look_text(key: string) -> string {
+    for s in look_family() {
+        v = sch_looks.style_setting(s, key)
+        if v != "" { return v }
+    }
+    return default_text(key)
+}
+
+look_yes(key: string) -> bool { return look_text(key) == "yes" }
+
+look_number(key: string) -> float {
+    for (i = 0; i < own_keys.len; i++) {
+        if own_keys[i] == key { return own_values[i] }
+    }
+    v, err = string.to_float(look_text(key))
+    return if err == "" { v } else { 0.0 }
+}
+
+set_look_number(key: string, v: float) {
+    version = version + 1
+    for (i = 0; i < own_keys.len; i++) {
+        if own_keys[i] == key {
+            own_values[i] = v
+            return
+        }
+    }
+    own_keys.push(key)
+    own_values.push(v)
+}
+
+// The face the style sets text in: a bitmap font of its own, or "" for the
+// toolkit's plain one.
+ui_family() -> string {
+    f = look_text("ui-font")
+    return if f == "sans-serif" || f == "Cantarell" || f == "Lucida Sans" { "" } else { f }
+}

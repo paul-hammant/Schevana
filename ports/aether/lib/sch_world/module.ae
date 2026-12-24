@@ -14,6 +14,7 @@ import sch_core (*)
 import sch_desktop (*)
 import sch_lisp (*)
 import sch_palettes
+import sch_look (look_names)
 import sch_tasks
 import sch_theme
 import app_tasks
@@ -197,6 +198,16 @@ looks(e: *Env) {
         out = make([]ptr, 0)
         for p in sch_palettes.palette_names() { out.push(sym(p) as ptr) }
         return list_of(out)
+    }
+    give(e, "styles", 0, 0) callback |_args: ptr[]| {
+        out = make([]ptr, 0)
+        for n in look_names() { out.push(sym(n) as ptr) }
+        return list_of(out)
+    }
+    give(e, "set-style!", 1, 1) callback |args: ptr[]| {
+        name = at(args, 0).text
+        if !restyle(shell(), name) { return fail("no style ${name}") }
+        return nothing()
     }
     give(e, "set-palette!", 1, 1) callback |args: ptr[]| {
         name = at(args, 0).text

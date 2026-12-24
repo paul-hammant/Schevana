@@ -15,6 +15,8 @@ import springies
 import boids
 import boids3d
 import flight
+import sch_frame (*)
+import sch_style (*)
 import flock_rules (*)
 import life
 import fireflies
@@ -154,6 +156,58 @@ boids3d_flock() {
 say_rules(rules: Plist) {
     for (i = 0; i < rules.keys.len; i++) {
         println("${rules.keys[i]} ${n2(100.0 * rules.values[i])}")
+    }
+}
+
+a_frame(app: string, title: string, w: float, h: float, state: string) -> Frame {
+    return Frame { app: app, title: title, w: w, h: h,
+                   maximized: string.contains(state, "m") == 1,
+                   covered: string.contains(state, "c") == 1,
+                   pop_up: string.contains(state, "p") == 1,
+                   icon: string.contains(state, "i") == 1 }
+}
+
+say_frame(style: string, n: int, win: Frame, focus: bool, hover: string,
+          press: string) {
+    println("frame ${style} ${n} ")
+    l, t, r, b = frame_insets(win)
+    for v in [l, t, r, b] { println("inset ${n2(v)}") }
+    for at in frame_regions(win) {
+        println("${at.kind} ${n2(at.x)} ${n2(at.y)} ${n2(at.w)} ${n2(at.h)}")
+    }
+    if has_radius(style) { println("radius ${n2(frame_radius(win))}") }
+    record_drawing()
+    draw_under(win, 10.0, 20.0, focus, hover, press)
+    draw_over(win, 10.0, 20.0, focus, hover, press)
+    print_drawing()
+}
+
+has_radius(style: string) -> bool {
+    return has_text(style, ["spine", "windows", "mac", "halo", "adwaita", "gnome"])
+}
+
+frames() {
+    record_drawing()
+    lengthy = "A window with quite a long title, as a browser's may be"
+    for s in ["slab", "spine", "windows", "mac", "lambda", "fold", "draft",
+              "cons", "halo", "reticle", "curses", "genera", "cadr",
+              "interlisp", "open-look", "adwaita", "gnome"] {
+        _u = use_style(s)
+        say_frame(s, 0, a_frame("clock", "Clock", 400.0, 300.0, ""), true, "", "")
+        say_frame(s, 1, a_frame("clock", "Clock", 400.0, 300.0, ""), false, "", "")
+        say_frame(s, 2, a_frame("clock", "Clock", 401.0, 299.0, "i"), true, "", "")
+        say_frame(s, 3, a_frame("life", "Life", 400.0, 300.0, "ci"), false, "close", "")
+        say_frame(s, 4, a_frame("life", "Life", 400.0, 300.0, ""), true, "close", "close")
+        say_frame(s, 5, a_frame("life", "Life", 400.0, 300.0, ""), true, "minimize", "")
+        say_frame(s, 6, a_frame("rings", "Rings", 500.0, 300.0, ""), true, "maximize", "maximize")
+        say_frame(s, 7, a_frame("rings", "Rings", 500.0, 300.0, ""), true, "title", "move")
+        say_frame(s, 8, a_frame("rings", "Rings", 1200.0, 734.0, "m"), true, "maximize", "")
+        say_frame(s, 9, a_frame("rings", "Rings", 1200.0, 734.0, "mi"), false, "", "")
+        say_frame(s, 10, a_frame("tasks", lengthy, 420.0, 200.0, ""), true, "", "")
+        say_frame(s, 11, a_frame("tasks", lengthy, 230.0, 160.0, "pi"), false, "close", "")
+        say_frame(s, 12, a_frame("tasks", "Tasks: a board", 150.0, 90.0, "p"), true, "", "close")
+        say_frame(s, 13, a_frame("repl", "", 300.0, 200.0, ""), true, "", "")
+        say_frame(s, 14, a_frame("repl", "a: b", 90.0, 60.0, ""), false, "", "")
     }
 }
 
@@ -348,6 +402,7 @@ main() {
         "prism" -> { prism() }
         "glass" -> { glass() }
         "boids3d" -> { boids3d_flock() }
+        "frames" -> { frames() }
         "rules" -> { flocking_rules() }
         "rings" -> { rings_paints() }
         "springies" -> { springies_models() }

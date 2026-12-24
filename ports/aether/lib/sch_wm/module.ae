@@ -10,7 +10,8 @@ exports (
     new_desk, resize_desk, open_win, close_win, find_win, window_at_rank,
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
-    toggle_from_taskbar, by_age, content_size, app_color_index
+    toggle_from_taskbar, by_age, content_size, app_color_index,
+    set_frame, is_under
 )
 
 import std.heap
@@ -51,21 +52,25 @@ struct Desk {
     y: int
     w: int
     h: int
-    frame: int
+    left: int
+    top: int
+    right: int
+    bottom: int
     wins: ptr[]
     focus: int
     next_id: int
     cascaded: int
 }
 
-// frame is the width of a window's spine, which its box includes.
+// frame is the width of a window's frame down its left side; set_frame gives
+// all four. A window's box includes its frame.
 new_desk(x: int, y: int, w: int, h: int, frame: int) -> *Desk {
     d = heap.new(Desk)
     d.x = x
     d.y = y
     d.w = w
     d.h = h
-    d.frame = frame
+    d.left = frame
     d.wins = make([]ptr, 0)
     d.next_id = 1
     return d
@@ -88,9 +93,43 @@ is_visible(w: *Win) -> bool { return w.state != MINIMIZED }
 
 focused(d: *Desk) -> *Win { return find_win(d, d.focus) }
 
-// The size of what a window holds, beside its spine.
+// Takes up another frame around every window: a window keeps the size of what
+// it holds, unless it is as large as the desktop.
+set_frame(d: *Desk, left: int, top: int, right: int, bottom: int) {
+    dw = left + right - d.left - d.right
+    dh = top + bottom - d.top - d.bottom
+    for p in d.wins {
+        w = p as *Win
+        if w.state != MAXIMIZED {
+            w.w = w.w + dw
+            w.h = w.h + dh
+        }
+        w.old_w = w.old_w + dw
+        w.old_h = w.old_h + dh
+    }
+    d.left = left
+    d.top = top
+    d.right = right
+    d.bottom = bottom
+}
+
+// Whether a window over w covers any of it.
+is_under(d: *Desk, w: *Win) -> bool {
+    above = false
+    for p in d.wins {
+        a = p as *Win
+        if above && is_visible(a) && is_visible(w) && a.x < w.x + w.w &&
+                w.x < a.x + a.w && a.y < w.y + w.h && w.y < a.y + a.h {
+            return true
+        }
+        if a.id == w.id { above = true }
+    }
+    return false
+}
+
+// The size of what a window holds, inside its frame.
 content_size(d: *Desk, w: *Win) -> (int, int) {
-    return (w.w - d.frame, w.h)
+    return (w.w - d.left - d.right, w.h - d.top - d.bottom)
 }
 
 clamp(v: int, low: int, high: int) -> int {
@@ -116,8 +155,8 @@ open_win(d: *Desk, app: string, title: string, cw: int, ch: int) -> *Win {
     d.next_id = d.next_id + 1
     w.app = app
     w.title = title
-    w.w = cw + d.frame
-    w.h = ch
+    w.w = cw + d.left + d.right
+    w.h = ch + d.top + d.bottom
     w.min_w = 120
     w.min_h = 80
     place(d, w)
@@ -243,13 +282,18 @@ toggle_maximize(d: *Desk, id: int) {
 // Moves w's corner to (x, y), kept where its spine can still be caught.
 move_win(d: *Desk, w: *Win, x: int, y: int) {
     if w.state == MAXIMIZED { return }
-    w.x = clamp(x, d.x - d.frame / 2, d.x + d.w - d.frame)
-    w.y = clamp(y, d.y - w.h + 80, d.y + d.h - 40)
+    if d.left >= 20 {   // a spine
+        w.x = clamp(x, d.x - d.left / 2, d.x + d.w - d.left)
+        w.y = clamp(y, d.y - w.h + 80, d.y + d.h - 40)
+        return
+    }
+    w.x = clamp(x, d.x - w.w + 80, d.x + d.w - 80)
+    w.y = clamp(y, d.y, d.y + d.h - 24)
 }
 
 resize_win(d: *Desk, w: *Win, width: int, height: int) {
     if w.state == MAXIMIZED { return }
-    w.w = imax(w.min_w + d.frame, width)
+    w.w = imax(w.min_w + d.left + d.right, width)
     w.h = imax(w.min_h, height)
 }
 

@@ -273,6 +273,47 @@
   (cond [(assq name (info 'as)) => cadr]
         [else (camel (short-name name))]))
 
+;;; -------------------------------------------------- what a port says over
+;;; A port may put a form of its own where the library has another, for what
+;;; Aether has no words for: (replace (form other) ...) wherever it stands,
+;;; and (also definition ...), which come after the library's own.
+
+(define (reworded x)
+  (let ([others (info 'replace)])
+    (define (go x)
+      (cond
+        [(assoc x others) => cadr]
+        [(pair? x) (cons (go (car x)) (go (cdr x)))]
+        [else x]))
+    (if (null? others) x (go x))))
+
+;; Returns the forms (op ...) that x holds, first to last.
+(define (forms-in op x)
+  (cond [(not (pair? x)) '()]
+        [(and (eq? (car x) op) (list? x)) (list x)]
+        [else (append (forms-in op (car x)) (forms-in op (cdr x)))]))
+
+;; A color a library gives a default, as a definition: (own-colors name)
+;; asks a procedure for each by its key, and #f for any other. The port may
+;; say which it wants.
+(define (take-colors! name wanted forms)
+  (define (plain x) (if (and (pair? x) (eq? (car x) 'theme-rule)) (cadr x) x))
+  (let ([ds (filter (lambda (d) (or (null? wanted)
+                                    (memq (cadr (cadr d)) wanted)))
+                    (apply append (map (lambda (x)
+                                         (forms-in 'color-default! x))
+                                       forms)))])
+    (take-definition!
+     '(";; The colors that the style adds to a palette's, by their names.")
+     `(define (,name key)
+        (case key
+          ,@(map (lambda (d) `[(,(cadr (cadr d))) (alpha ,(plain (caddr d)) 1)])
+                 ds)
+          [else #f])))
+    (take-definition!
+     '() `(define ,(symbol-append name '-names)
+            ',(map (lambda (d) (cadr (cadr d))) ds)))))
+
 ;;; -------------------------------------------------------------- the parser
 ;;; What the reader gives becomes a tree of a few forms, its variables
 ;;; records of their own:
@@ -332,12 +373,32 @@
 
 (define (lambda? x) (and (pair? x) (eq? (car x) 'lambda)))
 
-;; Returns env with the procedures that the definitions ds make.
+(define (unquasi x)
+  (cond [(and (pair? x) (eq? (car x) 'unquote)) (cadr x)]
+        [(and (pair? x) (list? x) (not (memq 'unquote x)))
+         `(list ,@(map unquasi x))]
+        [(pair? x) `(cons ,(unquasi (car x))
+                          ,(if (and (pair? (cdr x)) (eq? (cadr x) 'unquote))
+                               (caddr x)
+                               (unquasi (cdr x))))]
+        [else `(quote ,x)]))
+
+;; Returns env with the procedures that the definitions ds make. One that is
+;; given a procedure (the port lists it with those to be written out) is
+;; written out where it is called: (inline env . d).
 (define (local-functions ds env f)
-  (let* ([names (map (lambda (d) (if (pair? (cadr d)) (caadr d) (cadr d)))
+  (let*-values
+      ([(givens ds) (partition (lambda (d) (and (pair? (cadr d))
+                                                (memq (caadr d)
+                                                      (info 'inline-inner))))
+                               ds)]
+       [(names) (map (lambda (d) (if (pair? (cadr d)) (caadr d) (cadr d)))
                      ds)]
-         [funs (map (lambda (n) (new-fun n f '())) names)]
-         [env (append (map cons names funs) env)])
+       [(funs) (map (lambda (n) (new-fun n f '())) names)]
+       [(env) (append (map cons names funs) env)]
+       [(env) (fold-left (lambda (env d)
+                           (cons (cons (caadr d) (cons* 'inline env d)) env))
+                         env givens)])
     (for-each
      (lambda (d g)
        (if (pair? (cadr d))
@@ -346,12 +407,24 @@
      ds funs)
     env))
 
+;; Where the arguments that a procedure inside another takes as a list
+;; begin, for one that does.
+(define rests (make-eq-hashtable))
+(define (packed g args)
+  (let ([n (hashtable-ref rests g #f)])
+    (if n
+        (append (list-head args n)
+                (list (cons* 'prim 'list (list-tail args n))))
+        args)))
+
 (define (parse-function! g params body env)
   (let* ([names (let flat ([p params])
                   (cond [(null? p) '()]
                         [(symbol? p) (list p)]
                         [else (cons (car p) (flat (cdr p)))]))]
          [vars (map (lambda (n) (new-var n g)) names)])
+    (unless (list? params)
+      (hashtable-set! rests g (- (length names) 1)))
     (fun-params-set! g vars)
     (fun-body-set! g (parse-sequence body (append (map cons names vars) env)
                                      g '()))))
@@ -391,13 +464,30 @@
     [else
      (let ([e (lookup env (car x))])
        (cond
-         [(fun? e) (call-of e (ps (cdr x)) f)]
+         [(fun? e) (call-of e (packed e (ps (cdr x))) f)]
          [(loop? e)
           (unless (memq e tails) (loop-bad?-set! e #t))
           (cons* 'recur e (ps (cdr x)))]
          [(and (pair? e) (eq? (car e) 'macro))
           (pt (expand-rules (cdr e) x))]
          [(and (pair? e) (eq? (car e) 'leave)) (list 'leave (p (cadr x)))]
+         [(and (pair? e) (eq? (car e) 'inline))
+          ;; its arguments mean what they do here, its body what it did there
+          (let*-values
+              ([(d) (cddr e)]
+               [(ps vs) (partition (lambda (b) (lambda? (cdr b)))
+                                   (map cons (cdadr d) (cdr x)))]
+               [(vars) (map (lambda (b) (new-var (car b) f)) vs)]
+               [(inits) (map (lambda (b) (p (cdr b))) vs)]
+               [(given) (local-functions
+                         (map (lambda (b) `(define ,(car b) ,(cdr b))) ps)
+                         env f)]
+               [(body) (parse-sequence
+                        (cddr d)
+                        (append (map (lambda (b) (assq (car b) given)) ps)
+                                (map cons (map car vs) vars) (cadr e))
+                        f '())])
+            (if (null? vars) body (list 'let (map cons vars inits) body)))]
          [e (fail "a call of the variable ~s" (car x))]
          [else (parse-form x env f tails p pt ps)]))]))
 
@@ -405,6 +495,14 @@
   (define op (car x))
   (case op
     [(quote) (list 'const (cadr x))]
+    [(quasiquote) (pt (unquasi (cadr x)))]
+    [(caar cdar cadar caddar cddddr)
+     (p (case op
+          [(caar) `(car (car ,(cadr x)))]
+          [(cdar) `(cdr (car ,(cadr x)))]
+          [(cadar) `(cadr (car ,(cadr x)))]
+          [(caddar) `(caddr (car ,(cadr x)))]
+          [else `(cddr (cddr ,(cadr x)))]))]
     [(if) (list 'if (p (cadr x)) (pt (caddr x))
                 (if (null? (cdddr x)) nothing (pt (cadddr x))))]
     [(when unless)
@@ -722,7 +820,9 @@
 ;;; ------------------------------------------------------------------ types
 ;;; none (nothing known) · nil (#f where something may be) · int long float
 ;;; bool char string text (a string that is changed: its bytes) symbol void
-;;; ink font · (slice t) (tuple t ...) (pair a b) (rec r) (opt t) (box t)
+;;; ink font · win (a window) · region (a part of its frame) · mark (one of a
+;;; glyph's flags) · (row t ...), a list whose items are of types of their
+;;; own · (slice t) (tuple t ...) (pair a b) (rec r) (opt t) (box t)
 
 (define (numeric? t) (memq t '(int long float)))
 (define changed? #f)
@@ -754,6 +854,9 @@
     [(is 'symbol 'string) 'string]
     [(eq? a 'void) b]
     [(eq? b 'void) a]
+    ;; a row whose numbers weren't known at first
+    [(and (row? a) (pair? b) (eq? (car b) 'slice)) a]
+    [(and (row? b) (pair? a) (eq? (car a) 'slice)) b]
     [(or (eq? a 'pt) (eq? b 'pt))
      (let ([p (if (eq? a 'pt) b a)])
        (if (and (pair? p) (eq? (car p) 'pair)
@@ -845,7 +948,7 @@
 ;; A setting's type, by its key: (key type) as the extern lists them, or a
 ;; float.
 (define (keyed-type x args)
-  (let ([k (cadr args)])
+  (let ([k (car (last-pair args))])
     (cond [(and (eq? (car k) 'const) (assq (cadr k) (cadddr x))) => cadr]
           [else 'float])))
 
@@ -857,7 +960,8 @@
     [(if)
      (infer (cadr e))
      (let ([a (infer (caddr e))] [b (infer (cadddr e))])
-       (join a b))]
+       ;; what is done only when something holds gives nothing, whatever it is
+       (if (and (eq? (cadddr e) nothing) (eq? a 'float)) 'void (join a b)))]
     [(not) (infer (cadr e)) 'bool]
     [(seq) (let loop ([es (cdr e)])
              (if (null? (cdr es))
@@ -917,7 +1021,7 @@
 ;; of type t, what e comes from is of that type too.
 (define (demand! e t)
   (define (list-type? t)
-    (let ([t (strip-opt t)]) (and (pair? t) (eq? (car t) 'slice))))
+    (let ([t (strip-opt t)]) (and (pair? t) (memq (car t) '(slice row)))))
   (when (list-type? t)
     (case (car e)
       [(var)
@@ -937,6 +1041,10 @@
        (case (cadr e)
          [(cons) (demand! (cadddr e) t)]
          [(append) (for-each (lambda (e) (demand! e t)) (cddr e))]
+         [(list)
+          (when (eq? (car (strip-opt t)) 'slice)
+            (for-each (lambda (e) (demand! e (cadr (strip-opt t))))
+                      (cddr e)))]
          [else (void)])]
       [else (void)])))
 
@@ -1002,7 +1110,10 @@
     (cons (join-strings
            (let loop ([as args] [first? #t])
              (if (null? as) '()
-                 (cons (tight (car as) (if first? level (+ level 1)))
+                 (cons (let ([n (if first? level (+ level 1))] [a (car as)])
+                         (if (eq? (strip-opt (type a)) (type a))
+                             (tight a n)
+                             (say-tight-as a (strip-opt (type a)) n)))
                        (loop (cdr as) #f))))
            (string-append " " op " "))
           level)))
@@ -1046,7 +1157,13 @@
                       (tight (cadr args) 12))
               11)
         ((chain "/" 11) args))))
-(define-prim (quotient fxquotient) joined-number (chain "/" 11))
+(define-prim (quotient fxquotient) joined-number
+  (lambda (args)
+    (if (exists (lambda (a) (eq? (strip-opt (type a)) 'float)) args)
+        (format "quotient(~a, ~a)" (say-as (car args) 'float)
+                (say-as (cadr args) 'float))
+        ((chain "/" 11) args))))
+(define-prim (remainder fxremainder) joined-number (chain "%" 11))
 (define-prim (mod fxmod modulo flmod)
   (lambda (args ts)
     (let ([t (joined-number args ts)])
@@ -1149,7 +1266,7 @@
 
 (define (length-text e)
   (if (eq? (strip-opt (type e)) 'string)
-      (format "string.length(~a)" (say e))
+      (format "letters(~a)" (say e))   ; characters, as Scheme counts them
       (format "~a.len" (tight-plain e))))
 ;; e as an index or a plain operand: there, if it was asked for before.
 (define (plain e) (say-as e (strip-opt (type e))))
@@ -1177,8 +1294,14 @@
   'int (lambda (args) (cons (length-text (car args)) 99)))
 (define-prim (make-string) 'text (writer-of "text_of"))
 (define-prim (string-copy) 'text (writer-of "text_copy"))
+(define-prim (substring) 'string (writer-of "text_between"))
+(define-prim (string) 'string (writer-of "letter"))
+(define-prim (char-upcase) 'char (writer-of "upper"))
+(define-prim (string->list) '(slice char) (writer-of "letters_of"))
+(define-prim (string-upcase) 'string (writer-of "string.to_upper"))
 (define-prim (string-downcase) 'string (writer-of "string.to_lower"))
 (define-prim (string-titlecase) 'string (writer-of "titlecase"))
+(define-prim (string->symbol) 'symbol (lambda (args) (say* (car args))))
 (define-prim (symbol->string) 'string (lambda (args) (say* (car args))))
 (define-prim (number->string) 'string
   (lambda (args) (format "\"${~a}\"" (say (car args)))))
@@ -1191,11 +1314,16 @@
 ;; Vectors and lists are slices.
 (define-prim (vector-ref fxvector-ref flvector-ref fx-ref fl-ref list-ref
               unbox)
-  (lambda (args ts) (element (car ts)))
+  (lambda (args ts)
+    (if (row? (strip-opt (car ts)))
+        (row-type (strip-opt (car ts)) (cadr (cadr args)))
+        (element (car ts))))
   (lambda (args)
+    (if (row? (strip-opt (type (car args))))
+        (item-text (car args) (cadr (cadr args)))
     (cons (format "~a[~a]" (tight-plain (car args))
                   (if (null? (cdr args)) "0" (plain (cadr args))))
-          99)))
+          99))))
 (define-prim (bytevector-u8-ref) 'int
   (lambda (args)
     (cons (format "~a[~a] as int" (tight-plain (car args))
@@ -1230,9 +1358,55 @@
     (cons (format "~a[0] = ~a" (tight-plain (car args)) (say (cadr args)))
           0)))
 (define-prim (box) (lambda (args ts) (list 'slice (car ts))) #f)
-(define-prim (list vector flvector) (lambda (args ts)
-                                      (list 'slice (joined args ts)))
+;; A list whose items are not of one type is a row: a struct of its own,
+;; or, for a word and four numbers, a region of a window's frame.
+(define (row? t) (or (eq? t 'region) (and (pair? t) (eq? (car t) 'row))))
+(define (mixed? ts)
+  (and (exists numeric? ts) (exists (lambda (t) (memq t '(symbol string nil)))
+                                    ts)))
+(define-prim (list)
+  (lambda (args ts)
+    (cond [(not (mixed? ts)) (list 'slice (joined args ts))]
+          [(memq 'none ts) 'none]
+          [(and (= (length ts) 5) (eq? (car ts) 'symbol)) 'region]
+          [else (cons 'row (map (lambda (t) (if (numeric? t) 'float t))
+                                ts))]))
   #f)
+(define (row-field t n)
+  (list-ref (if (eq? t 'region) '("kind" "x" "y" "w" "h")
+                '("a" "b" "c" "d" "e" "f"))
+            n))
+(define (row-type t n)
+  (if (eq? t 'region) (if (= n 0) 'symbol 'float) (list-ref (cdr t) n)))
+(define (row-text t args)
+  (format "~a { ~a }" (type-text t)
+          (join-strings
+           (map (lambda (a n) (format "~a: ~a" (row-field t n)
+                                      (say-as a (row-type t n))))
+                args (iota (length args)))
+           ", ")))
+(define-prim (vector flvector) (lambda (args ts)
+                                 (list 'slice (joined args ts)))
+  #f)
+;; The item n of a list, whichever way it is asked for.
+(define (define-item! name n)
+  (hashtable-set! prims name
+    (cons (lambda (args ts)
+            (let ([t (strip-opt (car ts))])
+              (cond [(memq t '(none nil)) 'none]
+                    [(row? t) (row-type t n)]
+                    [else (element t)])))
+          (lambda (args) (item-text (car args) n)))))
+(define (item-text e n)
+  (let ([t (strip-opt (type e))])
+    (cons (if (row? t)
+              (format "~a.~a" (tight-plain e) (row-field t n))
+              (format "~a[~a]" (tight-plain e) n))
+          99)))
+(define-item! 'caddr 2)
+(define-item! 'cadddr 3)
+(define-prim (pair?) 'bool
+  (lambda (args) (cons (format "~a > 0" (length-text (car args))) 7)))
 (define-prim (make-vector make-fxvector make-flvector)
   (lambda (args ts) (list 'slice (if (null? (cdr ts)) 'float (cadr ts)))) #f)
 (define-prim (make-bytevector) '(slice byte) #f)
@@ -1240,10 +1414,15 @@
 (define-prim (cons)
   (lambda (args ts)
     (let ([t (strip-opt (cadr ts))])
-      (cond [(and (pair? t) (eq? (car t) 'slice))
+      (cond [(and (pair? t) (eq? (car t) 'slice) (eq? (car ts) 'symbol)
+                  (numeric? (cadr t)))
+             'region]   ; a word before a box
+            [(and (pair? t) (eq? (car t) 'slice))
              (join t (list 'slice (car ts)))]
             [(eq? t 'none) 'none]
             [(point? (car ts) t) 'pt]
+            [(and (eq? (caar args) 'const) (memq (cadar args) '(ink width)))
+             'mark]
             [else (list 'pair (car ts) t)])))
   #f)
 (define-prim (cons*)
@@ -1257,21 +1436,23 @@
 (define-prim (car)
   (lambda (args ts)
     (let ([t (strip-opt (car ts))])
-      (cond [(eq? t 'none) 'none]
+      (cond [(memq t '(none nil)) 'none]
             [(pt? t) 'float]
+            [(row? t) (row-type t 0)]
             [(eq? (car t) 'pair) (cadr t)]
             [else (element t)])))
   (lambda (args)
     (let ([t (strip-opt (type (car args)))])
       (cons (format "~a~a" (tight-plain (car args))
                     (cond [(pt? t) ".x"]
+                          [(row? t) (string-append "." (row-field t 0))]
                           [(eq? (car t) 'pair) ".head"]
                           [else "[0]"]))
             99))))
 (define-prim (cdr)
   (lambda (args ts)
     (let ([t (strip-opt (car ts))])
-      (cond [(eq? t 'none) 'none]
+      (cond [(memq t '(none nil)) 'none]
             [(pt? t) 'float]
             [(eq? (car t) 'pair) (caddr t)]
             [else t])))
@@ -1283,11 +1464,13 @@
                           [else "[1..]"]))
             99))))
 (define-prim (cadr) (lambda (args ts)
-                      (infer `(prim car (prim cdr ,(car args)))))
+                      (if (row? (strip-opt (car ts)))
+                          (row-type (strip-opt (car ts)) 1)
+                          (infer `(prim car (prim cdr ,(car args))))))
   (lambda (args)
     (let ([t (strip-opt (type (car args)))])
-      (if (and (pair? t) (eq? (car t) 'slice))
-          (cons (format "~a[1]" (tight-plain (car args))) 99)
+      (if (or (row? t) (and (pair? t) (eq? (car t) 'slice)))
+          (item-text (car args) 1)
           (say* `(prim car (prim cdr ,(car args))))))))
 (define-prim (cddr) (lambda (args ts)
                       (infer `(prim cdr (prim cdr ,(car args)))))
@@ -1383,7 +1566,8 @@
     [(symbol? t)
      (case t
        [(char) "int"] [(symbol) "string"] [(text) "byte[]"] [(ink) "Ink"]
-       [(pt) "Pt"] [(font) "Font"] [(plist) "Plist"]
+       [(pt) "Pt"] [(font) "Font"] [(plist) "Plist"] [(win) "Frame"]
+       [(region) "Region"] [(mark) "Mark"]
        [else (symbol->string t)])]
     [else
      (case (car t)
@@ -1398,6 +1582,7 @@
                   (string-append "*" (rec-out (cadr t)))
                   (rec-out (cadr t)))]
        [(pair) (pair-struct t)]
+       [(row) (row-struct t)]
        [else (fail "the type ~s" t)])]))
 
 ;; What a list of t holds: there is no slice of pointers to records, so it
@@ -1412,14 +1597,16 @@
 
 (define (ref? t) (and (pair? t) (eq? (car t) 'rec) (rec-ref? (cadr t))))
 
-(define (pair-struct t)
+(define (pair-struct t) (struct-for t))
+(define (row-struct t) (struct-for t))
+(define (struct-for t)
   (let* ([part (lambda (t)
                  (string-append
                   (if (and (pair? t) (eq? (car t) 'opt)) "Maybe" "")
                   (camel (list->string
                           (filter char-alphabetic?
                                   (string->list (type-text t)))))))]
-         [name (string-append (part (cadr t)) (part (caddr t)))])
+         [name (apply string-append (map part (cdr t)))])
     (unless (assoc name pair-structs)
       (set! pair-structs (append pair-structs (list (cons name t)))))
     name))
@@ -1433,6 +1620,14 @@
     [(eq? t 'text) "[]"]
     [(eq? t 'ink) "rgb(0)"]
     [(eq? t 'pt) "Pt { x: 0.0, y: 0.0 }"]
+    [(eq? t 'region) "no_region()"]
+    [(row? t)
+     (format "~a { ~a }" (type-text t)
+             (join-strings
+              (map (lambda (t* n) (format "~a: ~a" (row-field t n)
+                                          (zero-text t*)))
+                   (cdr t) (iota (length (cdr t))))
+              ", "))]
     [(eq? (car t) 'slice) "[]"]
     [(eq? (car t) 'opt) (none-text (cadr t))]
     [(ref? t) "null"]
@@ -1523,6 +1718,7 @@
 (define (datum-text d t)
   (cond
     [(eq? d #f) (cond [(eq? t 'bool) "false"]
+                      [(eq? t 'ink) "clear_ink()"]
                       [(and (pair? t) (eq? (car t) 'opt))
                        (none-text (cadr t))]
                       [else "none"])]
@@ -1544,6 +1740,8 @@
                    [(font) (format "font(\"~a\")" d)]
                    [else (format "\"~a\"" d)])]
     [(eq? t 'plist) (list-literal d)]
+    [(eq? t 'mark) (format "mark_~a(~a)" (car d)
+                           (number-text (cdr d) 'float))]
     [(eq? t 'pt) (format "Pt { x: ~a, y: ~a }" (number-text (car d) 'float)
                          (number-text (cdr d) 'float))]
     [(and (pair? t) (eq? (car t) 'pair))
@@ -1615,9 +1813,12 @@
                                      (cdr as)))))])
        (case (caddr x)
          [(keyed)
-          (let ([s (format "~a(~a)" (list-ref x 4)
-                           (join-strings texts ", "))])
-            (case (keyed-type x args)
+          (let* ([t (keyed-type x args)]
+                 [s (format "~a~a(~a)" (list-ref x 4)
+                            (if (memq t '(font symbol))
+                                (format "_~a" t) "")
+                            (join-strings texts ", "))])
+            (case t
               [(bool) (cons (string-append s " != 0.0") 7)]
               [(int) (cons (string-append s " as int") 12)]
               [else s]))]
@@ -1627,7 +1828,11 @@
              (format "~a(~a)~a" (list-ref x 5)
                      (join-strings (list-head texts n) ", ")
                      (apply string-append
-                            (map (lambda (s) (format ".stop(~a)" s))
+                            (map (lambda (s)
+                                   (format ".~a(~a)"
+                                           (if (> (length x) 6)
+                                               (list-ref x 6) "stop")
+                                           s))
                                  (list-tail texts n)))))]
          [else
           (format "~a(~a)" (if (> (length x) 4) (list-ref x 4)
@@ -1641,8 +1846,10 @@
 ;; A pair of numbers is a point, unless both are whole.
 (define (point? a b)
   (and (numeric? a) (numeric? b) (or (eq? a 'float) (eq? b 'float))))
+(define (mark? a b) (and (eq? a 'symbol) (or (eq? b 'ink) (numeric? b))))
 (define (point t)
   (cond [(not (pair? t)) t]
+        [(and (eq? (car t) 'pair) (mark? (cadr t) (caddr t))) 'mark]
         [(and (eq? (car t) 'pair) (point? (cadr t) (caddr t))) 'pt]
         [(eq? (car t) 'rec) t]
         [else (cons (car t) (map point (cdr t)))]))
@@ -1717,7 +1924,8 @@
        (cons "[]" 99)]
       [(and (eq? (car e) 'prim) (memq (cadr e) list-makers)
             (or (eq? from 'pt)
-                (and (pair? from) (memq (car from) '(slice pair)))))
+                (memq from '(mark region))
+                (and (pair? from) (memq (car from) '(slice pair row)))))
        (cons (say-list e t) 99)]
       [else (convert (say* e) from t)])))
 
@@ -1869,6 +2077,12 @@
     [(and (memq op '(cons cons*)) (eq? t* 'pt))
      (format "Pt { x: ~a, y: ~a }" (say-as (car args) 'float)
              (say-as (cadr args) 'float))]
+    [(and (eq? op 'cons) (eq? t* 'mark))
+     (format "mark_~a(~a)" (cadar args)
+             (say-as (cadr args) (if (eq? (cadar args) 'ink) 'ink 'float)))]
+    [(and (eq? op 'list) (row? t*)) (row-text t* args)]
+    [(and (eq? op 'cons) (eq? t* 'region))
+     (format "region_of(~a, ~a)" (say (car args)) (say (cadr args)))]
     [(and (memq op '(cons cons*)) (eq? (car t*) 'pair))
      (format "~a { head: ~a, tail: ~a }" (pair-struct t*)
              (say-as (car args) (cadr t*))
@@ -1916,7 +2130,7 @@
   (case (car e)
     [(const) (let ([d (cadr e)])
                (or (not (or (pair? d) (vector? d))) (plist? d)
-                   (eq? (point (datum-type-raw d)) 'pt)))]
+                   (memq (point (datum-type-raw d)) '(pt mark))))]
     [(var) #t]
     [(not) (simple? (cadr e))]
     [(if) (and (for-all simple? (cdr e))
@@ -1934,8 +2148,8 @@
           (case (cadr e)
             [(cons cons*)
              (let ([t (strip-opt (type e))])
-               (or (eq? t 'pt) (and (pair? t) (eq? (car t) 'pair))))]
-            [(list) (null? (cddr e))]
+               (or (memq t '(pt mark)) (and (pair? t) (eq? (car t) 'pair))))]
+            [(list) (or (null? (cddr e)) (row? (strip-opt (type e))))]
             [(vector flvector box make-vector make-fxvector make-flvector
               make-bytevector reverse append apply-append apply-flvector
               errorf vector-set! string-set! set-box! fx-set! fl-set! void)
@@ -2614,7 +2828,7 @@
 
 (define (reset!)
   (for-each hashtable-clear! (list globals records accessors functions tests
-                                   constants box-names))
+                                   constants box-names rests))
   (set! order '())
   (set! pair-structs '())
   (set! names-taken '()))
@@ -2623,10 +2837,12 @@
 (define (translate description)
   (reset!)
   (set! port-info (cdr description))
-  (for-each (lambda (path)
-              (for-each (lambda (d) (take-definition! (car d) (cdr d)))
-                        (read-library path)))
-            (info 'from))
+  (let ([forms (map (lambda (d) (cons (car d) (reworded (cdr d))))
+                    (apply append (map read-library (info 'from))))])
+    (for-each (lambda (d) (take-definition! (car d) (cdr d))) forms)
+    (for-each (lambda (d) (take-definition! '() d)) (info 'also))
+    (for-each (lambda (c) (take-colors! (car c) (cdr c) (map cdr forms)))
+              (info 'own-colors)))
   ;; a record or a value given types by hand
   (for-each
    (lambda (h)
@@ -2692,15 +2908,35 @@
                               (fun-out-set! f m)))))))
                 fs)
       (let ([outs (map fun-out fs)])
+        ;; one named as what it calls elsewhere would call itself
+        (for-each
+         (lambda (e)
+           (let ([there (if (and (> (length e) 4) (string? (list-ref e 4)))
+                            (list-ref e 4)
+                            (snake (car e)))])
+             (when (and (member there outs)
+                        (not (hashtable-ref functions (car e) #f)))
+               (fail "a procedure would be ~a, which is ~s's (use as)" there
+                     (car e)))))
+         (info 'extern))
         (let twice ([os outs])
           (unless (null? os)
             (when (member (car os) (cdr os))
               (fail "two procedures would be ~a" (car os)))
             (twice (cdr os))))
-        (let* ([bodies
+        (let* ([known (append (map var-out
+                                   (vector->list (hashtable-values constants)))
+                              (map (lambda (e) (if (> (length e) 4)
+                                                   (let ([n (list-ref e 4)])
+                                                     (if (string? n) n ""))
+                                                   (snake (car e))))
+                                   (info 'extern))
+                              (if (memq 'sch_draw (info 'imports)) '("font") '())
+                              outs)]
+               [bodies
                 (map (lambda (f)
                        (unless (fun-parent f)
-                         (set! names-taken outs))
+                         (set! names-taken known))
                        (cons f #f))
                      fs)]
                [families
@@ -2711,7 +2947,7 @@
                [text
                 (apply append
                        (map (lambda (family)
-                              (set! names-taken outs)
+                              (set! names-taken known)
                               ;; the outer one names what the inner share
                               (let* ([f (car family)]
                                      [first (write-function f)]
@@ -2735,14 +2971,23 @@
                [pairs
                 (apply append
                        (map (lambda (p)
-                              (list (format "struct ~a { head: ~a, tail: ~a }"
-                                            (car p) (type-text (cadr (cdr p)))
-                                            (type-text (caddr (cdr p))))
-                                    ""))
+                              (list (struct-text (car p) (cdr p)) ""))
                             pair-structs))]
                [all (append (header description) recs pairs consts text)])
           (made-constants-called
            (join-strings all "\n")))))))
+
+(define (struct-text name t)
+  (format "struct ~a { ~a }" name
+          (join-strings
+           (map (lambda (t* n)
+                  (format "~a: ~a"
+                          (if (eq? (car t) 'pair)
+                              (list-ref '("head" "tail") n)
+                              (row-field t n))
+                          (type-text t*)))
+                (cdr t) (iota (length (cdr t))))
+           ", ")))
 
 ;; A value that is made is asked for by calling its function. The names
 ;; are the module's own, so a use is the name with no call after it.

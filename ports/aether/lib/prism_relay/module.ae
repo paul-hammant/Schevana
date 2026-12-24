@@ -144,7 +144,7 @@ glass_side_light(sides: int, r: float, phase: float, surge: float,
 // flare from it and settle to a glow that stays.
 glass(x: int, y: int, cells: int[], cols: int, rows: int, pitch: float,
         selected: int, hover: int, phase: float, swing_cell: int, swing: float,
-        surge: float, solved: int, ring: int, burst: float) -> int {
+        surge: float, solved: int, ring2: int, burst: float) -> int {
     gx = (x as float + 0.5) / pitch
     gy = (y as float + 0.5) / pitch
     col = math.floor(gx)
@@ -161,12 +161,12 @@ glass(x: int, y: int, cells: int[], cols: int, rows: int, pitch: float,
     sides = shr(word, 8) & 65535
     far = (shr(word, 24) & 255) as float
     is_lit = sides != 0
-    east = glass_side_light(sides, r, phase, surge, pitch, far, 0, u, av)
-    south = glass_side_light(sides, r, phase, surge, pitch, far, 1, v, au)
-    west = glass_side_light(sides, r, phase, surge, pitch, far, 2, -u, av)
-    north = glass_side_light(sides, r, phase, surge, pitch, far, 3, -v, au)
-    beam = fmax(fmax(fmax(east, south), west), north)
-    charged = fmax(fmax(fmax(east * glass_side_gold(sides, solved, surge, far, 0, u), south * glass_side_gold(sides, solved, surge, far, 1, v)), west * glass_side_gold(sides, solved, surge, far, 2, -u)), north * glass_side_gold(sides, solved, surge, far, 3, -v))
+    east2 = glass_side_light(sides, r, phase, surge, pitch, far, 0, u, av)
+    south2 = glass_side_light(sides, r, phase, surge, pitch, far, 1, v, au)
+    west2 = glass_side_light(sides, r, phase, surge, pitch, far, 2, -u, av)
+    north2 = glass_side_light(sides, r, phase, surge, pitch, far, 3, -v, au)
+    beam = fmax(fmax(fmax(east2, south2), west2), north2)
+    charged = fmax(fmax(fmax(east2 * glass_side_gold(sides, solved, surge, far, 0, u), south2 * glass_side_gold(sides, solved, surge, far, 1, v)), west2 * glass_side_gold(sides, solved, surge, far, 2, -u)), north2 * glass_side_gold(sides, solved, surge, far, 3, -v))
     cool = beam - charged
     is_half = tile == half_slash || tile == half_backslash
     is_mirror = is_half || tile == slash || tile == backslash
@@ -213,9 +213,9 @@ glass(x: int, y: int, cells: int[], cols: int, rows: int, pitch: float,
         cursor = 0.0
     }
     plate = 0.045 + 0.022 * (1.0 - gy / rows as float) + 0.045 * glass_band(pitch, fabs_of(edge - 0.48), 0.006) + 0.02 * clamp01(1.0 - 1.6 * r * r)
-    is_burst = burst >= 0.0 && ring >= 0
-    bx = gx - imod(ring, cols) as float - 0.5
-    by = gy - (ring / cols) as float - 0.5
+    is_burst = burst >= 0.0 && ring2 >= 0
+    bx = gx - imod(ring2, cols) as float - 0.5
+    by = gy - (ring2 / cols) as float - 0.5
     bd = math.sqrt(bx * bx + by * by)
     flash = if is_burst { clamp01(1.0 - 0.8 * burst) } else { 0.0 }
     let wave2: float = 0.0
@@ -247,10 +247,10 @@ glass(x: int, y: int, cells: int[], cols: int, rows: int, pitch: float,
 paint_glass(pix: byte[], pixels: int, from: int, to: int, cells: int[],
         cols: int, rows: int, pitch: float, selected: int, hover: int,
         phase: float, swing_cell: int, swing: float, surge: float, solved: int,
-        ring: int, burst: float) {
+        ring2: int, burst: float) {
     for (py = from; py < to; py++) {
         for (px = 0; px < pixels; px++) {
-            put_pixel(pix, 4 * (py * pixels + px), glass(px, py, cells, cols, rows, pitch, selected, hover, phase, swing_cell, swing, surge, solved, ring, burst))
+            put_pixel(pix, 4 * (py * pixels + px), glass(px, py, cells, cols, rows, pitch, selected, hover, phase, swing_cell, swing, surge, solved, ring2, burst))
         }
     }
 }
@@ -922,7 +922,7 @@ generate(n: int) -> Chamber {
                         continue around
                     } else {
                         i = cells[k]
-                        board![i] = decoys[random_(r, string.length(decoys))]
+                        board![i] = decoys[random_(r, letters(decoys))]
                         more, solutions2 = solve(board!, cols, most)
                         let it: bool = false
                         if more != none {

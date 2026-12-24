@@ -131,12 +131,12 @@ bin_at(shapes: float[], j2: int, k: int) -> float {
 // in most + 1 words per tile. A tile writes only its own words, so that
 // no two cells write the same word.
 bin(tx: int, ty: int, shapes: float[], tiles: int[], n: int, across: int,
-        most: int, tile: float) {
+        most: int, tile2: float) {
     base = (tx + ty * across) * (most + 1)
-    x0 = tx as float * tile
-    y0_ = ty as float * tile
-    x1 = x0 + tile
-    y1_ = y0_ + tile
+    x0 = tx as float * tile2
+    y0_ = ty as float * tile2
+    x1 = x0 + tile2
+    y1_ = y0_ + tile2
     let it: int = 0
     j = 0
     c = 0
@@ -316,7 +316,7 @@ view_around(a5: float) -> float {
 // haze leaves. They are all one ink, so which is in front doesn't
 // matter: the scene shows through each bird by what the bird leaves.
 view(x: int, y: int, shapes: float[], tiles: int[], across: int, most: int,
-        tile: int, h: int, top: int, middle: int, low: int, ink_: int,
+        tile2: int, h: int, top: int, middle: int, low: int, ink_: int,
         left: float, step: float, drift: float, time_: float,
         horizon2: float) -> int {
     px = x as float + 0.5
@@ -324,7 +324,7 @@ view(x: int, y: int, shapes: float[], tiles: int[], across: int, most: int,
     hf = if h > 1 { h as float } else { 1.0 }
     hy = hf * horizon2
     is_sea = py > hy
-    base = (x / tile + y / tile * across) * (most + 1)
+    base = (x / tile2 + y / tile2 * across) * (most + 1)
     count = tiles[base]
     bearing = left + px * step
     focal = 1.0 / step
@@ -424,12 +424,12 @@ view(x: int, y: int, shapes: float[], tiles: int[], across: int, most: int,
 // Fills rows [from, to) of a picture across pixels wide with
 // view's paint.
 paint_view(pix: byte[], pixels: int, from: int, to: int, shapes: float[],
-        tiles: int[], across: int, most: int, tile: int, h: int, top: int,
+        tiles: int[], across: int, most: int, tile2: int, h: int, top: int,
         middle: int, low: int, ink_: int, left: float, step: float,
         drift: float, time_: float, horizon2: float) {
     for (py = from; py < to; py++) {
         for (px = 0; px < pixels; px++) {
-            put_pixel(pix, 4 * (py * pixels + px), view(px, py, shapes, tiles, across, most, tile, h, top, middle, low, ink_, left, step, drift, time_, horizon2))
+            put_pixel(pix, 4 * (py * pixels + px), view(px, py, shapes, tiles, across, most, tile2, h, top, middle, low, ink_, left, step, drift, time_, horizon2))
         }
     }
 }
@@ -506,7 +506,7 @@ steer(i: int, row: int, flock: float[], next: float[], n: int, cohesion: float,
         back_off: float, fov: float, cone: float, cohesion_reach: float,
         alignment_reach: float, separation_reach: float, clear_reach: float,
         back_reach: float, home: float, min_speed: float, max_speed: float,
-        space: float, dt: float) {
+        space2: float, dt: float) {
     x = steer_at(flock, i, 0)
     y = steer_at(flock, i, 1)
     z = steer_at(flock, i, 2)
@@ -542,7 +542,7 @@ steer(i: int, row: int, flock: float[], next: float[], n: int, cohesion: float,
         j = j + 1
     }
     r = math.sqrt(x * x + y * y + z * z)
-    pull = home * fmax(r - space, 0.0) / fmax(r, 1.0)
+    pull = home * fmax(r - space2, 0.0) / fmax(r, 1.0)
     nx = vx + dt * (steer_toward(cx, cn, x, cohesion) + steer_toward(ax, an, vx, alignment) + px - x * pull)
     ny = vy + dt * (steer_toward(cy, cn, y, cohesion) + steer_toward(ay, an, vy, alignment) + py - y * pull)
     nz = vz + dt * (steer_toward(cz, cn, z, cohesion) + steer_toward(az, an, vz, alignment) + pz - z * pull)
@@ -623,7 +623,7 @@ place_at(flock: float[], i: int, k3: int) -> float {
 place(i: int, row: int, flock: float[], shapes: float[], ex: float, ey: float,
         ez: float, rx: float, ry: float, rz: float, ux: float, uy: float,
         uz: float, fx: float, fy: float, fz: float, focal: float, cx: float,
-        cy: float, span: float, haze: float) {
+        cy: float, span2: float, haze2: float) {
     x = place_at(flock, i, 0)
     y = place_at(flock, i, 1)
     z = place_at(flock, i, 2)
@@ -653,24 +653,24 @@ place(i: int, row: int, flock: float[], shapes: float[], ex: float, ey: float,
     wide = fmin(fmax(0.5 + 0.6 * climb, 0.15), 0.9)
     lift = wide * math.sin(place_at(flock, i, 6))
     hand = 1.6 * lift
-    arm_out = 0.22 * span * math.cos(lift)
-    arm_up = 0.22 * span * math.sin(lift)
-    tip_out = arm_out + 0.28 * span * math.cos(hand)
-    tip_up = arm_up + 0.28 * span * math.sin(hand)
+    arm_out = 0.22 * span2 * math.cos(lift)
+    arm_up = 0.22 * span2 * math.sin(lift)
+    tip_out = arm_out + 0.28 * span2 * math.cos(hand)
+    tip_up = arm_up + 0.28 * span2 * math.sin(hand)
     mx = x - ex
     my = y - ey
     mz = z - ez
     depth = mx * fx + my * fy + mz * fz
     k = if depth > 1.0 { focal / depth } else { 0.0 }
-    chest = 0.06 * span
-    wrist = 0.1 * span
-    hand2 = -0.16 * span
+    chest = 0.06 * span2
+    wrist = 0.1 * span2
+    hand2 = -0.16 * span2
     chest_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, chest, 0.0, 0.0)
     chest_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, chest, 0.0, 0.0)
-    head_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, 0.28 * span, 0.0, 0.0)
-    head_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, 0.28 * span, 0.0, 0.0)
-    tail_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, -0.3 * span, 0.0, 0.0)
-    tail_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, -0.3 * span, 0.0, 0.0)
+    head_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, 0.28 * span2, 0.0, 0.0)
+    head_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, 0.28 * span2, 0.0, 0.0)
+    tail_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, -0.3 * span2, 0.0, 0.0)
+    tail_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, -0.3 * span2, 0.0, 0.0)
     left_wrist_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, wrist, 0.0 - arm_out, arm_up)
     left_wrist_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, wrist, 0.0 - arm_out, arm_up)
     left_tip_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, hand2, 0.0 - tip_out, tip_up)
@@ -679,9 +679,9 @@ place(i: int, row: int, flock: float[], shapes: float[], ex: float, ey: float,
     right_wrist_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, wrist, arm_out, arm_up)
     right_tip_x = place_screen_x(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cx, k, rx, ry, rz, hand2, tip_out, tip_up)
     right_tip_y = place_screen_y(mz, az, wz, qz, mx, ax, wx, qx, my, ay, wy, qy, cy, k, ux, uy, uz, hand2, tip_out, tip_up)
-    body = k * (0.075 * span)
+    body = k * (0.075 * span2)
     edge = fmax(body, 0.5) + 1.0
-    d = depth / haze
+    d = depth / haze2
     place_put(shapes, i, 0, if k > 0.0 { fmin(fmin(fmin(chest_x, head_x), fmin(tail_x, left_wrist_x)), fmin(fmin(left_tip_x, right_wrist_x), right_tip_x)) - edge } else { 1.0 })
     place_put(shapes, i, 1, fmin(fmin(fmin(chest_y, head_y), fmin(tail_y, left_wrist_y)), fmin(fmin(left_tip_y, right_wrist_y), right_tip_y)) - edge)
     place_put(shapes, i, 2, if k > 0.0 { fmax(fmax(fmax(chest_x, head_x), fmax(tail_x, left_wrist_x)), fmax(fmax(left_tip_x, right_wrist_x), right_tip_x)) + edge } else { -1.0 })
@@ -701,8 +701,8 @@ place(i: int, row: int, flock: float[], shapes: float[], ex: float, ey: float,
     place_put(shapes, i, 16, right_tip_x)
     place_put(shapes, i, 17, right_tip_y)
     place_put(shapes, i, 18, body)
-    place_put(shapes, i, 19, k * (0.07 * span))
-    place_put(shapes, i, 20, k * (0.045 * span))
-    place_put(shapes, i, 21, k * (0.012 * span))
+    place_put(shapes, i, 19, k * (0.07 * span2))
+    place_put(shapes, i, 20, k * (0.045 * span2))
+    place_put(shapes, i, 21, k * (0.012 * span2))
     place_put(shapes, i, 22, 1.0 / (1.0 + d * d))
 }

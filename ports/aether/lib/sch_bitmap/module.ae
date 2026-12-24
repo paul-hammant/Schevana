@@ -1,0 +1,121 @@
+// sch_bitmap: the bitmap fonts of the CADR, Genera, Medley and OLGX, read
+// from their text the first time each is asked for. A glyph is where its box
+// is from the pen and its rows, each a number whose highest bit is leftmost.
+
+exports (Face, Glyph, bitmap_face, face_glyph, face_width)
+
+import std.heap
+import std.string
+import sch_core (*)
+import font_cadr
+import font_genera
+import font_interlisp
+import font_open_look
+
+struct Glyph {
+    code: int
+    advance: int
+    left: int
+    top: int
+    width: int
+    rows: long[]
+}
+
+struct Face {
+    name: string
+    size: int
+    ascent: int
+    descent: int
+    glyphs: Glyph[]
+}
+
+var read_already: ptr[] = []
+
+text_of_face(name: string) -> string {
+    for s in [font_cadr.face_text(name), font_genera.face_text(name),
+              font_interlisp.face_text(name), font_open_look.face_text(name)] {
+        if s != "" { return s }
+    }
+    return ""
+}
+
+// The numbers of s from `at` up to a ";", the first five of them decimal and
+// the rest hexadecimal, and where the text goes on.
+numbers_from(s: string, at: int, out: long[]) -> int {
+    n = string.length(s)
+    i = at
+    let v: long = 0
+    minus = false
+    seen = 0
+    while i <= n {
+        c = if i < n { s[i] & 255 } else { 59 }
+        if c == 32 || c == 59 {
+            out[seen] = if minus { 0 - v } else { v }
+            seen = seen + 1
+            v = 0
+            minus = false
+            if c == 59 {
+                out[63] = seen as long
+                return i + 1
+            }
+        } else if c == 45 {
+            minus = true
+        } else {
+            digit = if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 }
+            v = v * (if seen < 5 { 10 } else { 16 }) + digit
+        }
+        i = i + 1
+    }
+    return i
+}
+
+read_face(name: string, s: string) -> *Face {
+    f = heap.new(Face)
+    f.name = name
+    f.glyphs = make([]Glyph, 0)
+    row = make([]long, 64)
+    at = numbers_from(s, 0, row)
+    f.size = row[0] as int
+    f.ascent = row[1] as int
+    f.descent = row[2] as int
+    while at < string.length(s) {
+        at = numbers_from(s, at, row)
+        rows = make([]long, 0)
+        n = row[63] as int
+        for (k = 5; k < n; k++) { rows.push(row[k]) }
+        inked = n > 5
+        f.glyphs.push(Glyph {
+            code: row[0] as int, advance: row[1] as int,
+            left: if inked { row[2] as int } else { 0 },
+            top: if inked { row[3] as int } else { 0 },
+            width: if inked { row[4] as int } else { 0 }, rows: rows })
+    }
+    return f
+}
+
+// The bitmap font named, or null if there is none.
+bitmap_face(name: string) -> *Face {
+    if name == "" { return null }
+    for p in read_already { if (p as *Face).name == name { return p as *Face } }
+    s = text_of_face(name)
+    if s == "" { return null }
+    f = read_face(name, s)
+    read_already.push(f as ptr)
+    return f
+}
+
+// The glyph of a character, or of what stands for those the font lacks.
+face_glyph(f: *Face, code: int) -> Glyph {
+    lack = f.glyphs[0]
+    for g in f.glyphs {
+        if g.code == code { return g }
+        if g.code == -1 { lack = g }
+    }
+    return lack
+}
+
+face_width(f: *Face, s: string) -> int {
+    w = 0
+    for c in letters_of(s) { w = w + face_glyph(f, c).advance }
+    return w
+}

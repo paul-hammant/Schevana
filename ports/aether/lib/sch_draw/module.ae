@@ -16,10 +16,13 @@ exports (
     font, font_of, font_line_height, text_width, text_fit, font_ascent,
     painting, paint_on, push_shift, push_scale, push_turn, pop_frame, push_clip,
     fill_box, stroke_box, fill_circle, stroke_circle, draw_line,
-    draw_polyline, fill_polygon, draw_text, draw_text_turned,
+    draw_polyline, fill_polygon, draw_text,
     text_draw_centered, fill_glow, draw_picture,
     Picture, fit_picture,
-    record_drawing, recorded, recording_done, drawn_count, only_first,
+    stipple, clear_ink, row, set_own_inks, rgb_of, ink_code, fill_gradient, text_ink,
+    text_face_extent, font_char_width, font_size, font_face, face_of,
+    font_itself, draw_scale, text_within, text_fit_spaced,
+    is_recording, note_shape, record_drawing, recorded, recording_done, drawn_count, only_first,
     hour_of, minute_of, second_of, moment
 )
 
@@ -31,6 +34,8 @@ import vg
 import vg.geom.polypath
 import sch_core (*)
 import sch_theme (theme_color, theme_font_size)
+import sch_look (look_text, look_number)
+import sch_bitmap (*)
 
 struct Pt { x: float, y: float }
 
@@ -41,6 +46,9 @@ struct Ink {
     around: bool
     x0: float, y0: float, x1: float, y1: float
     stops: float[]
+    // a pattern's rows, its # in the color, and the color between them
+    rows: string[]
+    paper: float[]
 }
 
 struct Font { family: string, size: float, flags: int }
@@ -58,7 +66,7 @@ second_of(m: Moment) -> int { return m.second }
 
 solid(r: float, g: float, b: float, a: float) -> Ink {
     return Ink { r: r, g: g, b: b, a: a, around: false, x0: 0.0, y0: 0.0,
-                 x1: 0.0, y1: 0.0, stops: [] }
+                 x1: 0.0, y1: 0.0, stops: [], rows: [], paper: [] }
 }
 
 rgb(c: int) -> Ink {
@@ -66,7 +74,67 @@ rgb(c: int) -> Ink {
                  (c & 255) / 255.0, 1.0)
 }
 
-ink(name: string) -> Ink { return rgb(theme_color(name)) }
+// The colors that the style in use adds to a palette's.
+var own_names: string[] = []
+var own_inks: Ink[] = []
+
+set_own_inks(names: string[], inks: Ink[]) {
+    own_names = names
+    own_inks = inks
+}
+
+ink(name: string) -> Ink {
+    for (i = 0; i < own_names.len; i++) {
+        if own_names[i] == name { return own_inks[i] }
+    }
+    return rgb(theme_color(name))
+}
+
+rgb_of(r: int, g: int, b: int) -> Ink { return rgb((r << 16) | (g << 8) | b) }
+
+// A solid color as 0xRRGGBB.
+ink_code(c: Ink) -> int {
+    return (level(c.r) << 16) | (level(c.g) << 8) | level(c.b)
+}
+
+// A pattern of c1 on c2: rows of #, for c1, and anything else, a character
+// to a pixel, given one by one with stop. From afar, and for what isn't a
+// box, it is the color that the two make together.
+stipple(c1: Ink, c2: Ink) -> Ink {
+    out = c1
+    out.rows = make([]string, 0)
+    out.paper = floats([c1.r, c1.g, c1.b, c1.a, c2.r, c2.g, c2.b, c2.a])
+    return out
+}
+
+// No color at all: a pattern's paper that shows what is under it.
+clear_ink() -> Ink { return solid(0.0, 0.0, 0.0, 0.0) }
+
+row(p: Ink, cells: string) -> Ink {
+    out = p
+    rows = make([]string, 0)
+    for r in p.rows { rows.push(r) }
+    rows.push(cells)
+    out.rows = rows
+    all = 0
+    inked = 0
+    for r in out.rows {
+        for (i = 0; i < string.length(r); i++) {
+            all = all + 1
+            if r[i] == 35 { inked = inked + 1 }
+        }
+    }
+    k = inked as float / all
+    c = p.paper
+    if c[7] == 0.0 {
+        out.a = c[3] * k
+    } else {
+        out.r = c[4] + k * (c[0] - c[4])
+        out.g = c[5] + k * (c[1] - c[5])
+        out.b = c[6] + k * (c[2] - c[6])
+    }
+    return out
+}
 
 // A color of an icon's: fainter when its flags say it is dim.
 icon_ink(flags: string[], c: Ink) -> Ink {
@@ -91,12 +159,14 @@ blend(c1: Ink, c2: Ink, t: float) -> Ink {
 
 linear_gradient(x0: float, y0: float, x1: float, y1: float) -> Ink {
     return Ink { r: 0.0, g: 0.0, b: 0.0, a: 1.0, around: false, x0: x0,
-                 y0: y0, x1: x1, y1: y1, stops: make([]float, 0) }
+                 y0: y0, x1: x1, y1: y1, stops: make([]float, 0),
+                 rows: [], paper: [] }
 }
 
 radial_gradient(cx: float, cy: float, r: float) -> Ink {
     return Ink { r: 0.0, g: 0.0, b: 0.0, a: 1.0, around: true, x0: cx, y0: cy,
-                 x1: r, y1: 0.0, stops: make([]float, 0) }
+                 x1: r, y1: 0.0, stops: make([]float, 0),
+                 rows: [], paper: [] }
 }
 
 // g with another color after those it has, all of them evenly spaced.
@@ -129,22 +199,51 @@ points(ps: Pt[]) -> Pt[] {
 const MONO: int = 1
 const BOLD: int = 2
 
+// The font of a role: the style's own, when it names one (a face and a size,
+// or another role), and else its family's at the size of the theme.
 font(role: string) -> Font {
-    ui_size = theme_font_size("ui")
-    mono_size = theme_font_size("mono")
-    return match role {
-        "ui-small" -> Font { family: "", size: ui_size - 2.0, flags: 0 }
-        "ui-bold" -> Font { family: "", size: ui_size, flags: BOLD }
-        "title" -> Font { family: "", size: ui_size, flags: BOLD }
-        "heading" -> Font { family: "", size: ui_size + 5.0, flags: BOLD }
-        "big" -> Font { family: "", size: 2.0 * ui_size, flags: BOLD }
-        "huge" -> Font { family: "serif", size: 360.0, flags: BOLD }
-        "mono" -> Font { family: "", size: mono_size, flags: MONO }
-        "mono-small" -> Font { family: "", size: mono_size - 2.0, flags: MONO }
-        "mono-bold" -> Font { family: "", size: mono_size, flags: MONO | BOLD }
-        _ -> Font { family: "", size: ui_size, flags: 0 }
+    own = look_text(role)
+    if role == "open-look-glyph-font" {
+        // OLGX's glyphs come in four sizes: the one nearest the text's
+        n = theme_font_size("ui")
+        size = if n < 11.0 { 10 } else if n < 13.5 { 12 } else if n < 16.5 { 14 } else { 19 }
+        return Font { family: "OPEN LOOK Glyph ${size}", size: size as float, flags: 0 }
     }
+    if own != "" {
+        cut = string.index_of(own, "|")
+        if cut < 0 { return font(own) }
+        size, _bad = string.to_float(string.substring(own, cut + 1, string.length(own)))
+        return Font { family: string.substring(own, 0, cut), size: size, flags: 0 }
+    }
+    mono = role == "mono" || role == "mono-small" || role == "mono-bold" || role == "mono-italic"
+    base = theme_font_size(if mono { "mono" } else { "ui" })
+    by = match role {
+        "ui-small" -> -2.0
+        "ui-small-bold" -> -2.0
+        "mono-small" -> -2.0
+        "heading" -> 5.0
+        "big" -> base
+        _ -> 0.0
+    }
+    bold = role == "ui-bold" || role == "title" || role == "heading" || role == "big" || role == "ui-small-bold" || role == "mono-bold"
+    if role == "huge" { return Font { family: "serif", size: 360.0, flags: BOLD } }
+    return Font { family: "", size: base + by,
+                  flags: (if mono { MONO } else { 0 }) | (if bold { BOLD } else { 0 }) }
 }
+
+font_itself(f: Font) -> Font { return f }
+font_size(f: Font) -> float { return f.size }
+font_face(f: Font) -> string { return f.family }
+face_of(family: string, size: float) -> Font {
+    // a face with no name of its own is the code font: only that is asked for
+    // by its family
+    return Font { family: family, size: size, flags: if family == "" { MONO } else { 0 } }
+}
+
+// How many pixels a dot of a bitmap font is at f's size.
+dot(f: Font, b: *Face) -> float { return f.size / b.size }
+
+font_char_width(f: Font) -> float { return text_width("M", f) }
 
 font_of(family: string, size: int, weight: string) -> Font {
     return Font { family: if family == "sans-serif" { "" } else { family },
@@ -160,10 +259,15 @@ var drawn: int = 0
 
 font_line_height(f: Font) -> float {
     if recording { return 1.2 * f.size }
+    b = bitmap_face(f.family)
+    if b != null { return dot(f, b) * (b.ascent + b.descent) }
     return math.ceil(vg.font_height(f.size))
 }
 
 font_ascent(f: Font) -> float {
+    if recording { return 0.95 * f.size }
+    b = bitmap_face(f.family)
+    if b != null { return dot(f, b) * b.ascent }
     return vg.font_ascent(f.size)
 }
 
@@ -171,6 +275,8 @@ font_ascent(f: Font) -> float {
 // fixed one has one width for all.
 text_width(s: string, f: Font) -> float {
     if recording { return 0.6 * f.size * letters(s) }
+    b = bitmap_face(f.family)
+    if b != null { return dot(f, b) * face_width(b, s) }
     if (f.flags & MONO) != 0 {
         return 0.602 * f.size * letters(s)
     }
@@ -180,14 +286,76 @@ text_width(s: string, f: Font) -> float {
 
 // s, cut with an ellipsis to fit in w.
 text_fit(s: string, w: float, f: Font) -> string {
-    if text_width(s, f) <= w { return s }
+    return text_fit_spaced(s, w, f, 0.0)
+}
+
+// How far a face's letters reach above and below the baseline.
+text_face_extent(f: Font) -> (float, float) {
+    if recording { return (0.95 * f.size, 0.25 * f.size) }
+    up = font_ascent(f)
+    return (up, font_line_height(f) - up)
+}
+
+// s cut to what could fit in w at all, so that a very long text is not
+// measured whole.
+text_within(s: string, w: float) -> string {
+    most = imax(0, math.ceil(w) as int + 1)
+    return if letters(s) > most { first_letters(s, most) } else { s }
+}
+
+// The ink of s: how far right of the pen it begins, how far below the
+// baseline (above it is less than 0), its width and its height.
+text_ink(s: string, f: Font) -> (float, float, float, float) {
+    if recording { return (0.0, -0.7 * f.size, text_width(s, f), 0.7 * f.size) }
+    b = bitmap_face(f.family)
+    x0 = INFINITE
+    y0 = INFINITE
+    x1 = -INFINITE
+    y1 = -INFINITE
+    if b != null {
+        k = dot(f, b)
+        pen = 0
+        for c in letters_of(s) {
+            g = face_glyph(b, c)
+            if g.rows.len > 0 {
+                x0 = fmin(x0, k * (pen + g.left))
+                x1 = fmax(x1, k * (pen + g.left + g.width))
+                y0 = fmin(y0, -k * g.top)
+                y1 = fmax(y1, k * (g.rows.len - g.top))
+            }
+            pen = pen + g.advance
+        }
+    } else {
+        pp = vg.text_polypath(s, 0.0, 0.0, f.size)
+        if polypath.pp_nctrs(pp) > 0 {
+            last = polypath.pp_ctr_end(pp, polypath.pp_nctrs(pp) - 1)
+            for (i = 0; i <= last; i++) {
+                x0 = fmin(x0, polypath.pp_x(pp, i))
+                x1 = fmax(x1, polypath.pp_x(pp, i))
+                y0 = fmin(y0, polypath.pp_y(pp, i))
+                y1 = fmax(y1, polypath.pp_y(pp, i))
+            }
+        }
+        polypath.pp_free(pp)
+    }
+    if x1 < x0 { return (0.0, 0.0, 0.0, 0.0) }
+    return (x0, y0, x1 - x0, y1 - y0)
+}
+
+// As text_fit, for letters set `gap` further apart.
+text_fit_spaced(s: string, w: float, f: Font, gap: float) -> string {
+    if s == "" || spaced(s, f, gap) <= w { return s }
     n = letters(s)
     while n > 0 {
         n = n - 1
         cut = "${first_letters(s, n)}…"
-        if text_width(cut, f) <= w { return cut }
+        if spaced(cut, f, gap) <= w { return cut }
     }
     return "…"
+}
+
+spaced(s: string, f: Font, gap: float) -> float {
+    return text_width(s, f) + gap * (letters(s) - 1)
 }
 
 // ---- what is painted, and where its corner is
@@ -260,6 +428,9 @@ pop_frame() {
     frames = kept
 }
 
+// How many of the canvas's pixels one of the drawing's is.
+draw_scale() -> float { return scale }
+
 // Where the point (x, y) is on the canvas.
 mx(x: float, y: float) -> float {
     if turn == 0.0 { return at_x + scale * x }
@@ -276,6 +447,7 @@ record_drawing() {
     recording = true
     record = make([]string, 0)
 }
+is_recording() -> bool { return recording }
 recorded() -> string[] { return record }
 recording_done() { recording = false }
 drawn_count() -> int { return drawn }
@@ -319,6 +491,11 @@ noted(what: string, numbers: float[], c: Ink) -> bool {
     return true
 }
 
+// Notes something that is drawn elsewhere, while the drawing is recorded.
+note_shape(what: string, numbers: float[], c: Ink) {
+    if recording { _n = noted(what, numbers, c) }
+}
+
 // ---- shapes
 
 to(x: float, y: float) { ui.canvas_line_to(canvas, mx(x, y), my(x, y)) }
@@ -353,9 +530,16 @@ box_path(x: float, y: float, w: float, h: float, r0: float) {
 }
 
 // Fills the path at hand.
-fill_path(c: Ink) {
+fill_path(c: Ink) { paint_path(c, 0.0) }
+
+// Fills the path, or strokes it when width is more than 0.
+paint_path(c: Ink, width: float) {
     if c.stops.len == 0 {
-        ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
+        if width > 0.0 {
+            ui.canvas_stroke(canvas, c.r, c.g, c.b, c.a, width)
+        } else {
+            ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
+        }
         return
     }
     n = c.stops.len / 4
@@ -372,13 +556,60 @@ fill_path(c: Ink) {
     if c.around {
         r = scale * c.x1
         ui.canvas_fill_radial_gradient(canvas, x0, y0, r, x0, y0, n, offsets, colors,
-                                       0.0, 0, 0, 0, r, r, 0.0)
+                                       width, 0, 0, 0, r, r, 0.0)
     } else {
         ui.canvas_fill_linear_gradient(canvas, x0, y0, mx(c.x1, c.y1), my(c.x1, c.y1), n,
-                                       offsets, colors, 0.0, 0, 0, 0)
+                                       offsets, colors, width, 0, 0, 0)
     }
     floatarr.floatarr_free(offsets)
     floatarr.floatarr_free(colors)
+}
+
+// The pictures of patterns that canvases are still to show, by what they are
+// of: a canvas reads one when it is painted.
+struct Tile { name: string, pix: byte[], w: int, h: int }
+var tiles: Tile[] = []
+
+// A pattern's rows over a box, from the canvas's corner on, so that boxes
+// beside each other go on with one pattern.
+fill_pattern(x: float, y: float, w: float, h: float, c: Ink) {
+    x0 = math.floor(mx(x, y)) as int
+    y0 = math.floor(my(x, y)) as int
+    wide = math.ceil(scale * w) as int
+    high = math.ceil(scale * h) as int
+    name = "${wide}x${high}+${x0}+${y0} ${ink_text(c)} ${c.rows[0]}${c.rows.len}"
+    for t in tiles {
+        if t.name == name {
+            show_tile(t, x0, y0)
+            return
+        }
+    }
+    pix = make([]byte, 4 * wide * high)
+    // a pattern's cells are the canvas's pixels, or fewer drawn small
+    for (j = 0; j < high; j++) {
+        cells = c.rows[imod(y0 + j, c.rows.len)]
+        n = string.length(cells)
+        for (i = 0; i < wide; i++) {
+            k = if cells[imod(x0 + i, n)] == 35 { 0 } else { 4 }
+            at = 4 * (j * wide + i)
+            for (q = 0; q < 4; q++) { pix[at + q] = level(c.paper[k + q]) as byte }
+        }
+    }
+    t = Tile { name: name, pix: pix, w: wide, h: high }
+    if tiles.len > 64 { tiles = make([]Tile, 0) }
+    tiles.push(t)
+    show_tile(t, x0, y0)
+}
+
+show_tile(t: Tile, x: int, y: int) {
+    ui.canvas_image_smoothing(canvas, 0)
+    ui.canvas_draw_image_scaled_ptr(canvas, x as float, y as float,
+        t.w as float, t.h as float, t.w, t.h, t.pix as ptr, 4 * t.w * t.h)
+}
+
+// A box from one color at its top to another at its bottom.
+fill_gradient(x: float, y: float, w: float, h: float, top: Ink, bottom: Ink) {
+    fill_box(x, y, w, h, linear_gradient(x, y, x, y + h).stop(top).stop(bottom))
 }
 
 fill_box(x: float, y: float, w: float, h: float, c: Ink, r: float = 0.0) {
@@ -386,6 +617,10 @@ fill_box(x: float, y: float, w: float, h: float, c: Ink, r: float = 0.0) {
         return
     }
     if w <= 0.0 || h <= 0.0 { return }
+    if c.rows.len > 0 {
+        fill_pattern(x, y, w, h, c)
+        return
+    }
     if r <= 0.0 && c.stops.len == 0 && turn == 0.0 {
         ui.canvas_fill_rect(canvas, mx(x, y), my(x, y), scale * w, scale * h, c.r,
                             c.g, c.b, c.a)
@@ -402,7 +637,7 @@ stroke_box(x: float, y: float, w: float, h: float, c: Ink, width: float = 1.0,
                         scale * r], c) { return }
     k = width / 2.0
     box_path(x + k, y + k, w - width, h - width, r - k)
-    ui.canvas_stroke(canvas, c.r, c.g, c.b, c.a, scale * width)
+    paint_path(c, scale * width)
 }
 
 circle_path(x: float, y: float, r: float) {
@@ -517,41 +752,67 @@ draw_picture(pix: byte[], across: int, down: int, x: float, y: float,
 
 // ---- text: its top left corner is at (x, y)
 
-draw_text(x: float, y: float, s: string, c: Ink, f: Font) {
+// Returns where the text ends.
+draw_text(x: float, y: float, s: string, c: Ink, f: Font) -> float {
+    end = x + text_width(s, f)
     if recording {
         _n = noted("text ${s} |", [mx(x, y), my(x, y), scale * f.size], c)
-        return
+        return end
     }
     drawn = drawn + 1
-    if skipped() { return }
+    if skipped() { return end }
+    if turn != 0.0 {
+        up = vg.font_ascent(f.size)
+        pp = vg.text_polypath(s, 0.0, 0.0, scale * f.size)
+        turned_path(pp, mx(x, y + up), my(x, y + up))
+        ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
+        return end
+    }
+    b = bitmap_face(f.family)
+    if b != null {
+        draw_dots(b, x, y, s, c, dot(f, b))
+        return end
+    }
     ui.canvas_fill_text(canvas, s, mx(x, y),
                         my(x, y) + vg.font_ascent(scale * f.size),
                         scale * f.size, f.flags, f.family, c.r, c.g, c.b, c.a)
+    return end
+}
+
+// s in a bitmap font, each run of a row's pixels a box k high.
+draw_dots(b: *Face, x: float, y: float, s: string, c: Ink, k: float) {
+    pen = 0
+    for code in letters_of(s) {
+        g = face_glyph(b, code)
+        for (j = 0; j < g.rows.len; j++) {
+            from = -1
+            for (i = 0; i <= g.width; i++) {
+                on = i < g.width && ((g.rows[j] >> (g.width - 1 - i)) & 1) == 1
+                if on && from < 0 { from = i }
+                if !on && from >= 0 {
+                    dots(x + k * (pen + g.left + from), y + k * (b.ascent - g.top + j),
+                         k * (i - from), k, c)
+                    from = -1
+                }
+            }
+        }
+        pen = pen + g.advance
+    }
+}
+
+dots(x: float, y: float, w: float, h: float, c: Ink) {
+    ui.canvas_fill_rect(canvas, mx(x, y), my(x, y), scale * w, scale * h, c.r,
+                        c.g, c.b, c.a)
 }
 
 text_draw_centered(x: float, y: float, w: float, h: float, s: string, c: Ink,
         f: Font) {
-    draw_text(x + (w - text_width(s, f)) / 2.0,
+    _end = draw_text(x + (w - text_width(s, f)) / 2.0,
               y + (h - font_line_height(f)) / 2.0, s, c, f)
 }
 
-// s reading upward, a quarter turn to the left: its baseline's start is at
-// (x, y). The letters are their outlines, turned a point at a time, since a
-// canvas has no turned text.
-draw_text_turned(x: float, y: float, s: string, c: Ink, f: Font) {
-    if recording {
-        _n = noted("turned ${s} |", [mx(x, y), my(x, y), scale * f.size], c)
-        return
-    }
-    drawn = drawn + 1
-    if skipped() { return }
-    pp = vg.text_polypath(s, 0.0, 0.0, scale * f.size)
-    turned_path(pp, mx(x, y), my(x, y))
-    ui.canvas_fill(canvas, c.r, c.g, c.b, c.a, 0)
-}
-
-// Lays the outline pp as the canvas's path, turned a quarter to the left
-// about its origin, which goes to (x, y).
+// Lays the outline pp as the canvas's path, turned as the drawing is about
+// its origin, which goes to (x, y): a canvas has no turned text.
 turned_path(pp: ptr, x: float, y: float) {
     ui.canvas_begin_path(canvas)
     i = 0
@@ -559,8 +820,10 @@ turned_path(pp: ptr, x: float, y: float) {
         last = polypath.pp_ctr_end(pp, c)
         first = true
         while i <= last {
-            px = x + polypath.pp_y(pp, i)
-            py = y - polypath.pp_x(pp, i)
+            dx = polypath.pp_x(pp, i)
+            dy = polypath.pp_y(pp, i)
+            px = x + dx * math.cos(turn) - dy * math.sin(turn)
+            py = y + dx * math.sin(turn) + dy * math.cos(turn)
             if first {
                 ui.canvas_move_to(canvas, px, py)
             } else {

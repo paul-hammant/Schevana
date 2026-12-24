@@ -2,6 +2,7 @@
 //
 //   schevana              opens the Clock and the REPL
 //   schevana Life Rings   opens those apps instead
+//   schevana --style mac  begins in another style, and may name apps too
 
 import std.os
 import sch_desktop (*)
@@ -45,8 +46,13 @@ main() {
         app("Environments", 760, 480) callback |p: *Pane| { app_environments.open(p) }
         app("Debug REPL", 560, 360) callback |p: *Pane| { app_debug_repl.open(p) }
         app("Widgets", 640, 520) callback |p: *Pane| { app_widgets.open(p) }
-        if os.args_count() > 1 {
-            for (i = 1; i < os.args_count(); i++) {
+        first = 1
+        if os.args_count() > 2 && os.args_get(1) == "--style" {
+            begins_in(os.args_get(2))
+            first = 3
+        }
+        if os.args_count() > first {
+            for (i = first; i < os.args_count(); i++) {
                 starts(os.args_get(i), -1, -1)
             }
         } else {
