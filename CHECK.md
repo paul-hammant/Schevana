@@ -69,9 +69,13 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   and to define things, with no macros, libraries or live redefinition of the
   system. Its environments are of Schevana's kinds: a sandbox, a private and a
   pure namespace have Scheme and what is shared with them, and none changes
-  what it was given. They have no threads of their own yet, a name is shared
-  under itself, and the Debug REPL says a frame's
-  variables but evaluates nothing in it.
+  what it was given. A thread's environment has Scheme alone: nothing can be
+  shared with it. A REPL sends it text and gets text back, so a program can't
+  send it a job as Schevana's `vat-send!` does, and there is no pool of threads
+  to set the size of. A name is shared under itself, and the Debug REPL says a
+  frame's variables but evaluates nothing in it, and hears nothing of what went
+  wrong on a thread.
+- What the other REPLs' forms make is never freed; a thread's is.
 - The paints of Rings, Prism Relay and Boids 3D run on the GPU. The flock's own
   compute shaders, a step of it and each bird's place on the screen, still run
   on the CPU, on four threads.
