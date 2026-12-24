@@ -13,6 +13,7 @@ import sch_core (*)
 import sch_draw (Ink, ink, font)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_write (*)
 import sch_complete
 import sch_lisp
 import sch_lisp (Env)
@@ -23,8 +24,8 @@ struct Run { start: int, end: int, color: string }
 struct Session {
     pane: *Pane
     env: *Env
-    said: Widget
-    typed: Widget
+    said: *Writing
+    typed: *Writing
     offers: Widget
     text: string
     runs: Run[]
@@ -55,28 +56,28 @@ open(p: *Pane) {
 }
 
 build(s: *Session) {
-    size = font("mono").size * 0.75
     vstack(body(s.pane), 0) {
         weight(1)
-        s.said = ui.textarea("") callback |_t: string| { }
-        s.typed = ui.textarea("a form, as (+ 1 2)") callback |_t: string| { }
+        s.said = writing("said", "", "mono")
+        s.typed = writing("lines", "a form, as (+ 1 2)", "mono")
         s.offers = faintly("")
     }
-    ui.style_weight(s.said, 1)
-    ui.style_height(s.typed, 76)
-    _r = ui.textarea_read_only(s.said, true)
-    _f = ui.textarea_font(s.said, "monospace", size)
-    _g = ui.textarea_font(s.typed, "monospace", size)
-    ui.a11y_label(s.said, "What was said")
-    ui.a11y_label(s.typed, "A form to run")
-    _a = tint(ground(s.said, ink("bg-0"), 0.0), ink("text"))
-    _b = tint(ground(s.typed, ink("bg-2"), 0.0), ink("text"))
+    said = writing_widget(s.said)
+    typed = writing_widget(s.typed)
+    ui.style_weight(said, 1)
+    ui.style_height(typed, 76)
+    writing_label(s.said, "What was said")
+    writing_label(s.typed, "A form to run")
+    if !draws_text() {
+        _a = tint(ground(said, ink("bg-0"), 0.0), ink("text"))
+        _b = tint(ground(typed, ink("bg-2"), 0.0), ink("text"))
+    }
     ui.edge_insets(s.offers, 3.0, 8.0, 5.0, 8.0)
-    ui.textarea_on_key(s.typed) callback |key: string, mods: int| {
+    on_written_key(s.typed) callback |key: string, mods: int| {
         return press_key(s, key, mods)
     }
     show(s)
-    ui.focus(s.typed)
+    ui.focus(typed)
 }
 
 // Adds to what was said, in a color of the theme's.
@@ -87,13 +88,17 @@ say(s: *Session, what: string, color: string) {
 }
 
 show(s: *Session) {
-    ui.textarea_set_text(s.said, s.text)
+    write(s.said, s.text)
+    from = make([]int, 0)
+    to = make([]int, 0)
+    colors = make([]string, 0)
     for r in s.runs {
-        c = ink(r.color)
-        _c = ui.textarea_color(s.said, r.start, r.end, c.r, c.g, c.b)
+        from.push(r.start)
+        to.push(r.end)
+        colors.push(r.color)
     }
-    _s = ui.textarea_set_caret(s.said, string.length(s.text))
-    _l = ui.textarea_scroll_to(s.said, ui.textarea_line_count(s.said))
+    color_written(s.said, from, to, colors)
+    to_the_end(s.said)
 }
 
 evaluate(s: *Session, form: string) {
@@ -111,7 +116,7 @@ evaluate(s: *Session, form: string) {
     }
     // the form may have closed its own window
     if find_pane(shell(), pane_id_of(s)) != null {
-        ui.textarea_set_text(s.typed, "")
+        write(s.typed, "")
         ui.set_text(s.offers, "")
         show(s)
     }
@@ -126,8 +131,8 @@ recall(s: *Session, by: int) {
     if s.history.len == 0 { return }
     s.at = imax(0, imin(s.history.len, s.at + by))
     form = if s.at < s.history.len { s.history[s.at] } else { "" }
-    ui.textarea_set_text(s.typed, form)
-    _c = ui.textarea_set_caret(s.typed, string.length(form))
+    write(s.typed, form)
+    place_caret(s.typed, string.length(form))
 }
 
 // Where the name that ends at `end` starts.
@@ -144,8 +149,8 @@ ends_name(c: int) -> bool {
 // Tab: the name grows to what the names that start with it share; the only
 // one that matches goes in, and else the best are offered.
 complete(s: *Session) {
-    text = ui.textarea_get_text(s.typed)
-    end = ui.textarea_caret(s.typed)
+    text = written(s.typed)
+    end = written_caret(s.typed)
     start = name_start(text, end)
     word = string.substring(text, start, end)
     if word == "" { return }
@@ -157,7 +162,7 @@ complete(s: *Session) {
     shared = sch_complete.shared_start(word, names)
     grown = if names.len == 1 { names[0] } else { shared }
     if grown != word {
-        _r = ui.textarea_replace(s.typed, start, end, grown)
+        rewrite(s.typed, start, end, grown)
     }
     offers = ""
     for (i = 0; i < imin(7, names.len); i++) {
@@ -167,27 +172,27 @@ complete(s: *Session) {
 }
 
 press_key(s: *Session, key: string, mods: int) -> int {
-    if key == "Tab" && (mods & 2) != 0 {
+    if key == "tab" && (mods & 2) != 0 {
         // the text would keep Ctrl+Tab for itself
         next_pane(shell())
         return 1
     }
     shift = (mods & 1) != 0
     ctrl = (mods & 2) != 0
-    if key == "Return" && !shift {
-        form = ui.textarea_get_text(s.typed)
+    if key == "return" && !shift {
+        form = written(s.typed)
         if !sch_lisp.is_complete(form) { return 0 }
         evaluate(s, form)
         return 1
     }
-    if key == "Tab" && !ctrl {
+    if key == "tab" && !ctrl {
         complete(s)
         return 1
     }
-    if key == "Up" || key == "Down" {
+    if key == "up" || key == "down" {
         // in a form of several lines the arrows move among them
-        if string.contains(ui.textarea_get_text(s.typed), "\n") == 1 { return 0 }
-        recall(s, if key == "Up" { -1 } else { 1 })
+        if string.contains(written(s.typed), "\n") == 1 { return 0 }
+        recall(s, if key == "up" { -1 } else { 1 })
         return 1
     }
     if ctrl && key == "l" {

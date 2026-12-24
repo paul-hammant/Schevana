@@ -8,6 +8,8 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
 - A `zstack`'s child couldn't come to the front, which a window manager
   needs. `zstack_raise(stack, child)`, in all five back ends, with a demo and
   a spec.
+- A canvas that takes text took the keyboard as soon as it was on screen, so
+  of several drawn fields the last had it. `canvas_waits_for_focus(cid)`.
 - On GTK 4, a text field couldn't be lower than the theme's 34 pixels.
 - On GTK 4, the colors set on a text area or a picker stopped at its outer
   widget and left white boxes on a dark window.
@@ -26,6 +28,8 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
   so a text area keeps Ctrl+Tab for itself, and `shortcut` doesn't get it
   either. The driver without `real=1` calls the handler and hides it.
 
+- A canvas has an accessible name but no text or caret to tell of, so a drawn
+  field can't be read aloud or edited by a screen reader's keys.
 - `canvas_on_hover` is made of `canvas_on_move`, so a canvas that asks for both
   has only the one asked for last, and it takes a pointer that rests for 80 ms
   to have left. `on_hover` on the canvas's widget does neither.

@@ -1,7 +1,7 @@
 // sch_text: text laid out in rows, as Schevana's editor lays it out: a row
 // breaks after the last space that fits, or inside a word that doesn't.
 
-exports (row_end, wrap_lines)
+exports (row_end, wrap_lines, part_of)
 
 import std.string
 import sch_core (*)
@@ -23,16 +23,20 @@ row_end(text: int[], s: int, w: float, f: Font) -> (int, bool) {
     n = text.len
     stop_ = s
     while stop_ < n && text[stop_] != NEWLINE { stop_ = stop_ + 1 }
-    if text_width(part_of(text, s, stop_), f) <= w { return (stop_, true) }
     last = -1
     first = stop_
+    full = false
     for (i = s; i < stop_; i++) {
         if text[i] == SPACE {
             if first == stop_ { first = i }
-            if text_width(part_of(text, s, i), f) > w { break }
+            if text_width(part_of(text, s, i), f) > w {
+                full = true
+                break
+            }
             last = i + 1
         }
     }
+    if !full && text_width(part_of(text, s, stop_), f) <= w { return (stop_, true) }
     if last >= 0 { return (last, last == stop_) }
     // inside the word: as much of it as fits, and a character at least
     e = s + 1

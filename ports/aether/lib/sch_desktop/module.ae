@@ -24,7 +24,7 @@
 // nothing of widgets; this module shows what it says.
 
 exports (
-    works_by_key, open_choices,
+    works_by_key, takes_keys, key_name, open_choices, open_menu_over,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
@@ -320,6 +320,25 @@ works_by_key(face: Widget, key: @keep fn) {
     worked.push(Worked { face: face as int, key: key })
 }
 
+// A text that is drawn: while it has the keyboard it is typed in, and asked
+// first about every key, with what is held. key returns 1 for one it takes.
+var typed_in: Worked[] = []
+takes_keys(face: Widget, key: @keep fn) {
+    _t = typing(face)
+    typed_in.push(Worked { face: face as int, key: key })
+}
+text_takes(k: string, held: int) -> bool {
+    at = ui.focused_widget() as int
+    for w in typed_in {
+        if w.face == at {
+            key = w.key
+            let taken: int = call(key, k, held)
+            return taken != 0
+        }
+    }
+    return false
+}
+
 // Gives k to the control that has the keyboard; false if none has.
 control_takes(k: string) -> bool {
     if k != " " && k != "return" && k != "left" && k != "right" { return false }
@@ -365,6 +384,8 @@ desktop_key(d: *Desktop, key: string, mods: int) {
         toggle_launcher(d)
     } else if launcher_open(d) {
         if (held & CTRL) == 0 { menu_key(d, k) }
+    } else if text_takes(k, held) {
+        return
     } else if (held & CTRL) == 0 && !control_takes(k) {
         p = focused_pane(d)
         if p != null && p.keys && !(is_typing() && k != "escape") {
@@ -1260,10 +1281,19 @@ open_window_menu(p: *Pane, x: int, y: int) {
 
 // A menu of a widget's choices, under it, with the one it has now chosen.
 open_choices(under: Widget, items: Entry[], now: int) {
+    _x, _y, _w, h = ui.widget_rect(under)
+    menu_at(under, 0, h, items, now)
+}
+// A widget's menu at a place in it.
+open_menu_over(under: Widget, dx: int, dy: int, items: Entry[]) {
+    menu_at(under, dx, dy, items, 0)
+}
+
+menu_at(under: Widget, dx: int, dy: int, items: Entry[], now: int) {
     d = the_shell as *Desktop
-    x, y, _w, h = ui.widget_rect(under)
+    x, y, _w, _h = ui.widget_rect(under)
     lx, ly, _lw, _lh = ui.widget_rect(d.layer)
-    m = menu_of((x - lx) as float, (y - ly + h) as float, items, false)
+    m = menu_of((x - lx + dx) as float, (y - ly + dy) as float, items, false)
     m.shell = false
     m.chosen = if now >= 0 && now < items.len { now } else { 0 }
     // (the press that asks for it is the window's too, which closes a menu

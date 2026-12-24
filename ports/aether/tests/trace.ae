@@ -23,6 +23,9 @@ import sch_menus (*)
 import sch_board (sign)
 import sch_boards
 import sch_tables
+import sch_text_draw (*)
+import sch_edit
+import sch_edit (Edit, Layout)
 import sch_cards
 import sch_task_cells
 import sch_tasks
@@ -377,6 +380,85 @@ say_tables(style: string) {
     }
     sch_tables.draw_dim(10.0, 40.0, 300.0, 28.0, words_of("dim"))
     print_drawing()
+    text_boxes()
+}
+
+text_boxes() {
+    long_ = "one two three four five six seven eight nine ten\neleven, and so on to the end of it"
+    texts = strings(["", "hello", "hello big world", "hello", "a word", long_, long_, long_])
+    how = strings(["field placeholder", "field", "field focused caret", "field disabled",
+                   "field search focused caret", "lines", "lines focused caret", "lines focused"])
+    ws = floats([180.0, 180.0, 90.0, 180.0, 180.0, 200.0, 200.0, 200.0])
+    hs = floats([28.0, 28.0, 28.0, 28.0, 28.0, 70.0, 70.0, 70.0])
+    los = ints([0, 0, 2, 0, 0, 0, 5, 0])
+    his = ints([0, 0, 9, 0, 0, 0, 40, 0])
+    carets = ints([0, 5, 9, 0, 2, 0, 40, 0])
+    dxs = floats([0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    dys = floats([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0])
+    for (i = 0; i < 8; i++) {
+        record_drawing()
+        flags = words_of(how[i])
+        a = region_named(sch_tables.field_areas(10.0, 20.0, ws[i], hs[i], flags), "edit")!
+        l = sch_edit.layout()
+        wide = if has_text("lines", flags) { a.w } else { sch_edit.UNWRAPPED }
+        sch_edit.lay(l, letters_of(texts[i]), wide, font("ui"))
+        draw_text_box(10.0, 20.0, ws[i], hs[i], flags, l,
+                      TextView { lo: los[i], hi: his[i], caret: carets[i], dx: dxs[i],
+                              dy: dys[i], hint: "Say what it is", role: "ui",
+                              runs: make([]Run, 0) })
+        print_drawing()
+    }
+}
+
+var edit_seed: long = 7
+
+pick(n: int) -> int {
+    edit_seed = (edit_seed * 16807 + 11) % 2147483647
+    return ((edit_seed / 64) % n) as int
+}
+
+// The same keys as the oracle's, chosen by the same numbers.
+edits() {
+    record_drawing()
+    // a character is 7 wide
+    f = Font { family: "", size: 7.0 / 0.6, flags: 0 }
+    edits_in(100.0, 500, f)
+    edits_in(64.0, 400, f)
+    edits_in(sch_edit.UNWRAPPED, 200, f)
+    edits_in(5.0, 60, f)
+}
+
+edits_in(w: float, rounds: int, f: Font) {
+    keys = strings(["left", "right", "home", "end", "up", "down", "page-up",
+                    "page-down", "backspace", "delete"])
+    bits = strings(["a", "word ", "- ", "\n", "λ", "(set-title! w)", " ", "é, ",
+                    "averyverylongwordindeed", "\tb\x07c"])
+    e = sch_edit.edit_at(letters_of("hello big-world of text"), 5)
+    l = sch_edit.layout()
+    for (k = 0; k < rounds; k++) {
+        sch_edit.lay(l, e.text, w, f)
+        what = pick(10)
+        mods = pick(4)
+        if what < 3 {
+            put = letters_of(bits[pick(10)])
+            e = sch_edit.insert(e, sch_edit.cleaned(put, pick(5) < 4), 400)
+        } else if what == 3 {
+            r = pick(12)
+            n = sch_edit.rows_to(l, r)
+            e = sch_edit.move_to(e, sch_edit.index_at(l, imin(r, n - 1), 5.0 * pick(40)),
+                                 mods % 2 == 1)
+        } else {
+            e, _known = sch_edit.edit_key(e, keys[pick(10)], mods, l, 3)
+        }
+        sch_edit.lay(l, e.text, w, f)
+        i = e.caret
+        text = string.replace_all(utf8(e.text), "\n", "|")
+        println("edit ${i} ${e.anchor} ${sch_edit.row_at(l, i)} ${n2(sch_edit.caret_x(l, i))} ${text} ")
+        lo, hi = sch_edit.word_bounds(e.text, i)
+        a, b = sch_edit.line_bounds(e.text, i)
+        println("at ${lo} ${hi} ${a} ${b} ")
+    }
+    println("seed ${edit_seed} ")
 }
 
 card(id: int, title: string, status: string, kind: string, priority: string,
@@ -835,6 +917,7 @@ main() {
         "menus" -> { menus() }
         "boards" -> { boards() }
         "tables" -> { tables() }
+        "edit" -> { edits() }
         "cards" -> { cards() }
         "frames" -> { frames() }
         "rules" -> { flocking_rules() }

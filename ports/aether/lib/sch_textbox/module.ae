@@ -1,0 +1,459 @@
+// sch_textbox: a text to type in, drawn: a canvas with a caret, a selection
+// by the keys and the pointer, the clipboard and undo. The styles whose
+// fonts are bitmaps have their text this way (sch_write says which has what).
+//
+//   b = text_box(row, "field", "Search", "ui")
+//   on_box_text(b) callback |s: string| { ... }
+//   on_box_key(b) callback |k: string, mods: int| { return 0 }
+//
+// How is field, search, secret, lines, or said: lines that are only read.
+
+exports (
+    TextBox, text_box, on_box_text, on_box_key, box_text, set_box_text,
+    box_caret, set_box_caret, box_replace, set_box_runs, box_widget
+)
+
+import std.heap
+import std.os
+import std.string
+import ui
+import ui (Widget)
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (region_named, theme, ui_control_height)
+import sch_desktop (takes_keys, open_menu_over)
+import sch_edit
+import sch_edit (Edit, Layout, Undo, SHIFT, CTRL)
+import sch_menu
+import sch_menu (Entry)
+import sch_scrollbar (*)
+import sch_tables
+import sch_text (part_of)
+import sch_text_draw (*)
+
+struct TextBox {
+    cid: int
+    face: Widget
+    w: float
+    h: float
+    how: string
+    hint: string
+    role: string
+    e: Edit
+    rows: *Layout
+    undo: Undo
+    runs: Run[]
+    top: float          // how far it is scrolled
+    bar: ScrollBar
+    focused: bool
+    lit: bool           // the caret shows, in its blinking
+    blinks: int
+    selecting: bool
+    clicks: int
+    clicked: long
+    over: bool
+    at_x: float
+    at_y: float
+    text: fn
+    key: fn
+    keys: bool
+}
+
+// What the focus ring of a control around it takes, so that fields line up.
+const RING: int = 3
+const BLINK_MS: int = 530
+const DOUBLE_MS: int = 400
+
+nothing_yet() { }
+
+text_box(_ctx: ptr, how: string, hint: string, role: string) -> *TextBox {
+    b = heap.new(TextBox)
+    b.how = how
+    b.hint = hint
+    b.role = role
+    b.e = sch_edit.edit_at(make([]int, 0), 0)
+    b.rows = sch_edit.layout()
+    b.undo = sch_edit.no_undo()
+    b.runs = make([]Run, 0)
+    b.bar = scroll_bar(0.0, 0.0, 1.0, 0.0, 1.0, 0.0)
+    b.text = || { nothing_yet() }
+    b.key = || { nothing_yet() }
+    b.cid = ui.canvas_create(_ctx, 60, ui_control_height() + 2 * RING)
+    b.face = ui.canvas_widget(b.cid)
+    ui.a11y_role(b.face, "textbox")
+    ui.a11y_label(b.face, hint)
+    _c = ui.pointer_cursor(b.face, "text")
+    listen(b)
+    return b
+}
+
+on_box_text(b: *TextBox, cb: @keep fn) { b.text = cb }
+// The keys come here first: 1 for one that is taken.
+on_box_key(b: *TextBox, cb: @keep fn) {
+    b.key = cb
+    b.keys = true
+}
+box_widget(b: *TextBox) -> Widget { return b.face }
+box_text(b: *TextBox) -> string { return utf8(b.e.text) }
+
+has_lines(b: *TextBox) -> bool { return b.how == "lines" || b.how == "said" }
+
+// Puts another text in, with the caret at its end, and says nothing of it.
+set_box_text(b: *TextBox, s: string) {
+    text = sch_edit.cleaned(letters_of(s), has_lines(b))
+    b.e = sch_edit.edit_at(text, text.len)
+    b.undo = sch_edit.no_undo()
+    b.runs = make([]Run, 0)
+    show_caret(b)
+}
+
+// Places are told in bytes, as the toolkit's texts and std.string have them.
+box_caret(b: *TextBox) -> int {
+    return string.length(part_of(b.e.text, 0, b.e.caret))
+}
+set_box_caret(b: *TextBox, place: int) {
+    b.e = sch_edit.edit_at(b.e.text, letters_before(b, place))
+    show_caret(b)
+}
+letters_before(b: *TextBox, place: int) -> int {
+    s = box_text(b)
+    return letters(string.substring(s, 0, imin(place, string.length(s))))
+}
+box_replace(b: *TextBox, from: int, to: int, s: string) {
+    lo = letters_before(b, from)
+    hi = letters_before(b, to)
+    change(b, sch_edit.insert(sch_edit.select_range(b.e, lo, hi), letters_of(s)))
+}
+
+// Colors parts of it, by their places in bytes, in order.
+set_box_runs(b: *TextBox, from: int[], to: int[], colors: string[]) {
+    runs = make([]Run, 0)
+    // bytes and letters go up together
+    seen = 0
+    at = 0
+    text = b.e.text
+    for (i = 0; i < from.len; i++) {
+        while seen < from[i] && at < text.len {
+            seen = seen + string.length(letter(text[at]))
+            at = at + 1
+        }
+        lo = at
+        while seen < to[i] && at < text.len {
+            seen = seen + string.length(letter(text[at]))
+            at = at + 1
+        }
+        runs.push(Run { from: lo, to: at, color: colors[i] })
+    }
+    b.runs = runs
+    paint(b)
+}
+
+// ---- where things are
+
+flags_of(b: *TextBox) -> string[] {
+    out = make([]string, 0)
+    if has_lines(b) { out.push("lines") } else { out.push("field") }
+    if b.how == "search" { out.push("search") }
+    if b.how == "said" { out.push("bare") }
+    if b.over { out.push("hover") }
+    if b.focused { out.push("focused") }
+    return out
+}
+
+// The box in its canvas: a field keeps the ring's room around it, and lines
+// that are only read have no box, and all of it.
+box_of(b: *TextBox) -> (float, float, float, float) {
+    if b.how == "said" { return (0.0, 0.0, b.w, b.h) }
+    r = RING as float
+    return (r, r, b.w - 2.0 * r, b.h - 2.0 * r)
+}
+area_of(b: *TextBox, name: string) -> (float, float, float, float) {
+    x, y, w, h = box_of(b)
+    a = region_named(sch_tables.field_areas(x, y, w, h, flags_of(b)), name)!
+    return (a.x, a.y, a.w, a.h)
+}
+
+line_height(b: *TextBox) -> float { return font_line_height(font(b.role)) }
+
+// The rows of what is there now, which for a secret is a dot a letter.
+rows_of(b: *TextBox) -> *Layout {
+    _x, _y, w, _h = area_of(b, "edit")
+    wide = if has_lines(b) { w } else { sch_edit.UNWRAPPED }
+    if b.how == "secret" {
+        dots = make([]int, 0)
+        for _c in b.e.text { dots.push(0x2022) }
+        sch_edit.lay(b.rows, dots, wide, font(b.role))
+    } else {
+        sch_edit.lay(b.rows, b.e.text, wide, font(b.role))
+    }
+    return b.rows
+}
+
+// How far a line is scrolled sideways, for its caret to be in view.
+aside(b: *TextBox) -> float {
+    if has_lines(b) || !b.focused { return 0.0 }
+    _x, _y, w, _h = area_of(b, "edit")
+    return fmax(0.0, sch_edit.caret_x(rows_of(b), b.e.caret) - w)
+}
+
+place_at(b: *TextBox, x: float, y: float) -> int {
+    l = rows_of(b)
+    ax, ay, _w, _h = area_of(b, "edit")
+    r = imax(0, ((y - ay + b.top) / line_height(b)) as int)
+    n = sch_edit.rows_to(l, r)
+    return sch_edit.index_at(l, imin(r, n - 1), x - ax + aside(b))
+}
+
+// The bar as the text and the room are now.
+lay_bar(b: *TextBox) {
+    x, y, _w, h = area_of(b, "bar")
+    _ax, _ay, _aw, view = area_of(b, "edit")
+    n = sch_edit.rows_total(rows_of(b))
+    bar = scroll_bar(x, y, h, n * line_height(b), fmax(1.0, view), 0.0)
+    bar.top = held_top(bar, b.top)
+    bar.held = b.bar.held
+    bar.grip = b.bar.grip
+    b.top = bar.top
+    b.bar = bar
+}
+
+// ---- changing it
+
+// Has the caret in view and lit, after it moved.
+show_caret(b: *TextBox) {
+    b.lit = true
+    if has_lines(b) && b.w > 0.0 {
+        l = rows_of(b)
+        lh = line_height(b)
+        _x, _y, _w, h = area_of(b, "edit")
+        top = lh * sch_edit.row_at(l, b.e.caret)
+        b.top = fmin(top, fmax(b.top, top + lh - h))
+    }
+    paint(b)
+}
+
+change(b: *TextBox, now: Edit) {
+    was = b.e
+    b.undo = sch_edit.undo_note(b.undo, was, now)
+    b.e = now
+    if !sch_edit.same_text(was.text, now.text) { b.runs = make([]Run, 0) }
+    show_caret(b)
+    if !sch_edit.same_text(was.text, now.text) { call(b.text, box_text(b)) }
+}
+
+copy(b: *TextBox) {
+    s = sch_edit.selected(b.e)
+    if s != "" && b.how != "secret" { ui.clipboard_write(s) }
+}
+cut(b: *TextBox) {
+    if sch_edit.selected(b.e) == "" || b.how == "secret" { return }
+    copy(b)
+    change(b, sch_edit.erase(b.e, 0))
+}
+paste(b: *TextBox) { put(b, ui.clipboard_read()) }
+put(b: *TextBox, s: string) {
+    if b.how == "said" { return }
+    change(b, sch_edit.insert(b.e, sch_edit.cleaned(letters_of(s), b.how == "lines")))
+}
+
+undo_by(b: *TextBox, again: bool) {
+    was = b.e
+    if again {
+        b.undo, b.e = sch_edit.undo_again(b.undo, was)
+    } else {
+        b.undo, b.e = sch_edit.undo_back(b.undo, was)
+    }
+    b.runs = make([]Run, 0)
+    show_caret(b)
+    if !sch_edit.same_text(was.text, b.e.text) { call(b.text, box_text(b)) }
+}
+
+// Takes a key, by Schevana's name for it; false for one that isn't its own.
+take_key(b: *TextBox, k: string, mods: int) -> bool {
+    if b.keys {
+        ask = b.key
+        let taken: int = call(ask, k, mods)
+        if taken != 0 { return true }
+    }
+    ctrl = (mods & CTRL) != 0
+    if ctrl {
+        match k {
+            "c" -> {
+                copy(b)
+                return true
+            }
+            "x" -> {
+                if b.how == "said" { copy(b) } else { cut(b) }
+                return true
+            }
+            "v" -> {
+                paste(b)
+                return true
+            }
+            "z" -> {
+                undo_by(b, (mods & SHIFT) != 0)
+                return true
+            }
+            "y" -> {
+                undo_by(b, true)
+                return true
+            }
+            _ -> { }
+        }
+    }
+    if k == "return" {
+        if b.how != "lines" { return false }
+        put(b, "\n")
+        return true
+    }
+    if b.how == "said" && (k == "backspace" || k == "delete") { return true }
+    _x, _y, _w, h = area_of(b, "edit")
+    page = imax(1, (h / line_height(b)) as int)
+    now, known = sch_edit.edit_key(b.e, k, mods & (SHIFT | CTRL), rows_of(b), page)
+    if known { change(b, now) }
+    return known
+}
+
+// ---- the pointer
+
+press(b: *TextBox, x: float, y: float) {
+    ui.focus(b.face)
+    lay_bar(b)
+    if has_lines(b) && is_on_bar(b.bar, x, y) {
+        b.bar = bar_press(b.bar, y)
+        b.top = b.bar.top
+        paint(b)
+        return
+    }
+    now = os.now_monotonic_ns() / 1000000
+    near = fabs_of(x - b.at_x) + fabs_of(y - b.at_y) < 6.0
+    b.clicks = if near && now - b.clicked < DOUBLE_MS { b.clicks + 1 } else { 1 }
+    b.clicked = now
+    b.at_x = x
+    b.at_y = y
+    i = place_at(b, x, y)
+    if b.clicks == 1 {
+        b.e = sch_edit.move_to(b.e, i, (ui.modifiers() & SHIFT) != 0)
+        b.selecting = true
+    } else if b.clicks == 2 {
+        lo, hi = sch_edit.word_bounds(b.e.text, i)
+        b.e = sch_edit.select_range(b.e, lo, hi)
+    } else {
+        lo, hi = sch_edit.line_bounds(b.e.text, i)
+        b.e = sch_edit.select_range(b.e, lo, hi)
+    }
+    show_caret(b)
+}
+
+drag(b: *TextBox, x: float, y: float) {
+    if b.bar.held {
+        b.bar = bar_drag(b.bar, y)
+        b.top = b.bar.top
+        paint(b)
+    } else if b.selecting {
+        i = place_at(b, x, y)
+        if i != b.e.caret {
+            b.e = sch_edit.move_to(b.e, i, true)
+            show_caret(b)
+        }
+    }
+}
+
+// Copy, Cut and Paste, on what is selected: a press outside it places the
+// caret first.
+open_text_menu(b: *TextBox, x: float, y: float) {
+    ui.focus(b.face)
+    i = place_at(b, x, y)
+    lo, hi = sch_edit.selection_of(b.e)
+    if !(lo < hi && i >= lo && i < hi) {
+        b.e = sch_edit.edit_at(b.e.text, i)
+        show_caret(b)
+    }
+    some_ = sch_edit.selected(b.e) != ""
+    items = make([]Entry, 0)
+    c = sch_menu.entry("Copy\tCtrl+C", "", || { copy(b) })
+    c.ready = some_
+    items.push(c)
+    if b.how != "said" {
+        t = sch_menu.entry("Cut\tCtrl+X", "", || { cut(b) })
+        t.ready = some_
+        items.push(t)
+        items.push(sch_menu.entry("Paste\tCtrl+V", "", || { paste(b) }))
+    }
+    items.push(sch_menu.entry("Select all\tCtrl+A", "", || {
+        b.e = sch_edit.edit_all(b.e.text)
+        show_caret(b)
+    }))
+    open_menu_over(b.face, x as int, y as int, items)
+}
+
+listen(b: *TextBox) {
+    // several may be in a window: only one that is asked for has the keyboard
+    ui.canvas_waits_for_focus(b.cid)
+    ui.canvas_on_text(b.cid) callback |s: string| { put(b, s) }
+    takes_keys(b.face) callback |k: string, mods: int| {
+        return if take_key(b, k, mods) { 1 } else { 0 }
+    }
+    ui.canvas_on_resize(b.cid) callback |w: float, h: float| {
+        b.w = w
+        b.h = h
+        paint(b)
+    }
+    ui.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
+    ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
+        open_text_menu(b, x, y)
+    }
+    ui.canvas_on_move(b.cid) callback |x: float, y: float| { drag(b, x, y) }
+    ui.canvas_on_release(b.cid) callback |_x: float, _y: float| {
+        b.selecting = false
+        b.bar = bar_release(b.bar)
+        paint(b)
+    }
+    ui.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
+        if has_lines(b) {
+            step = if ui.scroll_in_points() { 1.0 } else { 3.0 * line_height(b) }
+            b.top = b.top + dy * step
+            paint(b)
+        }
+    }
+    _h = ui.on_hover(b.face) callback |inside: int| {
+        b.over = inside != 0
+        paint(b)
+    }
+    _f = ui.on_focus_change(b.face) callback |inside: int| { focus_changed(b, inside != 0) }
+}
+
+focus_changed(b: *TextBox, inside: bool) {
+    b.focused = inside
+    b.lit = inside
+    if b.blinks != 0 {
+        ui.timer_cancel(b.blinks)
+        b.blinks = 0
+    }
+    if inside && b.how != "said" {
+        b.blinks = ui.timer(BLINK_MS) callback {
+            b.lit = !b.lit
+            paint(b)
+        }
+    }
+    paint(b)
+}
+
+paint(b: *TextBox) {
+    if b.w <= 0.0 { return }
+    x, y, w, h = box_of(b)
+    l = rows_of(b)
+    lay_bar(b)
+    flags = flags_of(b)
+    if b.e.text.len == 0 { flags.push("placeholder") }
+    if b.focused && b.lit && b.how != "said" { flags.push("caret") }
+    lo, hi = sch_edit.selection_of(b.e)
+    if !b.focused { lo = hi }
+    _p = painting(b.cid)
+    if b.how == "said" { fill_box(0.0, 0.0, b.w, b.h, ink("bg-0"), 0.0) }
+    draw_text_box(x, y, w, h, flags, l,
+                  TextView { lo: lo, hi: hi, caret: b.e.caret, dx: aside(b), dy: b.top,
+                             hint: b.hint, role: b.role, runs: b.runs })
+    if has_lines(b) && bar_shows(b.bar, b.over) { draw_bar(b.bar, false) }
+    ui.canvas_redraw(b.cid)
+}

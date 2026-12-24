@@ -1,0 +1,146 @@
+// sch_text_draw: a text in the box it is typed in, drawn as the style in use
+// draws it: the rows in view, the selection, the caret, and the hint while
+// it is empty.
+
+exports (Run, TextView, draw_text_box, caret_width)
+
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (region_named, flag_glyph, ui_glyph_size, theme, theme_ink)
+import sch_look (look, look_text)
+import sch_tables
+import sch_text (part_of)
+import sch_edit (*)
+
+// Characters from one place to another in a color of the theme's.
+struct Run { from: int, to: int, color: string }
+
+// How a text is shown: what is selected, how far it is scrolled, the font by
+// its role, and its colors, or none for the one a text has.
+struct TextView {
+    lo: int
+    hi: int
+    caret: int
+    dx: float
+    dy: float
+    hint: string
+    role: string
+    runs: Run[]
+}
+
+const NEWLINE: int = 10
+
+// Where a line's text goes in a row from top: GTK puts it by the face's own
+// height, and Adwaita after it.
+text_y(top: float, f: Font) -> float {
+    if look() != "adwaita" && look() != "gnome" { return top }
+    ascent, _d = text_face_extent(f)
+    return top + (ascent - font_ascent(f))
+}
+
+// A block caret is as wide as the character it is on.
+caret_width(text: int[], i: int, f: Font) -> float {
+    if i < text.len && text[i] != NEWLINE { return text_width(letter(text[i]), f) }
+    return font_char_width(f)
+}
+
+// Draws the box, x, y, w by h, and in it the text of l. The flags are a
+// field's (field, search, lines, hover, focused, disabled), caret while that
+// shows, placeholder for an empty text, and bare for no box around it.
+draw_text_box(x: float, y: float, w: float, h: float, flags: string[], l: *Layout,
+              s: TextView) {
+    a = region_named(sch_tables.field_areas(x, y, w, h, flags), "edit")!
+    f = font(s.role)
+    lh = font_line_height(f)
+    focused = has_text("focused", flags)
+    if !has_text("bare", flags) { sch_tables.draw_field(x, y, w, h, flags) }
+    if has_text("search", flags) {
+        g = ui_glyph_size() + 2.0
+        flag_glyph(x + 7.0, y + (h - g) / 2.0, g, g, strings(["quiet"]), "search")
+    }
+    // two pixels more on either side for the caret, but none at the left of a
+    // line that is scrolled sideways
+    if s.dx > 0.0 {
+        push_clip(a.x, a.y, a.w + 2.0, a.h)
+    } else {
+        push_clip(a.x - 2.0, a.y, a.w + 4.0, a.h)
+    }
+    if has_text("placeholder", flags) {
+        if s.hint != "" {
+            _e = draw_text(a.x, text_y(a.y, f), text_fit(s.hint, a.w, f),
+                           theme_ink("text-placeholder-color"), f)
+        }
+    } else {
+        for (r = imax(0, (s.dy / lh) as int - 1); r < rows_to(l, r); r++) {
+            top = a.y + r * lh - s.dy
+            if top + 1.0 >= a.y + a.h { break }
+            // a row a pixel into view would show the tips of its letters
+            if top + lh > a.y + 1.0 { draw_line(l, s, r, a.x - s.dx, top, f, lh, flags,
+                                                !focused && more_follows(l, s, r, top, a.y + a.h, lh),
+                                                a.w) }
+        }
+    }
+    if has_text("caret", flags) {
+        cx = a.x - s.dx + caret_x(l, s.caret)
+        cy = a.y + lh * row_at(l, s.caret) - s.dy
+        if look_text("text-caret") == "block" {
+            draw_block(l.text, s.caret, cx, cy, f, lh)
+        } else {
+            wide = theme("text-caret-width")
+            fill_box(cx - wide / 2.0, cy, wide, lh, theme_ink("text-caret-color"), 0.0)
+        }
+    }
+    pop_frame()
+}
+
+// Whether row r is the last one in view of a text that goes on: a box that
+// nobody types in says so.
+more_follows(l: *Layout, s: TextView, r: int, top: float, bottom: float, lh: float) -> bool {
+    return s.dy == 0.0 && top + 2.0 * lh > bottom + 1.0 &&
+        (r + 1 < l.starts.len - 1 || !l.done)
+}
+
+draw_line(l: *Layout, s: TextView, r: int, x: float, top: float, f: Font, lh: float,
+          flags: string[], cut: bool, room: float) {
+    from, to, _soft = row_of(l, r)
+    if s.lo < s.hi && s.lo < imax(to, from + 1) && s.hi > from {
+        x0 = text_width(part_of(l.text, from, imax(from, s.lo)), f)
+        x1 = if s.hi > to { text_width(part_of(l.text, from, to), f) + 4.0 }
+             else { text_width(part_of(l.text, from, s.hi), f) }
+        if look_text("text-selection") == "underline" {
+            fill_box(x + x0, top + lh - 1.0, x1 - x0, 1.0, ink("text"), 0.0)
+        } else {
+            fill_box(x + x0, top, x1 - x0, lh, ink("selection"), 0.0)
+        }
+    }
+    plain = ink(if has_text("disabled", flags) { "text-disabled" } else { "text" })
+    y = text_y(top, f)
+    if cut {
+        shown = "${part_of(l.text, from, row_last(l, r))}…"
+        _e = draw_text(x, y, text_fit(shown, room, f), plain, f)
+        return
+    }
+    if s.runs.len == 0 {
+        _e = draw_text(x, y, part_of(l.text, from, to), plain, f)
+        return
+    }
+    at = from
+    end = x
+    for run in s.runs {
+        if run.to <= at || run.from >= to { continue }
+        if run.from > at { end = draw_text(end, y, part_of(l.text, at, run.from), plain, f) }
+        lo = imax(at, run.from)
+        hi = imin(to, run.to)
+        end = draw_text(end, y, part_of(l.text, lo, hi), ink(run.color), f)
+        at = hi
+    }
+    if at < to { _e = draw_text(end, y, part_of(l.text, at, to), plain, f) }
+}
+
+// A block on the character the caret is before, with it in the paper's color.
+draw_block(text: int[], i: int, x: float, y: float, f: Font, lh: float) {
+    fill_box(x, y, caret_width(text, i, f), lh, ink("text"), 0.0)
+    if i < text.len && text[i] != NEWLINE {
+        _e = draw_text(x, text_y(y, f), letter(text[i]), ink("window-bg"), f)
+    }
+}

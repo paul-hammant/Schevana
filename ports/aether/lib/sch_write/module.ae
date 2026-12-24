@@ -1,0 +1,138 @@
+// sch_write: a text to type in or to read, whoever draws it. The toolkit's
+// own can be read aloud and has all that its platform has, and is used
+// wherever it can show the style's font. A style whose fonts are bitmaps has
+// sch_textbox's.
+//
+//   t = writing(column, "lines", "a form, as (+ 1 2)", "mono")
+//   on_written(t) callback |s: string| { ... }
+//   on_written_key(t) callback |key: string, mods: int| { return 0 }
+//
+// How is as sch_textbox has it. Places are in bytes.
+
+exports (
+    Writing, writing, draws_text, on_written, on_written_key, written, write,
+    written_caret, place_caret, rewrite, color_written, writing_widget,
+    writing_label, to_the_end
+)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget, NO_WIDGET)
+import sch_core (*)
+import sch_draw (ink, font)
+import sch_desktop (typing, key_name)
+import sch_look (look)
+import sch_textbox (*)
+
+struct Writing {
+    box: *TextBox       // the drawn one, or null
+    native: Widget      // or the toolkit's
+    lines: bool
+    text: fn
+}
+
+// Whether the style's text is in a bitmap font, which the toolkit has not.
+draws_text() -> bool {
+    return look() == "genera" || look() == "cadr" || look() == "interlisp"
+}
+
+nothing_yet() { }
+
+writing(_ctx: ptr, how: string, hint: string, role: string) -> *Writing {
+    t = heap.new(Writing)
+    t.lines = how == "lines" || how == "said"
+    t.text = || { nothing_yet() }
+    t.box = null
+    t.native = NO_WIDGET
+    if draws_text() {
+        t.box = text_box(_ctx, how, hint, role)
+        on_box_text(t.box) callback |s: string| { call(t.text, s) }
+        return t
+    }
+    if t.lines {
+        t.native = ui.textarea(_ctx, hint) callback |s: string| { call(t.text, s) }
+        family = if role == "mono" { "monospace" } else { "" }
+        _f = ui.textarea_font(t.native, family, 0.75 * font(role).size)
+        if how == "said" { _r = ui.textarea_read_only(t.native, true) }
+    } else if how == "secret" {
+        t.native = ui.securefield(_ctx, hint) callback |s: string| { call(t.text, s) }
+    } else {
+        t.native = ui.textfield(_ctx, hint) callback |s: string| { call(t.text, s) }
+    }
+    _t = typing(t.native)
+    ui.a11y_label(t.native, hint)
+    return t
+}
+
+on_written(t: *Writing, cb: @keep fn) { t.text = cb }
+
+// The keys of lines, by Schevana's names, before the text has them: 1 for
+// one that is taken.
+on_written_key(t: *Writing, cb: @keep fn) {
+    if t.box != null {
+        on_box_key(t.box, cb)
+        return
+    }
+    ui.textarea_on_key(t.native) callback |key: string, mods: int| {
+        let taken: int = call(cb, key_name(key), mods)
+        return taken
+    }
+}
+
+writing_widget(t: *Writing) -> Widget {
+    return if t.box != null { box_widget(t.box) } else { t.native }
+}
+writing_label(t: *Writing, label: string) { ui.a11y_label(writing_widget(t), label) }
+
+written(t: *Writing) -> string {
+    if t.box != null { return box_text(t.box) }
+    return if t.lines { ui.textarea_get_text(t.native) } else { ui.get_text(t.native) }
+}
+
+write(t: *Writing, s: string) {
+    if t.box != null {
+        set_box_text(t.box, s)
+    } else if t.lines {
+        ui.textarea_set_text(t.native, s)
+    } else {
+        ui.set_text(t.native, s)
+    }
+}
+
+written_caret(t: *Writing) -> int {
+    return if t.box != null { box_caret(t.box) } else { ui.textarea_caret(t.native) }
+}
+place_caret(t: *Writing, at: int) {
+    if t.box != null {
+        set_box_caret(t.box, at)
+    } else {
+        _c = ui.textarea_set_caret(t.native, at)
+    }
+}
+rewrite(t: *Writing, from: int, to: int, s: string) {
+    if t.box != null {
+        box_replace(t.box, from, to, s)
+    } else {
+        _r = ui.textarea_replace(t.native, from, to, s)
+    }
+}
+
+// Colors parts of lines by keys of the theme.
+color_written(t: *Writing, from: int[], to: int[], colors: string[]) {
+    if t.box != null {
+        set_box_runs(t.box, from, to, colors)
+        return
+    }
+    for (i = 0; i < from.len; i++) {
+        c = ink(colors[i])
+        _c = ui.textarea_color(t.native, from[i], to[i], c.r, c.g, c.b)
+    }
+}
+
+to_the_end(t: *Writing) {
+    place_caret(t, string.length(written(t)))
+    if t.box == null {
+        _l = ui.textarea_scroll_to(t.native, ui.textarea_line_count(t.native))
+    }
+}

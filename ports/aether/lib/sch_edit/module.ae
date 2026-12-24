@@ -1,0 +1,424 @@
+// sch_edit: editing text, with no window and no widget: a text with its caret
+// and selection, what the editing keys do to it, its rows wrapped at a width,
+// and what was before, to go back to. From (schevana kits edit), which has no
+// undo.
+//
+//   e = edit_at(letters_of("hello world"), 5)
+//   e = insert(e, letters_of(","))              // "hello, world"
+//   rows = layout()
+//   lay(rows, e.text, 200.0, font("ui"))
+//   e, known = edit_key(e, "down", 0, rows, 10)
+//
+// Texts are characters by their codes, and places are numbers of characters.
+
+exports (
+    Edit, Layout, edit_at, edit_all, selection_of, selected, insert, erase,
+    move_to, select_range, word_bounds, line_bounds, cleaned, layout, lay,
+    rows_to, rows_total, row_of, row_last, row_at, caret_x, index_at, edit_key,
+    UNWRAPPED, SHIFT, CTRL, Undo, no_undo, undo_note, undo_back, undo_again,
+    same_text
+)
+
+import std.heap
+import std.math
+import sch_core (*)
+import sch_draw (*)
+import sch_text (row_end, part_of)
+
+// goal is the x that Up and Down keep, or less than 0 for none.
+struct Edit { text: int[], caret: int, anchor: int, goal: float }
+
+const SHIFT: int = 1
+const CTRL: int = 2
+
+within(i: int, lo: int, hi: int) -> int { return imax(lo, imin(hi, i)) }
+
+edit_of(text: int[], caret: int, anchor: int, goal: float) -> Edit {
+    return Edit { text: text, caret: caret, anchor: anchor, goal: goal }
+}
+edit_at(text: int[], i: int) -> Edit {
+    at = within(i, 0, text.len)
+    return edit_of(text, at, at, -1.0)
+}
+// All of it selected.
+edit_all(text: int[]) -> Edit { return edit_of(text, text.len, 0, -1.0) }
+
+selection_of(e: Edit) -> (int, int) {
+    return (imin(e.caret, e.anchor), imax(e.caret, e.anchor))
+}
+selected(e: Edit) -> string {
+    lo, hi = selection_of(e)
+    return part_of(e.text, lo, hi)
+}
+
+same_text(a: int[], b: int[]) -> bool {
+    if a.len != b.len { return false }
+    for (i = 0; i < a.len; i++) { if a[i] != b[i] { return false } }
+    return true
+}
+
+replace(e: Edit, lo: int, hi: int, str: int[], caret: int) -> Edit {
+    out = make([]int, 0)
+    for (i = 0; i < lo; i++) { out.push(e.text[i]) }
+    for c in str { out.push(c) }
+    for (i = hi; i < e.text.len; i++) { out.push(e.text[i]) }
+    return edit_of(out, caret, caret, -1.0)
+}
+
+// Puts str in the selection's place, and the caret after it. The text stays
+// within most characters, where that isn't 0.
+insert(e: Edit, str: int[], most: int = 0) -> Edit {
+    lo, hi = selection_of(e)
+    put = make([]int, 0)
+    room = if most == 0 { str.len } else { imax(0, most - (e.text.len - (hi - lo))) }
+    for (i = 0; i < imin(room, str.len); i++) { put.push(str[i]) }
+    n = put.len
+    return replace(e, lo, hi, put, lo + n)
+}
+
+// Deletes the selection, or where there is none what is between the caret
+// and a place on either side of it.
+erase(e: Edit, to: int) -> Edit {
+    lo, hi = selection_of(e)
+    if lo == hi {
+        at = within(to, 0, e.text.len)
+        lo = imin(e.caret, at)
+        hi = imax(e.caret, at)
+    }
+    return replace(e, lo, hi, make([]int, 0), lo)
+}
+
+move_to(e: Edit, to: int, extend: bool) -> Edit {
+    at = within(to, 0, e.text.len)
+    return edit_of(e.text, at, if extend { e.anchor } else { at }, -1.0)
+}
+select_range(e: Edit, from: int, to: int) -> Edit {
+    return edit_of(e.text, within(to, 0, e.text.len), within(from, 0, e.text.len), -1.0)
+}
+
+// ---- words and lines
+
+// Letters, digits, - and _ make words, so Lisp's names are words. Past ASCII,
+// all but the signs, spaces and punctuation are letters.
+is_word(c: int) -> bool {
+    if c < 128 {
+        return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
+            c == 45 || c == 95
+    }
+    if c < 0xc0 { return c == 0xaa || c == 0xb5 || c == 0xba }
+    return c != 0xd7 && c != 0xf7 && !(c >= 0x2000 && c < 0x2c00) &&
+        !(c >= 0x3000 && c < 0x3040)
+}
+is_space(c: int) -> bool { return c == 32 || c == 9 }
+
+word_left(text: int[], from: int) -> int {
+    i = from
+    while i > 0 && !is_word(text[i - 1]) { i = i - 1 }
+    while i > 0 && is_word(text[i - 1]) { i = i - 1 }
+    return i
+}
+word_right(text: int[], from: int) -> int {
+    i = from
+    while i < text.len && !is_word(text[i]) { i = i + 1 }
+    while i < text.len && is_word(text[i]) { i = i + 1 }
+    return i
+}
+
+// What a double click at i selects: the word there, or before it, or the
+// spaces, or a character.
+word_bounds(text: int[], i: int) -> (int, int) {
+    n = text.len
+    after = i < n
+    before = i > 0
+    if after && is_word(text[i]) { return run_of(text, i, true) }
+    if before && is_word(text[i - 1]) { return run_of(text, i - 1, true) }
+    if after && is_space(text[i]) { return run_of(text, i, false) }
+    if before && is_space(text[i - 1]) { return run_of(text, i - 1, false) }
+    return (i, if after { i + 1 } else { i })
+}
+// The run of a word's characters around j, or of spaces.
+run_of(text: int[], j: int, words: bool) -> (int, int) {
+    lo = j
+    hi = j + 1
+    while lo > 0 && is_in(text[lo - 1], words) { lo = lo - 1 }
+    while hi < text.len && is_in(text[hi], words) { hi = hi + 1 }
+    return (lo, hi)
+}
+is_in(c: int, words: bool) -> bool { return if words { is_word(c) } else { is_space(c) } }
+
+// What a triple click at i selects: the line between newlines.
+line_bounds(text: int[], i: int) -> (int, int) {
+    lo = i
+    hi = i
+    while lo > 0 && text[lo - 1] != NEWLINE { lo = lo - 1 }
+    while hi < text.len && text[hi] != NEWLINE { hi = hi + 1 }
+    return (lo, hi)
+}
+
+const NEWLINE: int = 10
+
+// What may go into a text: a tab becomes a space, so that pasted words stay
+// apart, and so does a newline where there is only one line; other control
+// characters go.
+cleaned(str: int[], newlines: bool) -> int[] {
+    out = make([]int, 0)
+    for c in str {
+        if c == NEWLINE {
+            out.push(if newlines { c } else { 32 })
+        } else if c == 9 {
+            out.push(32)
+        } else if c >= 32 && c != 127 {
+            out.push(c)
+        }
+    }
+    return out
+}
+
+// ---- rows
+
+// A text's rows, made from the top only as far as they are asked for. A
+// newline ends a row; a paragraph breaks after the last space that fits.
+struct Layout {
+    text: int[]
+    w: float
+    f: Font
+    starts: int[]   // each row's start, and then the next one's
+    done: bool      // they reach the text's end
+}
+
+// The width of a text that breaks at its newlines only.
+const UNWRAPPED: float = -1.0
+
+layout() -> *Layout {
+    l = heap.new(Layout)
+    l.w = UNWRAPPED
+    l.text = make([]int, 0)
+    start_over(l, 0)
+    return l
+}
+start_over(l: *Layout, kept: int) {
+    starts = make([]int, 0)
+    starts.push(0)
+    for (i = 1; i <= kept; i++) { starts.push(l.starts[i]) }
+    l.starts = starts
+    l.done = false
+}
+
+// Makes the rows this text's, w wide in this font. Where only the text has
+// changed, the rows stay up to two before the first change: a word made
+// shorter there may fit on the row before, or on the one before that.
+lay(l: *Layout, text: int[], w: float, f: Font) {
+    same = w == l.w && f.family == l.f.family && f.size == l.f.size && f.flags == l.f.flags
+    if same && same_text(text, l.text) { return }
+    kept = 0
+    if same {
+        i = 0
+        n = imin(text.len, l.text.len)
+        while i < n && text[i] == l.text[i] { i = i + 1 }
+        kept = imax(0, search(l.starts, l.starts.len - 1, i) - 2)
+    }
+    l.text = text
+    l.w = w
+    l.f = f
+    start_over(l, imin(kept, l.starts.len - 1))
+}
+
+// The last row up to `last` that starts at i or before it.
+search(starts: int[], last: int, i: int) -> int {
+    lo = 0
+    hi = last
+    while lo < hi {
+        m = (lo + hi + 1) / 2
+        if starts[m] <= i { lo = m } else { hi = m - 1 }
+    }
+    return lo
+}
+
+count(l: *Layout) -> int { return l.starts.len - 1 }
+
+step(l: *Layout) {
+    s = l.starts[count(l)]
+    n = l.text.len
+    next = s + 1
+    if s < n && l.text[s] != NEWLINE {
+        if l.w == UNWRAPPED {
+            _lo, hi = line_bounds(l.text, s)
+            next = hi + 1
+        } else {
+            e, ends = row_end(l.text, s, l.w, l.f)
+            next = if ends { e + 1 } else { e }
+        }
+    }
+    l.starts.push(next)
+    l.done = next > n
+}
+
+// Makes the rows as far as row r, and says how many there are.
+rows_to(l: *Layout, r: int) -> int {
+    while count(l) <= r && !l.done { step(l) }
+    return count(l)
+}
+
+// How many rows the text has: what they come to so far tells, until they
+// are all made.
+rows_total(l: *Layout) -> int {
+    c = count(l)
+    if l.done { return c }
+    seen = l.starts[c]
+    return imax(c + 1, c + math.ceil((l.text.len - seen) as float * c / imax(1, seen)) as int)
+}
+
+// Row r's start and end, and whether it goes on in the next (a soft break).
+row_of(l: *Layout, r: int) -> (int, int, bool) {
+    _n = rows_to(l, r)
+    s = l.starts[r]
+    next = l.starts[r + 1]
+    if next > l.text.len { return (s, l.text.len, false) }
+    if l.text[next - 1] == NEWLINE { return (s, next - 1, false) }
+    return (s, next, true)
+}
+
+// The last place of the caret in row r: before the space it breaks after.
+row_last(l: *Layout, r: int) -> int {
+    s, e, soft = row_of(l, r)
+    return if soft { imax(s, e - 1) } else { e }
+}
+
+// The row of a place: at a soft break, the next one.
+row_at(l: *Layout, i: int) -> int {
+    while !l.done && l.starts[count(l)] <= i { step(l) }
+    return search(l.starts, count(l) - 1, i)
+}
+
+caret_x(l: *Layout, i: int) -> float {
+    s, e, _soft = row_of(l, row_at(l, i))
+    return text_width(part_of(l.text, s, imax(s, imin(i, e))), l.f)
+}
+
+// The place in row r nearest x.
+index_at(l: *Layout, r: int, x: float) -> int {
+    s, _e, _soft = row_of(l, r)
+    lo = s
+    hi = row_last(l, r)
+    while lo < hi {
+        j = (lo + hi) / 2
+        middle = (text_width(part_of(l.text, s, j), l.f) +
+                  text_width(part_of(l.text, s, j + 1), l.f)) / 2.0
+        if x < middle { hi = j } else { lo = j + 1 }
+    }
+    return lo
+}
+
+// The caret n rows down, or up, at the x it had: from the first row up it
+// goes to the start, and from the last one down to the end.
+vertical(e: Edit, l: *Layout, n: int, extend: bool) -> Edit {
+    r = row_at(l, e.caret)
+    goal = if e.goal >= 0.0 { e.goal } else { caret_x(l, e.caret) }
+    target = r + n
+    last = rows_to(l, target) - 1
+    to = if target < 0 && r == 0 { 0 }
+         else if target < 0 { index_at(l, 0, goal) }
+         else if target > last && r == last { e.text.len }
+         else { index_at(l, imin(target, last), goal) }
+    return edit_of(e.text, to, if extend { e.anchor } else { to }, goal)
+}
+
+// The edit after an editing key, and whether it was one. A page is how many
+// rows Page Up and Page Down move.
+edit_key(e: Edit, key: string, mods: int, l: *Layout, page: int) -> (Edit, bool) {
+    shift = (mods & SHIFT) != 0
+    ctrl = (mods & CTRL) != 0
+    lo, hi = selection_of(e)
+    c = e.caret
+    t = e.text
+    match key {
+        "left" -> {
+            if ctrl { return (move_to(e, word_left(t, c), shift), true) }
+            return (move_to(e, if !shift && lo < hi { lo } else { c - 1 }, shift), true)
+        }
+        "right" -> {
+            if ctrl { return (move_to(e, word_right(t, c), shift), true) }
+            return (move_to(e, if !shift && lo < hi { hi } else { c + 1 }, shift), true)
+        }
+        "home" -> {
+            if ctrl { return (move_to(e, 0, shift), true) }
+            s, _e, _soft = row_of(l, row_at(l, c))
+            return (move_to(e, s, shift), true)
+        }
+        "end" -> {
+            to = if ctrl { t.len } else { row_last(l, row_at(l, c)) }
+            return (move_to(e, to, shift), true)
+        }
+        "up" -> { return (vertical(e, l, -1, shift), true) }
+        "down" -> { return (vertical(e, l, 1, shift), true) }
+        "page-up" -> { return (vertical(e, l, -page, shift), true) }
+        "page-down" -> { return (vertical(e, l, page, shift), true) }
+        "backspace" -> {
+            return (erase(e, if ctrl { word_left(t, c) } else { c - 1 }), true)
+        }
+        "delete" -> {
+            return (erase(e, if ctrl { word_right(t, c) } else { c + 1 }), true)
+        }
+        "a" -> { if mods == CTRL { return (edit_all(t), true) } }
+        _ -> { }
+    }
+    return (e, false)
+}
+
+// ---- undo
+
+// What the text was, and, once undone, what it was to be.
+struct Undo { past: Edit[], future: Edit[] }
+
+no_undo() -> Undo {
+    return Undo { past: make([]Edit, 0), future: make([]Edit, 0) }
+}
+
+const MOST_UNDO: int = 200
+
+// Notes that `was` became `now`. Letters typed one after another go back as
+// one, up to the space after a word.
+undo_note(u: Undo, was: Edit, now: Edit) -> Undo {
+    if same_text(was.text, now.text) { return u }
+    past = make([]Edit, 0)
+    from = if u.past.len >= MOST_UNDO { 1 } else { 0 }
+    for (i = from; i < u.past.len; i++) { past.push(u.past[i]) }
+    if !goes_on(u, was, now) { past.push(was) }
+    return Undo { past: past, future: make([]Edit, 0) }
+}
+
+// Whether the last change was a letter typed just before this one.
+goes_on(u: Undo, was: Edit, now: Edit) -> bool {
+    if u.past.len == 0 || u.future.len > 0 { return false }
+    if now.text.len != was.text.len + 1 || now.caret != was.caret + 1 ||
+            was.caret == 0 { return false }
+    before = u.past[u.past.len - 1]
+    typed = was.text.len - before.text.len
+    return typed > 0 && was.caret == before.caret + typed && is_word(now.text[was.caret]) &&
+        is_word(was.text[was.caret - 1])
+}
+
+// Goes a change back, or again. The edit is what it was, or e itself when
+// there is no other.
+undo_back(u: Undo, e: Edit) -> (Undo, Edit) {
+    if u.past.len == 0 { return (u, e) }
+    past, last = taken(u.past)
+    future = make([]Edit, 0)
+    for f in u.future { future.push(f) }
+    future.push(e)
+    return (Undo { past: past, future: future }, last)
+}
+undo_again(u: Undo, e: Edit) -> (Undo, Edit) {
+    if u.future.len == 0 { return (u, e) }
+    future, next = taken(u.future)
+    past = make([]Edit, 0)
+    for p in u.past { past.push(p) }
+    past.push(e)
+    return (Undo { past: past, future: future }, next)
+}
+// All but the last, and the last.
+taken(xs: Edit[]) -> (Edit[], Edit) {
+    rest = make([]Edit, 0)
+    for (i = 0; i < xs.len - 1; i++) { rest.push(xs[i]) }
+    return (rest, xs[xs.len - 1])
+}

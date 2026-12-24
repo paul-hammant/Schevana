@@ -12,7 +12,8 @@ exports (
     swatch, turn_off,
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
-    slide_set, line_of, pill, choice, choice_set, meter, meter_set, field, field_width, field_grows
+    slide_set, line_of, pill, choice, choice_set, meter, meter_set, field, field_width, field_grows,
+    field_set
 )
 
 import std.heap
@@ -21,6 +22,7 @@ import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
 import sch_desktop (typing, works_by_key, open_choices)
+import sch_write (*)
 import sch_menu (Entry, separator)
 import sch_menu
 import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height)
@@ -391,30 +393,39 @@ paint_meter(m: *Meter) {
     ui.canvas_redraw(m.cid)
 }
 
-// A field to type in, in the box that the style draws: the text itself is the
-// toolkit's, and lies over the box where the style has a field's text. How is
-// plain, search or secret.
-struct Field { box: Widget, entry: Widget, cid: int, how: string, focused: bool }
+// A field to type in, in the box that the style draws. How is plain, search or
+// secret. The toolkit's text lies over the box, where the style has a field's
+// text; a style with bitmap fonts has a drawn text, box and all.
+struct Field { box: Widget, text: *Writing, cid: int, how: string, focused: bool }
 
 var fields: ptr[] = []
 
-field(_ctx: ptr, hint: string, how: string, cb: fn) -> Widget {
+field(_ctx: ptr, hint: string, how: string, cb: @keep fn) -> Widget {
     f = heap.new(Field)
     f.how = how
+    high = ui_control_height() + 2 * RING
+    kind = if how == "plain" { "field" } else { how }
+    if draws_text() {
+        f.text = writing(_ctx, kind, hint, "ui")
+        on_written(f.text, cb)
+        f.box = writing_widget(f.text)
+        ui.style_height(f.box, high)
+        fields.push(f as ptr)
+        return f.box
+    }
     f.box = zstack(_ctx) {
-        f.cid = ui.canvas_create(120, ui_control_height() + 2 * RING)
-        f.entry = if how == "secret" { ui.securefield(hint, cb) } else {
-            ui.textfield(hint, cb) }
+        f.cid = ui.canvas_create(120, high)
+        f.text = writing(kind, hint, "ui")
     }
     fields.push(f as ptr)
-    e = f.entry
-    ui.style_height(f.box, ui_control_height() + 2 * RING)
-    ui.a11y_label(e, hint)
+    on_written(f.text, cb)
+    e = writing_widget(f.text)
+    ui.style_height(f.box, high)
     ui.style_bg_color(e, 0.0, 0.0, 0.0, 0.0)
     _b = ui.style_border(e, 0.0, 0.0, 0.0, 0.0)
     ui.style_font_size(e, 0.75 * font("ui").size)
     ui.edge_insets(e, 0.0, 0.0, 0.0, 0.0)
-    _t = tint(typing(e), ink("text"))
+    _t = tint(e, ink("text"))
     ui.canvas_on_resize(f.cid) callback |_w: float, _h: float| { paint_field(f) }
     _f = ui.on_focus_change(e) callback |inside: int| {
         f.focused = inside != 0
@@ -425,11 +436,13 @@ field(_ctx: ptr, hint: string, how: string, cb: fn) -> Widget {
 }
 
 field_of(e: Widget) -> *Field {
-    for p in fields { if (p as *Field).entry == e { return p as *Field } }
+    for p in fields { if writing_widget((p as *Field).text) == e { return p as *Field } }
     return null
 }
 field_width(e: Widget, w: int) { ui.style_width(field_of(e).box, w) }
 field_grows(e: Widget) { ui.style_weight(field_of(e).box, 1) }
+// Puts text in, and says nothing of it.
+field_set(e: Widget, s: string) { write(field_of(e).text, s) }
 
 paint_field(f: *Field) {
     canvas = ui.canvas_widget(f.cid)
@@ -451,10 +464,10 @@ paint_field(f: *Field) {
     ui.canvas_redraw(f.cid)
     // (a line of the toolkit's text may be a little higher than the theme's)
     line = imin(ui_control_height(), a.h as int + 4)
-    ui.style_width(f.entry, a.w as int)
-    ui.style_height(f.entry, line)
-    _q = ui.zstack_place(f.entry, a.x as int + RING,
-                         RING + (ui_control_height() - line) / 2)
+    e = writing_widget(f.text)
+    ui.style_width(e, a.w as int)
+    ui.style_height(e, line)
+    _q = ui.zstack_place(e, a.x as int + RING, RING + (ui_control_height() - line) / 2)
 }
 
 // A row of a label, a slider and what the slider says.

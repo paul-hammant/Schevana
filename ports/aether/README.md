@@ -81,6 +81,8 @@ scheme --script tools/aether.ss --all
 | `sch_table` | a table or a tree on a canvas: sorting, branches, a scroll bar | yes |
 | `sch_scrollbar` | what a press and a drag of a scroll bar scroll to | yes |
 | `sch_tables`, `sch_task_cells` | their parts in the style in use, and Tasks' cells | |
+| `sch_edit` | editing a text: caret, selection, words, rows, undo; no UI | yes |
+| `sch_write` | a text to type in: the toolkit's, or `sch_textbox`, a drawn one with any font | yes |
 | `sch_text` | text wrapped in rows as Schevana's editor wraps it | yes |
 | `app_*` | an app each | |
 
@@ -93,10 +95,10 @@ ports/aether/tests/run.sh
 - **translator**: the written files are what the translator writes now.
 - **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
   what they compute and draw; `trace.ae` does the same with the ports;
-  `compare.ss` holds the lists to each other, line by line. About 63,000
-  lines, over nineteen scenarios.
+  `compare.ss` holds the lists to each other, line by line. About 66,000
+  lines, over twenty scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew, the clock, the
-  notices, a board's lanes, scroll bars.
+  notices, a board's lanes, scroll bars, undo.
 - **desktop**: the real program, driven by presses, drags and keys.
 
 The oracle doesn't cover Springies' and Boids' own random kicks (Schevana
@@ -112,9 +114,11 @@ even compiled.
 - The styles draw the windows' frames, the bars, the wallpaper, the menus,
   the toasts, the Tasks board, tables and trees, and the buttons, sliders,
   switches, tabs, drop-downs, fields and progress bars, and set the palette
-  and the text's size. The text in a field and in the REPL, and the labels
-  between the controls, are the toolkit's, so they keep its face where a
-  style has bitmap fonts. A page that scrolls has the toolkit's scroll bar.
+  and the text's size. Where a style has bitmap fonts (Genera, the CADR,
+  Interlisp), the text in a field and in the REPL is drawn in them; a screen
+  reader hears such a text's name and not what is in it, so the other styles
+  keep the toolkit's. The labels between the controls are the toolkit's
+  everywhere. A page that scrolls has the toolkit's scroll bar.
   Medley's outside scroll bar stands inside, and a window can't be shaded up
   to its title.
 - GNOME's launcher is the desktop's list of apps, not its grid.

@@ -90,6 +90,17 @@ named_like(part: string) -> int {
 // The field with the hint Search.
 search_field() -> int { return named("Search") }
 
+// The number of the canvas with this accessible name, or 0 for a widget of
+// the toolkit's.
+canvas_named(label: string) -> int {
+    n = f(named(label), "canvas")
+    return if n > 0 { n } else { 0 }
+}
+// Text as the keyboard makes it, for the canvas a form is typed in.
+write_there(s: string) {
+    uidriver.post_ok("/canvas/${canvas_named("A form to run")}/text?s=${url.encode(s)}", "type ${s}")
+    settle()
+}
 // How many menus are open.
 menus_open() -> int {
     v, _e = json.parse(uidriver.get_body("/widgets"))
@@ -133,9 +144,14 @@ field_flag(w: ptr, name: string) -> int {
 
 // Puts a form in the REPL's box, and presses a real Enter there.
 run_form(form: string) {
-    id = text_area(0)
-    uidriver.focus_widget(id)
-    uidriver.post_ok("/widget/${id}/set_text?v=${url.encode(form)}", "type ${form}")
+    if canvas_named("A form to run") > 0 {
+        uidriver.focus_widget(named("A form to run"))
+        write_there(form)
+    } else {
+        id = text_area(0)
+        uidriver.focus_widget(id)
+        uidriver.post_ok("/widget/${id}/set_text?v=${url.encode(form)}", "type ${form}")
+    }
     press("Return")
     settle()
 }
@@ -485,6 +501,43 @@ main() {
         spec.it("goes on, for as long as it is open") callback {
             sleep(4000)
             spec.assert_true(pane("Rings") != 0, "Rings still answers")
+        }
+    }
+
+    spec.describe(fw, "a style whose font is a bitmap") {
+        spec.it("has the same window, with its text drawn") callback {
+            press("F1")
+            settle()
+            for k in ["r", "e", "p", "l"] { press(k) }
+            press("Return")
+            settle()
+            run_form("(set-style! 'genera)")
+            spec.assert_true(canvas_named("A form to run") > 0, "it is a canvas now")
+        }
+        spec.it("is typed in as before") callback {
+            uidriver.focus_widget(named("A form to run"))
+            write_there("(+ 40 3")
+            press("BackSpace")
+            write_there("2)")
+            press("Return")
+            settle()
+            // (the answer is drawn: what it did is what can be told)
+            write_there("(set-style! 'spine)")
+            press("Return")
+            settle()
+            settle()
+            spec.assert_eq(canvas_named("A form to run"), 0, "the toolkit's again")
+        }
+        spec.it("goes back and again, a word at a time") callback {
+            run_form("(set-style! 'cadr)")
+            uidriver.focus_widget(named("A form to run"))
+            for k in ["x", "y"] { write_there(k) }
+            press("ctrl%2Bz")
+            write_there("(set-style! 'spine)")
+            press("Return")
+            settle()
+            settle()
+            spec.assert_eq(canvas_named("A form to run"), 0, "x and y had gone")
         }
     }
 

@@ -552,6 +552,10 @@
     (lambda vs (apply say what (map inexact vs)))))
 
 ;; The fields, the scroll bars and a table's parts in the style that is on.
+(define long-text
+  "one two three four five six seven eight nine ten\neleven, and so on to \
+   the end of it")
+
 (define (say-tables name)
   ((eval 'set-style!) name)
   (say "tables" name)
@@ -597,7 +601,28 @@
        ((eval 'ui-draw-tree-row) 10 40 300 28 flags 200 depth))
      '(() (kids) (kids expanded) (kids hover) (kids selected dim) (dim))
      '(0 1 1 2 0 9))
-    ((eval 'ui-draw-dim) 10 40 300 28 '(dim))))
+    ((eval 'ui-draw-dim) 10 40 300 28 '(dim))
+    ;; a text in its box: how it is scrolled, what of it is selected, its
+    ;; caret, and what it says while it is empty
+    (for-each
+     (lambda (text flags w h lo hi caret dx dy)
+       (let* ([a (car ((eval 'ui-text-box-areas) 10 20 w h flags))]
+              [lay ((eval 'edit-layout-of)
+                    #f text (and (memq 'lines flags) (list-ref a 3)) 0
+                    (lambda (s) ((eval 'text-width) s 'ui)) #f)])
+         ((eval 'edit-layout-extend!) lay 6)
+         (eval `(set! caret-on ,(and (< caret (string-length text))
+                                     (string (string-ref text caret)))))
+         ((eval 'ui-draw-text-box) 10 20 w h flags lay lo hi caret dx dy
+                                   "Say what it is")))
+     (list "" "hello" "hello big world" "hello" "a word" long-text long-text
+           long-text)
+     '((field placeholder) (field) (field focused caret) (field disabled)
+       (field search focused caret) (lines) (lines focused caret)
+       (lines focused))
+     '(180 180 90 180 180 200 200 200) '(28 28 28 28 28 70 70 70)
+     '(0 0 2 0 0 0 5 0) '(0 0 9 0 0 0 40 0) '(0 5 9 0 2 0 40 0)
+     '(0 0 20 0 0 0 0 0) '(0 0 0 0 0 0 0 20))))
 
 ;; A board's parts in the style that is on.
 (define (say-boards name)
@@ -1072,6 +1097,65 @@
                  (ui-draw-mark . genera-mark) (ui-draw-due . genera-due)
                  (ui-draw-board-slot . genera-board-slot))))
            '(genera cadr) '(genera-progress cadr-progress)))))
+    (edit .
+     ,(lambda ()
+        (eval '(import (schevana kits edit)))
+        ;; the same keys, chosen by the same numbers, on each side
+        (eval
+         '(let* ([seed 7]
+                [pick (lambda (n)
+                        (set! seed (mod (+ (* seed 16807) 11) 2147483647))
+                        (mod (div seed 64) n))]
+                [measure (lambda (s) (* 7 (string-length s)))]
+                [keys '#(left right home end up down page-up page-down
+                         backspace delete)]
+                [bits '#("a" "word " "- " "\n" "λ" "(set-title! w)" " " "é, "
+                         "averyverylongwordindeed" "\tb\x7;c")]
+                [shown (lambda (s)
+                         (list->string
+                          (map (lambda (c) (if (char=? c #\newline) #\| c))
+                               (string->list s))))]
+                [tell
+                 (lambda (e lay)
+                   (let ([i (edit-caret e)])
+                     (say "edit" i (edit-anchor e) (edit-row-at lay i)
+                          (inexact (edit-caret-x lay i)) (shown (edit-text e)))
+                     (let-values ([(lo hi) (edit-word-bounds (edit-text e) i)]
+                                  [(a b) (edit-line-bounds (edit-text e) i)])
+                       (say "at" lo hi a b))))])
+           (for-each
+            (lambda (width rounds)
+              (let loop ([k 0] [e (edit-at "hello big-world of text" 5)]
+                         [lay #f])
+                (when (< k rounds)
+                  (let* ([lay (edit-layout-of lay (edit-text e) width 0 measure
+                                              (edit-change e))]
+                         [what (pick 10)] [mods (pick 4)]
+                         [e2 (case what
+                               [(0 1 2)
+                                (let* ([b (vector-ref bits (pick 10))]
+                                       [lines? (< (pick 5) 4)])
+                                  (edit-insert e (edit-clean b lines?)
+                                               400))]
+                               [(3) (let ([r (pick 12)])
+                                      (edit-layout-extend! lay r)
+                                      (edit-move
+                                       e (edit-index-at
+                                          lay
+                                          (min r (- (edit-layout-count lay) 1))
+                                          (* 5 (pick 40)))
+                                       (odd? mods)))]
+                               [else
+                                (edit-key e (vector-ref keys (pick 10))
+                                          (append (if (odd? mods) '(shift) '())
+                                                  (if (> mods 1) '(ctrl) '()))
+                                          lay 3)])]
+                         [lay (edit-layout-of lay (edit-text e2) width 0
+                                              measure (edit-change e2))])
+                    (tell e2 lay)
+                    (loop (+ k 1) e2 lay))))
+              (say "seed" seed))
+            '(100 64 #f 5) '(500 400 200 60))))))
     (tables .
      ,(lambda ()
         (frame-world!)
@@ -1083,8 +1167,16 @@
                                    (schevana styles interlisp)
                                    (schevana styles genera)
                                    (schevana styles cadr)))
-        (eval '(import (only (schevana base) clamp plist-ref string-suffix?)))
+        (eval '(import (only (schevana base) clamp plist-ref string-suffix?)
+                       (schevana kits edit)))
         (take-library! "schevana/kits/px.sls")
+        ;; a block caret is a box of ink here, with its character again
+        (for-each
+         eval
+         '((define caret-on #f)
+           (define (px-invert x y w h)
+             (fill-box x y w h 'text)
+             (when caret-on (draw-text x y caret-on 'window-bg 'ui)))))
         (for-each   ; its procedures: its tables need more of the kit
          (lambda (x)
            (when (and (pair? x) (memq (car x) '(define define-part))

@@ -1,0 +1,77 @@
+// spec_undo: going back. The rest of editing is held to Schevana's own by the
+// oracle, which has no undo.
+import std.spec
+import sch_core (letters_of, utf8)
+import sch_edit (*)
+
+struct Typing { e: Edit, u: Undo }
+
+start() -> Typing {
+    return Typing { e: edit_at(make([]int, 0), 0), u: no_undo() }
+}
+// Types s, a letter at a time.
+typed(t: Typing, s: string) -> Typing {
+    out = t
+    for c in letters_of(s) {
+        one = make([]int, 0)
+        one.push(c)
+        now = insert(out.e, one)
+        out.u = undo_note(out.u, out.e, now)
+        out.e = now
+    }
+    return out
+}
+pasted(t: Typing, s: string) -> Typing {
+    out = t
+    now = insert(out.e, letters_of(s))
+    out.u = undo_note(out.u, out.e, now)
+    out.e = now
+    return out
+}
+back(t: Typing) -> Typing {
+    out = t
+    out.u, out.e = undo_back(t.u, t.e)
+    return out
+}
+again(t: Typing) -> Typing {
+    out = t
+    out.u, out.e = undo_again(t.u, t.e)
+    return out
+}
+says(t: Typing) -> string { return "${utf8(t.e.text)}|${t.e.caret}" }
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "undo") {
+        spec.it("takes back a word that was typed as one") callback {
+            t = typed(start(), "set window")
+            spec.assert_str_eq(says(back(t)), "set |4", "the word")
+            spec.assert_str_eq(says(back(back(back(t)))), "|0", "and all of it")
+        }
+        spec.it("takes back a paste as one, and with it what it replaced") callback {
+            t = pasted(start(), "one two")
+            t.e = select_range(t.e, 0, 3)
+            t = pasted(t, "three")
+            spec.assert_str_eq(says(t), "three two|5", "in its place")
+            spec.assert_str_eq(says(back(t)), "one two|3", "the first again")
+        }
+        spec.it("goes forward again, until something else is done") callback {
+            t = typed(start(), "a b")
+            spec.assert_str_eq(says(again(back(t))), "a b|3", "again")
+            other = typed(back(t), "c")
+            spec.assert_str_eq(says(again(other)), says(other), "nothing to go to")
+        }
+        spec.it("does nothing where there is nothing") callback {
+            spec.assert_str_eq(says(back(start())), "|0", "back")
+            spec.assert_str_eq(says(again(start())), "|0", "nor again")
+        }
+        spec.it("notes no move of the caret") callback {
+            t = typed(start(), "ab")
+            moved = move_to(t.e, 0, false)
+            t.u = undo_note(t.u, t.e, moved)
+            t.e = moved
+            spec.assert_str_eq(says(back(t)), "|0", "the text, and not the move")
+        }
+    }
+    return spec.run_summary(fw)
+}
