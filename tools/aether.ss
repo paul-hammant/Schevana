@@ -556,6 +556,10 @@
     [(case) (parse-case x env f tails)]
     [(do) (parse-do (cadr x) (caddr x) (cdddr x) env f)]
     [(do-bounded) (parse-do (caddr x) (cadddr x) (cddddr x) env f)]
+    [(remp)   ; what remains is what the test is false of
+     (let ([fn (cadr x)])
+       (pt `(filter (lambda ,(cadr fn) (not (begin ,@(cddr fn))))
+                    ,(caddr x))))]
     [(for-each vector-for-each map vector-map filter find exists for-all
       fold-left)
      (parse-each x env f)]
@@ -966,7 +970,8 @@
 ;; A setting's type, by its key: (key type) as the extern lists them, or a
 ;; float.
 (define (keyed-type x args)
-  (let ([k (car (last-pair args))])
+  (let ([k (let one ([k (car (last-pair args))])
+             (if (eq? (car k) 'if) (one (caddr k)) k))])   ; one of two keys
     (cond [(and (eq? (car k) 'const) (assq (cadr k) (cadddr x))) => cadr]
           [else 'float])))
 
@@ -1118,7 +1123,9 @@
 
 (define (joined args ts) (fold-left join 'none ts))
 (define (joined-number args ts)
-  (let ([t (fold-left join 'none (map strip-opt ts))])
+  (let ([t (fold-left join 'none
+                      (map (lambda (t) (if (eq? t 'nil) 'none (strip-opt t)))
+                           ts))])
     (if (memq t '(none int long float)) t
         (fail "arithmetic on ~s" ts))))
 
@@ -1326,7 +1333,7 @@
 (define-prim (string-append) 'string
   (lambda (args)
     (format "\"~a\"" (apply string-append
-                            (map (lambda (a) (format "${~a}" (say a)))
+                            (map (lambda (a) (format "${~a}" (plain a)))
                                  args)))))
 
 ;; Vectors and lists are slices.
@@ -1498,6 +1505,10 @@
 (define-prim (list-head) (lambda (args ts) (car ts))
   (lambda (args)
     (cons (format "~a[0..~a]" (tight-plain (car args)) (say (cadr args)))
+          99)))
+(define-prim (list-tail) (lambda (args ts) (strip-opt (car ts)))
+  (lambda (args)
+    (cons (format "~a[~a..]" (tight-plain (car args)) (say (cadr args)))
           99)))
 (define-prim (iota) '(slice int) (writer-of "iota"))
 (define-prim (list->vector vector->list) (lambda (args ts) (car ts))
@@ -1939,6 +1950,9 @@
     (cond
       [(eq? (car e) 'const) (cons (datum-text (cadr e) (point t)) 99)]
       [(equal? from t) (say* e)]
+      [(and (eq? (car e) 'values) (pair? t) (eq? (car t) 'tuple))
+       (cons (format "(~a)" (join-strings (map say-as (cdr e) (cdr t)) ", "))
+             99)]
       [(and (eq? (car e) 'if) (simple? e))
        (cons (say-choice e t) 0)]
       [(and (pair? from) (eq? (car from) 'opt)
@@ -2398,13 +2412,28 @@
             (line "}")]
            [(and (eq? to 'return) (not (goes-round? a)))
             (line "if ~a {" test)
-            (indented (put a to))
+            (indented (put a to)
+                      ;; what follows is only for when the test fails
+                      (when (and (not (returns-value?)) (runs-on? a))
+                        (line "return")))
             (line "}")
             (put b to)]
            [else
             (line "if ~a {" test)
             (indented (put a to))
             (put-else b to)]))])))
+
+;; Whether what is written of e, in a procedure that gives nothing, may end
+;; without a return: it ends in an if with nothing to do otherwise, or in a
+;; loop that a test ends.
+(define (runs-on? e)
+  (case (car e)
+    [(if) (or (equal? (cadddr e) nothing)
+              (runs-on? (caddr e)) (runs-on? (cadddr e)))]
+    [(seq let letv) (runs-on? (car (last-pair e)))]
+    [(loop) #t]
+    [(or and) #t]
+    [else #f]))
 
 ;; Whether e goes round the innermost loop with nothing changed.
 (define (stays? e)
@@ -2923,6 +2952,13 @@
          fs)
         (when (> n 60) (fail "the types never settle"))
         (when changed? (again (+ n 1))))
+      ;; what was only ever #f is a boolean
+      (for-each (lambda (f)
+                  (for-each (lambda (v)
+                              (when (eq? (var-type v) 'nil)
+                                (var-type-set! v 'bool)))
+                            (append (fun-params f) (fun-locals f))))
+                fs)
       ;; names: the functions first, then what is inside them
       (for-each (lambda (f)
                   (unless (fun-parent f)

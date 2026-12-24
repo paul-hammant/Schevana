@@ -54,6 +54,25 @@ on_spine(title: string, y: int, dx: int, dy: int) {
     settle()
 }
 
+// Presses the control so named, and lets go dx, dy further on.
+at_control(label: string, dx: int, dy: int) {
+    id = named(label)
+    uidriver.post_ok("/widget/${id}/drag?x=16&y=14&dx=${dx}&dy=${dy}", "press ${label}")
+    settle()
+}
+
+// Whether a text says just this somewhere.
+shown(what: string) -> bool {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    found = false
+    for (i = 0; i < json.json_array_size(v); i++) {
+        w = json.json_array_get_raw(v, i)
+        if uidriver.field_str(w, "text") == what { found = true }
+    }
+    json.json_free(v)
+    return found
+}
+
 const CLOSE: int = 14
 const MINIMIZE: int = 34
 const MAXIMIZE: int = 54
@@ -192,6 +211,42 @@ main() {
             run_form("(sketch)")
             spec.assert_eq(windows_open(), n + 1, "one more")
             spec.assert_true(pane("Sketch") != 0, "Sketch")
+        }
+    }
+
+    spec.describe(fw, "a control") {
+        spec.it("acts when it is pressed, and let go of on it") callback {
+            run_form("(widgets)")
+            at_control("Press", 0, 0)
+            spec.assert_true(shown("Pressed"), "a button")
+            at_control("Grid", 0, 0)
+            spec.assert_true(shown("Grid 1"), "a switch goes on")
+            at_control("Grid", 0, 0)
+            spec.assert_true(shown("Grid 0"), "and off")
+        }
+        spec.it("does nothing when it is off, or let go of elsewhere") callback {
+            at_control("Primary", 0, 90)
+            at_control("Off", 0, 0)
+            spec.assert_true(shown("Grid 0"), "still what was said last")
+        }
+        spec.it("works by the keyboard") callback {
+            uidriver.focus_widget(named("Primary"))
+            press("space")
+            settle()
+            spec.assert_true(shown("The one that matters"), "Space presses")
+            uidriver.focus_widget(named("Amount"))
+            press("Right")
+            settle()
+            spec.assert_true(shown("Amount 0.45"), "an arrow moves a slider")
+        }
+        spec.it("is what the style draws, and works in each") callback {
+            for name in ["adwaita", "cons", "genera", "cadr", "open-look", "spine"] {
+                run_form("(set-style! '${name})")
+                at_control("Press", 0, 0)
+                spec.assert_true(shown("Pressed"), "${name}")
+                at_control("Gravity", 0, 0)
+            }
+            on_spine("Widgets", CLOSE, 0, 0)
         }
     }
 

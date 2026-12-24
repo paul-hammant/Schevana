@@ -4,7 +4,7 @@
 
 exports (
     look, set_look, look_text, look_number, look_yes, look_names, look_title,
-    look_version, look_family, ui_family, set_look_number
+    look_version, look_alias, look_family, ui_family, set_look_number
 )
 
 import std.string
@@ -62,6 +62,7 @@ default_text(key: string) -> string {
         "genera-label-under" -> "margin"
         "genera-label-align" -> "center"
         "wallpaper" -> "gradient"
+        "adwaita-button-radius" -> "9"
         _ -> ""
     }
 }
@@ -73,6 +74,13 @@ look_text(key: string) -> string {
         if v != "" { return v }
     }
     return default_text(key)
+}
+
+// The setting that the style gives key the value of, or "".
+look_alias(key: string) -> string {
+    v = look_text(key)
+    return if string.starts_with(v, "=") == 1 {
+        string.substring(v, 1, string.length(v)) } else { "" }
 }
 
 look_yes(key: string) -> bool { return look_text(key) == "yes" }

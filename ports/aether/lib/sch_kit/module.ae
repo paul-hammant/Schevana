@@ -9,6 +9,7 @@
 //   }
 
 exports (
+    swatch, turn_off,
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
     slide_set, line_of, pill
@@ -16,9 +17,14 @@ exports (
 
 import std.heap
 import ui
-import ui (Widget, vstack, hstack, text, btn, spacer, width, weight, slider)
-import sch_desktop (typing)
-import sch_draw (Ink, ink, faint, blend, readable_on, font)
+import ui (Widget, vstack, hstack, text, btn, spacer, width, weight)
+import std.math
+import sch_core (*)
+import sch_desktop (typing, works_by_key)
+import sch_draw (Ink, ink, faint, blend, readable_on, font, painting, push_shift,
+    pop_frame)
+import sch_controls (*)
+import sch_look (look_number)
 
 tint(w: Widget, c: Ink) -> Widget {
     ui.style_text_color(w, c.r, c.g, c.b)
@@ -27,7 +33,9 @@ tint(w: Widget, c: Ink) -> Widget {
 
 ground(w: Widget, c: Ink, round: float) -> Widget {
     ui.style_bg_color(w, c.r, c.g, c.b, c.a)
-    if round > 0.0 { ui.style_corner_radius(w, round) }
+    // a style whose windows are square has everything square
+    r = if look_number("corner-radius") == 0.0 { 0.0 } else { round }
+    ui.style_corner_radius(w, r)
     return w
 }
 
@@ -86,20 +94,193 @@ dressed(w: Widget, back: Ink, front: Ink) -> Widget {
     return tint(w, front)
 }
 
-press(_ctx: ptr, label: string, cb: fn) -> Widget {
-    return dressed(btn(_ctx, label, cb), ink("bg-3"), ink("text"))
+// ---- controls: each a canvas that the style in use draws
+
+const BUTTON: int = 0
+const SWITCH: int = 1
+const SLIDER: int = 2
+
+// Room around a control for its focus ring, and beside a slider's track for
+// its knob.
+const RING: int = 3
+const KNOB: int = 12
+
+struct Control {
+    kind: int
+    label: string
+    cid: int
+    face: Widget
+    act: fn
+    primary: bool
+    selected: bool
+    off: bool
+    on: bool        // a switch's
+    hover: bool
+    pressed: bool
+    focused: bool
+    lo: float       // a slider's
+    hi: float
+    value: float
+    held: float
+}
+
+var controls: ptr[] = []
+
+control_of(w: Widget) -> *Control {
+    for p in controls { if (p as *Control).face == w { return p as *Control } }
+    return null
+}
+
+flags_of(c: *Control) -> string[] {
+    out = make([]string, 0)
+    if c.primary { out.push("primary") }
+    if c.selected { out.push("selected") }
+    if c.on { out.push("checked") }
+    if c.off { out.push("disabled") }
+    if c.hover { out.push("hover") }
+    if c.pressed { out.push("pressed") }
+    if c.focused { out.push("focused") }
+    return out
+}
+
+paint_control(c: *Control) {
+    w = ui.get_width(c.face) as float - 2 * RING
+    h = ui.get_height(c.face) as float - 2 * RING
+    if w <= 0.0 || h <= 0.0 { return }
+    _p = painting(c.cid)
+    push_shift(RING as float, RING as float)
+    match c.kind {
+        0 -> { draw_button(0.0, 0.0, w, h, flags_of(c), c.label, "") }
+        1 -> { draw_switch(0.0, 0.0, w, h, flags_of(c), c.label) }
+        _ -> {
+            frac = clamp01((c.value - c.lo) / (c.hi - c.lo))
+            draw_slider((KNOB - RING) as float, 0.0, w - 2 * (KNOB - RING), h,
+                        flags_of(c), frac)
+        }
+    }
+    pop_frame()
+    ui.canvas_redraw(c.cid)
+}
+
+new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
+        act: @keep fn) -> *Control {
+    c = heap.new(Control)
+    c.kind = kind
+    c.label = label
+    c.act = act
+    wide = math.ceil(w) as int + 2 * RING
+    high = math.ceil(h) as int + 2 * RING
+    c.cid = ui.canvas_create(_ctx, wide, high)
+    ui.canvas_size(c.cid, wide, high)
+    c.face = ui.canvas_widget(c.cid)
+    controls.push(c as ptr)
+    ui.a11y_role(c.face, match kind { 0 -> "button"
+                                      1 -> "switch"
+                                      _ -> "slider" })
+    ui.a11y_label(c.face, label)
+    ui.set_focusable(c.face, 1)
+    works_by_key(c.face) callback |k: string| { control_key(c, k) }
+    ui.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_control(c) }
+    ui.canvas_on_hover(c.cid) callback |inside: int| {
+        c.hover = inside != 0
+        paint_control(c)
+    }
+    _f = ui.on_focus_change(c.face) callback |inside: int| {
+        c.focused = inside != 0
+        paint_control(c)
+    }
+    _d = ui.on_drag(c.face) callback |phase: int, x: float, y: float| {
+        if !c.off { drag_control(c, phase, x, y) }
+    }
+    paint_control(c)
+    return c
+}
+
+// The pointer's button goes down on a control, moves and comes up: a
+// slider's knob goes with it, and the others act when it comes up on them.
+drag_control(c: *Control, phase: int, x: float, y: float) {
+    if c.kind == SLIDER {
+        if phase == 0 { c.held = x }
+        at = if phase == 0 { x } else { c.held + x }
+        room = ui.get_width(c.face) as float - 2 * KNOB
+        slide_to(c, c.lo + clamp01((at - KNOB) / room) * (c.hi - c.lo))
+        c.pressed = phase != 2
+        paint_control(c)
+        return
+    }
+    c.pressed = phase != 2 && fabs_of(x) < 400.0
+    paint_control(c)
+    if phase == 2 && fabs_of(x) < 12.0 && fabs_of(y) < 12.0 { act_on(c) }
+}
+
+act_on(c: *Control) {
+    if c.off { return }
+    act = c.act
+    if c.kind == SWITCH {
+        c.on = !c.on
+        paint_control(c)
+        call(act, if c.on { 1 } else { 0 })
+    } else {
+        call(act)
+    }
+}
+
+slide_to(c: *Control, v: float) {
+    if v == c.value { return }
+    c.value = v
+    act = c.act
+    call(act, v)
+}
+
+control_key(c: *Control, k: string) {
+    if c.off { return }
+    if c.kind == SLIDER {
+        step = (c.hi - c.lo) / 20.0
+        by = if k == "right" { step } else if k == "left" { -step } else { 0.0 }
+        if by != 0.0 {
+            slide_to(c, fmax(c.lo, fmin(c.hi, c.value + by)))
+            paint_control(c)
+        }
+    } else if k == " " || k == "return" {
+        act_on(c)
+    }
+}
+
+press(_ctx: ptr, label: string, cb: @keep fn) -> Widget {
+    w, h = button_size(label, "")
+    return new_control(_ctx, BUTTON, label, w, h, cb).face
 }
 
 // The button that a dialog or a bar is there for.
-primary(_ctx: ptr, label: string, cb: fn) -> Widget {
-    c = ink("accent")
-    return dressed(btn(_ctx, label, cb), c, readable_on(c))
+primary(_ctx: ptr, label: string, cb: @keep fn) -> Widget {
+    w = press(_ctx, label, cb)
+    c = control_of(w)
+    c.primary = true
+    paint_control(c)
+    return w
 }
 
 // Shows a button as the one of its row that is chosen, or not.
 chosen(w: Widget, on: bool) -> Widget {
-    if on { return dressed(w, ink("selection"), ink("text")) }
-    return dressed(w, ink("bg-3"), ink("text"))
+    c = control_of(w)
+    if c != null && c.selected != on {
+        c.selected = on
+        paint_control(c)
+    }
+    return w
+}
+
+// A control that can't be used now, or can again.
+turn_off(w: Widget, off: bool) {
+    c = control_of(w)
+    c.off = off
+    ui.set_focusable(w, if off { 0 } else { 1 })
+    paint_control(c)
+}
+
+// A button that is a color.
+swatch(_ctx: ptr, c: Ink, cb: fn) -> Widget {
+    return ground(btn(_ctx, "      ", cb), c, 6.0)
 }
 
 // A small rounded label, tinted.
@@ -119,12 +300,17 @@ entry(w: Widget) -> Widget {
 struct Slide { bar: Widget, readout: Widget }
 
 slide(_ctx: ptr, label: string, lo: float, hi: float, v: float,
-        cb: fn) -> Slide {
+        cb: @keep fn) -> Slide {
     row = hstack(_ctx, 8)
     name = says(row as int, label)
     ui.style_width(name, 130)
-    bar = slider(row as int, lo, hi, v, cb)
+    c = new_control(row as int, SLIDER, label, 120.0, 24.0, cb)
+    c.lo = lo
+    c.hi = hi
+    c.value = v
+    bar = c.face
     ui.style_weight(bar, 1)
+    _w = ui.fill_width(bar)
     out = says(row as int, "")
     ui.style_width(out, 64)
     ui.text_anchor(out, "end")
@@ -132,10 +318,18 @@ slide(_ctx: ptr, label: string, lo: float, hi: float, v: float,
 }
 
 slide_shows(s: Slide, readout: string) { ui.set_text(s.readout, readout) }
-slide_set(s: Slide, v: float) { ui.set_slider(s.bar, v) }
+// Shows v, and says nothing of it to whoever listens to the slider.
+slide_set(s: Slide, v: float) {
+    c = control_of(s.bar)
+    if c.value == v { return }
+    c.value = v
+    paint_control(c)
+}
 
-switch_row(_ctx: ptr, label: string, on: bool, cb: fn) -> Widget {
-    w = ui.toggle(_ctx, label, cb)
-    ui.set_toggle(w, if on { 1 } else { 0 })
-    return tint(w, ink("text"))
+switch_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {
+    w, h = switch_size(label)
+    c = new_control(_ctx, SWITCH, label, w, h, cb)
+    c.on = on
+    paint_control(c)
+    return c.face
 }

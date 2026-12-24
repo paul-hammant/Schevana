@@ -1,0 +1,127 @@
+// sch_controls: a control drawn as the style in use draws it: a button, a
+// slider, a checkbox, a switch, a tab. A style with none of its own has the
+// plain ones, in its colors. The flags are the control's state: hover,
+// pressed, focused, checked, selected, disabled, primary, danger, quiet.
+
+exports (
+    draw_button, button_size, draw_slider, draw_checkbox, checkbox_size,
+    draw_switch, switch_size, draw_tab, tabs_size
+)
+
+import sch_core (*)
+import sch_look (look)
+import controls_plain
+import controls_adwaita
+import controls_cons
+import controls_genera
+import controls_open_look
+
+drawer() -> string {
+    return match look() {
+        "gnome" -> "adwaita"
+        "cadr" -> "genera"
+        _ -> look()
+    }
+}
+
+draw_button(x: float, y: float, w: float, h: float, flags: string[],
+        label: string?, glyph: string) {
+    match drawer() {
+        "adwaita" -> { controls_adwaita.button(x, y, w, h, flags, label, glyph) }
+        "cons" -> { controls_cons.button(x, y, w, h, flags, label, glyph) }
+        "genera" -> { controls_genera.button(x, y, w, h, flags, label, glyph) }
+        "open-look" -> { controls_open_look.button(x, y, w, h, flags, label, glyph) }
+        _ -> { controls_plain.draw_button(x, y, w, h, flags, label, glyph) }
+    }
+}
+
+button_size(label: string?, glyph: string) -> (float, float) {
+    w = 0.0
+    h = 0.0
+    match drawer() {
+        "adwaita" -> { w, h = controls_adwaita.button_size(label, glyph) }
+        "cons" -> { w, h = controls_cons.button_size(label, glyph) }
+        "genera" -> { w, h = controls_genera.button_size(label, glyph) }
+        "open-look" -> { w, h = controls_open_look.button_size(label, glyph) }
+        _ -> { w, h = controls_plain.button_size(label, glyph) }
+    }
+    return (w, h)
+}
+
+draw_slider(x: float, y: float, w: float, h: float, flags: string[],
+        frac: float) {
+    match look() {
+        "cadr" -> { controls_genera.cadr_slider(x, y, w, h, flags, frac, false) }
+        "gnome" -> { controls_adwaita.slider(x, y, w, h, flags, frac, false) }
+        "adwaita" -> { controls_adwaita.slider(x, y, w, h, flags, frac, false) }
+        "cons" -> { controls_cons.slider(x, y, w, h, flags, frac, false) }
+        "genera" -> { controls_genera.slider(x, y, w, h, flags, frac, false) }
+        _ -> { controls_plain.draw_slider(x, y, w, h, flags, frac, false) }
+    }
+}
+
+draw_checkbox(x: float, y: float, w: float, h: float, flags: string[],
+        label: string?) {
+    match drawer() {
+        "adwaita" -> { controls_adwaita.checkbox(x, y, w, h, flags, label) }
+        "cons" -> { controls_cons.checkbox(x, y, w, h, flags, label) }
+        "genera" -> { controls_genera.checkbox(x, y, w, h, flags, label) }
+        _ -> { controls_plain.draw_checkbox(x, y, w, h, flags, label) }
+    }
+}
+
+checkbox_size(label: string) -> (float, float) {
+    w = 0.0
+    h = 0.0
+    match drawer() {
+        "adwaita" -> { w, h = controls_adwaita.checkbox_size(label) }
+        "cons" -> { w, h = controls_cons.checkbox_size(label) }
+        "genera" -> { w, h = controls_genera.checkbox_size(label) }
+        _ -> { w, h = controls_plain.checkbox_size(label) }
+    }
+    return (w, h)
+}
+
+draw_switch(x: float, y: float, w: float, h: float, flags: string[],
+        label: string?) {
+    match drawer() {
+        "adwaita" -> { controls_adwaita.toggle(x, y, w, h, flags, label) }
+        "cons" -> { controls_cons.toggle(x, y, w, h, flags, label) }
+        "genera" -> { controls_genera.toggle(x, y, w, h, flags, label) }
+        _ -> { controls_plain.draw_toggle(x, y, w, h, flags, label) }
+    }
+}
+
+switch_size(label: string) -> (float, float) {
+    w = 0.0
+    h = 0.0
+    match drawer() {
+        "adwaita" -> { w, h = controls_adwaita.toggle_size(label) }
+        "cons" -> { w, h = controls_cons.checkbox_size(label) }
+        "genera" -> { w, h = controls_genera.toggle_size(label) }
+        _ -> { w, h = controls_plain.toggle_size(label) }
+    }
+    return (w, h)
+}
+
+draw_tab(x: float, y: float, w: float, h: float, flags: string[],
+        label: string) {
+    match drawer() {
+        "adwaita" -> { controls_adwaita.tab(x, y, w, h, flags, label) }
+        "cons" -> { controls_cons.tab(x, y, w, h, flags, label) }
+        "genera" -> { controls_genera.tab(x, y, w, h, flags, label) }
+        _ -> { controls_plain.draw_tab(x, y, w, h, flags, label) }
+    }
+}
+
+tabs_size(labels: string[]) -> (float, float) {
+    w = 0.0
+    h = 0.0
+    match drawer() {
+        "adwaita" -> { w, h = controls_adwaita.tabs_size(labels) }
+        "cons" -> { w, h = controls_cons.tabs_size(labels) }
+        "genera" -> { w, h = controls_genera.tabs_size(labels) }
+        _ -> { w, h = controls_plain.tabs_size(labels) }
+    }
+    return (w, h)
+}

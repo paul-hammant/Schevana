@@ -17,6 +17,7 @@ import boids3d
 import flight
 import sch_frame (*)
 import sch_style (*)
+import sch_controls (*)
 import sch_bars (Shown, BarView, see_bars)
 import flock_rules (*)
 import life
@@ -185,6 +186,74 @@ say_frame(style: string, n: int, win: Frame, focus: bool, hover: string,
 
 has_radius(style: string) -> bool {
     return has_text(style, ["spine", "windows", "mac", "halo", "adwaita", "gnome"])
+}
+
+// The parts a style has, over the states a control may be in.
+controls() {
+    states = strings(["", "hover", "pressed hover", "focused", "disabled",
+        "disabled hover", "primary", "primary hover", "primary pressed",
+        "selected", "selected hover", "danger", "danger hover", "quiet",
+        "quiet hover", "checked", "checked hover", "checked focused",
+        "checked disabled", "selected first", "last", "join-left",
+        "join-right pressed"])
+    for s in ["spine", "open-look", "adwaita", "cons", "genera", "cadr"] {
+        _u = use_style(s)
+        println("controls ${s} ")
+        record_drawing()
+        for (part = 0; part < 5; part++) {
+            if s == "open-look" && part > 0 { break }
+            for l in ["OK", "Randomize (R)"] {
+                w = 0.0
+                h = 0.0
+                match part {
+                    0 -> { w, h = button_size(l, "") }
+                    2 -> { w, h = checkbox_size(l) }
+                    3 -> { w, h = switch_size(l) }
+                    4 -> { w, h = tabs_size([l, "Second"]) }
+                    _ -> { }
+                }
+                if part != 1 { println("size ${n2(w)} ${n2(h)} ") }
+            }
+            for state in states {
+                flags = words_of(state)
+                match part {
+                    0 -> {
+                        draw_button(20.0, 30.0, 130.0, 34.0, flags, "Randomize", "")
+                        draw_button(20.0, 30.0, 60.0, 28.0, flags, "A longer label", "")
+                    }
+                    1 -> {
+                        draw_slider(20.0, 30.0, 200.0, 24.0, flags, 0.35)
+                        draw_slider(20.0, 30.0, 100.0, 24.0, flags, 0.0)
+                    }
+                    2 -> {
+                        draw_checkbox(20.0, 30.0, 150.0, 28.0, flags, "Gravity")
+                        draw_checkbox(20.0, 30.0, 60.0, 30.0, flags, none)
+                    }
+                    3 -> {
+                        draw_switch(20.0, 30.0, 150.0, 28.0, flags, "Gravity")
+                        draw_switch(20.0, 30.0, 60.0, 30.0, flags, none)
+                    }
+                    _ -> { draw_tab(20.0, 30.0, 90.0, 34.0, flags, "Board") }
+                }
+                print_drawing()
+            }
+        }
+    }
+}
+
+words_of(s: string) -> string[] {
+    out = make([]string, 0)
+    if s == "" { return out }
+    for (i = 0; i < 2; i++) {
+        cut = string.index_of(s, " ")
+        if cut < 0 {
+            out.push(s)
+            return out
+        }
+        out.push(string.substring(s, 0, cut))
+        s = string.substring(s, cut + 1, string.length(s))
+    }
+    return out
 }
 
 say_bars(style: string, n: int, windows: Shown[], focus: string, bar: string,
@@ -463,6 +532,7 @@ main() {
         "glass" -> { glass() }
         "boids3d" -> { boids3d_flock() }
         "bars" -> { bars() }
+        "controls" -> { controls() }
         "frames" -> { frames() }
         "rules" -> { flocking_rules() }
         "rings" -> { rings_paints() }

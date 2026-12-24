@@ -194,6 +194,11 @@
   (fields app title w h max? covered? pop-up? icon?))
 
 (define (frame-world!)
+  (frame-libraries!)
+  (frame-words!)
+  (frame-kit!))
+
+(define (frame-libraries!)
   (for-each invoke-library
             '((schevana kits app) (schevana kits color) (schevana kits ui)))
   ;; the core's own, before what stands in for them has their names
@@ -204,7 +209,10 @@
               (define core-theme theme)
               (define core-font-size font-size)
               (define core-get-font get-font)
-              (define (role-size f) (core-font-size (core-get-font f)))))
+              (define (role-size f) (core-font-size (core-get-font f))))))
+
+;; What stands in for the core and the kit.
+(define (frame-words!)
   (eval
    '(begin
       (define-syntax with-clip
@@ -260,9 +268,13 @@
                     (round (+ 7 (font-line-height 'title))))))
       (define (ui-control-height)
         (exact
-         (if (theme 'adwaita?)
-             (+ 10 (max 24 (round (font-line-height 'ui))))
-             (max 28 (round (+ (font-line-height 'ui) 13))))))
+         (cond
+             [(theme 'adwaita?)
+              (+ 10 (max 24 (round (font-line-height 'ui))))]
+             [(memq (core-theme 'window-style) '(genera cadr))
+              (round (+ (font-line-height 'ui) 6))]
+             [else
+             (max 28 (round (+ (font-line-height 'ui) 13)))])))
       (define (ui-glyph-size)
         (if (theme 'adwaita?) 16 (round (* 4/5 (font-line-height 'ui)))))
       (define (ui-frame-scrollbar win) (void))
@@ -271,7 +283,14 @@
       (define (theme key)
         (case key
           [(adwaita?) (memq (core-theme 'window-style) '(adwaita gnome))]
-          [else (core-theme key)]))))
+          ;; (by the fonts' stand-in sizes, as all else here)
+          [(genera-choice-side)
+           (exact (round (if (eq? (core-theme 'window-style) 'cadr)
+                             (font-line-height 'mono)
+                             (font-ascent 'ui))))]
+          [else (core-theme key)])))))
+
+(define (frame-kit!)
   ;; the roles' sizes are the style's
   (set! size-of
     (lambda (f)
@@ -419,6 +438,43 @@
            parts '(28 64)))
         c))
      bar-cases (iota (length bar-cases)))))
+
+;; The controls: each part, by the names a style gives it, over its states.
+(define control-states
+  '(() (hover) (pressed hover) (focused) (disabled) (disabled hover)
+    (primary) (primary hover) (primary pressed) (selected) (selected hover)
+    (danger) (danger hover) (quiet) (quiet hover) (checked) (checked hover)
+    (checked focused) (checked disabled) (selected first) (last)
+    (join-left) (join-right pressed)))
+
+(define (say-controls name parts)
+  ((eval 'set-style!) name)
+  (say "controls" name)
+  (for-each
+   (lambda (p)
+     (let ([draw (eval (cadr p))] [size (caddr p)])
+       (when size
+         (for-each
+          (lambda (l)
+            (let-values ([(w h) (apply (eval size)
+                                  (case (car p)
+                                    [(button) (list l #f)]
+                                    [(tab) (list (list l "Second"))]
+                                    [else (list l)]))])
+              (say "size" (inexact w) (inexact h))))
+          '("OK" "Randomize (R)")))
+       (for-each
+        (lambda (flags)
+          (case (car p)
+            [(button) (draw 20 30 130 34 flags "Randomize" #f)
+                      (draw 20 30 60 28 flags "A longer label" #f)]
+            [(slider) (draw 20 30 200 24 flags 0.35 #f)
+                      (draw 20 30 100 24 flags 0.0 #f)]
+            [(mark) (draw 20 30 150 28 flags "Gravity")
+                    (draw 20 30 60 30 flags #f)]
+            [else (draw 20 30 90 34 flags "Board")]))
+        control-states)))
+   parts))
 
 (define (say-frames name)
   (invoke-library (list 'schevana 'styles name))
@@ -585,6 +641,68 @@
                     (say-bars s '((#f #f) (genera-who-line-areas
                                            genera-draw-who-line))))
                   '(genera cadr))))
+    (controls .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana styles adwaita)
+                                   (schevana styles cons)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)
+                                   (schevana styles open-look)))
+        (eval '(define (draw-shadow x y w h r size)
+                 (shape "shadow" (list x y w h r size) 0)))
+        ;; the kit's parts, and then what the styles put in their place
+        (take-library! "schevana/kits/px.sls")
+        (for-each   ; its procedures: its tables need more of the kit
+         (lambda (x)
+           (when (and (pair? x) (memq (car x) '(define define-part))
+                      (pair? (cadr x)))
+             (eval x)))
+         (library-forms "schevana/kits/ui.sls"))
+        (frame-words!)
+        (for-each
+         (lambda (d) (eval d))
+         '((define plain-focus ui-draw-focus)
+           (define ui-button-size* ui-button-size)))
+        (let ([plain '((button ui-draw-button ui-button-size)
+                       (slider ui-draw-slider #f)
+                       (mark ui-draw-checkbox ui-checkbox-size)
+                       (mark ui-draw-toggle ui-toggle-size)
+                       (tab ui-draw-tab ui-tabs-size))])
+          (say-controls 'spine plain)
+          (for-each take-library! '("schevana/styles/open-look/fonts.sls"
+                                    "schevana/styles/open-look.sls"))
+          (say-controls 'open-look
+                        '((button open-look-button open-look-button-size)))
+          (for-each take-library! '("schevana/styles/adwaita/colors.sls"
+                                    "schevana/styles/adwaita/text.sls"
+                                    "schevana/styles/adwaita/controls.sls"))
+          (say-controls 'adwaita
+            '((button adwaita-button adwaita-button-size)
+              (slider adwaita-slider #f)
+              (mark adwaita-checkbox adwaita-checkbox-size)
+              (mark adwaita-toggle adwaita-toggle-size)
+              (tab adwaita-tab adwaita-tabs-size)))
+          (for-each take-library! '("schevana/styles/cons/cells.sls"
+                                    "schevana/styles/cons/widgets.sls"))
+          (say-controls 'cons
+            '((button cons-button cons-button-size)
+              (slider cons-slider #f)
+              (mark cons-checkbox cons-checkbox-size)
+              (mark cons-toggle cons-checkbox-size)
+              (tab cons-tab cons-tabs-size)))
+          (for-each take-library! '("schevana/styles/genera.sls"
+                                    "schevana/styles/cadr.sls"))
+          (eval '(set! ui-draw-focus genera-focus))
+          (for-each
+           (lambda (style slider)
+             (say-controls style
+               `((button genera-button genera-button-size)
+                 (slider ,slider #f)
+                 (mark genera-checkbox genera-checkbox-size)
+                 (mark genera-toggle genera-toggle-size)
+                 (tab genera-tab genera-tabs-size))))
+           '(genera cadr) '(genera-slider cadr-slider)))))
     (boids3d .
      ,(lambda ()
         (words-of-32!)

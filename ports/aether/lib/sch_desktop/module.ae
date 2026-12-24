@@ -24,6 +24,7 @@
 // nothing of widgets; this module shows what it says.
 
 exports (
+    works_by_key,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
@@ -300,6 +301,28 @@ typing(w: Widget) -> Widget {
     return w
 }
 
+// A control that has keys of its own while it has the keyboard: they are the
+// first to be asked.
+struct Worked { face: int, key: fn }
+var worked: Worked[] = []
+works_by_key(face: Widget, key: @keep fn) {
+    worked.push(Worked { face: face as int, key: key })
+}
+
+// Gives k to the control that has the keyboard; false if none has.
+control_takes(k: string) -> bool {
+    if k != " " && k != "return" && k != "left" && k != "right" { return false }
+    at = ui.focused_widget() as int
+    for w in worked {
+        if w.face == at {
+            key = w.key
+            call(key, k)
+            return true
+        }
+    }
+    return false
+}
+
 is_typing() -> bool { return has_int(ui.focused_widget() as int, fields) }
 
 // The keys that are the desktop's whatever has the keyboard, a text field
@@ -333,7 +356,7 @@ desktop_key(d: *Desktop, key: string, mods: int) {
         close_launcher(d)
     } else if k == "return" && launcher_open(d) {
         launch_first(d)
-    } else if (held & CTRL) == 0 && !launcher_open(d) {
+    } else if (held & CTRL) == 0 && !launcher_open(d) && !control_takes(k) {
         p = focused_pane(d)
         if p != null && p.keys && !(is_typing() && k != "escape") {
             call(p.key, k)
@@ -444,7 +467,9 @@ launch(d: *Desktop, name: string) -> *Pane {
 // A second window of p's, to the right of it, which belongs to it.
 open_beside(p: *Pane, title: string, w: int, h: int) -> *Pane {
     d = p.shell
-    q = new_pane(d, p.win.app, title, w, h)
+    // (its sizes are for a text of 13 pixels, and a style's may be larger)
+    k = fmax(1.0, sch_theme.theme_font_size("ui") / 13.0)
+    q = new_pane(d, p.win.app, title, (w * k) as int, (h * k) as int)
     q.win.owner = p.win.id
     // both have to fit, so the first gives way to the left
     x = p.win.x + p.win.w + 12

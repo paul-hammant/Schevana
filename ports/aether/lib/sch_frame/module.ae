@@ -10,17 +10,19 @@ exports (
     draw_shadow,
     title_height, app_color, draw_icon, frame_glyph, ui_draw_glyph,
     ui_control_height, ui_glyph_size, ui_frame_scrollbar, has_title_icon,
-    draw_title_icon, theme, theme_font, theme_symbol, glyph_string
+    draw_title_icon, faded, flag_glyph, without_flag, soft_shadow, ink_parts,
+    glyph_rows, theme, theme_font, theme_symbol, glyph_string
 )
 
 import std.string
 import std.math
 import sch_core (*)
 import sch_draw (*)
-import sch_look (look_text, look_number, look_yes, look)
+import sch_look (look_text, look_number, look_yes, look, look_family)
 import sch_wm
 import sch_icons
 import glyphs_open_look
+import sch_bitmap (bitmap_face, face_glyph)
 
 struct Frame {
     app: string
@@ -107,6 +109,56 @@ draw_shadow(s: Shadow) {
     }
 }
 
+soft_shadow(x: float, y: float, w: float, h: float, r: float, size: float) {
+    if is_recording() {
+        note_shape("shadow", [x, y, w, h, r, size], rgb(0))
+        return
+    }
+    draw_shadow(Shadow { x: x, y: y, w: w, h: h, r: r, size: size })
+}
+
+// ---- controls
+
+// How a mark that can't be used now is drawn: at half its strength, or, on a
+// screen one bit deep, through a 50 % gray, so that no pixel is gray.
+faded(c: Ink) -> Ink {
+    return if has_text("genera", look_family()) {
+        stipple(c, clear_ink()).row(".#").row("#.") } else { faint(c, 0.5) }
+}
+
+without_flag(flag: string, flags: string[]) -> string[] {
+    out = make([]string, 0)
+    for f in flags { if f != flag { out.push(f) } }
+    return out
+}
+
+ink_parts(c: Ink) -> (float, float, float, float) { return (c.r, c.g, c.b, c.a) }
+
+// A glyph in the ink that a control's flags give it.
+flag_glyph(x: float, y: float, w: float, h: float, flags: string[],
+        name: string) {
+    c = if has_text("primary", flags) { ink("accent-ink") }
+        else if has_text("danger", flags) && has_text("hover", flags) { ink("red") }
+        else if has_text("hover", flags) { ink("text") }
+        else if has_text("quiet", flags) { ink("text-faint") }
+        else { ink("text-dim") }
+    ui_draw_glyph(x, y, w, h,
+                  [mark_ink(if has_text("disabled", flags) { faded(c) } else { c })],
+                  name)
+}
+
+// A glyph of OLGX's font at a size, as its text has it: five numbers and
+// then its rows.
+glyph_rows(size: int, name: string) -> int[]? {
+    f = bitmap_face("OPEN LOOK Glyph ${size}")
+    c = glyphs_open_look.glyph_code(name)
+    if f == null || c == 0 { return none }
+    g = face_glyph(f, c)
+    out = ints([g.code, g.advance, g.left, g.top, g.width])
+    for row in g.rows { out.push(row as int) }
+    return out
+}
+
 // ---- settings
 
 theme(key: string) -> float {
@@ -115,7 +167,13 @@ theme(key: string) -> float {
         dark = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5
         return if dark { 1.0 } else { 0.0 }
     }
-    if key == "mouse-doc" { return if look_yes(key) { 1.0 } else { 0.0 } }
+    if look_yes(key) { return 1.0 }
+    if key == "genera-choice-side" {
+        // Genera's box is as tall as the body font's capitals, the CADR's as
+        // its code font's line
+        return round_even(if look() == "cadr" { font_line_height(font("mono")) }
+                          else { font_ascent(font("ui")) })
+    }
     return look_number(key)
 }
 theme_symbol(key: string) -> string { return look_text(key) }
@@ -132,6 +190,7 @@ ui_control_height() -> int {
     if look_text("adwaita-header") != "flat" || look() == "adwaita" || look() == "gnome" {
         return 10 + fmax(24.0, round_even(lh)) as int
     }
+    if has_text("genera", look_family()) { return round_even(lh + 6.0) as int }
     return fmax(28.0, round_even(lh + 13.0)) as int
 }
 ui_glyph_size() -> float {
@@ -168,8 +227,17 @@ ui_draw_glyph(x: float, y: float, w: float, h: float, marks: Mark[],
             fill_box(ox + 2.0, oy, s - 2.0, 1.0, c)
             fill_box(ox + s - 1.0, oy, 1.0, s - 2.0, c)
         }
+        "check" -> {
+            draw_polyline([at(0.2, 0.52, ox, oy, s), at(0.42, 0.74, ox, oy, s),
+                           at(0.8, 0.3, ox, oy, s)], c, fmax(1.5, 0.13 * s))
+        }
         _ -> { panic("no glyph ${name}") }
     }
+}
+
+// A point of a glyph's square, by its shares of the side.
+at(fx: float, fy: float, x: float, y: float, s: float) -> Pt {
+    return Pt { x: x + fx * s, y: y + fy * s }
 }
 
 // The one character of an OLGX glyph font that is the glyph named.

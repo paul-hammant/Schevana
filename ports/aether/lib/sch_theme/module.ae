@@ -5,11 +5,12 @@
 exports (
     theme_color, theme_palette, set_palette, set_color, clear_colors,
     color_changed, theme_font_size, set_font_size, theme_version, is_color,
-    is_dark
+    is_dark, is_given
 )
 
 import std.map
 import sch_palettes
+import sch_look (look_alias)
 import sch_core (*)
 
 var palette: string = "tokyo-night"
@@ -60,6 +61,12 @@ color_changed(key: string) -> bool {
     return false
 }
 
+// Whether you or the palette give key itself, rather than a rule.
+is_given(key: string) -> bool {
+    return color_changed(key) || look_alias(key) != "" ||
+        sch_palettes.palette_color(palette, key) >= 0
+}
+
 is_color(key: string) -> bool {
     return color_changed(key) || key == "panel-accent" || key == "accent-ink" ||
         sch_palettes.palette_color(palette, key) >= 0 ||
@@ -91,6 +98,9 @@ theme_color(key: string) -> int {
     for (i = 0; i < changed_keys.len; i++) {
         if changed_keys[i] == key { return changed_colors[i] }
     }
+    // a style may give a color another's: Genera's every hue is its ink
+    same = look_alias(key)
+    if same != "" { return theme_color(same) }
     c = sch_palettes.palette_color(palette, key)
     if c >= 0 { return c }
     // the accent on the panels, or their text's color where it would vanish

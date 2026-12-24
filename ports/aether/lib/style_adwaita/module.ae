@@ -13,7 +13,7 @@ import sch_draw (*)
 import sch_frame (*)
 
 own_colors_names() -> string[] {
-    return strings(["adwaita-headerbar", "adwaita-headerbar-shade", "adwaita-dash", "adwaita-dash-hover", "adwaita-dash-checked", "adwaita-dash-text"])
+    return strings(["adwaita-headerbar", "adwaita-slider", "adwaita-destructive", "adwaita-link", "adwaita-destructive-ink", "adwaita-toggle", "adwaita-headerbar-shade", "adwaita-dash", "adwaita-dash-hover", "adwaita-dash-checked", "adwaita-dash-text"])
 }
 
 // 15 round (_common.scss:16-17), and square while maximized (widgets/
@@ -50,16 +50,55 @@ draw_over(win: Frame, x: float, y: float, w: float, h: float, is_focused: bool,
     }
 }
 
-is_dark() -> bool {
-    return theme("adwaita-dark") != 0.0
+standalone_gam(v2: float) -> float {
+    v3 = fmax(0.0, fmin(1.0, v2))
+    if v3 <= 0.0031308 {
+        return 12.92 * v3
+    }
+    return 1.055 * math.pow(v3, 1 / 2.4) - 0.055
 }
 
-// One value in the light style, another in the dark.
-by_style(light: float, dark: float) -> float {
-    if is_dark() {
-        return dark
+standalone_byte_(v: float) -> int {
+    return round_even(255 * standalone_gam(v)) as int
+}
+
+standalone_cbrt(v5: float) -> float {
+    if v5 < 0.0 {
+        return -math.pow(-v5, 0.3333333333333333)
     }
-    return light
+    return math.pow(v5, 0.3333333333333333)
+}
+
+standalone_lin(v4: float) -> float {
+    if v4 <= 0.04045 {
+        return v4 / 12.92
+    }
+    return math.pow((v4 + 0.055) / 1.055, 2.4)
+}
+
+// c as text or a mark on a plain surface, a "standalone" color: its
+// OKLab lightness at most 0.5 in the light style and at least 0.85 in the
+// dark, its hue kept, clipped to sRGB (_defaults.scss:25-37, 90-111;
+// adw-accent-color.c:144-146). OKLab is computed with Bjorn Ottosson's
+// published matrices.
+standalone(c: string, is_dark2: bool) -> Ink {
+    r, g, b, _got = ink_parts(ink(c))
+    r2, g2, b2 = (standalone_lin(r), standalone_lin(g), standalone_lin(b))
+    l = standalone_cbrt(0.4122214708 * r2 + 0.5363325363 * g2 + 0.0514459929 * b2)
+    m = standalone_cbrt(0.2119034982 * r2 + 0.6806995451 * g2 + 0.1073969566 * b2)
+    s = standalone_cbrt(0.0883024619 * r2 + 0.2817188376 * g2 + 0.6299787005 * b2)
+    l2 = 0.2104542553 * l + 0.793617785 * m + -0.0040720468 * s
+    a = 1.9779984951 * l + -2.428592205 * m + 0.4505937099 * s
+    b3 = 0.0259040371 * l + 0.7827717662 * m + -0.808675766 * s
+    l3 = if is_dark2 { fmax(l2, 0.85) } else { fmin(l2, 0.5) }
+    l4 = math.pow(l3 + 0.3963377774 * a + 0.2158037573 * b3, 3.0)
+    m2 = math.pow(l3 + -0.1055613458 * a + -0.0638541728 * b3, 3.0)
+    s2 = math.pow(l3 + -0.0894841775 * a + -1.291485548 * b3, 3.0)
+    return rgb_of(standalone_byte_(4.0767416621 * l4 + -3.3077115913 * m2 + 0.2309699292 * s2), standalone_byte_(-1.2684380046 * l4 + 2.6097574011 * m2 + -0.3413193965 * s2), standalone_byte_(-0.0041960863 * l4 + -0.7034186147 * m2 + 1.707614701 * s2))
+}
+
+is_dark() -> bool {
+    return theme("adwaita-dark") != 0.0
 }
 
 // ;; The colors that the style adds to a palette's, by their names.
@@ -67,8 +106,31 @@ own_colors(key: string) -> Ink? {
     if key == "adwaita-headerbar" {
         return faint(blend(ink("bg-1"), rgb(0xffffff), 0.05), 1.0)
     }
+    if key == "adwaita-slider" {
+        return faint(blend(rgb(0xffffff), ink("bg-0"), 0.2), 1.0)
+    }
+    if key == "adwaita-destructive" {
+        return faint(ink("red"), 1.0)
+    }
+    if key == "adwaita-link" {
+        return faint(standalone("accent", is_dark()), 1.0)
+    }
+    if key == "adwaita-destructive-ink" {
+        return faint(standalone("adwaita-destructive", is_dark()), 1.0)
+    }
+    if key == "adwaita-toggle" {
+        let it: Ink = rgb(0)
+        light = 16777215
+        dark = faint(rgb(0xffffff), 0.2)
+        it = if is_dark() { dark } else { rgb(light) }
+        return faint(it, 1.0)
+    }
     if key == "adwaita-headerbar-shade" {
-        return faint(faint(rgb(0x000006), by_style(0.12, 0.36)), 1.0)
+        let it2: float = 0.0
+        light2 = 0.12
+        dark2 = 0.36
+        it2 = if is_dark() { dark2 } else { light2 }
+        return faint(faint(rgb(0x000006), it2), 1.0)
     }
     if key == "adwaita-dash" {
         return faint(rgb(0x38383b), 1.0)

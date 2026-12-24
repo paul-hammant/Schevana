@@ -430,6 +430,13 @@
         [(boolean? v) (if v "yes" "no")]
         [(and (pair? v) (eq? (car v) 'quote) (symbol? (cadr v)))
          (symbol->string (cadr v))]
+        ;; what is another setting's, whatever that is: "=text"
+        [(and (pair? v) (eq? (car v) 'genera-same))
+         (format "=~a" (cadr (cadr v)))]
+        [(and (pair? v) (eq? (car v) 'theme-rule) (pair? (cadr v))
+              (eq? (car (cadr v)) 'theme) (pair? (cadr (cadr v)))
+              (eq? (car (cadr (cadr v))) 'quote))
+         (format "=~a" (cadr (cadr (cadr v))))]
         [(and (pair? v) (eq? (car v) 'font))
          ;; a face, its size and how it is drawn
          (and (for-all (lambda (x) (or (string? x) (number? x)
@@ -602,6 +609,7 @@
     (stipple (ink ink string ...) stops ink 2 "stipple" "row")
     (rgb (int int int) plain ink "rgb_of")
     (color->fixnum (ink) plain int "ink_code")
+    (color-rgba (ink) plain (tuple float float float float) "ink_parts")
     (ui-draw-glyph (float float float float (slice mark) symbol) plain void)
     (ui-control-height () plain int)
     (ui-glyph-size () plain float)
@@ -741,8 +749,14 @@
                                   ;; GNOME's dash
                                   adwaita-dash adwaita-dash-hover
                                   adwaita-dash-checked
-                                  adwaita-dash-text))
+                                  adwaita-dash-text
+                                  ;; the controls
+                                  adwaita-slider adwaita-link
+                                  adwaita-destructive
+                                  adwaita-destructive-ink
+                                  adwaita-toggle))
   '(roots (adwaita-own-colors symbol))
+  '(inline (adwaita-by-style))
   '(replace ((ui-title-icon win) (title-icon? win))
             ((icon tx (adwaita-center y hh s) s (if focused? '() '(dim)))
              (title-icon win tx (adwaita-center y hh s) s focused?))))
@@ -844,3 +858,116 @@
     ((genera-who-state) (who-state))
     ((string-join (filter string? (map cdr status)) "  ")
      (string-join status "  "))))
+
+;;; The controls: what the kit draws them with, a style's own where it has
+;;; them. A control's flags say its state: hover, pressed, focused, checked,
+;;; selected, disabled, primary, danger, quiet.
+
+(define control-words
+  '((ui-fade (ink) plain ink "faded")
+    (flag-glyph (float float float float (slice symbol) symbol) plain void)
+    (remq (symbol (slice symbol)) plain (slice symbol) "without_flag")
+    (draw-shadow (float float float float float float) plain void
+                 "soft_shadow")
+    (open-look-font-glyph (int symbol) plain (opt (slice int))
+                          "glyph_rows")
+    (ui-glyph-size () plain float)
+    (theme (symbol) keyed
+     ((cons-chain bool) (adwaita-button-radius float)
+      (genera-command-font font) (genera-standout-font font)
+      (genera-choice-font font) (genera-choice-bold font)
+      (genera-choice-heavy bool) (genera-margin-choice bool)
+      (genera-hover-ink-gap bool) (genera-choice-side int)
+      (genera-hover-nudge int) (genera-choice-padding int)
+      (open-look-depth symbol))
+     "theme")))
+(define control-forms
+  '(;; no slider here has a track of its own
+    ((paint x (- cy 4) w 8) (void))
+    ((paint x (- cy 3) w 6) (void))
+    ((ui-draw-glyph x0 (+ y (/ (- h g) 2)) g g flags glyph)
+     (flag-glyph x0 (+ y (/ (- h g) 2)) g g flags glyph))
+    ((ui-draw-glyph x by b b '(primary) 'check)
+     (flag-glyph x by b b '(primary) 'check))))
+
+(define (control-port! name files strip parts . more)
+  (define (given key)
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (apply port! name (cons 'from files)
+         (list 'says (format "Controls, as ~a draws them."
+                             (if (string=? strip "ui-") "no style of its own"
+                                 strip)))
+         (list 'strip strip)
+         '(imports sch_core sch_draw sch_frame)
+         (cons 'extern (append (given 'extern-too) control-words frame-words))
+         (cons 'replace (append (given 'replace) control-forms))
+         (cons 'roots
+               (append
+                (map (lambda (p)
+                       (case (cdr p)
+                         [(button) (list (car p) 'float 'float 'float 'float
+                                         '(slice symbol) '(opt string)
+                                         '(opt symbol))]
+                         [(slider) (list (car p) 'float 'float 'float 'float
+                                         '(slice symbol) 'float 'bool)]
+                         [(mark) (list (car p) 'float 'float 'float 'float
+                                       '(slice symbol) '(opt string))]
+                         [(tab) (list (car p) 'float 'float 'float 'float
+                                      '(slice symbol) 'string)]
+                         [(button-size) (list (car p) '(opt string)
+                                              '(opt symbol))]
+                         [(tabs-size) (list (car p) '(slice string))]
+                         [else (list (car p) '(opt string))]))
+                     parts)
+                (given 'roots)))
+         (remp (lambda (c) (memq (car c) '(extern-too replace roots))) more)))
+
+(control-port! 'controls_plain '("schevana/kits/ui.sls") "ui-"
+  '((ui-draw-button . button) (ui-button-size . button-size)
+    (ui-draw-slider . slider)
+    (ui-draw-checkbox . mark) (ui-checkbox-size . size)
+    (ui-draw-toggle . mark) (ui-toggle-size . size)
+    (ui-draw-tab . tab) (ui-tabs-size . tabs-size))
+  '(own-colors (ui-own-colors text-disabled accent-ink primary-pressed
+                              primary-hover))
+  '(values ui-own-colors-names)
+  '(roots (ui-own-colors symbol)))
+(control-port! 'controls_adwaita
+  '("schevana/styles/adwaita/controls.sls" "schevana/styles/adwaita/text.sls"
+    "schevana/kits/ui.sls")
+  "adwaita-"
+  '((adwaita-button . button) (adwaita-button-size . button-size)
+    (adwaita-slider . slider)
+    (adwaita-checkbox . mark) (adwaita-checkbox-size . size)
+    (adwaita-toggle . mark) (adwaita-toggle-size . size)
+    (adwaita-tab . tab) (adwaita-tabs-size . tabs-size)))
+(control-port! 'controls_cons
+  '("schevana/styles/cons/cells.sls" "schevana/kits/ui.sls"
+    "schevana/styles/cons/widgets.sls")
+  "cons-"
+  '((cons-button . button) (cons-button-size . button-size)
+    (cons-slider . slider)
+    (cons-checkbox . mark) (cons-checkbox-size . size)
+    (cons-toggle . mark)
+    (cons-tab . tab) (cons-tabs-size . tabs-size))
+  '(replace ((ui-button-size* label glyph) (ui-button-size label glyph)))
+  '(types (cons-pair-h! cdr-tint (opt ink)) (cons-nil! cross (opt ink))
+          (cons-nil-h! cross (opt ink))))
+(control-port! 'controls_genera
+  '("schevana/styles/genera.sls" "schevana/styles/cadr.sls"
+    "schevana/kits/px.sls")
+  "genera-"
+  '((genera-button . button) (genera-button-size . button-size)
+    (genera-slider . slider) (cadr-slider . slider)
+    (genera-checkbox . mark) (genera-checkbox-size . size)
+    (genera-toggle . mark) (genera-toggle-size . size)
+    (genera-tab . tab) (genera-tabs-size . tabs-size))
+  '(replace ((and (pair? rule) (eq? (car rule) 'mac)) #f))
+  '(also (define (ui-draw-focus x y w h flags r)
+           (genera-focus x y w h flags r))))
+(control-port! 'controls_open_look
+  '("schevana/styles/open-look.sls" "schevana/kits/ui.sls")
+  "open-look-"
+  '((open-look-button . button) (open-look-button-size . button-size))
+  '(extern-too (open-look-glyph-string (symbol) plain (opt string)
+                                       "glyph_string")))

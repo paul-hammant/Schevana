@@ -15,8 +15,8 @@ cd "$(dirname "$0")/../../.." || exit 2
 here=ports/aether
 out=$here/build
 libs="--lib $here/lib --lib vendor/aether-ui"
-scenarios="prism glass frames bars rings boids3d rules springies boids life fireflies
-           clock palettes complete"
+scenarios="prism glass frames bars controls rings boids3d rules springies
+           boids life fireflies clock palettes complete"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
 mkdir -p $out

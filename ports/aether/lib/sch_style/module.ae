@@ -15,6 +15,7 @@ import sch_frame (*)
 import sch_look (*)
 import sch_theme
 import sch_bars (fill_wallpaper)
+import controls_plain
 import bars_plain
 import bars_cons
 import bars_gnome
@@ -87,6 +88,17 @@ own_color(key: string) -> Ink? {
 refresh_colors() {
     names = make([]string, 0)
     inks = make([]Ink, 0)
+    set_own_inks(names, inks)
+    for n in controls_plain.own_colors_names() {
+        c = controls_plain.own_colors(n)
+        if c != none && !(n == "accent-ink" && sch_theme.is_given(n)) {
+            names.push(n)
+            // the CADR's is its 50 % gray, a pattern
+            gray = n == "text-disabled" && look() == "cadr"
+            inks.push(if gray { stipple(ink("text"), clear_ink()).row(".#").row("#.") }
+                      else { c! })
+        }
+    }
     set_own_inks(names, inks)
     for n in names_of() {
         c = own_color(n)
