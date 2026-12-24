@@ -25,7 +25,8 @@ exports (
     STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
-    children_of, apply_val, set_printer, stop_after, Turn, new_turn, turn, take_turn, sweep_all, made_count
+    children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn, turn_on, turn_apart,
+    take_turn, sweep_all, made_count, eval_val
 )
 
 import std.heap
@@ -61,6 +62,7 @@ struct Val {
     run: fn
     least: int
     most: int
+    outside: bool       // it is for the program's first thread to run
     seen: int           // by the last sweep that reached it
 }
 
@@ -87,16 +89,16 @@ new_val(kind: int) -> *Val {
     v.kind = kind
     v.text = ""
     t = turn_now()
-    if t != null && t.home != null { t.vals.push(v as ptr) }
+    if t != null && t.heap.keeps { t.heap.vals.push(v as ptr) }
     return v
 }
 
 
 nil() -> *Val {
-    return turn().nil_
+    return turn().heap.nil_
 }
 nothing() -> *Val {
-    return turn().nothing_
+    return turn().heap.nothing_
 }
 num(x: float, exact: bool) -> *Val {
     v = new_val(NUMBER)
@@ -241,19 +243,38 @@ struct Turn {
     limit: long             // how many steps a form may take; 0 for no end
     stop: ptr               // another thread's word that it is to stop, or null
     depth: int
-    nil_: *Val
-    nothing_: *Val
-    mark: *Val              // see later
     later_form: *Val
     later_env: *Env
     entered: *Val           // the procedure whose body was just left for later,
     entered_env: *Env       // and its variables, for the trace
+    heap: *Heap
+    // for one that takes turns with others: called now and then, to let them
+    pauses: bool
+    pause: fn
+    steps: int              // since it last was
+    // and for what only the program's first thread may do
+    asks: bool
+    ask: fn(*Val, ptr[]) -> ptr
+    owner: ptr
+    // where it stands, if all that it needs is these (see sweep)
+    parked: bool
+    at_form: *Val
+    at_env: *Env
+    at_running: *Val
+    at_inside: *Env
+}
+
+// What was made, for the Turns that work on the same values, one at a time.
+struct Heap {
+    nil_: *Val
+    nothing_: *Val
+    mark: *Val              // see later
     scheme: *Env            // see scheme_alone
-    // for a Turn that frees what it made: the one environment that outlives a
-    // form, or null; what it made; and when to look for what can go
-    home: *Env
+    keeps: bool             // whether it knows what was made, and so can free it
     vals: ptr[]
-    envs: ptr[]
+    envs: ptr[]             // those of calls
+    homes: ptr[]            // the tree's, which stay
+    turns: ptr[]            // who is in the middle of something
     sweeps: int
     sweep_at: int
     most: int               // how much there may be at once
@@ -263,20 +284,44 @@ struct Turn {
 const SWEEP_AT: int = 200000
 const MOST: int = 3000000
 
-new_turn() -> *Turn {
+new_heap() -> *Heap {
+    h = heap.new(Heap)
+    h.vals = make([]ptr, 0)
+    h.envs = make([]ptr, 0)
+    h.homes = make([]ptr, 0)
+    h.turns = make([]ptr, 0)
+    h.sweep_at = SWEEP_AT
+    h.most = MOST
+    h.nil_ = new_val(NIL)
+    h.nothing_ = new_val(NOTHING)
+    h.mark = new_val(NOTHING)
+    return h
+}
+
+new_turn() -> *Turn { return turn_on(new_heap()) }
+
+// One that works on the values of another's heap, when that one doesn't.
+turn_on(h: @keep *Heap) -> *Turn {
     t = heap.new(Turn)
     t.error = ""
     t.trace = make([]string, 0)
     t.trace_vars = make([]string, 0)
     t.printed = ""
     t.limit = 2000000
-    t.vals = make([]ptr, 0)
-    t.envs = make([]ptr, 0)
-    t.sweep_at = SWEEP_AT
-    t.most = MOST
-    t.nil_ = new_val(NIL)
-    t.nothing_ = new_val(NOTHING)
-    t.mark = new_val(NOTHING)
+    t.heap = h
+    return t
+}
+
+// One for a thread that has e to itself from now on.
+turn_apart(e: @keep *Env) -> *Turn {
+    h = turn().heap
+    left = make([]ptr, 0)
+    for n in h.homes { if n != e as ptr { left.push(n) } }
+    h.homes = left
+    t = new_turn()
+    t.limit = 0
+    t.heap.keeps = true
+    t.heap.homes.push(e as ptr)
     return t
 }
 
@@ -315,22 +360,34 @@ take_turn(t: @keep *Turn) {
 
 // ---- freeing
 
-// Frees what this Turn made and can't be reached from its home, from Scheme's
-// own names, or from what is given: the form x that is run next, in e, inside
-// the procedure `running` with its variables. So it is for when nothing else is
-// in anyone's hands: after a form, or between the turns of a loop that no other
-// form waits for.
-sweep(x: *Val, e: *Env, running: *Val, inside_: *Env) {
-    t = turn()
-    if t.home == null { return }
-    t.sweeps = t.sweeps + 1
+// Whether all that anyone is in the middle of is known: every other Turn stands
+// where it said what it needs.
+can_sweep(t: *Turn) -> bool {
+    if !t.heap.keeps { return false }
+    for o in t.heap.turns { if o != t as ptr && !(o as *Turn).parked { return false } }
+    return true
+}
+
+// Frees what can't be reached from the tree, from Scheme's own names, or from
+// where a Turn is parked. So it is for when nothing else is in anyone's hands:
+// after a form, or between the turns of a loop that no other form waits for.
+sweep(t: *Turn) {
+    h = t.heap
+    h.sweeps = h.sweeps + 1
     vals = make([]ptr, 0)
     envs = make([]ptr, 0)
-    for root in [x as ptr, running as ptr, t.nil_ as ptr, t.nothing_ as ptr, t.mark as ptr] {
-        if root != null { vals.push(root) }
-    }
-    for root in [e as ptr, inside_ as ptr, t.home as ptr, t.scheme as ptr] {
-        if root != null { envs.push(root) }
+    for root in [h.nil_ as ptr, h.nothing_ as ptr, h.mark as ptr] { vals.push(root) }
+    if h.scheme != null { envs.push(h.scheme as ptr) }
+    for home in h.homes { envs.push(home) }
+    standing = make([]ptr, 0)
+    if t.parked { standing.push(t as ptr) }
+    for o in h.turns { standing.push(o) }
+    for o in standing {
+        w = o as *Turn
+        if w.at_form != null { vals.push(w.at_form as ptr) }
+        if w.at_running != null { vals.push(w.at_running as ptr) }
+        if w.at_env != null { envs.push(w.at_env as ptr) }
+        if w.at_inside != null { envs.push(w.at_inside as ptr) }
     }
     // two lists of what is still to be looked into, as a list may be long
     i = 0
@@ -339,8 +396,8 @@ sweep(x: *Val, e: *Env, running: *Val, inside_: *Env) {
         while i < vals.len {
             v = vals[i] as *Val
             i = i + 1
-            if v.seen == t.sweeps { continue }
-            v.seen = t.sweeps
+            if v.seen == h.sweeps { continue }
+            v.seen = h.sweeps
             if v.head != null { vals.push(v.head as ptr) }
             if v.tail != null { vals.push(v.tail as ptr) }
             if v.env != null { envs.push(v.env as ptr) }
@@ -348,40 +405,37 @@ sweep(x: *Val, e: *Env, running: *Val, inside_: *Env) {
         while k < envs.len {
             n = envs[k] as *Env
             k = k + 1
-            if n.seen == t.sweeps { continue }
-            n.seen = t.sweeps
+            if n.seen == h.sweeps { continue }
+            n.seen = h.sweeps
             for held in n.values { if held != null { vals.push(held) } }
-            // what is above its home is another thread's
-            if n as ptr != t.home as ptr && n.parent != null { envs.push(n.parent as ptr) }
+            // what is above one of the tree's is in the tree, or is another
+            // thread's
+            if n.name == "" && n.parent != null { envs.push(n.parent as ptr) }
         }
     }
     kept = make([]ptr, 0)
-    for made in t.vals {
-        if (made as *Val).seen == t.sweeps { kept.push(made) } else { heap.free(made as *Val) }
+    for made in h.vals {
+        if (made as *Val).seen == h.sweeps { kept.push(made) } else { heap.free(made as *Val) }
     }
-    t.vals = kept
+    h.vals = kept
     left = make([]ptr, 0)
-    for made in t.envs {
-        if (made as *Env).seen == t.sweeps { left.push(made) } else { heap.free(made as *Env) }
+    for made in h.envs {
+        if (made as *Env).seen == h.sweeps { left.push(made) } else { heap.free(made as *Env) }
     }
-    t.envs = left
-    t.sweep_at = imax(SWEEP_AT, 2 * made_count())
+    h.envs = left
+    h.sweep_at = imax(SWEEP_AT, 2 * (h.vals.len + h.envs.len))
 }
 
 // After a form, once its value isn't wanted any more.
 sweep_all() {
     t = turn()
-    t.later_form = null
-    t.later_env = null
-    t.entered = null
-    t.entered_env = null
-    sweep(null, null, null, null)
+    if can_sweep(t) { sweep(t) }
 }
 
-// How many of the values and environments that this Turn made there are.
+// How many of the values and environments that were made there are.
 made_count() -> int {
-    t = turn()
-    return t.vals.len + t.envs.len
+    h = turn().heap
+    return h.vals.len + h.envs.len
 }
 
 // Says that something is wrong; whoever is in the middle of anything gives
@@ -426,7 +480,9 @@ new_env(name: string, parent: *Env) -> *Env {
     }
     if parent != null && name != "" { parent.children.push(e as ptr) }
     t = turn_now()
-    if t != null && t.home != null { t.envs.push(e as ptr) }
+    if t != null && t.heap.keeps {
+        if name == "" { t.heap.envs.push(e as ptr) } else { t.heap.homes.push(e as ptr) }
+    }
     return e
 }
 
@@ -496,13 +552,13 @@ assign(e: *Env, name: string, v: *Val) -> string {
 
 // Scheme's own names, which every sealed environment has.
 scheme_alone() -> *Env {
-    t = turn()
-    if t.scheme == null {
+    h = turn().heap
+    if h.scheme == null {
         made = new_env("", null)
         builtins(made)
-        t.scheme = made
+        h.scheme = made
     }
-    return t.scheme
+    return h.scheme
 }
 
 // A child of a kind. A world namespace sees all that is above it; the others
@@ -777,8 +833,7 @@ is_complete(text: string) -> bool {
 
 // ---- running
 
-// Evaluates each form of the text in turn, and gives the last one's value.
-eval_text(e: *Env, text: string) -> Result {
+begin_turn() -> *Turn {
     t = turn()
     t.error = ""
     t.depth = 0
@@ -788,6 +843,19 @@ eval_text(e: *Env, text: string) -> Result {
     t.trace_vars = make([]string, 0)
     t.printed = ""
     t.fuel = t.limit
+    return t
+}
+
+// A form that is there already, as text is by eval_text.
+eval_val(e: *Env, form: *Val) -> Result {
+    t = begin_turn()
+    v = eval_form(form, e)
+    return Result { value: if v == null { nothing() } else { v }, printed: t.printed, error: t.error }
+}
+
+// Evaluates each form of the text in turn, and gives the last one's value.
+eval_text(e: *Env, text: string) -> Result {
+    t = begin_turn()
     r = Reader { text: text, at: 0, bad: "" }
     value = nothing()
     while true {
@@ -814,10 +882,10 @@ later(x: *Val, e: *Env) -> *Val {
     t = turn()
     t.later_form = x
     t.later_env = e
-    return t.mark
+    return t.heap.mark
 }
 
-is_later(v: *Val) -> bool { return v as ptr == turn().mark as ptr }
+is_later(v: *Val) -> bool { return v as ptr == turn().heap.mark as ptr }
 
 // v, or the value of what was left for later; null for null.
 settled(v: *Val) -> *Val {
@@ -842,6 +910,8 @@ eval_body(body: *Val, e: *Env) -> *Val {
 
 // How many steps go by between looks at whether to stop.
 const STOP_EVERY: int = 1000
+// And between chances for others to have a turn.
+const PAUSE_EVERY: int = 500
 
 // How deep a form may be inside others: past this the C stack would end.
 const DEEPEST: int = 4000
@@ -868,6 +938,24 @@ eval_form(x0: *Val, e0: *Env) -> *Val {
     return out
 }
 
+// Says all that t needs to go on from here.
+park(t: *Turn, x: *Val, e: *Env, running: *Val, inside_: *Env) {
+    t.later_form = null
+    t.later_env = null
+    t.entered_env = null
+    t.at_form = x
+    t.at_env = e
+    t.at_running = running
+    t.at_inside = inside_
+    t.parked = true
+}
+
+pause_now(t: *Turn) {
+    t.steps = 0
+    f = t.pause
+    call(f)
+}
+
 eval_loop(x0: *Val, e0: *Env) -> *Val {
     x = x0
     e = e0
@@ -889,11 +977,15 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
             t.entered = null
         }
         // no other form waits for this one's value, so all it needs is here
-        if t.home != null && t.depth == 1 && made_count() > t.sweep_at {
-            t.later_form = null
-            t.later_env = null
-            t.entered_env = null
-            sweep(x, e, running, inside_)
+        if t.depth == 1 {
+            wants = t.pauses && t.steps >= PAUSE_EVERY
+            full = t.heap.keeps && made_count() > t.heap.sweep_at
+            if wants || full {
+                park(t, x, e, running, inside_)
+                if full && can_sweep(t) { sweep(t) }
+                if wants { pause_now(t) }
+                t.parked = false
+            }
         }
     }
 }
@@ -903,8 +995,16 @@ eval_once(x: *Val, e: *Env) -> *Val {
     if t.error != "" { return null }
     t.fuel = t.fuel - 1
     if t.fuel < 0 && t.limit > 0 { return fail("stopped: it ran for too long") }
-    if t.home != null && t.vals.len + t.envs.len > t.most {
+    if t.heap.keeps && t.heap.vals.len + t.heap.envs.len > t.heap.most {
         return fail("stopped: it ran out of memory")
+    }
+    if t.pauses {
+        // it waits a while for a place where all that it needs is known
+        t.steps = t.steps + 1
+        if t.steps > 8 * PAUSE_EVERY {
+            pause_now(t)
+            if t.error != "" { return null }
+        }
     }
     // another thread's word is looked for now and then, as looking costs
     if t.stop != null && t.fuel % STOP_EVERY == 0 && sync.atomic_load(t.stop) != 0 {
@@ -946,15 +1046,27 @@ apply_val(f: *Val, args: ptr[]) -> *Val {
     return v
 }
 
+run_built_in(f: *Val, args: ptr[]) -> *Val {
+    run = f.run
+    let got: ptr = call(run, args)
+    return got as *Val
+}
+
+// Has the program's first thread run it.
+asked(t: *Turn, f: *Val, args: ptr[]) -> *Val {
+    ask = t.ask
+    let got: ptr = call(ask, f, args)
+    return got as *Val
+}
+
 // Calls f: gives its value, or leaves the end of its body for later.
 enter(f: *Val, args: ptr[]) -> *Val {
     if f.kind == PRIMITIVE {
         if args.len < f.least || f.most >= 0 && args.len > f.most {
             return fail("incorrect number of arguments ${args.len} to ${f.text}")
         }
-        run = f.run
-        let got: ptr = call(run, args)
-        v = got as *Val
+        t0 = turn()
+        v = if f.outside && t0.asks { asked(t0, f, args) } else { run_built_in(f, args) }
         if v == null && !failed() { return nothing() }
         if v == null { note_trace(f, args_text(args)) }
         return v

@@ -8,10 +8,7 @@ kept_env() -> *Env {
     top = new_env("", null)
     builtins(top)
     e = fork(top, "thread", "a")
-    t = new_turn()
-    t.limit = 0
-    t.home = e
-    take_turn(t)
+    take_turn(turn_apart(e))
     return e
 }
 
@@ -73,7 +70,7 @@ main() {
     spec.describe(fw, "a form that wants ever more") {
         spec.it("is stopped, and the next one has the room again") callback {
             e = kept_env()
-            turn().most = 300000
+            turn().heap.most = 300000
             spec.assert_contains(says(e, "(let loop ([l '()]) (loop (cons 1 l)))"), "ran out of memory", "a list")
             spec.assert_contains(says(e, "(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (define (g) (f 3000) (g)) (+ 1 (g))"), "ran out of memory", "where it can't be swept")
             spec.assert_str_eq(says(e, "(f 100)"), "100", "and on it goes")
