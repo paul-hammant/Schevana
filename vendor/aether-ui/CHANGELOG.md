@@ -7,31 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [current]
 
-### Fixed
-
-- **A text field as low as it is asked to be, on GTK4.** `set_height` below
-  the theme's own minimum (34px in Adwaita) was a floor and not the height.
-  `pinsize_demo` and its spec have one 22px high.
-
-- **A text area's and a picker's colours, on GTK4.** `style_bg_color` and
-  `style_text_color` coloured the scrolled window or the drop-down and not
-  the text view or the button that the theme paints over it, so both stayed
-  white in a dark app. The caret takes the text's colour too.
-
 ### Added
-
-- **`canvas_waits_for_focus(cid)`: a canvas that takes text and doesn't take
-  the keyboard by itself.** One with a key or text handler has it as soon as
-  it is on screen, so of several drawn fields the last one had it. All five
-  backends; run on GTK4, the Win32 one compiled. `canvasinput_demo` and its
-  spec show it.
 
 - **`zstack_raise(h)`: a zstack's child above the others.** It keeps its
   place, its state and the keyboard, so panels that overlap can come forward
-  when they are clicked. All five backends; run on GTK4 only, the Win32 one
-  compiled but not run. From Schevana's desktop, whose windows are a zstack's
-  children. `examples/raise_demo` and its spec show it.
-
+  when they are clicked. All five backends; run on GTK4, macOS and Windows,
+  compiled for iOS. From Schevana (MIT), whose desktop's windows are a
+  zstack's children. `examples/raise_demo` and its spec show it.
+- **`vg.nodes_publish(canvas, json)` and `vg.nodes_wanted()`**: a canvas drawn
+  with no scene behind it can answer the driver's `GET /canvas/{id}/nodes`.
+  From the Slint ports. `canvasresetclip_demo` and its spec show it.
+- **`canvas_waits_for_focus(cid)`: a canvas that takes text and doesn't take
+  the keyboard by itself.** One with a key or text handler has it as soon as
+  it is on screen, so of several drawn fields the last one had it. All five
+  backends; run on GTK4, macOS and Windows, compiled for iOS. From Schevana.
+  `canvasinput_demo` and its spec show it.
+- **`AETHER_UI_OPT` for `build.sh`**: how the C is optimised, `AETHER_UI_OPT=-O2
+  ./build.sh app.ae` for an app that does real work of its own. Unset, macOS,
+  Linux and FreeBSD build at `-O0` as before, and Windows at `-O2`.
 - **`ui.markdown`: a Markdown document as a page to read.** `markdown(src,
   folder)` in any container: headings, lists in lists, quotes, code, tables,
   links and local pictures, laid out again when its width changes. Links go to
@@ -642,6 +635,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A text area's and a picker's colours, on GTK4.** `bg_color` and
+  `text_color` coloured the scrolled window or the drop-down and not the text
+  view or the button that the theme paints over it, so both stayed white in a
+  dark app. The caret takes the text's colour too. Found, and first mended, by
+  Schevana. `aecs_dark_demo`'s test reads both from the window's pixels.
+- **A queued dialog answer is used in a shown window.** `POST /prompts/answer`
+  was heard only under `AETHER_UI_HEADLESS`, so a spec with a window on screen
+  got the real file dialog, waiting for a person. On all five backends;
+  `spec_shown_prompt` covers it. From the Slint ports, for GTK4.
+- **Windows: a text area's colours are in the driver's `/screenshot`** of a
+  window that is not on the screen. It took them only when it was painted, so
+  the picture showed it white.
+- **The driver's `/widget/{id}/a11y` gives up to 4095 bytes of a description**,
+  not 511. Reported by the Slint ports.
+- **A text field as low as it is asked to be, on GTK4.** The theme's own
+  minimum (34px in Adwaita) was a floor under `set_height`. `pinsize_demo` and
+  its spec have one 22px high. From Schevana.
+- **GTK: an item of a popped menu (`menu_popup`) runs when a person chooses
+  it.** The menu was taken down before its item was activated, so a click or
+  Return on one did nothing; the driver's `/menu` route went round it.
+- **GTK: a popped menu whose anchor is destroyed goes with it.** It was left on
+  the dead widget and the next `menu_clear` crashed. The driver's `/menu`
+  activate closes the menu, as a click does. Found by Grove.
+- **Driver: a request holds the modifier keys it names, or none.** Without
+  `?mods=` a handler's `modifiers()` read the real keyboard, so a spec's plain
+  click was a Cmd-click if somebody at the machine held Cmd. `mods=N` now works
+  on every POST, and `/window/key` holds its combo's own. Asked for by Grove.
+- **macOS, iOS: a picture decoded in `ui.background` gives its memory back**
+  (`vg.image_bytes`, `vg.image_bytes_str`). Each one stayed for good: Grove,
+  scrolling through 600 thumbnails, reached 8 GB. Found by Grove.
+- **Win32: `widget_shown_rect` works in a window that is not on the screen**
+  (`AETHER_UI_HEADLESS`, an ssh session). It said nothing showed, so a drop
+  under test found no target, and `datagrid_cell_at` no cell.
+- **GTK driver: `/window/resize` answers once the window has the size**, asking
+  again where GTK dropped it. Of two resizes a few milliseconds apart the
+  second was lost most of the time.
+- **GTK: a shortcut has its key before a `window_on_key` handler does**, as on
+  the other platforms. A datagrid with the focus claimed Ctrl+A, Space and Ctrl
+  with an arrow, and an app's shortcut for one never ran. Found by Grove.
+- **`datagrid_cell_picture`: the cell under a picture hears the press**, the
+  drag and the menu, and the picture follows its column as it is dragged
+  wider. Reported by Grove.
+- **Win32: a picture keeps its transparency.** One with a fill or a size drew
+  its see-through pixels black. Over other widgets (in a `zstack`, a grid's
+  cell) it now covers what it draws and no more, and one taken away frees its
+  bitmaps: five GDI handles were lost with each.
+- **Win32: `click_through` on an image or a label works for a real press**; it
+  reached only the driver.
+- **macOS and iOS: `image_size` again resizes the image** by the constraints it
+  has. Each call added two more.
+- **Win32: a scrollbar given a length keeps it.** It asked for the window's
+  spare room as well, and so did the grid round it: `datagrid_set_height(g,
+  240)` came out 256.
+- **Win32: a screenshot of a window that is not shown stacks widgets as the
+  screen does.** They were drawn in the order they were made, so a
+  `datagrid_float` was lost under any row the grid made after it. Reported by
+  Grove.
+- **A shortcut means the same on every platform, or says why not.** Each
+  backend read combos its own way: Win32 knew only `Primary` and one order of
+  modifiers, GTK4 took `Option` for a key, and `Page Up`, `Backspace` or `[`
+  worked in some places only; what was not understood was bound to a key no
+  keyboard has. All five now read `shortcut`, `shortcut_when`,
+  `shortcut_chord`, menu accelerators and the driver's `/window/key` with one
+  parser (`backend/aether_ui_combo.h`), and a combo it cannot understand is
+  refused with a line on stderr. `Cmd` off a Mac is still the Windows key, and
+  now says so once.
+- **Win32: shortcuts on Alt and on F10 fire.** Windows sends those as system
+  keys, which nothing listened for. Insert, too, and accented letters.
+- **GTK4: `Ctrl+Shift+/` and `Ctrl+Shift+1` fire when a person presses them.**
+  GTK hears `Ctrl+?` and `Ctrl+!`. The driver's `?real=1` now sends X key
+  events to any window it can, not only to a focused textarea, which is what
+  found it.
+- **iOS: two-key chords fire** (they were stored and never matched).
 - **Windows: a split view gives a hidden pane's room to the other pane.** It
   kept the hidden one's share, and the divider's, empty. Found by Grove.
 - **macOS: so does a split view whose divider was put somewhere.** Once

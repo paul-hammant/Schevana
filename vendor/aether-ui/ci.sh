@@ -425,6 +425,22 @@ else
 fi
 
 echo
+echo "=== Phase 0d: every shortcut spelling is read one way (tests/test_combo.c) ==="
+# backend/aether_ui_combo.h, which all five backends read a combo with. Built
+# twice: as Linux and Windows have Primary (Ctrl), and as macOS and iOS do.
+for cmd in 0 1; do
+    if "$HOST_CC" -Wall -Wextra -Werror -DAEUI_PRIMARY_IS_CMD=$cmd "$ROOT/tests/test_combo.c" \
+            -o "/tmp/ci_test_combo_$cmd" > /tmp/ci_test_combo.log 2>&1 \
+            && "/tmp/ci_test_combo_$cmd" >> /tmp/ci_test_combo.log 2>&1; then
+        echo "  OK   PRIMARY_IS_CMD=$cmd ($(tail -1 /tmp/ci_test_combo.log))"
+    else
+        echo "  FAIL test_combo, PRIMARY_IS_CMD=$cmd"
+        tail -20 /tmp/ci_test_combo.log | sed 's/^/       /'
+        FAIL=$((FAIL + 1))
+    fi
+done
+
+echo
 echo "=== Phase 0: AeVG unit tests (pure Aether) ==="
 for t in "${AEVG_TESTS[@]}"; do
     src="vg/test/${t}.ae"
@@ -1106,7 +1122,7 @@ else
     # virtualised grid, with a vslider: a rotated UISlider in a box),
     # a11y_demo (roles, names, and a11y_announce through UIAccessibility),
     # vg_chart_demo (vg/chart's charts on UIKit's vg scenes).
-    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo; do
+    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo; do
         [ "$sim_fail" -eq 0 ] || break
         SIM_FRAME_SOURCE=""
         if [ "$SIM_EX" = frametick_demo ]; then SIM_FRAME_SOURCE=cadisplaylink; fi
@@ -1969,6 +1985,14 @@ if [ "$SPEC_OK" -eq 1 ]; then
     UI_SPEC=canvasscroll_demo/spec_canvasscroll_demo \
     run_server_test "$(EX_BIN canvasscroll_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" canvasscroll_demo || FAIL=$((FAIL + 1))
+    if [ "$PLATFORM" = "linux" ] && [ "$LAUNCH_PREFIX" != "SKIP_RUNTIME" ]; then
+        # A key held on the real keyboard is not the driver's: Ctrl is held by
+        # XTEST, under an X server of its own.
+        # shellcheck disable=SC2086
+        $LAUNCH_PREFIX python3 "$SCRIPT_DIR/tests/canvasscroll_demo/held_key_x11.py" "$(EX_BIN canvasscroll_demo)" 9389
+        rc=$?
+        [ $rc -eq 0 ] || [ $rc -eq 77 ] || FAIL=$((FAIL + 1))
+    fi
 fi
 
 echo
@@ -2318,6 +2342,14 @@ if [ "$SPEC_OK" -eq 1 ]; then
     UI_SPEC=secondary_demo/spec_secondary_demo \
     run_server_test "$(EX_BIN secondary_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" secondary_demo || FAIL=$((FAIL + 1))
+    if [ "$PLATFORM" = "linux" ] && [ "$LAUNCH_PREFIX" != "SKIP_RUNTIME" ]; then
+        # The menus above are recorded, not popped. These are up, and a real
+        # mouse and keyboard choose from them.
+        # shellcheck disable=SC2086
+        $LAUNCH_PREFIX python3 "$SCRIPT_DIR/tests/secondary_demo/popup_anchor_x11.py" "$(EX_BIN secondary_demo)" 9390
+        rc=$?
+        [ $rc -eq 0 ] || [ $rc -eq 77 ] || FAIL=$((FAIL + 1))
+    fi
 fi
 
 echo
@@ -2528,6 +2560,10 @@ if [ "$SPEC_OK" -eq 1 ]; then
     # a spec queued with POST /prompts/answer (else cancel), and GET /prompts
     # records what was asked (toolkit-envy G6). Headless for the same reason.
     AETHER_UI_HEADLESS=1 UI_SPEC=prompt_demo/spec_prompt_demo \
+    run_server_test "$(EX_BIN prompt_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" prompt_demo || FAIL=$((FAIL + 1))
+    # And in a window that is shown, where a queued answer is used too.
+    UI_SPEC=prompt_demo/spec_shown_prompt \
     run_server_test "$(EX_BIN prompt_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" prompt_demo || FAIL=$((FAIL + 1))
     UI_SPEC=textpath_demo/spec_textpath_demo \

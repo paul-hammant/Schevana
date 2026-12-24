@@ -27,6 +27,10 @@
 #include <dlfcn.h>        /* a real key for the driver: XTEST, loaded when asked for */
 #include <pango/pangocairo.h>   /* a textarea's line numbers */
 #include <epoxy/gl.h>   /* gpuview (#92): GTK4 already links epoxy for its own GL */
+/* What a shortcut may say. GDK's own names are keys here too ("KP_Add"). */
+#define AEUI_PRIMARY_IS_CMD 0
+#define AEUI_COMBO_KNOWS(name) (gdk_keyval_from_name(name) != GDK_KEY_VoidSymbol && gdk_keyval_from_name(name) != 0)
+#include "aether_ui_combo.h"
 
 #ifdef AEUI_HAVE_LIBNOTIFY
 #include <libnotify/notify.h>
@@ -4226,19 +4230,14 @@ static void aether_ui_apply_css(int handle, GtkWidget* widget, const char* prope
     widget_css_set(handle, key, css);
 }
 
-// A widget whose face is drawn by a node inside its own: a text area is a
-// scrolled window round a text view, a picker a drop-down round a button, and
-// the theme paints the inner one. Its rules name that node too, as a direct
-// child, so that nothing else inside a coloured container is touched.
-// Writes the selector of w's inner face, under the class cls, or "".
+// A picker is a drop-down round a button, and the theme paints the button: its
+// rules name that node too, as a direct child. Writes the selector of w's inner
+// face, under the class cls, or "". (A text area's inner view is a widget with a
+// handle of its own, handle + 1, and is given the colours by that: a sheet
+// colours the two halves one after the other, and the last must win.)
 static void aeui_inner_selector(GtkWidget* w, const char* cls, char* out, size_t n) {
     out[0] = '\0';
-    if (GTK_IS_DROP_DOWN(w)) {
-        snprintf(out, n, ".%s > button", cls);
-    } else if (GTK_IS_SCROLLED_WINDOW(w)
-               && GTK_IS_TEXT_VIEW(gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(w)))) {
-        snprintf(out, n, ".%s > textview, .%s > textview > text", cls, cls);
-    }
+    if (GTK_IS_DROP_DOWN(w)) snprintf(out, n, ".%s > button", cls);
 }
 
 void aether_ui_set_bg_color(int handle, double r, double g, double b, double a) {
@@ -4269,6 +4268,7 @@ void aether_ui_set_bg_color(int handle, double r, double g, double b, double a) 
     // swap must be provable from the backend, not just the DSL model.
     g_object_set_data(G_OBJECT(w), "aeui-styled-bg",
                       GINT_TO_POINTER(((ri & 255) << 16) | ((gi & 255) << 8) | (bi & 255) | 0x1000000));
+    if (aeui_textarea_view(handle)) aether_ui_set_bg_color(handle + 1, r, g, b, a);
 }
 
 void aether_ui_set_bg_gradient(int handle,
@@ -4305,12 +4305,17 @@ void aether_ui_set_text_color(int handle, double r, double g, double b) {
         snprintf(prop, sizeof(prop), "color: rgb(%d,%d,%d);",
             (int)(r * 255), (int)(g * 255), (int)(b * 255));
         aether_ui_apply_css(handle, w, prop);
+        if (GTK_IS_TEXT_VIEW(w)) {
+            char caret[140];
+            snprintf(caret, sizeof(caret), "caret-%s", prop);
+            aether_ui_apply_css(handle, w, caret);
+        }
         char cls[32], inner[160], css[320];
         snprintf(cls, sizeof(cls), "aui-fg-%d", handle);
         aeui_inner_selector(w, cls, inner, sizeof(inner));
         if (inner[0]) {
             gtk_widget_add_css_class(w, cls);
-            snprintf(css, sizeof(css), "%s { %s caret-%s }", inner, prop, prop);
+            snprintf(css, sizeof(css), "%s { %s }", inner, prop);
             global_css_set_keyed(cls, css);
         }
     }
@@ -4320,6 +4325,7 @@ void aether_ui_set_text_color(int handle, double r, double g, double b) {
         GINT_TO_POINTER((((int)(r * 255) & 255) << 16) |
                         (((int)(g * 255) & 255) << 8) |
                         ((int)(b * 255) & 255) | 0x1000000));
+    if (aeui_textarea_view(handle)) aether_ui_set_text_color(handle + 1, r, g, b);
 }
 
 // pango_attr_list_filter takes out the attributes this says TRUE for.
@@ -5196,14 +5202,12 @@ static void on_file_chooser_response(GtkNativeDialog* dlg, int response,
 static char* aeui_run_file_chooser(const char* title, GtkFileChooserAction action,
                                    const char* default_name,
                                    const char* start_dir) {
-    if (aeui_is_headless()) {
-        if (action == GTK_FILE_CHOOSER_ACTION_SAVE)
-            return aether_ui_prompt_headless(AEUI_PROMPT_SAVE, title, default_name);
-        return aether_ui_prompt_headless(
-            action == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER ? AEUI_PROMPT_FOLDER
-                                                            : AEUI_PROMPT_OPEN,
-            title, start_dir);
-    }
+    int kind = action == GTK_FILE_CHOOSER_ACTION_SAVE ? AEUI_PROMPT_SAVE
+             : action == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER ? AEUI_PROMPT_FOLDER
+             : AEUI_PROMPT_OPEN;
+    if (aether_ui_prompt_unattended(kind, aeui_is_headless()))
+        return aether_ui_prompt_headless(kind, title,
+            action == GTK_FILE_CHOOSER_ACTION_SAVE ? default_name : start_dir);
     ensure_gtk_init();
     const char* accept = "_Open";
     if (action == GTK_FILE_CHOOSER_ACTION_SAVE) accept = "_Save";
@@ -6017,7 +6021,7 @@ int aether_ui_overlay_exit_played_impl(int overlay_handle) {
 }
 
 // ---------------------------------------------------------------------------
-// Shortcuts (item 9) — a window-scoped GLOBAL GtkShortcutController:
+// Shortcuts (item 9) — a GtkShortcutController on the window:
 // Swing InputMap WHEN_IN_FOCUSED_WINDOW semantics. Fires no matter which
 // widget has focus (an entry swallows plain keys but not modified combos;
 // controllers, never gestures — the sommelier focus-click lesson).
@@ -6053,68 +6057,80 @@ static gboolean aeui_shortcut_activate(GtkWidget* widget, GVariant* args,
     return TRUE;
 }
 
-// "Ctrl+R" → "<Control>r". GTK's own syntax ("<Control>r") passes
-// through untouched. Named keys (Escape, Delete, F5…) keep their case.
-static char* aeui_normalize_combo(const char* combo) {
-    if (!combo) return strdup("");
-    if (combo[0] == '<') {
-        // GTK's own syntax passes through, except <Primary> becomes
-        // <Control> -- what GTK resolves it to here anyway -- so a driver
-        // "Ctrl+Z" and a "<Primary>z" registration compare equal.
-        const char* pr = strstr(combo, "<Primary>");
-        if (!pr) return strdup(combo);
-        size_t pre = (size_t)(pr - combo);
-        char* out = malloc(strlen(combo) + 1);   // same length as "<Primary>"
-        memcpy(out, combo, pre);
-        strcpy(out + pre, "<Control>");
-        strcat(out, pr + strlen("<Primary>"));
-        return out;
+// A combo (aether_ui_combo.h: "Ctrl+R", "Option+Left", "Cmd+[", GTK's own
+// "<Control>r") in GTK's trigger syntax, always the same for the same key:
+// "<Control>r". The driver's /window/key is matched by it too. NULL when the
+// combo cannot be understood; with a `verb`, having said why.
+static char* aeui_normalize_combo(const char* verb, const char* combo) {
+    int mods;
+    char key[40], why[96];
+    if (!combo || !*combo) return NULL;
+    if (!aeui_combo_parse(combo, &mods, key, sizeof(key), why, sizeof(why))) {
+        if (verb) aeui_combo_warn(verb, combo, why);
+        return NULL;
     }
-    char mods[128] = "";
-    char key[64] = "";
-    char tmp[192];
-    snprintf(tmp, sizeof(tmp), "%s", combo);
-    char* save = NULL;
-    for (char* tok = strtok_r(tmp, "+", &save); tok;
-         tok = strtok_r(NULL, "+", &save)) {
-        // Primary is the platform's command key (GTK's own <Primary>): on
-        // this backend that is Control. Spelled out as <Control> rather than
-        // passed through as <Primary> so the driver's /window/key, which
-        // compares normalized trigger strings, matches "Ctrl+Z" against a
-        // "Primary+Z" registration exactly as the keyboard does. It used to
-        // fall through as the KEY, so "Primary+Z" registered a bare "z".
-        if (!g_ascii_strcasecmp(tok, "Ctrl") || !g_ascii_strcasecmp(tok, "Control")
-            || !g_ascii_strcasecmp(tok, "Primary")) {
-            strcat(mods, "<Control>");
-        } else if (!g_ascii_strcasecmp(tok, "Shift")) {
-            strcat(mods, "<Shift>");
-        } else if (!g_ascii_strcasecmp(tok, "Alt")) {
-            strcat(mods, "<Alt>");
-        } else if (!g_ascii_strcasecmp(tok, "Super") ||
-                   !g_ascii_strcasecmp(tok, "Cmd") ||
-                   !g_ascii_strcasecmp(tok, "Meta")) {
-            strcat(mods, "<Super>");
-        } else {
-            snprintf(key, sizeof(key), "%s", tok);
-        }
+    const char* name = key;
+    if ((unsigned char)key[0] >= 0x80) {   // "é" is the key GTK calls "eacute"
+        const char* n = gdk_keyval_name(gdk_unicode_to_keyval(g_utf8_get_char(key)));
+        if (n) name = n;
     }
-    if (strlen(key) == 1 && key[0] >= 'A' && key[0] <= 'Z') key[0] += 32;
-    char out[256];
-    snprintf(out, sizeof(out), "%s%s", mods, key);
+    char out[128];
+    snprintf(out, sizeof(out), "%s%s%s%s%s", (mods & AEUI_COMBO_CTRL) ? "<Control>" : "",
+             (mods & AEUI_COMBO_SHIFT) ? "<Shift>" : "", (mods & AEUI_COMBO_ALT) ? "<Alt>" : "",
+             (mods & AEUI_COMBO_CMD) ? "<Super>" : "", name);
     return strdup(out);
+}
+
+// GTK takes Shift as used up when it is what typed the symbol, so
+// "<Control><Shift>slash" and "<Control><Shift>1" never matched a person's
+// key: it hears "<Control>question". That second way to say `trig`, by what
+// the key types with Shift on this keyboard, into `out`; 0 when Shift types
+// nothing else (Left) or only a capital.
+static int aeui_shifted_trigger(const char* trig, char* out, size_t n) {
+    const char* shift = strstr(trig, "<Shift>");
+    const char* key = strrchr(trig, '>');
+    GdkDisplay* d = gdk_display_get_default();
+    if (!shift || !key || !d) return 0;
+    guint kv = gdk_keyval_from_name(key + 1), typed = 0;
+    guint32 uc = gdk_keyval_to_unicode(kv);
+    if (uc <= 0x20 || uc == 0x7f || gdk_keyval_to_upper(kv) != gdk_keyval_to_lower(kv)) return 0;
+    GdkKeymapKey* keys = NULL;
+    int count = 0;
+    if (!gdk_display_map_keyval(d, kv, &keys, &count) || count < 1) return 0;
+    gdk_display_translate_key(d, keys[0].keycode, GDK_SHIFT_MASK, keys[0].group, &typed, NULL, NULL, NULL);
+    g_free(keys);
+    const char* name = typed ? gdk_keyval_name(typed) : NULL;
+    if (!name) return 0;
+    int mods_end = (int)(key + 1 - trig), before = (int)(shift - trig);
+    snprintf(out, n, "%.*s%.*s%s", before, trig, mods_end - before - 7, shift + 7, name);
+    return 1;
+}
+
+// A normalized trigger as GTK's, in both of those ways.
+static GtkShortcutTrigger* aeui_gtk_trigger(const char* trig) {
+    GtkShortcutTrigger* t = gtk_shortcut_trigger_parse_string(trig);
+    char other[128];
+    if (!t || !aeui_shifted_trigger(trig, other, sizeof(other))) return t;
+    GtkShortcutTrigger* u = gtk_shortcut_trigger_parse_string(other);
+    return u ? gtk_alternative_trigger_new(t, u) : t;
+}
+
+// The window's shortcut controller. LOCAL to the window: every key bubbles up
+// to it, and it is asked before the any-key handlers, added earlier
+// (on_activate). A GLOBAL one is run by the window's own manager, after them
+// all, so a datagrid's claim on Ctrl+A or Space beat the app's shortcut.
+static void aeui_shortcut_ctl_ready(void) {
+    if (aeui_shortcut_ctl) return;
+    aeui_shortcut_ctl = GTK_SHORTCUT_CONTROLLER(gtk_shortcut_controller_new());
+    gtk_shortcut_controller_set_scope(aeui_shortcut_ctl, GTK_SHORTCUT_SCOPE_LOCAL);
+    gtk_widget_add_controller(GTK_WIDGET(primary_window),
+                              GTK_EVENT_CONTROLLER(aeui_shortcut_ctl));
 }
 
 static void aeui_attach_shortcut(AeuiShortcut* s) {
     if (!primary_window || s->attached) return;
-    if (!aeui_shortcut_ctl) {
-        aeui_shortcut_ctl = GTK_SHORTCUT_CONTROLLER(gtk_shortcut_controller_new());
-        gtk_shortcut_controller_set_scope(aeui_shortcut_ctl,
-                                          GTK_SHORTCUT_SCOPE_GLOBAL);
-        gtk_widget_add_controller(GTK_WIDGET(primary_window),
-                                  GTK_EVENT_CONTROLLER(aeui_shortcut_ctl));
-    }
-    GtkShortcutTrigger* trig =
-        gtk_shortcut_trigger_parse_string(s->trigger_str);
+    aeui_shortcut_ctl_ready();
+    GtkShortcutTrigger* trig = aeui_gtk_trigger(s->trigger_str);
     if (!trig) {
         fprintf(stderr, "[aeui-shortcut] unparseable combo '%s' ('%s')\n",
                 s->combo, s->trigger_str);
@@ -6365,7 +6381,7 @@ static gboolean aeui_chord_key_activate(GtkWidget* widget, GVariant* args,
 
 static void aeui_register_chord_key(const char* norm_trig) {
     if (!aeui_shortcut_ctl || !primary_window) return;  // attaches at activate
-    GtkShortcutTrigger* trig = gtk_shortcut_trigger_parse_string(norm_trig);
+    GtkShortcutTrigger* trig = aeui_gtk_trigger(norm_trig);
     if (!trig) return;
     gtk_shortcut_controller_add_shortcut(aeui_shortcut_ctl,
         gtk_shortcut_new(trig,
@@ -6376,13 +6392,16 @@ static void aeui_register_chord_key(const char* norm_trig) {
 void aether_ui_shortcut_chord_impl(const char* first_combo,
                                    const char* second_combo,
                                    void* boxed_closure) {
+    char* first = aeui_normalize_combo("shortcut_chord", first_combo);
+    char* second = aeui_normalize_combo("shortcut_chord", second_combo);
+    if (!first || !second) { free(first); free(second); return; }
     if (aeui_chord_count >= aeui_chord_capacity) {
         aeui_chord_capacity = aeui_chord_capacity == 0 ? 8 : aeui_chord_capacity * 2;
         aeui_chords = realloc(aeui_chords, sizeof(AeuiChord) * aeui_chord_capacity);
     }
     AeuiChord* ch = &aeui_chords[aeui_chord_count++];
-    ch->prefix_trig = aeui_normalize_combo(first_combo);
-    ch->second_trig = aeui_normalize_combo(second_combo);
+    ch->prefix_trig = first;
+    ch->second_trig = second;
     ch->closure = (AeClosure*)boxed_closure;
     // Register both combos as controller shortcuts so GTK actually delivers
     // the keys to us; their actions route into the chord state machine.
@@ -6395,6 +6414,8 @@ void aether_ui_shortcut_chord_impl(const char* first_combo,
 // inactive). NULL predicate = always active (plain ui.shortcut).
 void aether_ui_shortcut_when_impl(const char* combo, void* boxed_closure,
                                   void* enabled_closure) {
+    char* trigger = aeui_normalize_combo("shortcut", combo);
+    if (!trigger) return;
     if (aeui_shortcut_count >= aeui_shortcut_capacity) {
         aeui_shortcut_capacity = aeui_shortcut_capacity == 0
             ? 16 : aeui_shortcut_capacity * 2;
@@ -6403,7 +6424,7 @@ void aether_ui_shortcut_when_impl(const char* combo, void* boxed_closure,
     }
     AeuiShortcut* s = &aeui_shortcuts[aeui_shortcut_count++];
     s->combo = strdup(combo ? combo : "");
-    s->trigger_str = aeui_normalize_combo(combo);
+    s->trigger_str = trigger;
     s->closure = (AeClosure*)boxed_closure;
     s->enabled = (AeClosure*)enabled_closure;
     s->attached = 0;
@@ -6442,13 +6463,7 @@ static void aeui_attach_pending_shortcuts(void) {
     for (int i = 0; i < aeui_shortcut_count; i++) {
         aeui_attach_shortcut(&aeui_shortcuts[i]);
     }
-    if (!aeui_shortcut_ctl) {
-        aeui_shortcut_ctl = GTK_SHORTCUT_CONTROLLER(gtk_shortcut_controller_new());
-        gtk_shortcut_controller_set_scope(aeui_shortcut_ctl,
-                                          GTK_SHORTCUT_SCOPE_GLOBAL);
-        gtk_widget_add_controller(GTK_WIDGET(primary_window),
-                                  GTK_EVENT_CONTROLLER(aeui_shortcut_ctl));
-    }
+    aeui_shortcut_ctl_ready();
     // Now the controller exists, wire any chord keys registered pre-window.
     for (int i = 0; i < aeui_chord_count; i++) {
         aeui_register_chord_key(aeui_chords[i].prefix_trig);
@@ -6465,7 +6480,8 @@ static void aeui_attach_pending_shortcuts(void) {
 // Tab / Shift+Tab move focus through the real GTK focus chain. Escape
 // runs the overlay-dismiss path. Returns 1 if something handled it.
 int aeui_window_key_fire(const char* combo) {
-    char* want = aeui_normalize_combo(combo);
+    char* want = aeui_normalize_combo(NULL, combo);
+    if (!want) return 0;   // no keyboard has it
     // Chord layer first: a prefix key arms, a completion key fires the chord.
     // If the chord machine consumed it (armed or completed), we're done.
     if (aeui_chord_feed(want) == 1) { free(want); return 1; }
@@ -11034,6 +11050,8 @@ static int aeui_x11_real_key(GtkWidget* target, const char* key, int mods) {
     if (keysym == GDK_KEY_VoidSymbol || keysym == 0) return 0;
     unsigned int kc = keycode_of(dpy, keysym);
     if (!kc) return 0;
+    char plain[8];
+    if (aeui_combo_unshifted(key, plain, sizeof(plain))) mods |= 1;   // no other way to type "?"
     static const guint modsyms[4] = { GDK_KEY_Shift_L, GDK_KEY_Control_L, GDK_KEY_Alt_L, GDK_KEY_Super_L };
     unsigned int modkc[4] = { 0, 0, 0, 0 };
     for (int i = 0; i < 4; i++) {
@@ -11042,7 +11060,7 @@ static int aeui_x11_real_key(GtkWidget* target, const char* key, int mods) {
         if (!modkc[i]) return 0;
     }
     trap_push(d);
-    // the keys go where the X focus is: the window the textarea is in
+    // the keys go where the X focus is: the window `target` is in
     set_focus(dpy, xid_of(surface), 2 /* RevertToParent */, 0 /* CurrentTime */);
     for (int i = 0; i < 4; i++) if (modkc[i]) fake(dpy, modkc[i], 1, 0);
     fake(dpy, kc, 1, 0);
@@ -11054,7 +11072,8 @@ static int aeui_x11_real_key(GtkWidget* target, const char* key, int mods) {
 }
 
 static int aeui_textarea_real_key(AeuiTa* st, const char* combo) {
-    char* want = aeui_normalize_combo(combo);
+    char* want = aeui_normalize_combo(NULL, combo);
+    if (!want) return 0;
     char kname[64];
     int kmods = aeui_trigger_split(want, kname, sizeof(kname));
     free(want);
@@ -11118,6 +11137,20 @@ static gboolean test_action_idle_body(gpointer data) {
             AeuiTa* fst = aeui_ta_of(gtk_root_get_focus(GTK_ROOT(primary_window)));
             if (fst) {
                 ta->retval = aeui_textarea_real_key(fst, ta->sval);
+                ta->result = 0;
+                ta->done = 1;
+                return G_SOURCE_REMOVE;
+            }
+            // Anywhere else in the window too, where X lets a program type:
+            // GTK's own shortcut matching is then what is tested, not the
+            // comparison of strings below.
+            char* want = aeui_normalize_combo(NULL, ta->sval);
+            char kname[64];
+            int kmods = want ? aeui_trigger_split(want, kname, sizeof(kname)) : 0;
+            int sent = want && aeui_x11_real_key(GTK_WIDGET(primary_window), kname, kmods);
+            free(want);
+            if (sent) {
+                ta->retval = 1;
                 ta->result = 0;
                 ta->done = 1;
                 return G_SOURCE_REMOVE;
@@ -11500,6 +11533,76 @@ typedef struct {
     int result;
 } WindowResizeAction;
 
+// The answer to a resize waits for the window to have the size. GTK's X11
+// backend drops one asked for while an earlier one's ConfigureNotify waits for
+// its frame: compute_toplevel_size asks the server for nothing while
+// configure_pending, and surface_size_changed then writes the earlier size
+// over the default size. With the window busy drawing that is most of a
+// frame, and two resizes a few milliseconds apart left it at the first for
+// good (four in five, on GTK 4.22 and 4.24; splithold_demo on GitHub). So it
+// is asked for again until it holds. One that cannot be had (content that
+// needs more room, a tiling window manager) is let go after a few.
+static struct {
+    GtkWidget* win;   // weak: NULL once it is destroyed
+    int w, h;         // the default size asked for
+    int extra_h;      // what the window is higher than that (its title bar)
+    int looks;
+    guint source;
+} aeui_resize;
+static volatile int aeui_resize_waiting = 0;   // read by the driver's thread
+#define AEUI_RESIZE_LOOK_MS  5
+#define AEUI_RESIZE_ASK      8     // looks between one asking and the next: 40 ms
+#define AEUI_RESIZE_LOOKS    64    // and in all: 320 ms
+
+static void aeui_resize_end(void) {
+    if (aeui_resize.win)
+        g_object_remove_weak_pointer(G_OBJECT(aeui_resize.win), (gpointer*)&aeui_resize.win);
+    aeui_resize.win = NULL;
+    aeui_resize_waiting = 0;
+}
+
+static gboolean aeui_resize_look(gpointer data) {
+    (void)data;
+    GtkWidget* win = aeui_resize.win;
+    if (win) {
+        int dw = 0, dh = 0;
+        gtk_window_get_default_size(GTK_WINDOW(win), &dw, &dh);
+        int has = dw == aeui_resize.w && dh == aeui_resize.h
+               && gtk_widget_get_width(win) == aeui_resize.w
+               && gtk_widget_get_height(win) == aeui_resize.h + aeui_resize.extra_h;
+        if (!has && ++aeui_resize.looks < AEUI_RESIZE_LOOKS) {
+            if (aeui_resize.looks % AEUI_RESIZE_ASK == 0) {
+                gtk_window_set_default_size(GTK_WINDOW(win), aeui_resize.w, aeui_resize.h);
+                gtk_widget_queue_resize(win);   // the same default size says nothing by itself
+            }
+            return G_SOURCE_CONTINUE;
+        }
+    }
+    aeui_resize_end();
+    aeui_resize.source = 0;
+    return G_SOURCE_REMOVE;
+}
+
+static void aeui_resize_begin(GtkWidget* win, int w, int h) {
+    int dw = 0, dh = 0;
+    aeui_resize_end();
+    gtk_window_get_default_size(GTK_WINDOW(win), &dw, &dh);
+    int extra = gtk_widget_get_height(win) - dh;
+    gtk_window_set_default_size(GTK_WINDOW(win), w, h);
+    if (!gtk_widget_get_mapped(win)) return;   // no size to wait for
+    aeui_resize.win = win;
+    g_object_add_weak_pointer(G_OBJECT(win), (gpointer*)&aeui_resize.win);
+    aeui_resize.w = w;
+    aeui_resize.h = h;
+    aeui_resize.extra_h = extra > 0 && dh > 0 ? extra : 0;
+    aeui_resize.looks = 0;
+    aeui_resize_waiting = 1;
+    // Ahead of the drawing (an idle's priority is behind it): see
+    // hook_run_on_ui_thread.
+    if (!aeui_resize.source)
+        aeui_resize.source = g_timeout_add(AEUI_RESIZE_LOOK_MS, aeui_resize_look, NULL);
+}
+
 static gboolean window_resize_idle(gpointer data) {
     WindowResizeAction* a = (WindowResizeAction*)data;
     GtkWidget* root = aether_ui_get_widget(1);
@@ -11509,7 +11612,7 @@ static gboolean window_resize_idle(gpointer data) {
         while (gtk_widget_get_parent(toplevel))
             toplevel = gtk_widget_get_parent(toplevel);
         if (GTK_IS_WINDOW(toplevel)) {
-            gtk_window_set_default_size(GTK_WINDOW(toplevel), a->w, a->h);
+            aeui_resize_begin(toplevel, a->w, a->h);
             a->result = 0;
         }
     }
@@ -11922,6 +12025,9 @@ static void hook_run_on_ui_thread(void (*fn)(void*), void* arg) {
     AeuiUiCall c = { fn, arg, 0 };
     g_idle_add_full(G_PRIORITY_DEFAULT, aeui_ui_call_idle, &c, NULL);
     while (!c.done) g_usleep(200);
+    // A resize is answered when the window has the size (aeui_resize_look).
+    // Waited for here, on the driver's thread: the window needs its own.
+    while (aeui_resize_waiting) g_usleep(500);
 }
 
 static int hook_widget_count(void) { return aether_ui_widget_count_impl(); }
@@ -12145,11 +12251,14 @@ static int aeui_focus_move(int backward) {
     return moved;
 }
 
+static void aeui_popup_chosen(int menu_handle, const char* label);
+
 static void hook_dispatch_action(AetherDriverActionCtx* ctx) {
     /* The NATIVE menu path: activate the GAction the item's GMenuItem names,
        exactly as GtkPopoverMenuBar does on a click -- not the label side-store
        AETHER_DRV_MENU_ACTIVATE uses. Only this reaches a wrong action name. */
     if (ctx->action == AETHER_DRV_MENU_NATIVE_ACTIVATE) {
+        aeui_popup_chosen(ctx->handle, ctx->sval);
         ctx->retval = aeui_menu_native_activate(ctx->handle, ctx->sval);
         ctx->result = 0;
         ctx->done = 1;
@@ -12166,6 +12275,7 @@ static void hook_dispatch_action(AetherDriverActionCtx* ctx) {
        server hopped over with run_on_ui_thread), so the invoke happens
        directly rather than through test_action_idle's numeric table. */
     if (ctx->action == AETHER_DRV_MENU_ACTIVATE) {
+        aeui_popup_chosen(ctx->handle, ctx->sval);
         ctx->retval = aether_ui_menu_item_invoke(ctx->handle, ctx->sval);
         ctx->result = 0;
         ctx->done = 1;
@@ -12882,7 +12992,6 @@ void aether_ui_menu_bar_attach(int app_handle, int bar_handle) {
 }
 
 // Menu items' accelerators (menu_item_accel): Primary is Ctrl here.
-#define AEUI_PRIMARY_IS_CMD 0
 #include "aether_ui_accel.h"
 
 // An item's accelerator on the app: GTK runs the action for the key and
@@ -12891,26 +13000,16 @@ static void aeui_menu_action_accel(GtkApplication* app, GtkMenuAction* a) {
     if (!app || !a->accel) return;
     char detailed[96];
     snprintf(detailed, sizeof(detailed), "app.%s", a->action_name);
-    const char* accels[] = { a->accel, NULL };
+    char other[128];
+    const char* accels[] = { a->accel, aeui_shifted_trigger(a->accel, other, sizeof(other)) ? other : NULL, NULL };
     gtk_application_set_accels_for_action(app, detailed, accels);
 }
 
 // "Primary+Shift+S" in GTK's accelerator syntax: "<Control><Shift>s".
 static void aeui_gtk_accel(const char* accel, char* out, size_t n) {
-    char key[32];
-    int mods = aeui_accel_parse(accel, key, sizeof(key));
-    static const struct { const char* a; const char* g; } K[] = {
-        {"return", "Return"}, {"tab", "Tab"}, {"escape", "Escape"}, {"space", "space"},
-        {"backspace", "BackSpace"}, {"delete", "Delete"}, {"home", "Home"}, {"end", "End"},
-        {"pageup", "Page_Up"}, {"pagedown", "Page_Down"}, {"left", "Left"}, {"right", "Right"},
-        {"up", "Up"}, {"down", "Down"}, {"+", "plus"}, {"-", "minus"}, {NULL, NULL}
-    };
-    char k[32];
-    snprintf(k, sizeof(k), "%s", key);
-    for (int i = 0; K[i].a; i++) if (!strcmp(key, K[i].a)) snprintf(k, sizeof(k), "%s", K[i].g);
-    if (key[0] == 'f' && key[1] >= '1' && key[1] <= '9') snprintf(k, sizeof(k), "F%s", key + 1);
-    snprintf(out, n, "%s%s%s%s%s", (mods & AEUI_ACC_CTRL) ? "<Control>" : "", (mods & AEUI_ACC_SHIFT) ? "<Shift>" : "",
-             (mods & AEUI_ACC_ALT) ? "<Alt>" : "", (mods & AEUI_ACC_CMD) ? "<Meta>" : "", k);
+    char* t = aeui_normalize_combo(NULL, accel);   // aeui_accel_note says why not
+    snprintf(out, n, "%s", t ? t : "");
+    free(t);
 }
 
 void aether_ui_menu_add_item_accel(int menu_handle, const char* label,
@@ -12920,8 +13019,10 @@ void aether_ui_menu_add_item_accel(int menu_handle, const char* label,
         char g[64];
         aeui_gtk_accel(accel, g, sizeof(g));
         GtkMenuAction* a = &gtk_menu_actions[gtk_menu_action_count - 1];
-        a->accel = strdup(g);
-        aeui_menu_action_accel((app_count > 0) ? apps[0].gtk_app : NULL, a);
+        if (g[0]) {
+            a->accel = strdup(g);
+            aeui_menu_action_accel((app_count > 0) ? apps[0].gtk_app : NULL, a);
+        }
     }
     aeui_accel_note(menu_handle, label, accel, boxed_closure);
 }
@@ -13023,6 +13124,40 @@ void aether_ui_menu_clear(int menu_handle) {
     aeui_accel_forget(menu_handle);
 }
 
+// The popped menu that is up: a child of its anchor, so it goes when the
+// anchor does. It was left on a destroyed one, and the next menu_clear, which
+// tells the popover its model changed, crashed.
+static GtkWidget* aeui_popup = NULL;   // weak
+static int aeui_popup_menu = 0;
+
+static void aeui_popup_off(GtkWidget* pop) {
+    if (gtk_widget_get_parent(pop)) gtk_widget_unparent(pop);
+}
+static gboolean aeui_popup_off_idle(gpointer pop) {
+    aeui_popup_off(GTK_WIDGET(pop));
+    g_object_unref(pop);
+    return G_SOURCE_REMOVE;
+}
+// After the click that closed it: the item is still being activated.
+static void on_popup_closed(GtkWidget* pop, gpointer data) {
+    (void)data;
+    g_idle_add(aeui_popup_off_idle, g_object_ref(pop));
+}
+
+static void aeui_popup_close(void) {
+    if (aeui_popup) gtk_popover_popdown(GTK_POPOVER(aeui_popup));
+}
+
+// An item chosen by the driver closes its menu, as a person's click does. One
+// that is not in the menu leaves it up.
+static void aeui_popup_chosen(int menu_handle, const char* label) {
+    if (!aeui_popup || aeui_popup_menu != menu_handle || !label) return;
+    for (int i = 0; i < aether_ui_menu_item_count_for(menu_handle); i++) {
+        const char* l = aether_ui_menu_item_label_at(menu_handle, i);
+        if (l && strcmp(l, label) == 0) { aeui_popup_close(); return; }
+    }
+}
+
 void aether_ui_menu_popup(int menu_handle, int anchor_widget) {
     if (aeui_popup_note(menu_handle, anchor_widget)) return;   // the driver's: recorded
     // A standalone popup of a menu's GMenu model, anchored under the widget.
@@ -13041,12 +13176,18 @@ void aether_ui_menu_popup(int menu_handle, int anchor_widget) {
     // opens): its items' actions registered now, or they would do nothing.
     aeui_register_menu_actions((app_count > 0) ? apps[0].gtk_app : NULL);
 
+    aeui_popup_close();   // one at a time
     GtkWidget* pop = gtk_popover_menu_new_from_model(G_MENU_MODEL(e->model));
     gtk_widget_set_parent(pop, anchor);
+    g_signal_connect_object(anchor, "destroy", G_CALLBACK(aeui_popup_off), pop,
+                            G_CONNECT_SWAPPED);
+    if (aeui_popup) g_object_remove_weak_pointer(G_OBJECT(aeui_popup), (gpointer*)&aeui_popup);
+    aeui_popup = pop;
+    aeui_popup_menu = menu_handle;
+    g_object_add_weak_pointer(G_OBJECT(pop), (gpointer*)&aeui_popup);
     gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
     gtk_popover_set_position(GTK_POPOVER(pop), GTK_POS_BOTTOM);
-    // Free the popover when it closes (it unparents itself on dispose).
-    g_signal_connect(pop, "closed", G_CALLBACK(gtk_widget_unparent), NULL);
+    g_signal_connect(pop, "closed", G_CALLBACK(on_popup_closed), NULL);
     gtk_popover_popup(GTK_POPOVER(pop));
 }
 

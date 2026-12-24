@@ -309,6 +309,8 @@ typedef struct {
     int text_anchor;      // WK_TEXT: 0=start 1=middle 2=end
     int text_truncate;    // WK_TEXT: EFFECTIVE ellipsis 0=none 2=middle 3=tail
     int image_fill;       // WK_IMAGE: EFFECTIVE fill 0=original 3=stretch
+    int image_fit_w, image_fit_h;   // WK_IMAGE: the box its scaled bitmap was made for, 0 none
+    int image_rgn;        // WK_IMAGE: its window region is the picture's shape
     int drag_armed;       // draggable(): the drag-source subclass is installed
     int uia_armed;        // a11y_grid*: the UI Automation provider subclass is installed
     char* cursor_name;    // pointer_cursor's name, or NULL
@@ -545,6 +547,10 @@ static void w32_settle_owed_opacity(HWND top);
 static void w32_forget_system_dark(void);
 static int  w32_own_visible(HWND hwnd);
 static void w32_request_layout(HWND stack_hwnd);
+static HWND w32_child_at(HWND parent, POINT at);
+static void w32_static_set_bitmap(HWND hwnd, HBITMAP bmp);
+static void w32_image_apply_fill(int handle);
+static void w32_image_release(int handle);
 static int w32_click_through(HWND hwnd);   // the pointer passes through it (set_click_through)
 static void w32_relayout_parent(Widget* w);
 static void w32_flush_layout(void);
@@ -1312,7 +1318,12 @@ static int w32_subtree_greedy(Widget* w, int orientation) {
             return 1;
     }
     if (w->kind == WK_SPLITVIEW || w->kind == WK_SCROLLVIEW) return 1;
-    if (w->kind == WK_SCROLLBAR) return (orientation == 1) == (w->u.slider.vertical != 0);
+    // Along its run, unless the app chose its length: a grid's scrollbar is as
+    // long as its rows, and asking for more made a grid ten rows high share
+    // the window's spare height (datagrid_set_height: 256 for 240).
+    if (w->kind == WK_SCROLLBAR)
+        return (orientation == 1) == (w->u.slider.vertical != 0)
+            && (orientation == 1 ? w->pref_height : w->pref_width) <= 0;
     if (w->kind == WK_CANVAS || w->kind == WK_NATIVE_VIEW) return 1;
                                           // GTK4 canvases hexpand/vexpand
                                           // regardless of their initial dims
@@ -3611,6 +3622,7 @@ static int w32_key_from_msg(WPARAM vk, char* combo, int combosize,
                             char* name, int namesize);
 static int aeui_win32_fire_shortcut(const char* combo);
 static int aeui_win32_fire_resolved(const char* combo);
+static int aeui_win32_fire_resolved(const char* combo);
 // Defined with the overlay layer: a typed Escape closes an overlay.
 static int w32_escape_overlays_in(HWND root);
 
@@ -3752,13 +3764,16 @@ void aether_ui_app_run_raw(int app_handle) {
             && TranslateAcceleratorW(e->hwnd, w32_haccel, &msg)) {
             continue;
         }
-        if (msg.message == WM_KEYDOWN) {
-            char w32_combo[64], w32_name[64];
+        // With Alt down (and for F10) Windows sends WM_SYSKEYDOWN: a shortcut
+        // on Alt+Left never heard it. One nothing takes goes on to Windows,
+        // so Alt+F4, Alt+Space and the menu's own letters are as they were.
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+            char w32_combo[AEUI_COMBO_MAX], w32_name[64];
             int w32_mods = w32_key_from_msg(msg.wParam, w32_combo,
                                             sizeof(w32_combo), w32_name,
                                             sizeof(w32_name));
             if (w32_mods >= 0) {
-                if (aeui_win32_fire_shortcut(w32_combo)) {
+                if (aeui_win32_fire_resolved(w32_combo)) {
                     continue;   // consumed: do not also type it
                 }
                 // Not bound: offer it to the any-key handler and let the key
@@ -4120,16 +4135,14 @@ static int w32_ctx_popup(Widget* w, int sx, int sy) {
     return 0;
 }
 
-// Shortcuts (item 9). Real via the driver's /window/key path (the same route
-// GTK4/macOS use for headless key delivery): registered combos are matched
-// verbatim (the app and the driver use identical combo strings, so no
-// GTK-style normalization is needed here). shortcut_when adds a predicate;
-// shortcut_chord adds a two-key state machine. A future real-keyboard path
+// Shortcuts (item 9). Combos are read and kept in aether_ui_combo.h's one
+// spelling, as on every backend. shortcut_when adds a predicate;
+// shortcut_chord adds a two-key state machine.
 // A real keypress reaches this registry through w32_key_from_msg, called from
-// the message loop before IsDialogMessageW: same combo strings the driver
-// route sends, so a keystroke and POST /window/key end in the same closure.
+// the message loop before IsDialogMessageW: the same spelling the driver
+// route ends in, so a keystroke and POST /window/key end in the same closure.
 typedef struct {
-    char* combo;             // as written ("Ctrl+E")
+    char* combo;             // canonical ("ctrl+e")
     AeClosure* closure;
     AeClosure* enabled;      // optional predicate |-> int; NULL = always
 } W32Shortcut;
@@ -4145,42 +4158,17 @@ static W32Chord* w32_chords = NULL;
 static int w32_chord_count = 0, w32_chord_cap = 0;
 static char* w32_chord_pending = NULL;   // armed prefix (owned)
 
-// "Primary" is the platform's command key (GTK's <Primary>): Command on
-// AppKit and UIKit, Control here. This backend stores combos as written and
-// compares them to the spelling a keypress produces ("Ctrl+Z"), so the token
-// is resolved at REGISTRATION: "Primary+Shift+Z" is stored as
-// "Ctrl+Shift+Z". Returns a malloc'd copy.
-static char* w32_resolve_primary(const char* combo) {
-    size_t n = strlen(combo);
-    char* out = (char*)malloc(n + 1);   // "Ctrl" is shorter than "Primary"
-    size_t o = 0;
-    const char* p = combo;
-    while (*p) {
-        const char* plus = strchr(p, '+');
-        size_t len = plus ? (size_t)(plus - p) : strlen(p);
-        if (plus && len == 7 && _strnicmp(p, "Primary", 7) == 0) {
-            memcpy(out + o, "Ctrl", 4); o += 4;
-        } else {
-            memcpy(out + o, p, len); o += len;
-        }
-        if (!plus) break;
-        out[o++] = '+';
-        p = plus + 1;
-    }
-    out[o] = '\0';
-    return out;
-}
-
 void aether_ui_shortcut_when_impl(const char* combo, void* boxed_closure,
                                   void* enabled_closure) {
-    if (!combo) return;
+    char canonical[AEUI_COMBO_MAX];
+    if (!aeui_combo_read("shortcut", combo, canonical, sizeof(canonical))) return;
     if (w32_shortcut_count >= w32_shortcut_cap) {
         w32_shortcut_cap = w32_shortcut_cap == 0 ? 16 : w32_shortcut_cap * 2;
         w32_shortcuts = (W32Shortcut*)realloc(w32_shortcuts,
                                               sizeof(W32Shortcut) * w32_shortcut_cap);
     }
     W32Shortcut* s = &w32_shortcuts[w32_shortcut_count++];
-    s->combo = w32_resolve_primary(combo);
+    s->combo = _strdup(canonical);
     s->closure = (AeClosure*)boxed_closure;
     s->enabled = (AeClosure*)enabled_closure;
 }
@@ -4531,46 +4519,26 @@ void aether_ui_shortcut_impl(const char* combo, void* boxed_closure) {
 void aether_ui_shortcut_chord_impl(const char* first_combo,
                                    const char* second_combo,
                                    void* boxed_closure) {
-    if (!first_combo || !second_combo) return;
+    char first[AEUI_COMBO_MAX], second[AEUI_COMBO_MAX];
+    if (!aeui_combo_read("shortcut_chord", first_combo, first, sizeof(first))
+        || !aeui_combo_read("shortcut_chord", second_combo, second, sizeof(second))) return;
     if (w32_chord_count >= w32_chord_cap) {
         w32_chord_cap = w32_chord_cap == 0 ? 8 : w32_chord_cap * 2;
         w32_chords = (W32Chord*)realloc(w32_chords, sizeof(W32Chord) * w32_chord_cap);
     }
     W32Chord* ch = &w32_chords[w32_chord_count++];
-    ch->first = w32_resolve_primary(first_combo);
-    ch->second = w32_resolve_primary(second_combo);
+    ch->first = _strdup(first);
+    ch->second = _strdup(second);
     ch->closure = (AeClosure*)boxed_closure;
 }
 
 // Feed a combo into the chord machine. Returns 1 if consumed (armed a prefix
 // or completed a chord).
-// Combo comparison is CASE-INSENSITIVE.
-//
-// This backend matches registered combos verbatim, which was fine while the
-// only producer was the driver route sending back exactly what the app
-// registered. A real keypress is a second producer, and it has to invent a
-// spelling: an app writes shortcut("Ctrl+Space") while the translation emits
-// "Ctrl+space" from the key-name table, and a strcmp would never fire.
-//
-// GTK4 and macOS both normalise before comparing (aeui_normalize_combo,
-// combo_normalize); this is the same idea at the comparison instead of at the
-// registration, so nothing already stored has to change form.
-static int w32_combo_eq(const char* a, const char* b) {
-    if (!a || !b) return 0;
-    for (; *a && *b; a++, b++) {
-        char ca = *a, cb = *b;
-        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
-        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
-        if (ca != cb) return 0;
-    }
-    return *a == '\0' && *b == '\0';
-}
-
 static int w32_chord_feed(const char* combo) {
     if (w32_chord_pending) {
         for (int i = 0; i < w32_chord_count; i++) {
-            if (w32_combo_eq(w32_chords[i].first, w32_chord_pending) &&
-                w32_combo_eq(w32_chords[i].second, combo)) {
+            if (strcmp(w32_chords[i].first, w32_chord_pending) == 0 &&
+                strcmp(w32_chords[i].second, combo) == 0) {
                 AeClosure* c = w32_chords[i].closure;
                 free(w32_chord_pending); w32_chord_pending = NULL;
                 invoke_closure(c);
@@ -4580,7 +4548,7 @@ static int w32_chord_feed(const char* combo) {
         free(w32_chord_pending); w32_chord_pending = NULL;  // cancel; fall through
     }
     for (int i = 0; i < w32_chord_count; i++) {
-        if (w32_combo_eq(w32_chords[i].first, combo)) {
+        if (strcmp(w32_chords[i].first, combo) == 0) {
             w32_chord_pending = _strdup(combo);
             return 1;
         }
@@ -4589,14 +4557,27 @@ static int w32_chord_feed(const char* combo) {
 }
 
 // Fire the shortcut(s) bound to `combo` (chords first). Returns 1 if handled.
-// A real keypress, translated to the combo string the registry stores and the
-// driver sends. Those two have always been "identical combo strings, matched
-// verbatim"; this makes the KEYBOARD produce the same spelling, which is the
-// piece that was missing (#47).
-//
-// Two outputs, because two things want the key: `combo` for the accelerator
-// registry ("Ctrl+R"), and `name` + mods for the any-key handler ("r", 2),
-// exactly as GTK4 and AppKit hand them over.
+// A real keypress, as the two things that want it have it: `combo` for the
+// accelerator registry (canonical, whichever of the ways an app may have
+// written this key is bound) and `name` + mods for the any-key handler
+// ("r", 2), exactly as GTK4 and AppKit hand them over.
+static int w32_combo_bound(const char* combo) {
+    for (int i = 0; i < w32_shortcut_count; i++)
+        if (strcmp(w32_shortcuts[i].combo, combo) == 0) return 1;
+    for (int i = 0; i < w32_chord_count; i++)
+        if (strcmp(w32_chords[i].first, combo) == 0 || strcmp(w32_chords[i].second, combo) == 0) return 1;
+    return 0;
+}
+
+// What key `vk` types on this layout, with the Shift, Ctrl and Alt of `ks`.
+static int w32_key_types(WPARAM vk, const BYTE* ks) {
+    WCHAR wc[4] = {0};
+    /* flag 4: leave the keyboard's dead-key state alone */
+    int got = ToUnicodeEx((UINT)vk, MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC), ks,
+                          wc, 4, 4, GetKeyboardLayout(0));
+    return got == 1 ? (int)wc[0] : 0;
+}
+
 static int w32_key_from_msg(WPARAM vk, char* combo, int combosize,
                             char* name, int namesize) {
     // Modifier keys alone are not a keypress: reporting them would fire an
@@ -4612,6 +4593,7 @@ static int w32_key_from_msg(WPARAM vk, char* combo, int combosize,
     // GTK4. An app comparing k == "BackSpace" has to see the same string
     // whichever backend delivered it.
     const char* n = NULL;
+    char base[16] = "";   // what the key types without Shift, "" for none
     switch (vk) {
         case VK_LEFT:   n = "Left";      break;
         case VK_RIGHT:  n = "Right";     break;
@@ -4623,6 +4605,7 @@ static int w32_key_from_msg(WPARAM vk, char* combo, int combosize,
         case VK_SPACE:  n = "space";     break;
         case VK_BACK:   n = "BackSpace"; break;
         case VK_DELETE: n = "Delete";    break;
+        case VK_INSERT: n = "Insert";    break;
         case VK_HOME:   n = "Home";      break;
         case VK_END:    n = "End";       break;
         case VK_PRIOR:  n = "Page_Up";   break;
@@ -4643,17 +4626,22 @@ static int w32_key_from_msg(WPARAM vk, char* combo, int combosize,
             GetKeyboardState(ks);
             ks[VK_CONTROL] = ks[VK_LCONTROL] = ks[VK_RCONTROL] = 0;
             ks[VK_MENU] = ks[VK_LMENU] = ks[VK_RMENU] = 0;
-            WCHAR wc[4] = {0};
-            /* flag 4: leave the keyboard's dead-key state alone */
-            int got = ToUnicodeEx((UINT)vk, MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC), ks,
-                                  wc, 4, 4, GetKeyboardLayout(0));
-            if (got == 1 && wc[0] < 0x80 && aeui_keyname_for_char((int)wc[0], name, namesize)) {
+            int typed = w32_key_types(vk, ks);
+            ks[VK_SHIFT] = ks[VK_LSHIFT] = ks[VK_RSHIFT] = 0;
+            int plain = w32_key_types(vk, ks);
+            if (plain > 0x20 && plain < 0x7F) snprintf(base, sizeof(base), "%c", (char)plain);
+            if (typed > 0 && typed < 0x80 && aeui_keyname_for_char(typed, name, namesize)) {
                 n = name;
             } else if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
+                // A Cyrillic keyboard's Ctrl+S, a French one's Ctrl+2.
                 snprintf(name, namesize, "%c", (char)((vk >= 'A' && vk <= 'Z') ? vk + 32 : vk));
                 n = name;
+            } else if (typed >= 0x80) {   // an accented letter is its character, as on AppKit
+                WCHAR one[2] = { (WCHAR)typed, 0 };
+                if (WideCharToMultiByte(CP_UTF8, 0, one, -1, name, namesize, NULL, NULL) <= 1) return -1;
+                n = name;
             } else {
-                return -1;  // types nothing ASCII: not a key worth reporting
+                return -1;  // types nothing: not a key worth reporting
             }
         }
     } else {
@@ -4665,35 +4653,28 @@ static int w32_key_from_msg(WPARAM vk, char* combo, int combosize,
     int alt   = (GetKeyState(VK_MENU)    & 0x8000) ? 1 : 0;
     int super = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) ? 1 : 0;
 
-    // The combo spells the KEY as the app writes it: shortcut("Ctrl+R"), so
-    // an upper-case letter here even though the any-key name is lower-case.
-    char keypart[32];
-    if ((vk >= 'A' && vk <= 'Z')) {
-        keypart[0] = (char)vk; keypart[1] = '\0';
-    } else {
-        snprintf(keypart, sizeof(keypart), "%s", name);
-    }
-    snprintf(combo, combosize, "%s%s%s%s%s",
-             ctrl ? "Ctrl+" : "", shift ? "Shift+" : "",
-             alt ? "Alt+" : "", super ? "Super+" : "", keypart);
-    return (ctrl ? 2 : 0) | (shift ? 1 : 0) | (alt ? 4 : 0) | (super ? 8 : 0);
+    int mods = (ctrl ? 2 : 0) | (shift ? 1 : 0) | (alt ? 4 : 0) | (super ? 8 : 0);
+    char ways[3][AEUI_COMBO_MAX];
+    int count = aeui_combo_spellings(mods, name, base[0] ? base : NULL, ways), w = 0;
+    while (w < count && !w32_combo_bound(ways[w])) w++;
+    snprintf(combo, combosize, "%.*s", AEUI_COMBO_MAX - 1, ways[w < count ? w : 0]);
+    return mods;
 }
 
+// The driver's combo, in any spelling an app may use. 0 for one no keyboard has.
 static int aeui_win32_fire_shortcut(const char* combo_in) {
-    // Registered combos have Primary resolved to Ctrl (w32_resolve_primary);
-    // a key named with it (the driver's "Primary+K", as the other backends
-    // take it) has to be resolved the same way or it matches nothing.
-    char* resolved = w32_resolve_primary(combo_in);
-    int fired = aeui_win32_fire_resolved(resolved);
-    free(resolved);
-    return fired;
+    char key[40], why[96], canonical[AEUI_COMBO_MAX];
+    int mods;
+    if (!aeui_combo_parse(combo_in, &mods, key, sizeof(key), why, sizeof(why))) return 0;
+    aeui_combo_join(mods, key, canonical, sizeof(canonical));
+    return aeui_win32_fire_resolved(canonical);
 }
 
 static int aeui_win32_fire_resolved(const char* combo) {
     if (w32_chord_feed(combo)) return 1;
     int fired = 0;
     for (int i = 0; i < w32_shortcut_count; i++) {
-        if (!w32_combo_eq(w32_shortcuts[i].combo, combo)) continue;
+        if (strcmp(w32_shortcuts[i].combo, combo) != 0) continue;
         W32Shortcut* s = &w32_shortcuts[i];
         if (s->enabled && s->enabled->fn) {
             if (!((int(*)(void*))s->enabled->fn)(s->enabled->env)) continue;
@@ -6115,6 +6096,9 @@ static LRESULT CALLBACK w32_ta_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (w->ta == ta && !ta->quiet) { w32_ta_sync(w, 1); w32_ta_poll(w); }
             return 0;
         }
+        case WM_PRINTCLIENT:   // the driver's picture of a window never painted
+            w32_ta_restyle(w);
+            break;
         case WM_PAINT: {
             w32_ta_restyle(w);
             LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
@@ -6670,6 +6654,25 @@ static int w32_click_through(HWND hwnd) {
         if (w && w->click_through) return 1;
     }
     return 0;
+}
+
+// The child of `parent` a press at `at` (its client coordinates) is for, NULL
+// when that is parent itself: the topmost there, or, where that one lets the
+// pointer through, the next one under it that does not.
+static HWND w32_child_at(HWND parent, POINT at) {
+    HWND c = ChildWindowFromPointEx(parent, at, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+    if (!c || c == parent) return NULL;
+    Widget* w = widget_at(handle_for_hwnd(c));
+    if (!w || !w->click_through) return c;
+    POINT sp = at;
+    ClientToScreen(parent, &sp);
+    while ((c = GetWindow(c, GW_HWNDNEXT)) != NULL) {
+        RECT r;
+        w = widget_at(handle_for_hwnd(c));
+        if (!w32_own_visible(c) || !IsWindowEnabled(c) || (w && w->click_through)) continue;
+        if (GetWindowRect(c, &r) && PtInRect(&r, sp)) return c;
+    }
+    return NULL;
 }
 
 void aether_ui_set_click_through(int handle, int on) {
@@ -7253,6 +7256,7 @@ void aether_ui_set_bg_color(int handle, double r, double g, double b, double a) 
     if (!w) return;
     w->bg.has_value = 1;
     w->bg.color = rgb_from_doubles(r, g, b);
+    if (w->image_rgn) w32_image_apply_fill(handle);   // a ground of its own shows all round it
     w32_ensure_owner_draw(w);
     w32_repaint_with_children(w);
 }
@@ -8904,8 +8908,8 @@ static int w32_drag_begin(HWND hwnd, LPARAM lp) {
     POINT local = at;
     HWND deepest = hwnd;
     for (;;) {
-        HWND child = ChildWindowFromPointEx(deepest, local, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
-        if (!child || child == deepest) break;
+        HWND child = w32_child_at(deepest, local);
+        if (!child) break;
         MapWindowPoints(deepest, child, &local, 1);
         deepest = child;
     }
@@ -9007,8 +9011,8 @@ static int w32_set_cursor_under(HWND hwnd) {
     HWND deepest = hwnd;
     POINT local = at;
     for (;;) {
-        HWND child = ChildWindowFromPointEx(deepest, local, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
-        if (!child || child == deepest) break;
+        HWND child = w32_child_at(deepest, local);
+        if (!child) break;
         MapWindowPoints(deepest, child, &local, 1);
         deepest = child;
     }
@@ -9068,8 +9072,8 @@ static int w32_click_target_at(HWND hwnd, LPARAM lp) {
     POINT at = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
     HWND deepest = hwnd;
     for (;;) {
-        HWND child = ChildWindowFromPointEx(deepest, at, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
-        if (!child || child == deepest) break;
+        HWND child = w32_child_at(deepest, at);
+        if (!child) break;
         MapWindowPoints(deepest, child, &at, 1);
         deepest = child;
     }
@@ -9456,7 +9460,7 @@ static int CALLBACK w32_browse_init_cb(HWND hwnd, UINT msg, LPARAM lp, LPARAM da
 char* aether_ui_file_open(const char* title, const char* start_dir) {
     // A modal would block on CI: the shared queue answers instead (a
     // POST /prompts/answer script, else "").
-    if (aeui_is_headless())
+    if (aether_ui_prompt_unattended(AEUI_PROMPT_OPEN, aeui_is_headless()))
         return aether_ui_prompt_headless(AEUI_PROMPT_OPEN, title, start_dir);
     ensure_win_init();
     wchar_t file[1024] = L"";
@@ -9481,7 +9485,7 @@ char* aether_ui_file_open(const char* title, const char* start_dir) {
 // needs no COM vtable plumbing to stay readable in C. BIF_NEWDIALOGSTYLE is
 // what gives it the resizable modern chooser with a New Folder button.
 char* aether_ui_file_pick_folder(const char* title, const char* start_dir) {
-    if (aeui_is_headless())
+    if (aether_ui_prompt_unattended(AEUI_PROMPT_FOLDER, aeui_is_headless()))
         return aether_ui_prompt_headless(AEUI_PROMPT_FOLDER, title, start_dir);
     ensure_win_init();
     BROWSEINFOW bi;
@@ -9506,7 +9510,7 @@ char* aether_ui_file_pick_folder(const char* title, const char* start_dir) {
 }
 
 char* aether_ui_file_save(const char* title, const char* default_name) {
-    if (aeui_is_headless())
+    if (aether_ui_prompt_unattended(AEUI_PROMPT_SAVE, aeui_is_headless()))
         return aether_ui_prompt_headless(AEUI_PROMPT_SAVE, title, default_name);
     ensure_win_init();
     wchar_t file[1024] = L"";
@@ -10815,6 +10819,14 @@ static HBITMAP load_image_any_format(const wchar_t* filename) {
     return (HBITMAP)LoadImageW(NULL, filename, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
 }
 
+// Gives a STATIC a bitmap that is its alone from here on. Common Controls 6
+// shows a COPY of one that has any transparency and leaves the one it was
+// handed to the caller, who has no use for it.
+static void w32_static_set_bitmap(HWND hwnd, HBITMAP bmp) {
+    SendMessageW(hwnd, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bmp);
+    if ((HBITMAP)SendMessageW(hwnd, STM_GETIMAGE, IMAGE_BITMAP, 0) != bmp) DeleteObject(bmp);
+}
+
 int aether_ui_image_create(const char* filepath) {
     ensure_win_init();
     HWND h = CreateWindowExW(0, L"STATIC", L"",
@@ -10822,7 +10834,7 @@ int aether_ui_image_create(const char* filepath) {
         0, 0, 0, 0, widget_holder, NULL, GetModuleHandleW(NULL), NULL);
     if (!h) return 0;
     HBITMAP bmp = load_image_any_format(utf8_to_wide(filepath));
-    if (bmp) SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bmp);
+    if (bmp) w32_static_set_bitmap(h, bmp);
     return register_widget_typed(h, WK_IMAGE);
 }
 
@@ -10853,7 +10865,7 @@ int aether_ui_image_from_bytes(const char* data, int length) {
                     HBITMAP hbm = NULL;
                     GdipCreateHBITMAPFromBitmap(gdi_bitmap, &hbm, 0);
                     GdipDisposeImage(gdi_bitmap);
-                    if (hbm) SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hbm);
+                    if (hbm) w32_static_set_bitmap(h, hbm);
                 }
                 stream->lpVtbl->Release(stream);
             }
@@ -11124,8 +11136,6 @@ void aether_ui_file_icon_set(int handle, const char* path) {
     InvalidateRect(w->hwnd, NULL, TRUE);
 }
 
-static void w32_image_apply_fill(int handle);  /* defined with the GDI+ decls below */
-
 void aether_ui_image_set_fill(int handle, int mode) {
     Widget* w = widget_at(handle);
     if (!w || w->kind != WK_IMAGE || !w->hwnd) return;
@@ -11148,6 +11158,8 @@ void aether_ui_image_set_size(int handle, int width, int height) {
     Widget* w = widget_at(handle);
     if (w) {
         w->pref_width = width; w->pref_height = height;
+        // The size it is already scaled to: a grid says it at every redraw.
+        if (width > 0 && height > 0 && w->image_fit_w == width && w->image_fit_h == height) return;
         if (w->kind == WK_IMAGE && w->image_fill != 3)
             w32_image_apply_fill(handle);   /* original/contain/cover derive at box size */
     }
@@ -13375,6 +13387,7 @@ __declspec(dllimport) int __stdcall GdipCreateBitmapFromScan0(int width, int hei
 __declspec(dllimport) int __stdcall GdipDrawImageRectI(GpGraphics* g, void* image,
     int x, int y, int width, int height);
 #define GDIP_FMT_32BPP_ARGB 0x0026200A
+#define GDIP_FMT_32BPP_PARGB 0x000E200B
 /* Offscreen group layers (CV_GROUP_BEGIN/END). A bitmap gets its own
    GpGraphics to draw into, then is composited back through an ImageAttributes
    colour matrix whose alpha row scales by the group alpha -- GDI+'s
@@ -13414,9 +13427,111 @@ static void w32_imgfill_slots(int handle) {
     w32_imgfill_len = want;
 }
 
+/* A bitmap's pixels as 32bpp rows from the top (malloc'd), and whether any
+   has an alpha: a bitmap without the channel reads 0 in every one. */
+static unsigned char* w32_bitmap_pixels(HBITMAP bmp, int* w, int* h, int* has_alpha) {
+    BITMAP bm;
+    if (!bmp || !GetObject(bmp, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0) return NULL;
+    *w = bm.bmWidth;
+    *h = bm.bmHeight;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = *w;
+    bi.bmiHeader.biHeight      = -*h;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    size_t n = (size_t)*w * (size_t)*h;
+    unsigned char* px = (unsigned char*)malloc(n * 4);
+    HDC dc = px ? GetDC(NULL) : NULL;
+    if (!dc) { free(px); return NULL; }
+    int got = GetDIBits(dc, bmp, 0, (UINT)*h, px, &bi, DIB_RGB_COLORS);
+    ReleaseDC(NULL, dc);
+    if (!got) { free(px); return NULL; }
+    *has_alpha = 0;
+    for (size_t i = 0; i < n && !*has_alpha; i++) *has_alpha = px[i * 4 + 3] != 0;
+    return px;
+}
+
+/* A picture laid over other widgets (a zstack's child) covers what it draws
+   and no more, as on GTK and AppKit: its window is the shape of its pixels.
+   A STATIC fills what it does not draw with the ground behind it, so the room
+   beside a grid cell's picture hid the cell's words. One with a ground or
+   rounded corners of its own keeps the window it has. `shown` is the bitmap
+   at the window's size, NULL for the whole window. */
+static void w32_image_shape(Widget* w, HBITMAP shown) {
+    COLORREF own;
+    if (w->corner_radius > 0) { w->image_rgn = 0; return; }
+    Widget* pw = widget_at(handle_for_hwnd(GetAncestor(w->hwnd, GA_PARENT)));
+    HRGN rgn = NULL;
+    int iw = 0, ih = 0, has_alpha = 0;
+    unsigned char* px = NULL;
+    if (shown && pw && pw->kind == WK_ZSTACK && !w32_own_ground(w, &own))
+        px = w32_bitmap_pixels(shown, &iw, &ih, &has_alpha);
+    if (px && has_alpha) {
+        /* Each row's runs of drawn pixels, a run the same as the row above's
+           lengthening that one. */
+        DWORD cap = 64, n = 0;
+        RGNDATA* rd = (RGNDATA*)malloc(sizeof(RGNDATAHEADER) + cap * sizeof(RECT));
+        for (int y = 0; rd && y < ih; y++) {
+            for (int x = 0; rd && x < iw; ) {
+                const unsigned char* a = px + ((size_t)y * iw) * 4 + 3;
+                while (x < iw && a[x * 4] == 0) x++;
+                int from = x;
+                while (x < iw && a[x * 4] != 0) x++;
+                if (x == from) break;
+                RECT* rs = (RECT*)rd->Buffer;
+                if (n && rs[n - 1].bottom == y && rs[n - 1].left == from && rs[n - 1].right == x) {
+                    rs[n - 1].bottom = y + 1;
+                    continue;
+                }
+                if (n == cap) {
+                    RGNDATA* more = (RGNDATA*)realloc(rd, sizeof(RGNDATAHEADER) + cap * 2 * sizeof(RECT));
+                    if (!more) { free(rd); rd = NULL; break; }
+                    rd = more;
+                    cap *= 2;
+                    rs = (RECT*)rd->Buffer;
+                }
+                SetRect(&rs[n++], from, y, x, y + 1);
+            }
+        }
+        if (rd) {
+            memset(&rd->rdh, 0, sizeof(rd->rdh));
+            rd->rdh.dwSize = sizeof(RGNDATAHEADER);
+            rd->rdh.iType = RDH_RECTANGLES;
+            rd->rdh.nCount = n;
+            SetRect(&rd->rdh.rcBound, 0, 0, iw, ih);
+            rgn = n ? ExtCreateRegion(NULL, (DWORD)(sizeof(RGNDATAHEADER) + n * sizeof(RECT)), rd)
+                    : CreateRectRgn(0, 0, 0, 0);
+            free(rd);
+        }
+    }
+    free(px);
+    if (rgn || w->image_rgn) SetWindowRgn(w->hwnd, rgn, TRUE);   /* the window owns rgn now */
+    w->image_rgn = rgn != NULL;
+}
+
+/* A picture going away: the bitmap it shows and the original kept beside it.
+   A STATIC frees neither. (A tinted one's are w32_release_handle_state's.) */
+static void w32_image_release(int handle) {
+    Widget* w = widget_at(handle);
+    if (!w || w->kind != WK_IMAGE || !w->hwnd) return;
+    HBITMAP orig = handle <= w32_imgfill_len ? w32_imgfill_orig[handle - 1] : NULL;
+    if ((GetWindowLongPtrW(w->hwnd, GWL_STYLE) & SS_TYPEMASK) == SS_BITMAP) {
+        HBITMAP shown = (HBITMAP)SendMessageW(w->hwnd, STM_SETIMAGE, IMAGE_BITMAP, 0);
+        if (shown && shown != orig) DeleteObject(shown);
+    }
+    if (orig) {
+        DeleteObject(orig);
+        w32_imgfill_orig[handle - 1] = NULL;
+    }
+}
+
 static void w32_image_apply_fill(int handle) {
     Widget* w = widget_at(handle);
     if (!w || w->kind != WK_IMAGE || !w->hwnd) return;
+    w->image_fit_w = w->image_fit_h = 0;
     w32_imgfill_slots(handle);
     LONG_PTR st = GetWindowLongPtrW(w->hwnd, GWL_STYLE);
     if ((st & SS_TYPEMASK) == SS_ICON) return;   /* file icons: no fill modes */
@@ -13447,20 +13562,31 @@ static void w32_image_apply_fill(int handle) {
         HBITMAP shown = (HBITMAP)SendMessageW(w->hwnd, STM_SETIMAGE,
                                               IMAGE_BITMAP, (LPARAM)orig);
         if (shown && shown != orig) DeleteObject(shown);
+        w32_image_shape(w, NULL);
         return;
     }
 
     ensure_gdiplus();
     void* src = NULL;
-    if (GdipCreateBitmapFromHBITMAP(orig, NULL, &src) != 0 || !src) return;
+    /* GdipCreateBitmapFromHBITMAP leaves the alpha out, and a see-through
+       pixel came out black: the pixels are handed over as they are (their
+       colours already multiplied by it) where there is one. GDI+ reads them
+       from px until src is disposed of. */
+    int pw = 0, ph = 0, has_alpha = 0;
+    unsigned char* px = w32_bitmap_pixels(orig, &pw, &ph, &has_alpha);
+    if (!(px && has_alpha
+          && GdipCreateBitmapFromScan0(pw, ph, pw * 4, GDIP_FMT_32BPP_PARGB, px, &src) == 0 && src)) {
+        src = NULL;
+        if (GdipCreateBitmapFromHBITMAP(orig, NULL, &src) != 0 || !src) { free(px); return; }
+    }
     UINT iw = 0, ih = 0;
     GdipGetImageWidth(src, &iw);
     GdipGetImageHeight(src, &ih);
-    if (iw == 0 || ih == 0) { GdipDisposeImage(src); return; }
+    if (iw == 0 || ih == 0) { GdipDisposeImage(src); free(px); return; }
 
     void* dstbmp = NULL;
     if (GdipCreateBitmapFromScan0(bw, bh, 0, GDIP_FMT_32BPP_ARGB, NULL, &dstbmp) != 0
-        || !dstbmp) { GdipDisposeImage(src); return; }
+        || !dstbmp) { GdipDisposeImage(src); free(px); return; }
     GpGraphics* g = NULL;
     if (GdipGetImageGraphicsContext(dstbmp, &g) == 0 && g) {
         double sx = (double)bw / iw, sy = (double)bh / ih;
@@ -13491,12 +13617,16 @@ static void w32_image_apply_fill(int handle) {
     GdipCreateHBITMAPFromBitmap(dstbmp, &derived, 0);
     GdipDisposeImage(dstbmp);
     GdipDisposeImage(src);
+    free(px);
     if (!derived) return;
     st &= ~SS_REALSIZECONTROL;
     SetWindowLongPtrW(w->hwnd, GWL_STYLE, st);
-    HBITMAP shown = (HBITMAP)SendMessageW(w->hwnd, STM_SETIMAGE,
-                                          IMAGE_BITMAP, (LPARAM)derived);
+    w32_image_shape(w, derived);
+    HBITMAP shown = (HBITMAP)SendMessageW(w->hwnd, STM_GETIMAGE, IMAGE_BITMAP, 0);
+    w32_static_set_bitmap(w->hwnd, derived);
     if (shown && shown != orig) DeleteObject(shown);
+    w->image_fit_w = w->pref_width;
+    w->image_fit_h = w->pref_height;
 }
 /* Path construction + clipping: what turns a gradient from "fill the bounding
    box" into "fill the actual shape". */
@@ -15620,6 +15750,7 @@ static void w32_drain_graveyard(void) {
 // rows. A tinted list that repopulates often would eventually stop drawing.
 static void w32_release_handle_state(int h) {
     if (h < 1) return;
+    w32_image_release(h);
     if (h <= w32_tint_len) {
         if (w32_tint_base[h - 1]) { DeleteObject(w32_tint_base[h - 1]);
                                     w32_tint_base[h - 1] = NULL; }
@@ -15744,7 +15875,7 @@ static int w32_drv_vk_for_name(const char* name, int* shift) {
     static const struct { const char* n; int vk; } named[] = {
         {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Up", VK_UP}, {"Down", VK_DOWN},
         {"Return", VK_RETURN}, {"Escape", VK_ESCAPE}, {"Tab", VK_TAB},
-        {"space", VK_SPACE}, {"BackSpace", VK_BACK}, {"Delete", VK_DELETE},
+        {"space", VK_SPACE}, {"BackSpace", VK_BACK}, {"Delete", VK_DELETE}, {"Insert", VK_INSERT},
         {"Home", VK_HOME}, {"End", VK_END}, {"Page_Up", VK_PRIOR}, {"Page_Down", VK_NEXT},
     };
     *shift = 0;
@@ -16006,9 +16137,12 @@ int aether_ui_widget_rect_impl(int handle, int part) {
     HWND top = GetAncestor(w->hwnd, GA_ROOT);
     if (!top) return 0;
     if (part > 3) {
-        if (!IsWindowVisible(w->hwnd)) return 0;
+        // Hidden in its window, itself or by what it is in. Not IsWindowVisible,
+        // which asks about the window too and found nothing showing in a
+        // headless one (see w32_own_visible).
         // A child window is clipped to its parent's client area, all the way up.
         for (HWND a = w->hwnd; a != top; ) {
+            if (!w32_own_visible(a)) return 0;
             a = GetAncestor(a, GA_PARENT);
             if (!a) return 0;
             RECT c;
@@ -16115,10 +16249,11 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
             GetKeyboardState(w32_drv_saved_keys);
             memcpy(ks, w32_drv_saved_keys, sizeof(ks));
             int vk = (int)(lp & 0xFFFF), shift = (int)((lp >> 16) & 1);
-            int ctrl = (int)((lp >> 17) & 1), alt = (int)((lp >> 18) & 1);
+            int ctrl = (int)((lp >> 17) & 1), alt = (int)((lp >> 18) & 1), super = (int)((lp >> 19) & 1);
             ks[VK_SHIFT] = ks[VK_LSHIFT] = shift ? 0x80 : 0;
             ks[VK_CONTROL] = ks[VK_LCONTROL] = ctrl ? 0x80 : 0;
             ks[VK_MENU] = ks[VK_LMENU] = alt ? 0x80 : 0;
+            ks[VK_LWIN] = super ? 0x80 : 0;
             ks[vk] = 0x80;
             SetKeyboardState(ks);
         } else {    /* after it: the keyboard as it was */
@@ -16177,28 +16312,20 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
                loop as a typed key does: the accelerators and window_on_key,
                the dialog manager, TranslateMessage's WM_CHAR, and the focused
                control's own window procedure (a textarea's key filter). */
-            const char* rest = ctx->sval;
-            int shift = 0, ctrl = 0, alt = 0;
-            for (;;) {
-                if      (strncmp(rest, "Ctrl+",  5) == 0) { ctrl = 1; rest += 5; }
-                else if (strncmp(rest, "Primary+", 8) == 0) { ctrl = 1; rest += 8; }
-                else if (strncmp(rest, "Shift+", 6) == 0) { shift = 1; rest += 6; }
-                else if (strncmp(rest, "Alt+",   4) == 0) { alt = 1; rest += 4; }
-                else break;
-            }
-            char kname[64];
-            snprintf(kname, sizeof(kname), "%s", rest);
-            // "K" in a combo is the K key, not a shifted one.
-            if (kname[0] >= 'A' && kname[0] <= 'Z' && kname[1] == '\0') kname[0] = (char)(kname[0] + 32);
-            int kshift = 0;
-            int vk = w32_drv_vk_for_name(kname, &kshift);
+            int kmods = 0, kshift = 0, vk = 0;
+            char kname[40], why[96];
+            if (aeui_combo_parse(ctx->sval, &kmods, kname, sizeof(kname), why, sizeof(why)))
+                vk = w32_drv_vk_for_name(kname, &kshift);
+            int shift = kmods & 1, ctrl = (kmods >> 1) & 1, alt = (kmods >> 2) & 1, super = (kmods >> 3) & 1;
             HWND target = GetFocus();
             if (!target && app_count > 0) target = apps[0].hwnd;
             ctx->retval = 0;
             if (vk && target) {
                 UINT sc = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC);
-                LPARAM state = (LPARAM)(vk | ((shift || kshift) << 16) | (ctrl << 17) | (alt << 18));
-                UINT down = alt ? WM_SYSKEYDOWN : WM_KEYDOWN, up = alt ? WM_SYSKEYUP : WM_KEYUP;
+                LPARAM state = (LPARAM)(vk | ((shift || kshift) << 16) | (ctrl << 17) | (alt << 18) | (super << 19));
+                // A system key, as the keyboard sends them: Alt without Ctrl, and F10.
+                int sys = (alt && !ctrl) || (vk == VK_F10 && !ctrl);
+                UINT down = sys ? WM_SYSKEYDOWN : WM_KEYDOWN, up = sys ? WM_SYSKEYUP : WM_KEYUP;
                 PostMessageW(driver_host_hwnd, AE_WM_KEYSTATE, 1, state);
                 PostMessageW(target, down, (WPARAM)vk, (LPARAM)(1 | (sc << 16) | (alt ? 0x20000000u : 0)));
                 PostMessageW(target, up, (WPARAM)vk, (LPARAM)(1 | (sc << 16) | 0xC0000000u | (alt ? 0x20000000u : 0)));
@@ -16213,10 +16340,18 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
             // Tab / Shift+Tab move REAL focus; Escape dismisses an overlay;
             // any other combo fires a registered shortcut / chord (scoped
             // shortcuts honour their predicate).
+            int kmods = 0;
+            char kname[40], why[96];
+            if (!aeui_combo_parse(ctx->sval, &kmods, kname, sizeof(kname), why, sizeof(why))) {
+                ctx->retval = 0;   // no keyboard has it
+                ctx->result = 0;
+                ctx->done = 1;
+                return 0;
+            }
+            int is_escape = kmods == 0 && strcmp(kname, "Escape") == 0;
+            int is_tab = (kmods & ~1) == 0 && strcmp(kname, "Tab") == 0;
             ctx->retval = aether_ui_accel_fire(ctx->sval);   // a menu item's accelerator first
-            if (!ctx->retval && strcmp(ctx->sval, "Escape") != 0 &&
-                strcmp(ctx->sval, "Tab") != 0 &&
-                strcmp(ctx->sval, "Shift+Tab") != 0) {
+            if (!ctx->retval && !is_escape && !is_tab) {
                 ctx->retval = aeui_win32_fire_shortcut(ctx->sval);
                 if (!ctx->retval) {
                     /* Nothing bound wanted it: fall through to the any-key
@@ -16225,28 +16360,8 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
                        Without this the keyhandler suite was 0/6 on win32 —
                        the closure was stored and the real-key path fired
                        it, but the DRIVER route stopped at shortcut-miss.
-                       Mods bits mirror GTK4's split: Shift=1, Control=2,
-                       Alt=4, Super=8. */
-                    const char* rest = ctx->sval;
-                    int kmods = 0;
-                    for (;;) {
-                        if      (strncmp(rest, "Ctrl+",  5) == 0) { kmods |= 2; rest += 5; }
-                        else if (strncmp(rest, "Primary+", 8) == 0) { kmods |= 2; rest += 8; }
-                        else if (strncmp(rest, "Shift+", 6) == 0) { kmods |= 1; rest += 6; }
-                        else if (strncmp(rest, "Alt+",   4) == 0) { kmods |= 4; rest += 4; }
-                        else if (strncmp(rest, "Super+", 6) == 0) { kmods |= 8; rest += 6; }
-                        else break;
-                    }
-                    // Spell the key the way a REAL keystroke reaches the
-                    // handler (w32_key_from_msg): a letter is lower-case.
-                    // The combo says "Ctrl+K" because that is how an app
-                    // writes a shortcut, but on_key compares k == "k" -- and
-                    // was handed "K" from here alone, so a driven Ctrl+K never
-                    // matched what a typed one does.
-                    char kname[512];   // sval's own size: nothing here is cut short
-                    snprintf(kname, sizeof(kname), "%s", rest);
-                    if (kname[0] >= 'A' && kname[0] <= 'Z' && kname[1] == '\0')
-                        kname[0] = (char)(kname[0] + 32);
+                       The name is a real keystroke's: "Ctrl+K" is how an app
+                       writes a shortcut, and the handler hears "k". */
                     ctx->retval = aether_ui_window_key_deliver(kname, kmods);
                     // Then on to the focused control, as a real key goes on
                     // through IsDialogMessage: an arrow reaches a control
@@ -16255,12 +16370,12 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
                     // stopped at the window handler, so it could not drive
                     // anything a control does with the keyboard itself.
                     int vk = 0;
-                    if      (strcmp(rest, "Left")  == 0) vk = VK_LEFT;
-                    else if (strcmp(rest, "Right") == 0) vk = VK_RIGHT;
-                    else if (strcmp(rest, "Up")    == 0) vk = VK_UP;
-                    else if (strcmp(rest, "Down")  == 0) vk = VK_DOWN;
-                    else if (strcmp(rest, "Home")  == 0) vk = VK_HOME;
-                    else if (strcmp(rest, "End")   == 0) vk = VK_END;
+                    if      (strcmp(kname, "Left")  == 0) vk = VK_LEFT;
+                    else if (strcmp(kname, "Right") == 0) vk = VK_RIGHT;
+                    else if (strcmp(kname, "Up")    == 0) vk = VK_UP;
+                    else if (strcmp(kname, "Down")  == 0) vk = VK_DOWN;
+                    else if (strcmp(kname, "Home")  == 0) vk = VK_HOME;
+                    else if (strcmp(kname, "End")   == 0) vk = VK_END;
                     HWND f = GetFocus();
                     if (vk && kmods == 0 && f) {
                         if (vk != VK_HOME && vk != VK_END) w32_show_focus_cues();
@@ -16287,21 +16402,21 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
                 return 0;
             }
             aether_ui_key_claim_take();
-            aether_ui_window_key_deliver(ctx->sval[0] == 'S' ? "Tab" : ctx->sval,
-                                         ctx->sval[0] == 'S' ? 1 : 0);
-            int esc_claimed = aether_ui_key_claim_take();
-            if (strcmp(ctx->sval, "Escape") == 0) {
+            aether_ui_window_key_deliver(kname, kmods);
+            int claimed = aether_ui_key_claim_take();
+            if (is_escape) {
                 // Escape dismisses the topmost live overlay (the same
                 // wiring GTK/macOS give it); unhandled when none is open.
                 // A key handler that used it (key_claim) keeps the overlay:
                 // a field in it clears its query first (toolkit-envy T1).
-                ctx->retval = esc_claimed ? 1 : w32_escape_overlays();
+                ctx->retval = claimed ? 1 : w32_escape_overlays();
                 ctx->result = 0;
                 ctx->done = 1;
                 return 0;
             }
-            if (strcmp(ctx->sval, "Tab") == 0 ||
-                strcmp(ctx->sval, "Shift+Tab") == 0) {
+            if (claimed) {
+                ctx->retval = 1;   // a handler used the Tab: the focus stays
+            } else if (is_tab) {
                 // Driver Tab walks the widget REGISTRY, whose order IS build
                 // order — matching GTK and macOS (which does exactly this walk
                 // because AppKit's key-view loop depends on an OS setting).
@@ -16311,7 +16426,7 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
                 // do the same, or a spec -- and a screenshot -- could never
                 // see what a keyboard user sees.
                 w32_show_focus_cues();
-                int back = (ctx->sval[0] == 'S');
+                int back = kmods & 1;
                 int cur = handle_for_hwnd(GetFocus());
                 int n = widget_count;
                 int start = cur >= 1 ? cur : (back ? 1 : n);
@@ -16906,6 +17021,54 @@ static int hook_widget_pressed(int handle) {
     return (SendMessageW(w->hwnd, BM_GETSTATE, 0, 0) & BST_PUSHED) ? 1 : 0;
 }
 
+// Draws the registered widgets under `parent` into `mem`, whose origin is
+// `root`'s client: the bottom of the Z order first, and each before what is in
+// it, so what is on top on the screen is on top here. They used to be drawn in
+// the order they were made, and a datagrid_float was lost under any row the
+// grid made after it. `clip` (screen coordinates) is what the parents leave
+// visible, as the screen clips a child window to them: a row scrolled out of a
+// scrollview is not in the capture either.
+static void w32_print_children(HDC mem, HWND root, HWND parent, RECT clip) {
+    HWND c = GetWindow(parent, GW_CHILD);
+    if (c) c = GetWindow(c, GW_HWNDLAST);
+    for (HWND above; c; c = above) {
+        above = GetWindow(c, GW_HWNDPREV);
+        RECT cr, vis;
+        if (!w32_own_visible(c) || !GetWindowRect(c, &cr) || !IntersectRect(&vis, &cr, &clip)) continue;
+        Widget* cw = widget_at(handle_for_hwnd(c));
+        if (cw && !cw->dead) {
+            POINT tl = { cr.left, cr.top };
+            ScreenToClient(root, &tl);
+            SaveDC(mem);
+            SetViewportOrgEx(mem, tl.x, tl.y, NULL);
+            IntersectClipRect(mem, vis.left - cr.left, vis.top - cr.top,
+                              vis.right - cr.left, vis.bottom - cr.top);
+            // Its shape, where it has one (rounded corners, a picture's).
+            HRGN shape = CreateRectRgn(0, 0, 0, 0);
+            if (GetWindowRgn(c, shape) != ERROR) {
+                OffsetRgn(shape, tl.x, tl.y);
+                ExtSelectClipRgn(mem, shape, RGN_AND);
+            }
+            DeleteObject(shape);
+            // WM_PRINT, not WM_PRINTCLIENT: the flags are WM_PRINT's, which
+            // DefWindowProc turns into the erase (a stack's ground, a
+            // spacer's), the frame (a field's edge) and then WM_PRINTCLIENT
+            // for the content. Sent as WM_PRINTCLIENT the flags meant
+            // nothing, and a capture of an unmapped window had no grounds
+            // and no rules.
+            SendMessageW(c, WM_PRINT, (WPARAM)mem,
+                         PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT);
+            RestoreDC(mem, -1);
+        }
+        RECT inner;
+        POINT o = { 0, 0 };
+        GetClientRect(c, &inner);
+        ClientToScreen(c, &o);
+        OffsetRect(&inner, o.x, o.y);
+        if (IntersectRect(&inner, &inner, &clip)) w32_print_children(mem, root, c, inner);
+    }
+}
+
 static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
     if (app_count == 0) return -1;
     // A layout still owed is a tree not yet placed, and a held stack is one
@@ -17019,49 +17182,14 @@ static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
     //    bit and their ancestors' up to the app window (a widget on the
     //    hidden page of a tab view is not drawn), not by IsWindowVisible,
     //    which is false of everything under a top-level that is not shown
-    //    -- every widget, headless -- and drew nothing.
-    int mapped = printed && on_screen;
-    for (int wi = 1; wi <= widget_count && !mapped; wi++) {
-        Widget* cw = widget_at(wi);
-        if (!cw || cw->dead || !cw->hwnd || !IsWindow(cw->hwnd)) continue;
-        int shown = 1;
-        for (HWND a = cw->hwnd; a && a != hwnd; a = GetAncestor(a, GA_PARENT)) {
-            if (!w32_own_visible(a)) { shown = 0; break; }
-            if (!GetAncestor(a, GA_PARENT)) shown = 0;   // not under the app window
-        }
-        if (!shown) continue;
-        RECT cr;
-        if (!GetWindowRect(cw->hwnd, &cr)) continue;
-        POINT tl = { cr.left, cr.top };
-        ScreenToClient(hwnd, &tl);
-        int cwid = cr.right - cr.left, chgt = cr.bottom - cr.top;
-        if (cwid <= 0 || chgt <= 0) continue;
-        // Clipped to every ancestor's client, as the screen clips a child
-        // window: what a parent cuts off (a row scrolled out of a
-        // scrollview's viewport, the overflow of a container) is not in
-        // the capture either.
-        RECT vis = cr;
-        for (HWND a = GetAncestor(cw->hwnd, GA_PARENT); a && a != hwnd; a = GetAncestor(a, GA_PARENT)) {
-            RECT ar;
-            POINT ao = { 0, 0 };
-            GetClientRect(a, &ar);
-            ClientToScreen(a, &ao);
-            OffsetRect(&ar, ao.x, ao.y);
-            IntersectRect(&vis, &vis, &ar);
-        }
-        if (vis.right <= vis.left || vis.bottom <= vis.top) continue;
-        SaveDC(mem);
-        SetViewportOrgEx(mem, tl.x, tl.y, NULL);
-        IntersectClipRect(mem, vis.left - cr.left, vis.top - cr.top,
-                          vis.right - cr.left, vis.bottom - cr.top);
-        // WM_PRINT, not WM_PRINTCLIENT: the flags are WM_PRINT's, which
-        // DefWindowProc turns into the erase (a stack's ground, a spacer's),
-        // the frame (a field's edge) and then WM_PRINTCLIENT for the
-        // content. Sent as WM_PRINTCLIENT the flags meant nothing, and a
-        // capture of an unmapped window had no grounds and no rules.
-        SendMessageW(cw->hwnd, WM_PRINT, (WPARAM)mem,
-                     PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT);
-        RestoreDC(mem, -1);
+    //    -- every widget, headless -- and drew nothing. Bottom to top, as
+    //    the screen stacks them (w32_print_children).
+    if (!(printed && on_screen)) {
+        RECT all = { 0, 0, w, h };
+        POINT o = { 0, 0 };
+        ClientToScreen(hwnd, &o);
+        OffsetRect(&all, o.x, o.y);
+        w32_print_children(mem, hwnd, hwnd, all);
     }
     SelectObject(mem, old);
 
