@@ -22,7 +22,8 @@ From the bottom of the pyramid up:
   lists to each other, line by line. About 68,000 lines, over twenty-three
   scenarios.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
-  each with a desktop of its own, side by side.
+  each with a desktop of its own, side by side. They have a clipboard of their
+  own too, never the machine's.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.

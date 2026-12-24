@@ -5,6 +5,8 @@
 // which one a point is on, and what the REPL says.
 
 exports (
+    copies_and_pastes,
+    clipboard, on_the_clipboard,
     shown_like,
     CLOSE, MINIMIZE, MAXIMIZE, TITLE,
     f, settle, named, pane, windows_open, box, on_spine, at_control, shown,
@@ -12,6 +14,7 @@ exports (
     launch, press, text_area, field_flag, run_form, said, typed
 )
 
+import std.spec
 import std.string
 import std.json
 import std.url
@@ -67,6 +70,12 @@ at_control(label: string, dx: int, dy: int) {
     id = named(label)
     uidriver.post_ok("/widget/${id}/drag?x=16&y=14&dx=${dx}&dy=${dy}", "press ${label}")
     settle()
+}
+
+// What is on the clipboard, and something put there.
+clipboard() -> string { return uidriver.get_body("/clipboard") }
+on_the_clipboard(s: string) {
+    uidriver.post_ok("/clipboard?text=${url.encode(s)}", "the clipboard has ${s}")
 }
 
 // Whether a text has this in it somewhere.
@@ -182,3 +191,31 @@ run_form(form: string) {
 
 said() -> string { return uidriver.widget_text_by_id(text_area(1)) }
 typed() -> string { return uidriver.widget_text_by_id(text_area(0)) }
+
+// What was said and the form, in the style in use: copied from the one, and
+// typed into the other.
+copies_and_pastes(style: string) {
+    run_form("(+ 40 2)")
+    on_the_clipboard("nothing yet")
+    uidriver.focus_widget(what_was_said())
+    press("ctrl%2Ba")
+    press("ctrl%2Bshift%2BC")
+    settle()
+    spec.assert_contains(clipboard(), "(+ 40 2)\n42", "${style}: what was said")
+    on_the_clipboard("(* 6 7)")
+    press("ctrl%2Bv")
+    settle()
+    press("Return")
+    settle()
+    press("ctrl%2Bshift%2BC")
+    uidriver.focus_widget(what_was_said())
+    press("ctrl%2Ba")
+    press("ctrl%2Bshift%2BC")
+    settle()
+    spec.assert_contains(clipboard(), "(* 6 7)\n42", "${style}: pasted into the form, and run")
+}
+
+// The text that the REPL's words are in: the toolkit's, or the drawn one.
+what_was_said() -> int {
+    return if canvas_named("What was said") > 0 { named("What was said") } else { text_area(1) }
+}

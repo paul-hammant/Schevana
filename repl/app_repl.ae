@@ -14,6 +14,8 @@ import sch_draw (Ink, ink, font)
 import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
+import sch_menu
+import sch_menu (Entry)
 import sch_write (*)
 import sch_complete
 import sch_lisp
@@ -35,7 +37,7 @@ struct Session {
 }
 
 const HELLO: string = "Schevana — a world made of Scheme, in Aether.\n"
-const HINTS: string = "Every window, color and task here is a live value. Try:\n   (clock)                         ; an app is a procedure\n   (set-theme! 'accent #xff9e64)   ; recolor the world\n   (set-palette! 'nord)            ; or all of it\n   (map window-title (windows))    ; the windows, as data\nF1 apps · Ctrl+Shift+R a new REPL · (repl 'private) to try things apart\nEnter runs a form · Shift+Enter newline · ↑↓ history\nTab completes by parts (swt: set-window-title!) · Ctrl+L clears\n"
+const HINTS: string = "Every window, color and task here is a live value. Try:\n   (clock)                         ; an app is a procedure\n   (set-theme! 'accent #xff9e64)   ; recolor the world\n   (set-palette! 'nord)            ; or all of it\n   (map window-title (windows))    ; the windows, as data\nF1 apps · Ctrl+Shift+R a new REPL · (repl 'private) to try things apart\nEnter runs a form · Shift+Enter newline · ↑↓ history\nTab completes by parts (swt: set-window-title!) · Ctrl+L clears · Ctrl+Shift+C copies\n"
 
 open(p: *Pane) {
     s = heap.new(Session)
@@ -74,11 +76,59 @@ build(s: *Session) {
         _b = tint(ground(typed, ink("bg-2"), 0.0), ink("text"))
     }
     ui.edge_insets(s.offers, 3.0, 8.0, 5.0, 8.0)
+    // what was said and the form are one text to whoever types: a letter goes
+    // to the form, wherever the keyboard is
+    on_passed(s.said) callback |what: string| {
+        ui.focus(typed)
+        put_in(s.typed, what)
+    }
+    on_written_key(s.said) callback |key: string, mods: int| {
+        if (mods & 2) != 0 && (key == "c" || key == "C") {
+            return if copy_selected(s, s.said) { 1 } else { 0 }
+        }
+        return 0
+    }
+    on_written_menu(s.said) callback |x: float, y: float| { text_menu(s, s.said, x, y) }
+    on_written_menu(s.typed) callback |x: float, y: float| { text_menu(s, s.typed, x, y) }
     on_written_key(s.typed) callback |key: string, mods: int| {
         return press_key(s, key, mods)
     }
     show(s)
     ui.focus(typed)
+}
+
+// Copies what is selected: in the text that has the keyboard, or else in the
+// other.
+copy_selected(s: *Session, first: *Writing) -> bool {
+    what = selected_in(first)
+    if what == "" { what = selected_in(s.typed) }
+    if what == "" { what = selected_in(s.said) }
+    if what == "" { return false }
+    _c = ui.clipboard_write(what)
+    return true
+}
+
+text_menu(s: *Session, of: *Writing, x: float, y: float) {
+    items = make([]Entry, 0)
+    c = sch_menu.entry("Copy\tCtrl+Shift+C", "", || { _c = ui.clipboard_write(selected_in(of)) })
+    c.ready = selected_in(of) != ""
+    items.push(c)
+    p = sch_menu.entry("Paste\tCtrl+V", "", || {
+        ui.focus(writing_widget(s.typed))
+        put_in(s.typed, ui.clipboard_read())
+    })
+    p.ready = ui.clipboard_read() != ""
+    items.push(p)
+    items.push(sch_menu.separator())
+    items.push(sch_menu.entry("Select all\tCtrl+A", "", || { select_all_in(of) }))
+    items.push(sch_menu.entry("Clear\tCtrl+L", "", || { clear(s) }))
+    open_menu_over(writing_widget(of), x as int, y as int, items)
+}
+
+clear(s: *Session) {
+    s.text = ""
+    s.runs = make([]Run, 0)
+    show(s)
 }
 
 // Adds to what was said, in a color of the theme's.
@@ -197,10 +247,12 @@ press_key(s: *Session, key: string, mods: int) -> int {
         return 1
     }
     if ctrl && key == "l" {
-        s.text = ""
-        s.runs = make([]Run, 0)
-        show(s)
+        clear(s)
         return 1
+    }
+    // the form's own Ctrl+C is the text's, unless only the other has a selection
+    if ctrl && (key == "c" || key == "C") && (shift || selected_in(s.typed) == "") {
+        return if copy_selected(s, s.typed) { 1 } else { 0 }
     }
     return 0
 }

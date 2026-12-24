@@ -10,7 +10,8 @@
 // How is as sch_textbox has it. Places are in bytes.
 
 exports (
-    Writing, writing, draws_text, on_written, on_written_key, written, write,
+    Writing, writing, draws_text, selected_in, put_in, select_all_in,
+    on_written_menu, on_passed, on_written, on_written_key, written, write,
     written_caret, place_caret, rewrite, color_written, writing_widget,
     writing_label, to_the_end
 )
@@ -30,6 +31,11 @@ struct Writing {
     native: Widget      // or the toolkit's
     lines: bool
     text: fn
+    key: fn
+    keys: bool
+    passed: fn
+    passes: bool
+    heard: bool
 }
 
 // Whether the style's text is in a bitmap font, which the toolkit has not.
@@ -74,9 +80,84 @@ on_written_key(t: *Writing, cb: @keep fn) {
         on_box_key(t.box, cb)
         return
     }
+    t.key = cb
+    t.keys = true
+    hear_keys(t)
+}
+
+// The toolkit's text has one listener: a key that isn't taken is passed on.
+hear_keys(t: *Writing) {
+    if t.heard { return }
+    t.heard = true
     ui.textarea_on_key(t.native) callback |key: string, mods: int| {
-        let taken: int = call(cb, key_name(key), mods)
-        return taken
+        k = key_name(key)
+        if t.keys {
+            ask = t.key
+            let taken: int = call(ask, k, mods)
+            if taken != 0 { return 1 }
+        }
+        held = mods & ~1
+        if t.passes && held == 2 && k == "v" {
+            to = t.passed
+            call(to, ui.clipboard_read())
+            return 1
+        }
+        if t.passes && held == 0 && letters(k) == 1 {
+            to2 = t.passed
+            call(to2, k)
+            return 1
+        }
+        return 0
+    }
+}
+
+// A right press, at a place of its widget: in place of the menu it has itself.
+on_written_menu(t: *Writing, cb: @keep fn) {
+    if t.box != null {
+        on_box_menu(t.box, cb)
+        return
+    }
+    ui.on_secondary_click(t.native) callback |x: float, y: float| { call(cb, x, y) }
+}
+
+// What is typed or pasted while a text that is only read has the keyboard.
+on_passed(t: *Writing, cb: @keep fn) {
+    if t.box != null {
+        on_box_passed(t.box, cb)
+        return
+    }
+    t.passed = cb
+    t.passes = true
+    hear_keys(t)
+}
+
+// What is selected, or "".
+selected_in(t: *Writing) -> string {
+    if t.box != null { return box_selected(t.box) }
+    from, to = ui.textarea_selection(t.native)
+    return if to > from { string.substring(written(t), from, to) } else { "" }
+}
+
+// Puts text in as if it were typed: over what is selected, the caret after it.
+put_in(t: *Writing, s: string) {
+    if t.box != null {
+        box_put(t.box, s)
+        return
+    }
+    from, to = ui.textarea_selection(t.native)
+    if to <= from {
+        from = written_caret(t)
+        to = from
+    }
+    rewrite(t, from, to, s)
+    place_caret(t, from + string.length(s))
+}
+
+select_all_in(t: *Writing) {
+    if t.box != null {
+        select_box(t.box)
+    } else {
+        _s = ui.textarea_select(t.native, 0, string.length(written(t)))
     }
 }
 

@@ -105,6 +105,26 @@ main() {
         }
     }
 
+    spec.describe(fw, "the REPL's text") {
+        spec.it("is copied, and pasted into the form, wherever the keyboard is") callback {
+            copies_and_pastes("spine")
+        }
+        spec.it("has a menu of the style's own") callback {
+            on_the_clipboard("(+ 1 1)")
+            uidriver.post_ok("/widget/${named("What was said")}/secondary_click?x=40&y=40", "a right press")
+            settle()
+            spec.assert_true(named_like("Menu: ") != 0, "it is open")
+            press("Escape")
+        }
+        spec.it("is the same where it is drawn") callback {
+            run_form("(set-style! 'genera)")
+            settle()
+            copies_and_pastes("genera")
+            run_form("(set-style! 'spine)")
+            settle()
+        }
+    }
+
     spec.describe(fw, "a control") {
         spec.it("acts when it is pressed, and let go of on it") callback {
             run_form("(widgets)")

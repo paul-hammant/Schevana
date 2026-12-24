@@ -10,6 +10,7 @@
 
 exports (
     TextBox, text_box, on_box_text, on_box_key, box_text, set_box_text,
+    box_selected, select_box, box_put, on_box_menu, on_box_passed,
     box_caret, set_box_caret, box_replace, set_box_runs, box_widget
 )
 
@@ -57,6 +58,10 @@ struct TextBox {
     text: fn
     key: fn
     keys: bool
+    menu: fn            // what a right press opens, in place of its own menu
+    menus: bool
+    passed: fn          // who hears what is typed in a text that is only read
+    passes: bool
 }
 
 // What the focus ring of a control around it takes, so that fields line up.
@@ -93,6 +98,24 @@ on_box_key(b: *TextBox, cb: @keep fn) {
     b.key = cb
     b.keys = true
 }
+on_box_menu(b: *TextBox, cb: @keep fn) {
+    b.menu = cb
+    b.menus = true
+}
+on_box_passed(b: *TextBox, cb: @keep fn) {
+    b.passed = cb
+    b.passes = true
+}
+box_selected(b: *TextBox) -> string {
+    return if b.how == "secret" { "" } else { sch_edit.selected(b.e) }
+}
+select_box(b: *TextBox) {
+    b.e = sch_edit.edit_all(b.e.text)
+    show_caret(b)
+}
+// Puts text in as if it were typed.
+box_put(b: *TextBox, s: string) { put(b, s) }
+
 box_widget(b: *TextBox) -> Widget { return b.face }
 box_text(b: *TextBox) -> string { return utf8(b.e.text) }
 
@@ -252,7 +275,10 @@ cut(b: *TextBox) {
 }
 paste(b: *TextBox) { put(b, ui.clipboard_read()) }
 put(b: *TextBox, s: string) {
-    if b.how == "said" { return }
+    if b.how == "said" {
+        if b.passes && s != "" { call(b.passed, s) }
+        return
+    }
     change(b, sch_edit.insert(b.e, sch_edit.cleaned(letters_of(s), b.how == "lines")))
 }
 
@@ -380,10 +406,7 @@ open_text_menu(b: *TextBox, x: float, y: float) {
         items.push(t)
         items.push(sch_menu.entry("Paste\tCtrl+V", "", || { paste(b) }))
     }
-    items.push(sch_menu.entry("Select all\tCtrl+A", "", || {
-        b.e = sch_edit.edit_all(b.e.text)
-        show_caret(b)
-    }))
+    items.push(sch_menu.entry("Select all\tCtrl+A", "", || { select_box(b) }))
     open_menu_over(b.face, x as int, y as int, items)
 }
 
@@ -401,7 +424,7 @@ listen(b: *TextBox) {
     }
     ui.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
     ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
-        open_text_menu(b, x, y)
+        if b.menus { call(b.menu, x, y) } else { open_text_menu(b, x, y) }
     }
     ui.canvas_on_move(b.cid) callback |x: float, y: float| { drag(b, x, y) }
     ui.canvas_on_release(b.cid) callback |_x: float, _y: float| {

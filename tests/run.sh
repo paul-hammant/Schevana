@@ -77,7 +77,7 @@ if [ "$1" = --one ]; then
       rm -f $out/look_$name $out/look_$name.prev   # what a run before kept
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
-        env AETHER_UI_TEST_PORT=$port SCHEVANA_LOOK=$out/look_$name \
+        env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
         $out/driven Clock REPL" >$out/desktop_$name.log 2>&1 &
       log=$out/spec_$name.log
       AETHER_UI_TEST_PORT=$port ae run tests/spec_$name.ae \

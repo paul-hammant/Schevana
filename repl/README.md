@@ -1,6 +1,6 @@
 # REPL
 
-A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole, and Tab completes a name by its parts.
+A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole, and Tab completes a name by its parts. What was said can be copied, and whatever is typed or pasted goes to the form.
 
 The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/REPL.md)).
 
@@ -58,11 +58,13 @@ The port's:
 build/schevana REPL
 ```
 
+Ctrl+Shift+C copies what is selected, in what was said or in the form; Ctrl+V pastes into the form; Ctrl+L clears; a right press has a menu of them.
+
 Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_lisp` are Chez's. The desktop spec types, runs, completes and undoes, in Spine and in the bitmap fonts. What isn't there: macros, libraries, and redefining the running system.
+1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_lisp` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts. What isn't there: macros, libraries, and redefining the running system.
 
 ## The pictures
 
