@@ -321,6 +321,21 @@ main() {
         }
     }
 
+    spec.describe(fw, "a thread that forms have made") {
+        spec.it("does what it is sent, and its value comes back") callback {
+            run_form("(define (add! k) (set! n (+ n k)) n)")
+            run_form("(define n 40)")
+            run_form("(define tally (vat-of (env-fork (env-root) 'thread 'name 'tally 'share '(n add!))))")
+            run_form("(proc-wait 'tally (lambda (done) (vat-send! tally 'add! '(2) done)))")
+            sleep(300)
+            spec.assert_contains(said(), "'(2) done)))\n42", "it waits for it")
+            run_form("(repl \"/tally\")")
+            spec.assert_true(pane("REPL — /tally") != 0, "and a REPL opens there by its path")
+            on_spine("REPL — /tally", CLOSE, 0, 0)
+            run_form("(env-drop! \"/tally\")")
+        }
+    }
+
     spec.describe(fw, "a REPL whose environment has a thread") {
         spec.it("evaluates there, and prints what comes back") callback {
             run_form("(repl 'thread)")
@@ -357,6 +372,12 @@ main() {
             settle()
             spec.assert_true(shown("#<procedure half>"), "the procedure")
             spec.assert_true(shown("x = cake"), "and its variable")
+            uidriver.focus_widget(named_like("Frame 1: #<procedure half>"))
+            press("space")
+            run_form("(list x 'cut)")
+            spec.assert_true(shown("(cake cut)"), "which a form can use")
+            run_form("(/ 9 3)")
+            spec.assert_true(shown("3"), "and the world's too")
             on_spine("Debug REPL", CLOSE, 0, 0)
         }
     }

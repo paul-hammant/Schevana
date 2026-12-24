@@ -1,36 +1,85 @@
 // app_debug_repl: the Debug REPL: what went wrong last at a REPL, and the
 // procedures that were running, the innermost first, each with its variables,
-// or a built-in's arguments. Chez's inspector goes into any frame's.
+// or a built-in's arguments. A form is evaluated among the variables of the one
+// that is chosen, which are still there: it can read them, and set them.
+//
+// (Schevana's of this name is another thing: a socket for programs outside.)
 
 exports (open)
 
 import std.heap
+import std.string
 import ui
 import ui (Widget, vstack, hstack, scrollview, weight)
 import sch_draw (ink)
 import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
+import sch_lisp (is_complete)
+import sch_proc (kill_procs_from)
+import sch_vat (kill_jobs_from)
 import sch_world
+import sch_write (*)
+
+struct Look {
+    pane: *Pane
+    seen: string        // the error that is shown, to notice another
+    frame: int
+    rows: Widget[]
+    among: Widget       // whose variables a form is evaluated among
+    form: *Writing
+    said: Said[]        // what was asked, and what came of it
+    list: Widget        // the answers, and what they scroll in
+    page: Widget
+}
+struct Said { what: string, color: string }
+
+// As many lines of answers as are kept.
+const MOST: int = 40
 
 open(p: *Pane) {
-    seen = ""
-    build(p)
+    l = heap.new(Look)
+    l.pane = p
+    begin(l)
     content(p) {
-        each(400) callback {
-            now = "${sch_world.last_error()} ${sch_world.last_trace().len}"
-            if now != seen {
-                seen = now
-                ui.clear_children(body(p) as Widget)
-                build(p)
-            }
+        each(400) callback { if now_wrong() != l.seen { again(l) } }
+        on_closed() callback {
+            kill_procs_from(pane_id(p))
+            kill_jobs_from(pane_id(p))
         }
-        on_look() callback { seen = "" }
+        on_look() callback {
+            ui.clear_children(body(p) as Widget)
+            build(l)
+        }
     }
 }
 
-build(p: *Pane) {
-    panel(body(p)) {
+now_wrong() -> string {
+    return "${sch_world.last_error()} ${sch_world.last_trace().len} ${sch_world.last_place()}"
+}
+
+begin(l: *Look) {
+    l.seen = now_wrong()
+    l.frame = first_with_variables()
+    l.said = make([]Said, 0)
+    build(l)
+}
+
+// The innermost that has any, which a built-in hasn't.
+first_with_variables() -> int {
+    vars = sch_world.last_trace_with()
+    for (i = 0; i < vars.len; i++) { if string.contains(vars[i], " = ") == 1 { return i } }
+    return 0
+}
+
+again(l: *Look) {
+    ui.clear_children(body(l.pane) as Widget)
+    begin(l)
+}
+
+build(l: *Look) {
+    l.rows = make([]Widget, 0)
+    panel(body(l.pane)) {
         error = sch_world.last_error()
         if error == "" {
             heading("Nothing has gone wrong")
@@ -38,28 +87,85 @@ build(p: *Pane) {
             mono("(define (f x) (list (g x)))")
             mono("(define (g x) (+ 1 (car x)))")
             mono("(f 5)")
+            press("Open a REPL") callback { sch_world.open_repl_in(sch_world.world()) }
         } else {
             title = heading("What went wrong")
             _m = paragraph(error, "ui", ink("red"), 520)
-            faintly("Running, the innermost first")
+            faintly("Running in ${sch_world.last_place()}, the innermost first: a click chooses one")
             scrollview() {
                 weight(1)
-                vstack(4) {
-                    names = sch_world.last_trace()
-                    vars = sch_world.last_trace_with()
-                    for (i = 0; i < names.len; i++) {
-                        hstack(8) {
-                            number = faintly("${i}")
-                            label_width(number, 18)
-                            who = mono(names[i])
-                            label_width(who, 170)
-                            with = says(vars[i])
-                            label_cut(with)
-                        }
-                    }
-                }
+                vstack(4) { build_frames(l) }
             }
+            l.among = faintly("")
+            l.form = writing("lines", "a form, as x", "mono")
+            typed = writing_widget(l.form)
+            ui.style_height(typed, 44)
+            if !draws_text() { _t = tint(ground(typed, ink("bg-2"), 0.0), ink("text")) }
+            writing_label(l.form, "A form for this frame")
+            on_written_key(l.form) callback |key: string, mods: int| {
+                if key != "return" || (mods & 1) != 0 || !is_complete(written(l.form)) { return 0 }
+                ask(l)
+                return 1
+            }
+            l.page = scrollview() {
+                l.list = vstack(2) { }
+            }
+            ui.style_height(l.page, 120)
+            choose(l, l.frame)
+            show_said(l)
         }
-        press("Open a REPL") callback { sch_world.open_repl_in(sch_world.world()) }
     }
+}
+
+build_frames(_ctx: ptr, l: *Look) {
+    names = sch_world.last_trace()
+    vars = sch_world.last_trace_with()
+    for (i = 0; i < names.len; i++) {
+        n = i
+        r = hstack(_ctx, 8)
+        b = press(r as int, "${i}") callback { choose(l, n) }
+        ui.a11y_label(b, "Frame ${i}: ${names[i]}")
+        l.rows.push(b)
+        who = mono(r as int, names[i])
+        label_width(who, 170)
+        with = says(r as int, vars[i])
+        label_cut(with)
+    }
+}
+
+choose(l: *Look, i: int) {
+    l.frame = i
+    for (k = 0; k < l.rows.len; k++) { _c = chosen(l.rows[k], k == i) }
+    names = sch_world.last_trace()
+    label_set(l.among, if i < names.len { "Among the variables of ${names[i]}" } else { "In ${sch_world.last_place()}" })
+}
+
+ask(l: *Look) {
+    form = string.trim(written(l.form))
+    if form == "" { return }
+    write(l.form, "")
+    tell(l, "${l.frame}> ${form}", "text")
+    was = l.seen
+    sch_world.ask_frame(l.frame, form, pane_id(l.pane)) callback |printed: string, value: string, error: string| {
+        // (another error may have come in between, with frames of its own)
+        if l.seen != was { return }
+        if printed != "" { tell(l, printed, "text-dim") }
+        if error != "" { tell(l, error, "red") } else if value != "" { tell(l, value, "green") }
+        show_said(l)
+    }
+    show_said(l)
+}
+
+tell(l: *Look, what: string, color: string) {
+    l.said.push(Said { what: what, color: color })
+    if l.said.len <= MOST { return }
+    kept = make([]Said, 0)
+    for (i = l.said.len - MOST; i < l.said.len; i++) { kept.push(l.said[i]) }
+    l.said = kept
+}
+
+show_said(l: *Look) {
+    ui.clear_children(l.list)
+    for s in l.said { _w = label(l.list as int, s.what, "mono", ink(s.color)) }
+    _e = ui.scrollview_scroll_to(l.page, 1000000)
 }
