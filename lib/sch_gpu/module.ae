@@ -74,7 +74,6 @@ const FRAGMENT: int = 0x8B30
 const COMPILED: int = 0x8B81
 const LINKED: int = 0x8B82
 const TRIANGLES: int = 4
-const DEPTH_TEST: int = 0x0B71
 const TEXTURE_2D: int = 0x0DE1
 const TEXTURE0: int = 0x84C0
 const R32F: int = 0x822E
@@ -226,9 +225,6 @@ render(v: *GpuView) {
     if v.has_before { call(v.before) }
     use = entry("glUseProgram") as fn(int)
     draw = entry("glDrawArrays") as fn(int, int, int)
-    // the toolkit's view has a depth buffer, which nobody clears
-    off = entry("glDisable") as fn(int)
-    off(DEPTH_TEST)
     use(v.program)
     give_values(v)
     give_lists(v)
