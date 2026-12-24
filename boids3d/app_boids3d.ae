@@ -1,6 +1,8 @@
 // app_boids3d: Boids 3D, from (demo boids3d): a flock in space against an
-// evening sky, whose shaders are the translated ones. Schevana runs them on
-// the GPU; here a crew of threads does, over a picture of half the size.
+// evening sky, whose shaders are the translated ones. The GPU paints the evening
+// and the birds; the flock's steps, and each bird's place on the screen, which
+// are compute shaders in Schevana, are a crew of threads' here. Where there is
+// no GPU the crew paints too, a picture of half the size.
 
 exports (open)
 
@@ -18,6 +20,13 @@ import sch_clock
 import flock_rules (*)
 import boids3d.boids3d
 import boids3d.flight
+import boids3d.evening
+import boids3d.evening_shader (evening_shader)
+import ae3d.gpu
+import sch_gpu (gpu_size, gpu_buffer)
+import sch_paint (*)
+import ae3d.shaderlib (Floats)
+import sch_shade (Held, held, words_held, numbers_held)
 
 const BAR: float = 26.0
 const STEP_MS: float = 15.0
@@ -39,6 +48,9 @@ struct Flock {
     birds: float[]
     book: *RuleBook
     picture: *Picture
+    under: *Under
+    places: *Held       // the birds on the screen, and each tile's, as the
+    lists: *Held        // paint reads them
     running: bool
     on_timer: bool
     stepped: long
@@ -96,36 +108,77 @@ fly(f: *Flock) {
     if !f.running || k <= 0.0 { return }
     f.birds = flight.step_flock(f.birds, f.book.rules, k)
     if !f.dragging { f.yaw = f.yaw + k * 0.0015 }
-    repaint(f.pane)
+    changed(f)
 }
+
+// The birds or the camera moved.
+changed(f: *Flock) { if f.under != null { paint_again(f.under) } }
 
 // What is left of v once whole turns of m are taken off.
 within(v: float, m: float) -> float { return v - m * math.floor(v / m) }
 
-draw_field(f: *Flock, w: float, h: float) {
-    pw = imax(1, w as int / FINE)
-    ph = imax(1, h as int / FINE)
-    fit_picture(f.picture, pw, ph)
-    pix = f.picture.bytes
+// What the paint is given for a field pw by ph pixels: the birds and the tiles
+// in their buffers, and where the scene is.
+struct Scene {
+    shapes: Floats
+    tiles: Floats
+    across: int
+    left: float
+    step: float
+    drift: float
+    seconds: float
+    horizon: float
+}
+
+scene(f: *Flock, pw: int, ph: int) -> Scene {
     eye = boids3d.camera(f.yaw, f.pitch, 760.0)
     shapes = flight.place_flock(f.birds, eye, pw, ph)
     tiles, across = flight.tiles_for(pw, ph)
     flight.bin_flock(shapes, tiles, across)
     // 50 degrees from the field's top to its bottom
     focal = ph * 1.07
-    left = within(f.bearing - pw / 2.0 / focal, TURN)
     ms = sch_clock.ms_now()
-    // a cloud cell drifts by in 150 s, with 20 cells around the sky
-    drift = within(ms as float / 150000.0, 20.0)
-    seconds = (ms % 1000000) as float / 1000.0
-    horizon = boids3d.horizon(f.pitch)
+    return Scene {
+        shapes: numbers_held(f.places, shapes), tiles: words_held(f.lists, tiles), across: across,
+        left: within(f.bearing - pw / 2.0 / focal, TURN), step: 1.0 / focal,
+        // a cloud cell drifts by in 150 s, with 20 cells around the sky
+        drift: within(ms as float / 150000.0, 20.0), seconds: (ms % 1000000) as float / 1000.0,
+        horizon: boids3d.horizon(f.pitch)
+    }
+}
+
+// Paints it here, a picture of half the size.
+draw_field(f: *Flock, w: float, h: float) {
+    pw = imax(1, w as int / FINE)
+    ph = imax(1, h as int / FINE)
+    fit_picture(f.picture, pw, ph)
+    pix = f.picture.bytes
+    s = scene(f, pw, ph)
     crew_shares(ph) callback |from: int, to: int| {
-        boids3d.paint_view(pix, pw, from, to, shapes, tiles, across,
-                           boids3d.tile_most, boids3d.tile, ph, SKY_TOP,
-                           SKY_MIDDLE, SKY_LOW, BIRD, left, 1.0 / focal, drift,
-                           seconds, horizon)
+        evening.paint_view(pix, pw, from, to, s.shapes, s.tiles, s.across, boids3d.tile_most,
+                           boids3d.tile, ph, SKY_TOP, SKY_MIDDLE, SKY_LOW, BIRD, s.left, s.step,
+                           s.drift, s.seconds, s.horizon)
     }
     draw_picture(pix, pw, ph, 0.0, 0.0, w, h)
+}
+
+// Gives it to the GPU, in the screen's own pixels, k to one of the window's.
+give(f: *Flock, u: *Under, k: float) {
+    w, high = gpu_size(u.view)
+    ph = imax(1, high - (k * BAR) as int)
+    s = scene(f, w, ph)
+    v = u.view.shader
+    gpu_buffer(u.view, "shapes", s.shapes)
+    gpu_buffer(u.view, "tiles", s.tiles)
+    _a = gpu.set_int(v, "high", high)
+    _b = gpu.set_int(v, "h", ph)
+    _c = gpu.set_int(v, "across", s.across)
+    _i = gpu.set_int(v, "foot", ink_code(ink("bg-1")))
+    _d = gpu.set_float(v, "left", s.left)
+    _e = gpu.set_float(v, "step", s.step)
+    _f = gpu.set_float(v, "drift", s.drift)
+    _g = gpu.set_float(v, "seconds", s.seconds)
+    _h = gpu.set_float(v, "horizon", s.horizon)
 }
 
 status_text(f: *Flock) -> string {
@@ -146,7 +199,8 @@ key(f: *Flock, k: string) {
         " " -> { f.running = !f.running }
         _ -> { }
     }
-    repaint(f.pane)
+    changed(f)
+    repaint(f.pane)     // the words under it
 }
 
 begin_drag(f: *Flock, x: float, y: float) {
@@ -164,7 +218,7 @@ drag_to(f: *Flock, x: float, y: float) {
     f.yaw = f.from_yaw - 0.01 * (x - f.from_x)
     f.bearing = f.from_bearing - 0.01 * (x - f.from_x)
     f.pitch = fmax(-1.4, fmin(1.4, f.from_pitch + 0.01 * (y - f.from_y)))
-    repaint(f.pane)
+    changed(f)
 }
 
 open(p: *Pane) {
@@ -173,18 +227,23 @@ open(p: *Pane) {
     f.birds = flock_of(make([]float, 0), COUNT)
     f.book = rule_book(boids3d.default_rules())
     f.picture = heap.new(Picture)
+    f.places = held()
+    f.lists = held()
     f.running = true
     f.stepped = os.now_monotonic_ms()
     f.yaw = 0.6
     f.pitch = -0.17     // from below, the sky behind the flock
     f.bearing = 1.39    // the shore ahead, the sun to the left
     content(p) {
-        surface() callback |w: float, h: float| {
-            draw_field(f, w, h - BAR)
+        none_ = numbers_held(f.places, make([]float, 1))
+        u = paint_under(evening_shader(1, none_, none_, 1, boids3d.tile_most, boids3d.tile, 1, SKY_TOP, SKY_MIDDLE, SKY_LOW, BIRD, 0, 0.0, 1.0, 0.0, 0.0, 0.5)) callback |w: float, h: float| {
+            if paints_here(f.under) { draw_field(f, w, h - BAR) }
             fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
             draw_text(10.0, h - BAR + 5.0, status_text(f), ink("text-faint"),
                       font("ui-small"))
         }
+        f.under = u
+        paint_given(u) callback |k: float| { give(f, u, k) }
         each_frame() callback { if !f.on_timer { fly(f) } }
         each(15) callback { if f.on_timer { fly(f) } }
         on_press() callback |x: float, y: float| { begin_drag(f, x, y) }
@@ -201,6 +260,7 @@ fill_rules(f: *Flock, q: *Pane) {
         n = flight.birds_in(f.birds)
         count = slide("birds", 10.0, MOST as float, n as float) callback |v: float| {
             f.birds = flock_of(f.birds, v as int)
+            repaint(f.pane)
         }
         slide_shows(count, "to ${MOST}")
         hstack(8) {
