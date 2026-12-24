@@ -116,7 +116,7 @@ SHOTS = [
                       "(define (bill items) (total (map cadr items)))",
                       "(bill '((tea 3) (cake four)))", "(debug-repl)"), d.wait(1))),
     ("environments/environments.png", "spine", ["Environments"], "Environments",
-     lambda d: (d.press("Fork…"), d.key("Up", "Return"), d.wait(1), d.press("Share…"),
+     lambda d: (d.press("Fork…"), d.key("Up", "Up", "Return"), d.wait(1), d.press("Share…"),
                 d.key("Return"), d.wait(1))),
     ("fireflies/fireflies.png", "spine", ["Fireflies"], "Fireflies", lambda d: d.wait(4)),
     ("life/life.png", "spine", ["Life"], "Life",
