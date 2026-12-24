@@ -1,156 +1,331 @@
-// app_environments: Environments: the tree of the REPLs' namespaces, "/" at
-// its top, and what each holds. A node may be given a REPL, or a node of
-// its own under it; a name may be forgotten.
+// app_environments: Environments: the tree of the REPLs' environments, "/" at
+// its top, what each one is, and what it holds: the names it was shared, each
+// with what it is above it, and its own. A child is forked here, of a kind
+// that its parent allows, given a REPL or more of its parent's names, or
+// dropped.
 
 exports (open)
 
 import std.heap
 import std.string
 import ui
-import ui (Widget, vstack, hstack, scrollview, weight, spacer, width)
+import ui (Widget, vstack, hstack, weight, spacer)
 import sch_core (*)
-import sch_draw (ink)
 import sch_desktop (*)
+import sch_dialog (ask)
+import sch_draw (*)
 import sch_kit (*)
 import sch_label (*)
 import sch_lisp
 import sch_lisp (Env, Val)
+import sch_menu
+import sch_menu (Entry)
+import sch_table (*)
+import sch_table
+import sch_tables
 import sch_world
 
-struct Look { pane: *Pane, env: *Env, find: string, stale: bool, seen: string,
-              tree: Widget, names: Widget, title: Widget }
+struct Look {
+    pane: *Pane
+    env: *Env
+    shows: string       // shared or own
+    find: string
+    name: string        // the next fork's
+    chosen: string      // the name that is selected
+    tree: ptr           // the tables
+    table: ptr
+    title: Widget
+    says: Widget
+    forget: Widget
+    tabs: Widget[]
+    names: string[]     // those that the table shows
+}
 
 open(p: *Pane) {
     l = heap.new(Look)
     l.pane = p
     l.env = sch_world.world()
+    l.shows = "own"
     l.find = ""
-    l.seen = ""
+    l.name = ""
+    l.chosen = ""
     build(l)
     content(p) {
         // a define at a REPL shows here soon after
         each(400) callback { refresh(l) }
         on_look() callback {
             ui.clear_children(body(p) as Widget)
-            l.seen = ""
             build(l)
         }
     }
 }
 
 build(l: *Look) {
-    top = ui.NO_WIDGET
-    hstack(body(l.pane), 0) {
-        weight(1)
-        l.tree = vstack(2) { width(190) }
-        vstack(6) {
+    l.tabs = make([]Widget, 0)
+    root = l.env.parent == null
+    kinds = sch_lisp.kinds_for(l.env)
+    panel(body(l.pane)) {
+        hstack(6) {
+            name = field("The fork's name", "plain") callback |s: string| { l.name = s }
+            field_width(name, 150)
+            fork = press("Fork…") callback { fork_menu(l) }
+            turn_off(fork, kinds == "")
+            press("REPL") callback { sch_world.open_repl_in(l.env) }
+            shared = press("Share…") callback { share_menu(l) }
+            turn_off(shared, root || !l.env.sealed)
+            gone = press("Drop…") callback { ask_drop(l) }
+            turn_off(gone, root)
+        }
+        hstack(12) {
             weight(1)
-            top = hstack(8) {
-                l.title = heading("")
-                spacer()
-                press("REPL here") callback { sch_world.open_repl_in(l.env) }
-                press("New under it") callback {
-                    n = sch_lisp.children_of(l.env).len + 1
-                    l.env = sch_lisp.new_env("env-${n}", l.env)
+            side = vstack(0)
+            ui.style_width(side, 230)
+            build_tree(l, side as int)
+            vstack(6) {
+                weight(1)
+                l.title = heading(sch_lisp.env_path(l.env))
+                about = faintly("${sch_lisp.kind_title(l.env.kind)}: ${sch_lisp.kind_doc(l.env.kind)}")
+                label_cut(about)
+                faintly(forks_text(kinds))
+                hstack(6) {
+                    for w in ["own", "shared"] {
+                        which = w
+                        l.tabs.push(press(if w == "own" { "Its own" } else { "Shared with it" }) callback {
+                            l.shows = which
+                            l.chosen = ""
+                            refresh(l)
+                        })
+                    }
+                    find = field("Find a name", "search") callback |s: string| {
+                        l.find = s
+                        refresh(l)
+                    }
+                    field_width(find, 170)
+                    spacer()
+                    l.forget = press("Forget") callback {
+                        sch_lisp.forget(l.env, l.chosen)
+                        l.chosen = ""
+                        refresh(l)
+                    }
+                }
+                n = table(false)
+                l.table = n as ptr
+                ui.style_weight(table_canvas(n), 1)
+                on_cell(n) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
+                    if id <= l.names.len { cell(x, y, w, h, name_cell(l, l.names[id - 1], k),
+                                                if k == "name" { "text" } else { "text-dim" }) }
+                }
+                on_row(n) callback |id: int| {
+                    l.chosen = l.names[id - 1]
                     refresh(l)
                 }
-            }
-            find = field("Find a name", "search") callback |s: string| {
-                l.find = s
-                l.seen = ""
-                refresh(l)
-            }
-            field_width(find, 260)
-            scrollview() {
-                weight(1)
-                l.names = vstack(0) { spacer() }
+                on_fit(n) callback { fill_names(l) }
+                l.says = faintly("")
             }
         }
     }
-    ui.edge_insets(top, 10.0, 10.0, 4.0, 10.0)
-    ui.edge_insets(l.tree, 10.0, 8.0, 8.0, 8.0)
-    _g = ground(l.tree, ink("bg-2"), 0.0)
+    l.names = make([]string, 0)
     refresh(l)
 }
 
-// What shows, as one line of text: it is laid out again only when that
-// changes.
-state_of(e: *Env) -> string {
-    out = "${sch_lisp.env_path(e)} ${sch_lisp.own_names(e).len}"
-    for c in sch_lisp.children_of(e) { out = "${out} ${state_of(c as *Env)}" }
-    return out
+build_tree(l: *Look, _ctx: ptr) {
+    t = table(_ctx, true)
+    l.tree = t as ptr
+    ui.style_weight(table_canvas(t), 1)
+    on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
+        e = env_by_id(sch_world.world(), id)
+        if e != null { cell(x, y, w, h, if k == "name" { env_title(e) } else {
+            "${sch_lisp.own_names(e).len}" }, if k == "name" { "text" } else { "text-dim" }) }
+    }
+    on_row(t) callback |id: int| {
+        e = env_by_id(sch_world.world(), id)
+        if e != null { show_env(l, e) }
+    }
+    on_open(t) callback |id: int| {
+        e = env_by_id(sch_world.world(), id)
+        if e != null { sch_world.open_repl_in(e) }
+    }
+    on_fit(t) callback { fill_tree(l) }
+}
+
+forks_text(kinds: string) -> string {
+    return if kinds == "" { "It forks nothing" } else {
+        "It forks: ${string.replace_all(kinds, " ", ", ")}" }
+}
+
+env_title(e: *Env) -> string { return if e.parent == null { "/" } else { e.name } }
+
+env_by_id(e: *Env, id: int) -> *Env {
+    if e.id == id { return e }
+    for c in sch_lisp.children_of(e) {
+        found = env_by_id(c as *Env, id)
+        if found != null { return found }
+    }
+    return null
+}
+
+// Shows another one: when the press is over, since the tree is made anew.
+show_env(l: *Look, e: *Env) {
+    if l.env.id == e.id { return }
+    l.env = e
+    l.chosen = ""
+    // what tells of a new sandbox is what it was given
+    l.shows = if sch_lisp.shared_names(e).len > 0 && sch_lisp.own_names(e).len == 0 { "shared" } else {
+        "own" }
+    _t = ui.timer_once(1) callback {
+        ui.clear_children(body(l.pane) as Widget)
+        build(l)
+    }
+}
+
+cell(x: float, y: float, w: float, h: float, s: string, color: string) {
+    f = font("ui")
+    in_ = sch_tables.cell_inset()
+    _e = draw_text(x + in_, y + (h - font_line_height(f)) / 2.0, text_fit(s, w - 2.0 * in_, f),
+                   ink(color), f)
+}
+
+name_cell(l: *Look, name: string, key: string) -> string {
+    v = sch_lisp.lookup(l.env, name)
+    return match key {
+        "name" -> name
+        "from" -> "${sch_lisp.env_path(l.env.parent)} ${sch_lisp.shared_from(l.env, name)}"
+        "kind" -> if v == null { "gone" } else { sch_lisp.kind_name(v) }
+        _ -> if v == null { "" } else { sch_lisp.show_val(v) }
+    }
 }
 
 refresh(l: *Look) {
-    now = "${state_of(sch_world.world())} at ${sch_lisp.env_path(l.env)} ${l.find}"
-    for n in sch_lisp.own_names(l.env) {
-        v = sch_lisp.lookup(l.env, n)
-        if v.kind != sch_lisp.PRIMITIVE {
-            now = "${now}|${n} ${sch_lisp.show_val(v)}"
-        }
+    fill_tree(l)
+    fill_names(l)
+    for (i = 0; i < l.tabs.len; i++) {
+        _c = chosen(l.tabs[i], (i == 0) == (l.shows == "own"))
     }
-    if now == l.seen { return }
-    l.seen = now
-    label_set(l.title, sch_lisp.env_path(l.env))
-    ui.clear_children(l.tree)
-    branch(l.tree as int, l, sch_world.world(), 0)
-    ui.clear_children(l.names)
-    rows = 0
-    // your own names first, then what the world was given
-    for own in [true, false] {
-        for name in sch_lisp.own_names(l.env) {
-            v = sch_lisp.lookup(l.env, name)
-            is_own = v.kind != sch_lisp.PRIMITIVE
-            hit = l.find == "" || string.contains(name, l.find) == 1
-            if is_own == own && hit && rows < 200 {
-                name_row(l.names as int, l, name, v)
-                rows = rows + 1
-            }
-        }
-    }
-    if rows == 0 {
-        _e = faintly(l.names as int, "Nothing of its own yet: (define x 1) at its REPL")
-    }
+    turn_off(l.forget, l.shows != "own" || !is_made(l, l.chosen))
 }
 
-branch(_ctx: ptr, l: *Look, e: *Env, depth: int) {
-    env = e
-    label = if e.parent == null { "/" } else { e.name }
-    kids = sch_lisp.children_of(e)
-    row = hstack(_ctx, 6) {
-        gap = says("")
-        label_width(gap, 1 + 14 * depth)
-        _n = says(label)
-        spacer()
-        _c = faintly("${sch_lisp.own_names(e).len}")
-    }
-    ui.edge_insets(row, 3.0, 6.0, 3.0, 6.0)
-    if e == l.env { _g = ground(row, ink("selection"), 4.0) }
-    _o = ui.on_click(row) callback {
-        l.env = env
-        // not from within the row's own click, which it takes away
-        _t = ui.timer_once(1) callback { refresh(l) }
-    }
-    for k in kids { branch(_ctx, l, k as *Env, depth + 1) }
+fill_tree(l: *Look) {
+    if l.tree == null { return }
+    t = l.tree as *Table
+    columns = make([]Column, 0)
+    columns.push(column("name", "Environment", t.w - 60.0))
+    columns.push(column("own", "Own", 60.0))
+    show_rows(t, columns, tree_rows(sch_world.world(), 0), l.env.id, "", "")
+    say_table(t, "Environments: ${sch_lisp.env_path(l.env)}")
 }
 
-name_row(_ctx: ptr, l: *Look, name: string, v: *Val) {
-    hstack(_ctx, 8) {
-        n = mono(name)
-        label_width(n, 170)
-        label_cut(n)
-        kind = faintly(sch_lisp.kind_name(v))
-        label_width(kind, 90)
-        value = says(sch_lisp.show_val(v))
-        label_cut(value)
-        ui.style_weight(value, 1)
-        if v.kind != sch_lisp.PRIMITIVE {
-            press("Forget") callback {
-                _t = ui.timer_once(1) callback {
-                    sch_lisp.forget(l.env, name)
-                    refresh(l)
-                }
-            }
+tree_rows(e: *Env, depth: int) -> Row[] {
+    out = make([]Row, 0)
+    out.push(sch_table.row(e.id, depth, sch_lisp.children_of(e).len > 0, true))
+    for c in sch_lisp.children_of(e) {
+        for r in tree_rows(c as *Env, depth + 1) { out.push(r) }
+    }
+    return out
+}
+
+fill_names(l: *Look) {
+    if l.table == null { return }
+    t = l.table as *Table
+    l.names = names_shown(l)
+    rows = make([]Row, 0)
+    at = 0
+    for (i = 0; i < l.names.len; i++) {
+        rows.push(sch_table.row(i + 1, 0, false, false))
+        if l.names[i] == l.chosen { at = i + 1 }
+    }
+    columns = make([]Column, 0)
+    columns.push(column("name", "Name", round_even(0.32 * t.w)))
+    if l.shows == "shared" { columns.push(column("from", "Is", round_even(0.32 * t.w))) }
+    columns.push(column("kind", "Kind", round_even(0.2 * t.w)))
+    if l.shows == "own" { columns.push(column("value", "Value", round_even(0.48 * t.w))) }
+    show_rows(t, columns, rows, at, "", "")
+    label_set(l.says, if rows.len == 1 { "1 name" } else if rows.len > 1 { "${rows.len} names" } else if l.find != "" {
+        "None has “${l.find}” in it" } else if l.shows == "own" {
+        "Nothing of its own yet: (define x 1) at its REPL" } else { "Nothing is shared with it" })
+}
+
+// Whether a name is a person's, not one that came with the environment.
+is_made(l: *Look, name: string) -> bool {
+    v = sch_lisp.own_value(l.env, name)
+    return v != null && v.kind != sch_lisp.PRIMITIVE
+}
+
+// What a person defined comes first, then what was there.
+names_shown(l: *Look) -> string[] {
+    out = make([]string, 0)
+    if l.shows == "shared" {
+        for n in sch_lisp.shared_names(l.env) { if has_find(l, n) { out.push(n) } }
+        return out
+    }
+    for made in [true, false] {
+        for n in sch_lisp.own_names(l.env) {
+            if is_made(l, n) == made && has_find(l, n) { out.push(n) }
+        }
+    }
+    return out
+}
+has_find(l: *Look, n: string) -> bool {
+    return l.find == "" || string.contains(n, l.find) == 1
+}
+
+// ---- what is done to one
+
+fork_menu(l: *Look) {
+    items = make([]Entry, 0)
+    for k in ["private", "world", "pure", "sandbox"] {
+        if !sch_world.allows(l.env, k) { continue }
+        kind = k
+        items.push(sch_menu.entry(sch_lisp.kind_title(k), "", || { fork_it(l, kind) }))
+    }
+    open_menu_over(body(l.pane) as Widget, 180, 46, items)
+}
+
+fork_it(l: *Look, kind: string) {
+    if l.name != "" && sch_lisp.child_named(l.env, l.name) != null {
+        note(shell(), "${sch_lisp.env_path(l.env)} has a ${l.name} already", "red")
+        return
+    }
+    if string.contains(l.name, "/") == 1 || string.contains(l.name, " ") == 1 {
+        note(shell(), "A name has no space or / in it", "red")
+        return
+    }
+    e = sch_world.fork_named(l.env, kind, l.name)
+    l.name = ""
+    show_env(l, e)
+}
+
+// The names of its parent's that it hasn't: as many as a menu holds, those
+// that have what is typed under Find in them.
+share_menu(l: *Look) {
+    items = make([]Entry, 0)
+    for n in sch_lisp.names_of(l.env.parent) {
+        if items.len >= 14 { break }
+        if sch_lisp.lookup(l.env, n) != null || !has_find(l, n) { continue }
+        name = n
+        items.push(sch_menu.entry(n, "", || {
+            _w = sch_lisp.share(l.env, name, name)
+            l.shows = "shared"
+            refresh(l)
+        }))
+    }
+    if items.len == 0 {
+        note(shell(), "Its parent has no other such name", "yellow")
+        return
+    }
+    open_menu_over(body(l.pane) as Widget, 330, 46, items)
+}
+
+ask_drop(l: *Look) {
+    e = l.env
+    under = sch_lisp.children_of(e).len
+    more = if under == 0 { "" } else { ", with what is under it," }
+    ask(body(l.pane) as Widget, "Drop ${sch_lisp.env_path(e)}?",
+        "It goes${more} from the tree. A REPL that is open in it keeps it until it closes.",
+        strings(["Cancel", "Drop"]), 1) callback |i: int| {
+        if i == 1 {
+            above = e.parent
+            sch_lisp.drop(e)
+            show_env(l, above)
         }
     }
 }

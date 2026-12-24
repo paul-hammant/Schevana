@@ -110,7 +110,8 @@ ports/aether/tests/run.sh
   lines, over twenty-three scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew, the clock, the
   notices, a board's lanes, scroll bars, undo,
-  a month, the look's file, the profiler.
+  a month, the look's file, the profiler,
+  environments.
 - **desktop**: the real program, driven by presses, drags and keys: two
   specs, each with a desktop of its own, side by side.
 
@@ -138,8 +139,10 @@ even compiled.
 - GNOME's launcher is the desktop's list of apps, not its grid.
 - The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
   and to define things, with no macros, libraries or live redefinition of the
-  system. Environments are namespaces of that Lisp, and the Debug REPL keeps
-  names only.
+  system. Its environments are of Schevana's kinds: a sandbox, a private and a
+  pure namespace have Scheme and what is shared with them, and none changes
+  what it was given. They have no threads of their own yet, a name is shared
+  under itself, and the Debug REPL keeps names only.
 - Paints and compute shaders run on the CPU, on four threads, at half the
   size. Boids 3D takes up to 2000 birds, not 4096.
 - Settings has no typefaces to choose, no Overrides that hold in every style,

@@ -192,6 +192,41 @@ main() {
         }
     }
 
+    spec.describe(fw, "Environments") {
+        spec.it("forks a sandbox, which has nothing until it is shared") callback {
+            launch(["e", "n", "v", "i"])
+            uidriver.focus_widget(named("Fork…"))
+            press("space")
+            settle()
+            press("Up")
+            press("Return")
+            settle()
+            spec.assert_true(shown("/sandbox-1"), "it is shown")
+            spec.assert_true(shown("Nothing of its own yet: (define x 1) at its REPL"), "with nothing")
+            uidriver.focus_widget(named("Share…"))
+            press("space")
+            settle()
+            press("Return")
+            settle()
+            spec.assert_true(shown("1 name"), "but what it is given")
+        }
+        spec.it("is as high as its window") callback {
+            hold = named("Content of Environments")
+            inner = named_like("Environments: /")
+            spec.assert_true(f(inner, "y") + f(inner, "h") <= f(hold, "y") + f(hold, "h"),
+                             "and no higher")
+        }
+        spec.it("drops one, once it has asked") callback {
+            uidriver.focus_widget(named("Drop…"))
+            press("space")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_true(!shown("/sandbox-1"), "gone")
+        }
+    }
+
     spec.describe(fw, "a notice") {
         spec.it("comes up over the windows, and goes by itself") callback {
             launch(["w", "i", "d", "g"])

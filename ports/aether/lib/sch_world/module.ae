@@ -7,7 +7,7 @@
 //   (move-window! (find-window 'clock) 40 40)
 //   (add-task! "Fix the menu" 'priority 'high)
 
-exports (world, last_error, last_trace, run, open_repl_in, take_env)
+exports (world, last_error, last_trace, run, open_repl_in, take_env, fork_named, allows)
 
 import std.string
 import sch_core (*)
@@ -77,11 +77,12 @@ apps(e: *Env) {
             }
         }
     }
-    // (repl) shares "/"; (repl 'private) has names of its own under it
+    // (repl) is in "/"; (repl 'sandbox) in a new child of that kind
     give(e, "repl", 0, 1) callback |args: ptr[]| {
         if args.len > 0 {
-            n = children_of(world()).len + 1
-            open_repl_in(new_env("${display_val(at(args, 0))}-${n}", world()))
+            kind = display_val(at(args, 0))
+            if !allows(world(), kind) { return fail("no kind of environment ${kind}") }
+            open_repl_in(fork_named(world(), kind, ""))
         } else {
             open_repl_in(world())
         }
@@ -353,4 +354,28 @@ tasks(e: *Env) {
 is_palette(name: string) -> bool {
     for p in sch_palettes.palette_names() { if p == name { return true } }
     return false
+}
+
+// ---- children of the tree
+
+allows(e: *Env, kind: string) -> bool {
+    return kind != "" && string.contains(" ${kinds_for(e)} ", " ${kind} ") == 1
+}
+
+// What reads the world, and changes nothing in it: a private namespace's.
+const READS[] = ["windows", "find-window", "window-title", "window-box", "apps", "styles",
+                 "palettes", "theme", "tasks-list"]
+
+// A child of a kind, with what its kind is shared: by its name, or for "" by
+// its kind and the first number that is free.
+fork_named(parent: *Env, kind: string, name: string) -> *Env {
+    called = name
+    if called == "" {
+        n = 1
+        while child_named(parent, "${kind}-${n}") != null { n = n + 1 }
+        called = "${kind}-${n}"
+    }
+    e = fork(parent, kind, called)
+    if kind == "private" { for r in READS { _w = share(e, r, r) } }
+    return e
 }

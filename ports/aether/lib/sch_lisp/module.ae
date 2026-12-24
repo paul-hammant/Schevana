@@ -22,7 +22,9 @@ exports (
     num, whole, str, sym, boolean, nothing, nil, cons, list_of, is_null,
     is_pair, is_symbol, is_string, is_number, is_procedure, is_true, items,
     number_of, int_of, text_of_val, forget, trace_of, NIL, BOOL, NUMBER,
-    STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path,
+    STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
+    fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
+    child_named, drop,
     children_of, apply_val, set_printer, stop_after
 )
 
@@ -65,6 +67,11 @@ struct Env {
     children: ptr[]
     names: string[]
     values: ptr[]
+    kind: string        // world, private, pure or sandbox; "" for the top
+    sealed: bool        // it has Scheme and its shares, and nothing else
+    shares: string[]    // the names it was given, and what each is above it
+    targets: string[]
+    id: int
 }
 
 struct Result { value: *Val, printed: string, error: string }
@@ -244,6 +251,8 @@ set_printer(s: string) { printed = "${printed}${s}" }
 
 // ---- environments
 
+var last_id: int = 0
+
 new_env(name: string, parent: *Env) -> *Env {
     e = heap.new(Env)
     e.name = name
@@ -251,6 +260,13 @@ new_env(name: string, parent: *Env) -> *Env {
     e.children = make([]ptr, 0)
     e.names = make([]string, 0)
     e.values = make([]ptr, 0)
+    e.shares = make([]string, 0)
+    e.targets = make([]string, 0)
+    e.kind = ""
+    if name != "" {
+        last_id = last_id + 1
+        e.id = last_id
+    }
     if parent != null && name != "" { parent.children.push(e as ptr) }
     return e
 }
@@ -275,30 +291,133 @@ define(e: *Env, name: string, v: *Val) {
     e.values.push(v as ptr)
 }
 
+// The value that e itself has for a name, or null.
+own_value(e: *Env, name: string) -> *Val {
+    for (i = 0; i < e.names.len; i++) {
+        if e.names[i] == name { return e.values[i] as *Val }
+    }
+    return null
+}
+
 lookup(e: *Env, name: string) -> *Val {
     at = e
     while at != null {
-        for (i = 0; i < at.names.len; i++) {
-            if at.names[i] == name { return at.values[i] as *Val }
+        v = own_value(at, name)
+        if v != null { return v }
+        if at.sealed {
+            target = shared_from(at, name)
+            return if target != "" { lookup(at.parent, target) } else {
+                own_value(scheme_alone(), name) }
         }
         at = at.parent
     }
     return null
 }
 
-// Changes a variable where it is; false when there is none.
-assign(e: *Env, name: string, v: *Val) -> bool {
+// Changes a variable where it is: "", or why it can't be. A child of the
+// tree changes nothing above it.
+assign(e: *Env, name: string, v: *Val) -> string {
     at = e
     while at != null {
         for (i = 0; i < at.names.len; i++) {
             if at.names[i] == name {
                 at.values[i] = v as ptr
-                return true
+                return ""
             }
         }
-        at = at.parent
+        if at.kind != "" && lookup(at, name) != null {
+            return "attempt to assign read-only variable ${name}"
+        }
+        at = if at.sealed { null } else { at.parent }
     }
-    return false
+    return "variable ${name} is not bound"
+}
+
+// ---- the tree's kinds, as (schevana services env) has them
+
+// Scheme's own names, which every sealed environment has.
+var scheme: ptr = null
+scheme_alone() -> *Env {
+    if scheme == null {
+        made = new_env("", null)
+        builtins(made)
+        scheme = made as ptr
+    }
+    return scheme as *Env
+}
+
+// A child of a kind. A world namespace sees all that is above it; the others
+// have Scheme, and what is shared with them.
+fork(parent: *Env, kind: string, name: string) -> *Env {
+    e = new_env(name, parent)
+    e.kind = kind
+    e.sealed = kind != "world"
+    return e
+}
+
+// The kinds that an environment may fork, with a space between.
+kinds_for(e: *Env) -> string {
+    return match e.kind {
+        "" -> "private world pure sandbox"
+        "world" -> "private world pure sandbox"
+        "sandbox" -> "sandbox"
+        _ -> ""
+    }
+}
+
+kind_title(kind: string) -> string {
+    return match kind {
+        "" -> "The world"
+        "private" -> "Private namespace"
+        "world" -> "World namespace"
+        "pure" -> "Pure namespace"
+        _ -> "Sandbox"
+    }
+}
+
+kind_doc(kind: string) -> string {
+    return match kind {
+        "" -> "Scheme and the desktop; what is defined here changes the running world"
+        "private" -> "Scheme, and what reads the world, read-only and live"
+        "world" -> "Scheme, and every name of the world's, those it gains later too"
+        "pure" -> "Scheme, and nothing of the world's"
+        _ -> "Scheme, and only what is shared with it"
+    }
+}
+
+// Gives e a name for one of its parent's: "", or why not. It is live, and e
+// can't set it.
+share(e: *Env, name: string, target: string) -> string {
+    if e.parent == null { return "/ has no parent to share with it" }
+    if lookup(e.parent, target) == null { return "${env_path(e.parent)} has no ${target}" }
+    for (i = 0; i < e.shares.len; i++) {
+        if e.shares[i] == name {
+            e.targets[i] = target
+            return ""
+        }
+    }
+    e.shares.push(name)
+    e.targets.push(target)
+    return ""
+}
+shared_names(e: *Env) -> string[] { return e.shares }
+// What a name that e was given is above it, or "".
+shared_from(e: *Env, name: string) -> string {
+    for (i = 0; i < e.shares.len; i++) { if e.shares[i] == name { return e.targets[i] } }
+    return ""
+}
+
+child_named(e: *Env, name: string) -> *Env {
+    for c in e.children { if (c as *Env).name == name { return c as *Env } }
+    return null
+}
+
+// Takes e from the tree, with what is under it.
+drop(e: *Env) {
+    if e.parent == null { return }
+    kept = make([]ptr, 0)
+    for c in e.parent.children { if (c as *Env).id != e.id { kept.push(c) } }
+    e.parent.children = kept
 }
 
 own_names(e: *Env) -> string[] { return e.names }
@@ -308,6 +427,11 @@ names_of(e: *Env) -> string[] {
     at = e
     while at != null {
         for n in at.names { if !has_text(n, out) { out.push(n) } }
+        if at.sealed {
+            for n in at.shares { if !has_text(n, out) { out.push(n) } }
+            for n in scheme_alone().names { if !has_text(n, out) { out.push(n) } }
+            return out
+        }
         at = at.parent
     }
     return out
@@ -712,9 +836,8 @@ eval_special(word: string, x: *Val, e: *Env) -> *Val {
             v = eval_form(third(x), e)
             if v == null { return null }
             name = second(x).text
-            if !assign(e, name, v) {
-                return fail("variable ${name} is not bound")
-            }
+            why = assign(e, name, v)
+            if why != "" { return fail(why) }
             return nothing()
         }
         "lambda" -> {
