@@ -1,0 +1,141 @@
+// sch_bars: what the desktop's bars are drawn from: the windows by their
+// names, which one has the keyboard, what the pointer is over, and the room
+// there is. The desktop says it with see_bars before a bar is drawn; the
+// translated bars (bars_*) ask here.
+
+exports (
+    Shown, BarView, see_bars, focus_name, is_hovered, windows_by_age,
+    is_window, title_of, is_shown, draw_window_icon, screen_w, screen_h,
+    short_clock, status_but_clock, who_state, how_many, text_there, joined,
+    text_widest, wrapped, sum_of, region_named, fill_wallpaper
+)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (*)
+
+// A window as a bar shows it. Its name is its own: no two windows have one.
+struct Shown { name: string, title: string, app: string, away: bool }
+
+struct BarView {
+    windows: Shown[]
+    focus: string
+    bar: string         // the bar that the pointer is on: topbar or taskbar
+    what: string        // and its area
+    w: float
+    h: float
+    clock: string
+    status: string[]    // but the clock
+    state: string
+}
+
+var view: BarView? = none
+see_bars(v: BarView) { view = v }
+
+focus_name() -> string { return view!.focus }
+is_hovered(bar: string, what: string) -> bool {
+    return view!.bar == bar && view!.what == what
+}
+windows_by_age() -> string[] {
+    out = make([]string, 0)
+    for w in view!.windows { out.push(w.name) }
+    return out
+}
+how_many() -> int { return view!.windows.len }
+is_window(name: string) -> bool {
+    for w in view!.windows { if w.name == name { return true } }
+    return false
+}
+title_of(name: string) -> string {
+    for w in view!.windows { if w.name == name { return w.title } }
+    return ""
+}
+is_shown(name: string) -> bool {
+    for w in view!.windows { if w.name == name { return !w.away } }
+    return false
+}
+draw_window_icon(name: string, x: float, y: float, s: float,
+        flags: string[]) {
+    dim = has_text("dim", flags)
+    if is_recording() {
+        note_shape("icon", [x, y, s], if dim { ink("text-faint") } else { ink("text") })
+        return
+    }
+    for w in view!.windows { if w.name == name { draw_icon(w.app, x, y, s, dim) } }
+}
+screen_w() -> float { return view!.w }
+screen_h() -> float { return view!.h }
+short_clock() -> string { return view!.clock }
+status_but_clock() -> string[] {
+    out = make([]string, 0)
+    for s in view!.status { out.push(s) }
+    return out
+}
+who_state() -> string { return view!.state }
+
+text_there(s: string?) -> string { return s ?? "" }
+
+joined(parts: string[], between: string) -> string {
+    out = ""
+    for p in parts { out = if out == "" { p } else { "${out}${between}${p}" } }
+    return out
+}
+
+text_widest(texts: string[], f: Font) -> float {
+    w = 0.0
+    for t in texts { w = fmax(w, text_width(t, f)) }
+    return w
+}
+
+sum_of(xs: float[]) -> float {
+    total = 0.0
+    for x in xs { total = total + x }
+    return total
+}
+
+// s in lines no wider than w, at most `most` of them, and whether it was
+// cut.
+wrapped(s: string, w: float, f: Font, most: int) -> (string[], bool) {
+    lines = make([]string, 0)
+    line = ""
+    words = string.split(s, " ")
+    defer string.array_free(words)
+    for (i = 0; i < string.array_size(words); i++) {
+        word = string.array_get(words, i)
+        longer = if line == "" { word } else { "${line} ${word}" }
+        if text_width(longer, f) <= w || line == "" {
+            line = longer
+        } else if lines.len == most - 1 {
+            lines.push(text_fit(longer, w, f))
+            return (lines, true)
+        } else {
+            lines.push(line)
+            line = word
+        }
+    }
+    if line != "" { lines.push(line) }
+    return (lines, false)
+}
+
+// The area named, if it is there.
+region_named(areas: Region[], name: string) -> Region? {
+    for a in areas { if a.kind == name { return a } }
+    return none
+}
+
+// A wallpaper by its name: one color, Medley's shade, or a gradient.
+fill_wallpaper(x: float, y: float, w: float, h: float, name: string, top: Ink,
+        bottom: Ink) {
+    match name {
+        "flat" -> { fill_box(x, y, w, h, top) }
+        "shade" -> {
+            fill_box(x, y, w, h, stipple(bottom, top).row("#...").row("#...")
+                .row("..#.").row("..#."))
+        }
+        _ -> {
+            fill_box(x, y, w, h, linear_gradient(x, y, x, y + h).stop(top)
+                .stop(bottom))
+        }
+    }
+}

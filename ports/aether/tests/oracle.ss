@@ -37,7 +37,8 @@
   (for-each
    (lambda (x)
      (when (and (pair? x)
-                (memq (car x) '(define define-worklet define-record-type
+                (memq (car x) '(define define-worklet define-part
+                                define-record-type
                                 define-paint define-compute-shader
                                 define-shader-helpers
                                 define-shader-constant)))
@@ -49,6 +50,8 @@
 (eval
  '(begin
     (define-syntax define-worklet
+      (syntax-rules () [(_ head body ...) (define head body ...)]))
+    (define-syntax define-part
       (syntax-rules () [(_ head body ...) (define head body ...)]))
     (define-syntax define-shader-constant
       (syntax-rules () [(_ name v) (define name v)]))
@@ -312,6 +315,111 @@
     (repl "" 300 200 #f #f #f #f #t #f #f)
     (repl "a: b" 90 60 #f #f #f #f #f #f #f)))
 
+;; A window as a bar sees it.
+(define-record-type bw (fields id title away?))
+
+(define (bar-world!)
+  (eval
+   '(begin
+      (define *focus* #f)
+      (define *hover* #f)
+      (define *windows* '())
+      (define window? bw?)
+      (define window-id bw-id)
+      (define window-title bw-title)
+      (define (visible? w) (not (bw-away? w)))
+      (define (window-ref w key . default) #f)
+      (define (screen-w) 1200)
+      (define (screen-h) 800)
+      (define (ui-draw-window-icon w x y s flags)
+        (shape "icon" (list x y s) (if (memq 'dim flags) 'text-faint 'text)))
+      (define (string-join ss between)
+        (if (null? ss) ""
+            (fold-left (lambda (a b) (string-append a between b))
+                       (car ss) (cdr ss))))
+      (define (text-widest ss f)
+        (apply max 0 (map (lambda (s) (text-width s f)) ss)))))
+  (for-each (lambda (x)
+              (when (and (pair? x) (eq? (car x) 'define) (pair? (cadr x))
+                         (memq (caadr x) '(string-join filter-map)))
+                (eval x)))
+            (library-forms "schevana/base.sls"))
+  ;; words of one length fill a line as they do in the port
+  (eval '(define (ui-wrap-lines s w f most)
+           (let loop ([ws (words-of s)] [line #f] [lines '()])
+             (cond
+               [(null? ws)
+                (values (reverse (if line (cons line lines) lines)) #f)]
+               [else
+                (let ([longer (if line (string-append line " " (car ws))
+                                  (car ws))])
+                  (cond
+                    [(or (not line) (<= (text-width longer f) w))
+                     (loop (cdr ws) longer lines)]
+                    [(= (length lines) (- most 1))
+                     (values (reverse (cons (text-fit longer w f) lines)) #t)]
+                    [else (loop (cdr ws) (car ws) (cons line lines))]))])))))
+
+(define (words-of s)
+  (let loop ([cs (string->list s)] [word '()] [words '()])
+    (define (done) (cons (list->string (reverse word)) words))
+    (cond [(null? cs) (reverse (done))]
+          [(char=? (car cs) #\space) (loop (cdr cs) '() (done))]
+          [else (loop (cdr cs) (cons (car cs) word) words)])))
+
+(define three
+  (list (make-bw 1 "Clock" #f) (make-bw 2 "REPL" #t)
+        (make-bw 3 "Tasks: a board of them" #f)))
+(define nine
+  (map (lambda (i) (make-bw i (format "~a and its long title" i) (= i 4)))
+       (iota 9)))
+(define bar-cases   ; windows focus hover open? doc
+  `((,three 0 #f #f #f)
+    (,three 2 (surface taskbar 1) #f "Mouse-L: Move.")
+    (,three #f (surface topbar launcher) #t #f)
+    (,nine 5 (surface taskbar launcher) #t
+           ,(apply string-append (map (lambda (i) "Mouse-L: Move; ")
+                                      (iota 30))))
+    (() #f #f #f #f)))
+
+(define (say-bars name parts)
+  ((eval 'set-style!) name)
+  (let ([status '((busy . "busiest 1.5 ms") (memory . "heap 100.1 MB")
+                  (procs . #f) (clock . "Thu 24 Dec   10:20:30"))]
+        [hint "F1 apps  ·  Ctrl+Tab switch  ·  right-click desktop"])
+    (for-each
+     (lambda (c n)
+       (apply
+        (lambda (windows focus hover open? doc)
+          (say "bars" name n)
+          (eval `(begin
+                   (set! *windows* ',(reverse windows))
+                   (set! *focus* ',(and focus (list-ref windows focus)))
+                   (set! *hover*
+                     ',(if (and hover (number? (caddr hover)))
+                           (list 'surface 'taskbar
+                                 (list-ref windows (caddr hover)))
+                           hover))))
+          (for-each
+           (lambda (part h)
+             (let* ([areas (if (car part)
+                               (apply (eval (car part)) h
+                                      (if (eq? h 28) '() (list hint)))
+                               '())])
+               (for-each (lambda (a)
+                           (say (if (bw? (car a)) (bw-id (car a)) (car a))
+                                (inexact (cadr a)) (inexact (caddr a))
+                                (inexact (cadddr a))
+                                (inexact (list-ref a 4))))
+                         areas)
+               (when (cadr part)
+                 (apply (eval (cadr part)) h areas
+                        (and open? (if (eq? name 'gnome) 'grid 'menu)) doc
+                        status (if (eq? h 28) '() (list hint))))))
+           parts '(28 64)))
+        c))
+     bar-cases (iota (length bar-cases)))))
+
 (define (say-frames name)
   (invoke-library (list 'schevana 'styles name))
   ((eval 'set-style!) name)
@@ -448,6 +556,35 @@
         (for-each say-frames
                   '(slab spine windows mac lambda fold draft cons halo reticle
                     curses genera cadr interlisp open-look adwaita gnome))))
+    (bars .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana desktop topbar)
+                                   (schevana styles cons)
+                                   (schevana styles adwaita)
+                                   (schevana styles gnome)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)))
+        (bar-world!)
+        (for-each take-library! '("schevana/desktop/topbar.sls"
+                                  "schevana/desktop/taskbar.sls"
+                                  "schevana/styles/cons/cells.sls"
+                                  "schevana/styles/cons/widgets.sls"
+                                  "schevana/styles/cons/desktop.sls"
+                                  "schevana/styles/gnome.sls"
+                                  "schevana/styles/genera.sls"))
+        (eval '(define (gnome-clock-text) "Dec 24  10:20"))
+        (eval '(define (genera-who-state) ""))
+        (say-bars 'spine '((topbar-areas draw-topbar)
+                           (taskbar-areas draw-taskbar)))
+        (say-bars 'cons '((topbar-areas cons-draw-topbar)
+                          (cons-taskbar-areas cons-draw-taskbar)))
+        (say-bars 'gnome '((gnome-topbar-areas gnome-draw-topbar)
+                           (gnome-taskbar-areas gnome-draw-taskbar)))
+        (for-each (lambda (s)
+                    (say-bars s '((#f #f) (genera-who-line-areas
+                                           genera-draw-who-line))))
+                  '(genera cadr))))
     (boids3d .
      ,(lambda ()
         (words-of-32!)

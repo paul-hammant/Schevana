@@ -17,6 +17,7 @@ import boids3d
 import flight
 import sch_frame (*)
 import sch_style (*)
+import sch_bars (Shown, BarView, see_bars)
 import flock_rules (*)
 import life
 import fireflies
@@ -184,6 +185,65 @@ say_frame(style: string, n: int, win: Frame, focus: bool, hover: string,
 
 has_radius(style: string) -> bool {
     return has_text(style, ["spine", "windows", "mac", "halo", "adwaita", "gnome"])
+}
+
+say_bars(style: string, n: int, windows: Shown[], focus: string, bar: string,
+         what: string, open: bool, doc: string?) {
+    println("bars ${style} ${n} ")
+    status = ["busiest 1.5 ms", "heap 100.1 MB"]
+    v = BarView { windows: windows, focus: focus, bar: bar, what: what,
+                  w: 1200.0, h: 800.0, clock: "Dec 24  10:20",
+                  status: status, state: "" }
+    see_bars(v)
+    all = strings(["busiest 1.5 ms", "heap 100.1 MB", "Thu 24 Dec   10:20:30"])
+    record_drawing()
+    hint = "F1 apps  ·  Ctrl+Tab switch  ·  right-click desktop"
+    if style != "genera" && style != "cadr" {
+        areas = topbar_areas(28.0)
+        say_areas(areas)
+        draw_topbar(28.0, areas, open, doc, all)
+        print_drawing()
+    }
+    below = taskbar_areas(64.0, hint)
+    say_areas(below)
+    draw_taskbar(64.0, below, open, doc, all, hint)
+    print_drawing()
+}
+
+say_areas(areas: Region[]) {
+    for at in areas {
+        println("${string.replace_all(at.kind, "#", "")} ${n2(at.x)} ${n2(at.y)} ${n2(at.w)} ${n2(at.h)}")
+    }
+}
+
+three() -> Shown[] {
+    out = make([]Shown, 0)
+    out.push(Shown { name: "#1", title: "Clock", app: "clock", away: false })
+    out.push(Shown { name: "#2", title: "REPL", app: "repl", away: true })
+    out.push(Shown { name: "#3", title: "Tasks: a board of them", app: "tasks", away: false })
+    return out
+}
+
+nine() -> Shown[] {
+    out = make([]Shown, 0)
+    for (i = 0; i < 9; i++) {
+        out.push(Shown { name: "#${i}", title: "${i} and its long title",
+                         app: "life", away: i == 4 })
+    }
+    return out
+}
+
+bars() {
+    many = ""
+    for (i = 0; i < 30; i++) { many = "${many}Mouse-L: Move; " }
+    for s in ["spine", "cons", "gnome", "genera", "cadr"] {
+        _u = use_style(s)
+        say_bars(s, 0, three(), "#1", "", "", false, none)
+        say_bars(s, 1, three(), "#3", "taskbar", "#2", false, "Mouse-L: Move.")
+        say_bars(s, 2, three(), "", "topbar", "launcher", true, none)
+        say_bars(s, 3, nine(), "#5", "taskbar", "launcher", true, many)
+        say_bars(s, 4, make([]Shown, 0), "", "", "", false, none)
+    }
 }
 
 frames() {
@@ -402,6 +462,7 @@ main() {
         "prism" -> { prism() }
         "glass" -> { glass() }
         "boids3d" -> { boids3d_flock() }
+        "bars" -> { bars() }
         "frames" -> { frames() }
         "rules" -> { flocking_rules() }
         "rings" -> { rings_paints() }

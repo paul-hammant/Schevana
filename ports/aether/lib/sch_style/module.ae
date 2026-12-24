@@ -4,7 +4,9 @@
 
 exports (
     use_style, refresh_colors, frame_insets, frame_regions, frame_radius,
-    frame_bleed, draw_under, draw_over, region_at
+    frame_bleed, draw_under, draw_over, region_at,
+    topbar_height, taskbar_height, topbar_areas, taskbar_areas,
+    draw_topbar, draw_taskbar, draw_wallpaper, mouse_doc_text
 )
 
 import sch_core (*)
@@ -12,6 +14,11 @@ import sch_draw (*)
 import sch_frame (*)
 import sch_look (*)
 import sch_theme
+import sch_bars (fill_wallpaper)
+import bars_plain
+import bars_cons
+import bars_gnome
+import bars_genera
 import style_adwaita
 import style_cons
 import style_curses
@@ -55,6 +62,7 @@ use_style(name: string) -> bool {
 names_of() -> string[] {
     return match drawer() {
         "adwaita" -> style_adwaita.own_colors_names()
+        "cons" -> style_cons.own_colors_names()
         "genera" -> style_genera.own_colors_names()
         "interlisp" -> style_interlisp.own_colors_names()
         "mac" -> style_mac.own_colors_names()
@@ -65,6 +73,7 @@ names_of() -> string[] {
 own_color(key: string) -> Ink? {
     return match drawer() {
         "adwaita" -> style_adwaita.own_colors(key)
+        "cons" -> style_cons.own_colors(key)
         "genera" -> style_genera.own_colors(key)
         "interlisp" -> style_interlisp.own_colors(key)
         "mac" -> style_mac.own_colors(key)
@@ -205,4 +214,99 @@ region_at(win: Frame, x: float, y: float) -> string {
         }
     }
     return "title"
+}
+
+// ---- the bars
+
+// Genera and the CADR have no top bar, but a who line at the bottom.
+has_who_line() -> bool { return drawer() == "genera" }
+
+topbar_height() -> int {
+    if has_who_line() { return 0 }
+    size = sch_theme.theme_font_size("ui")
+    if look() == "gnome" {
+        return fmax(32.0, round_even(2.2 * size * 44.0 / 45.0)) as int
+    }
+    text = round_even(font_line_height(font("ui")) + 7.0)
+    return fmax(look_number("topbar-height"), text) as int
+}
+
+taskbar_height() -> int {
+    if has_who_line() { return bars_genera.doc_height() + bars_genera.line() }
+    text = round_even(font_line_height(font("ui")) + 13.0)
+    return fmax(look_number("taskbar-height"), text) as int
+}
+
+topbar_areas(h: float) -> Region[] {
+    return if look() == "gnome" { bars_gnome.topbar_areas(h) }
+           else { bars_plain.topbar_areas(h) }
+}
+
+taskbar_areas(h: float, hint: string) -> Region[] {
+    return match drawer_of_bars() {
+        "gnome" -> bars_gnome.taskbar_areas(h, hint)
+        "cons" -> bars_cons.taskbar_areas(h, hint)
+        "genera" -> bars_genera.who_line_areas(h, hint)
+        _ -> bars_plain.taskbar_areas(h, hint)
+    }
+}
+
+drawer_of_bars() -> string { return if look() == "gnome" { "gnome" } else { drawer() } }
+
+draw_topbar(h: float, areas: Region[], open: bool, doc: string?,
+        status: string[]) {
+    match drawer_of_bars() {
+        "gnome" -> { bars_gnome.draw_topbar(h, areas, open, doc, status) }
+        "cons" -> { bars_cons.draw_topbar(h, areas, open, doc, status) }
+        "genera" -> { }
+        _ -> { bars_plain.draw_topbar(h, areas, open, doc, status) }
+    }
+}
+
+draw_taskbar(h: float, areas: Region[], open: bool, doc: string?,
+        status: string[], hint: string) {
+    match drawer_of_bars() {
+        "gnome" -> { bars_gnome.draw_taskbar(h, areas, open, doc, status, hint) }
+        "cons" -> { bars_cons.draw_taskbar(h, areas, open, doc, status, hint) }
+        "genera" -> {
+            _e = bars_genera.draw_who_line(h, areas, open, doc, status, hint)
+        }
+        _ -> { bars_plain.draw_taskbar(h, areas, open, doc, status, hint) }
+    }
+}
+
+// The desktop behind the windows, w by h. Genera's, Medley's and GNOME's are
+// the wallpaper alone.
+draw_wallpaper(w: float, h: float) {
+    name = look_text("wallpaper")
+    if look() == "cons" {
+        bars_cons.draw_wallpaper(w, h)
+        return
+    }
+    fill_wallpaper(0.0, 0.0, w, h, name, ink("desktop-top"), ink("desktop-bottom"))
+    if has_who_line() || look() == "interlisp" || look() == "gnome" { return }
+    if name == "gradient" {
+        far = fmax(w, h)
+        fill_glow(w * 0.8, h * 0.22, 0.55 * far, faint(ink("accent-2"), 0.1))
+        fill_glow(w * 0.12, h * 0.9, 0.5 * far, faint(ink("accent"), 0.08))
+    }
+    text_draw_centered(0.0, 0.0, w, h - 60.0, "λ", faint(ink("watermark"), 0.05),
+                       font("huge"))
+    text_draw_centered(0.0, h / 2.0 + 150.0, w, 30.0, "S C H E V A N A",
+                       faint(ink("watermark"), 0.1), font("ui-bold"))
+}
+
+// What the mouse's buttons would do, as the style says it, or none where it
+// says nothing: a button and its deed, one after the other.
+mouse_doc_text(deeds: string[]) -> string? {
+    if !has_who_line() && !look_yes("mouse-doc") { return none }
+    out = ""
+    for (i = 0; i + 1 < deeds.len; i += 2) {
+        one = if has_who_line() { "Mouse-${deeds[i]}: ${deeds[i + 1]}" } else {
+            "(${deeds[i]} . \"${deeds[i + 1]}\")" }
+        between = if has_who_line() { "; " } else { " " }
+        out = if out == "" { one } else { "${out}${between}${one}" }
+    }
+    if has_who_line() { return if out == "" { out } else { "${out}." } }
+    return "(${out})"
 }

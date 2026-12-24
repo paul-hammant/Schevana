@@ -176,4 +176,6 @@ GNOME 48; the OKLab conversion is Björn Ottosson's published one.
 [aether-ui](https://github.com/aether-lang-dev/aether-ui), both MIT, with
 the notices they carry; `vendor/README.md` says at which commits and what
 is changed. The ports in `ports/aether` that `tools/aether.ss` translates
-keep the credits of what they come from, above.
+keep the credits of what they come from, above. The bitmap fonts there
+(`font_cadr`, `font_genera`, `font_interlisp`, `font_open_look`) carry the
+notices of the files they are made from.

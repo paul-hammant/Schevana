@@ -137,7 +137,7 @@
                                             (cons* kind comment x)))
   (when (pair? x)
     (case (car x)
-      [(define define-worklet)
+      [(define define-worklet define-part)
        (if (pair? (cadr x))
            (keep! (caadr x) 'procedure)
            (keep! (cadr x) 'value))]
@@ -297,7 +297,10 @@
 ;; asks a procedure for each by its key, and #f for any other. The port may
 ;; say which it wants.
 (define (take-colors! name wanted forms)
-  (define (plain x) (if (and (pair? x) (eq? (car x) 'theme-rule)) (cadr x) x))
+  (define (plain x)   ; a rule's color, and a color that is another's
+    (if (and (pair? x) (memq (car x) '(theme-rule theme)))
+        (plain (cadr x))
+        x))
   (let ([ds (filter (lambda (d) (or (null? wanted)
                                     (memq (cadr (cadr d)) wanted)))
                     (apply append (map (lambda (x)
@@ -454,6 +457,7 @@
      (let ([e (lookup env x)])
        (cond [(var? e) (list 'var (use! e f))]
              [(eq? x 'pi) '(prim pi)]
+             [(extern-of x) => (lambda (e) (list 'extern e))]
              [(constant-of x) => (lambda (v) (list 'var v))]
              [else (fail "no variable ~s" x)]))]
     [(not (pair? x)) (list 'const x)]
@@ -496,6 +500,9 @@
   (case op
     [(quote) (list 'const (cadr x))]
     [(quasiquote) (pt (unquasi (cadr x)))]
+    [(car) (if (and (pair? (cadr x)) (eq? (car (cadr x)) 'cddddr))
+               (p `(list-ref ,(cadr (cadr x)) 4))
+               (cons* 'prim 'car (ps (cdr x))))]
     [(caar cdar cadar caddar cddddr)
      (p (case op
           [(caar) `(car (car ,(cadr x)))]
@@ -556,7 +563,18 @@
      (let ([k (caadr (cadr x))])
        (parse-sequence (cddr (cadr x)) (cons (cons k '(leave)) env) f tails))]
     [(apply)
-     (cons* 'prim (symbol-append "apply-" (cadr x)) (ps (cddr x)))]
+     (if (and (lambda? (cadr x)) (null? (cdddr x)))
+         ;; a row's items by name; of (cdr row), all but its first
+         (let*-values ([(row first) (if (and (pair? (caddr x))
+                                             (eq? (car (caddr x)) 'cdr))
+                                        (values (cadr (caddr x)) 1)
+                                        (values (caddr x) 0))]
+                       [(names) (cadr (cadr x))])
+           (pt `(let ([row ,row])
+                  (let ,(map (lambda (n i) `[,n (list-ref row ,(+ i first))])
+                             names (iota (length names)))
+                    ,@(cddr (cadr x))))))
+     (cons* 'prim (symbol-append "apply-" (cadr x)) (ps (cddr x))))]
     [(format)
      (cons* 'prim 'format (list 'const (cadr x)) (ps (cddr x)))]
     [(errorf) (list 'prim 'errorf (list 'const (caddr x)))]
@@ -1454,12 +1472,14 @@
     (let ([t (strip-opt (car ts))])
       (cond [(memq t '(none nil)) 'none]
             [(pt? t) 'float]
+            [(eq? t 'region) '(slice float)]   ; its box
             [(eq? (car t) 'pair) (caddr t)]
             [else t])))
   (lambda (args)
     (let ([t (strip-opt (type (car args)))])
       (cons (format "~a~a" (tight-plain (car args))
                     (cond [(pt? t) ".y"]
+                          [(eq? t 'region) ".box()"]
                           [(eq? (car t) 'pair) ".tail"]
                           [else "[1..]"]))
             99))))
@@ -1486,6 +1506,13 @@
   (lambda (args ts) (joined args ts)) #f)
 (hashtable-set! prims 'apply-append
                 (cons (lambda (args ts) (element (car ts))) #f))
+;; The area named among a frame's or a bar's, if it is there.
+(define-prim (assq) (lambda (args ts)
+                      (if (equal? (strip-opt (cadr ts)) '(slice region))
+                          '(opt region) 'none))
+  (lambda (args) (call-text "region_named" (list (cadr args) (car args)))))
+(define-prim (apply-+) (lambda (args ts) (element (car ts)))
+  (writer-of "sum_of"))
 (define-prim (apply-flvector) '(slice float) #f)
 (define-prim (apply-max) (lambda (args ts) (element (car ts)))
   (writer-of "most_of"))
@@ -2116,7 +2143,11 @@
             (indented (line "for ~a in ~a { ~a.push(~a) }" one row v one))
             (line "}"))]
          [(reverse)
-          (let ([s (say-as (car args) t*)] [i (fresh-name "k")])
+          (let* ([s (say-as (car args) t*)] [i (fresh-name "k")]
+                 ;; what is worked out is worked out once
+                 [s (if (eq? (caar args) 'call)
+                        (let ([v (fresh-name "back")]) (line "~a = ~a" v s) v)
+                        s)])
             (line "for (~a = ~a.len - 1; ~a >= 0; ~a--) { ~a.push(~a[~a]) }"
                   i s i i v s i))])
        v)]))
@@ -2931,7 +2962,9 @@
                                                      (if (string? n) n ""))
                                                    (snake (car e))))
                                    (info 'extern))
-                              (if (memq 'sch_draw (info 'imports)) '("font") '())
+                              (if (memq 'sch_draw (info 'imports))
+                                  '("font")
+                                  '())
                               outs)]
                [bodies
                 (map (lambda (f)

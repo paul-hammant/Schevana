@@ -51,10 +51,9 @@ import sch_clock
 import sch_frame (*)
 import sch_look (look, look_text)
 import sch_style (*)
+import sch_bars (Shown, BarView, see_bars)
 import sch_complete
 
-const TOP: int = 28
-const BAR: int = 38
 const EDGE: int = 6
 // How far behind a window its shadow and its frame's glow may reach.
 const REACH: int = 44
@@ -76,10 +75,15 @@ struct Desktop {
     begin: string[]
     begin_x: int[]
     begin_y: int[]
-    status: string
+    status: string[]    // but the clock, which is shown with it
+    clock: string
+    short_clock: string
     note: string
     busy: float
-    hover: int
+    over_bar: string    // the bar under the pointer, and which of its areas
+    over_area: string
+    top_h: int
+    bar_h: int
     second: int
     looked: int
 }
@@ -198,18 +202,19 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
     d = _builder as *Desktop
     window(title, w, h) {
         root = vstack(0) {
-            d.top = ui.canvas_create(w, TOP)
+            d.top = ui.canvas_create(w, 28)
             d.layer = zstack() {
                 weight(1)
-                d.wall = ui.canvas_create(w, h - TOP - BAR)
+                d.wall = ui.canvas_create(w, h - d.top_h - d.bar_h)
             }
-            d.bar = ui.canvas_create(w, BAR)
+            d.bar = ui.canvas_create(w, 38)
         }
-        ui.canvas_size(d.top, w, TOP)
-        ui.canvas_size(d.bar, w, BAR)
         _f = ui.fill_width(ui.canvas_widget(d.top))
         _g = ui.fill_width(ui.canvas_widget(d.bar))
-        d.desk = sch_wm.new_desk(0, 0, w, h - TOP - BAR, 0)
+        d.top_h = topbar_height()
+        d.bar_h = taskbar_height()
+        d.desk = sch_wm.new_desk(0, 0, w, h - d.top_h - d.bar_h, 0)
+        size_bars(d)
         measure_frame(d)
         listen(d)
         if os.getenv("AETHER_UI_TEST_PORT") != null {
@@ -247,25 +252,8 @@ listen(d: *Desktop) {
     ui.canvas_on_right_click(d.wall) callback |x: float, y: float| {
         open_launcher(d, x as int, y as int)
     }
-    ui.canvas_on_click(d.top) callback |x: float, _y: float| {
-        if x < 30.0 + text_width("λ  Schevana", font("ui-bold")) {
-            toggle_launcher(d)
-        }
-    }
-    ui.canvas_on_click(d.bar) callback |x: float, _y: float| {
-        id = button_at(d, x)
-        if id > 0 {
-            sch_wm.toggle_from_taskbar(d.desk, id)
-            show(d)
-        }
-    }
-    ui.canvas_on_move(d.bar) callback |x: float, _y: float| {
-        id = button_at(d, x)
-        if id != d.hover {
-            d.hover = id
-            paint_bar(d)
-        }
-    }
+    listen_bar(d, "topbar", d.top)
+    listen_bar(d, "taskbar", d.bar)
     desktop_shortcuts(d)
     ui.window_on_key() callback |key: string, mods: int| {
         desktop_key(d, key, mods)
@@ -380,10 +368,15 @@ frame(d: *Desktop) {
     if now.at.second != d.second {
         d.second = now.at.second
         memory = process_mb()
-        room = if memory > 0.0 { "process ${fixed(memory, 1)} MB   ·   " } else {
+        room = if memory > 0.0 { "process ${fixed(memory, 1)} MB" } else {
             "" }
-        d.status = "busiest frame ${fixed(d.busy, 1)} ms   ·   ${room}${sch_clock.date_text(now)}   ${sch_clock.clock_text(now)}"
+        d.status = make([]string, 0)
+        d.status.push("busiest frame ${fixed(d.busy, 1)} ms")
+        if room != "" { d.status.push(room) }
+        d.clock = "${sch_clock.date_text(now)}   ${sch_clock.clock_text(now)}"
+        d.short_clock = sch_clock.short_text(now)
         paint_top(d)
+        if d.top_h == 0 { paint_bar(d) }   // a who line says the status
     }
 }
 
@@ -594,6 +587,7 @@ hover_at(p: *Pane, kind: string) {
     if kind == p.hover { return }
     p.hover = kind
     paint_frame(p)
+    paint_bars(p.shell)   // which may say what the mouse does there
 }
 
 frame_press(p: *Pane, kind: string) {
@@ -915,6 +909,7 @@ paint_bars(d: *Desktop) {
 
 look_changed(d: *Desktop) {
     refresh_colors()
+    size_bars(d)
     measure_frame(d)
     paint_wall(d)
     for q in d.panes {
@@ -927,33 +922,17 @@ look_changed(d: *Desktop) {
     paint_all(d)
 }
 
-// The wallpaper of the style: its gradient with two glows, one color, or
-// Medley's shade; and the desktop's name in the middle, but on Medley's,
-// which is its shade alone.
+// The wallpaper is one, behind the bars too: the part of it from `from` down,
+// on the canvas being painted.
+paint_paper(d: *Desktop, from: int) {
+    push_shift(0.0, -from)
+    draw_wallpaper(d.desk.w as float, (d.top_h + d.desk.h + d.bar_h) as float)
+    pop_frame()
+}
+
 paint_wall(d: *Desktop) {
-    w = d.desk.w as float
-    h = d.desk.h as float
-    top = ink("desktop-top")
-    bottom = ink("desktop-bottom")
     _c = painting(d.wall)
-    match look_text("wallpaper") {
-        "flat" -> { fill_box(0.0, 0.0, w, h, top) }
-        "shade" -> {
-            fill_box(0.0, 0.0, w, h, stipple(bottom, top).row("#...")
-                .row("#...").row("..#.").row("..#."))
-        }
-        _ -> {
-            fill_box(0.0, 0.0, w, h, linear_gradient(0.0, 0.0, 0.0, h)
-                .stop(top).stop(bottom))
-            far = fmax(w, h)
-            fill_glow(w * 0.8, h * 0.22, 0.55 * far, faint(ink("accent-2"), 0.1))
-            fill_glow(w * 0.12, h * 0.9, 0.5 * far, faint(ink("accent"), 0.08))
-        }
-    }
-    if look() != "interlisp" {
-        text_draw_centered(0.0, h / 2.0 + 150.0, w, 30.0, "S C H E V A N A",
-                           faint(ink("watermark"), 0.1), font("ui-bold"))
-    }
+    paint_paper(d, d.top_h)
     ui.canvas_redraw(d.wall)
 }
 
@@ -982,90 +961,134 @@ paint_frame(p: *Pane) {
     ui.canvas_redraw(p.over)
 }
 
-// The top bar: the launcher, the title of the window with the keyboard, and
-// at the right how the desktop does.
+const HINT: string = "F1 apps  ·  Ctrl+Tab switch  ·  right-click desktop"
+
+// A bar's areas work as its style has them: the launcher, a window's button,
+// and a who line's count of the windows, which goes round them.
+listen_bar(d: *Desktop, bar: string, cid: int) {
+    ui.canvas_on_click(cid) callback |x: float, y: float| {
+        what = bar_area(d, bar, x, y)
+        if what == "launcher" {
+            toggle_launcher(d)
+        } else if what == "windows" {
+            next_pane(d)
+        } else if string.starts_with(what, "#") == 1 {
+            id, _bad = string.to_int(string.substring(what, 1, string.length(what)))
+            sch_wm.toggle_from_taskbar(d.desk, id)
+            show(d)
+        }
+    }
+    ui.canvas_on_move(cid) callback |x: float, y: float| {
+        over(d, bar, bar_area(d, bar, x, y))
+    }
+    ui.canvas_on_hover(cid) callback |inside: int| {
+        if inside == 0 { over(d, "", "") }
+    }
+}
+
+over(d: *Desktop, bar: string, what: string) {
+    if d.over_bar == bar && d.over_area == what { return }
+    d.over_bar = bar
+    d.over_area = what
+    paint_bars(d)
+}
+
+// The bars' heights are the style's; a style may have no top bar.
+size_bars(d: *Desktop) {
+    d.top_h = topbar_height()
+    d.bar_h = taskbar_height()
+    ui.canvas_size(d.top, d.desk.w, imax(1, d.top_h))
+    ui.canvas_size(d.bar, d.desk.w, d.bar_h)
+    ui.set_hidden(ui.canvas_widget(d.top), if d.top_h == 0 { 1 } else { 0 })
+}
+
+// Tells the bars what they show: the windows, and the strip each is in.
+show_bars(d: *Desktop, h: int) {
+    windows = make([]Shown, 0)
+    for q in sch_wm.by_age(d.desk) {
+        w = q as *sch_wm.Win
+        windows.push(Shown { name: "#${w.id}", title: w.title, app: w.app,
+                             away: !sch_wm.is_visible(w) })
+    }
+    said = make([]string, 0)
+    if d.note != "" { said.push(d.note) } else {
+        for x in d.status { said.push(x) } }
+    focus = if focused_pane(d) == null { "" } else { "#${d.desk.focus}" }
+    see_bars(BarView { windows: windows, focus: focus, bar: d.over_bar,
+                       what: d.over_area, w: d.desk.w as float, h: h as float,
+                       clock: d.short_clock, status: said, state: "" })
+}
+
+status_line(d: *Desktop) -> string[] {
+    out = make([]string, 0)
+    if d.note != "" {
+        out.push(d.note)
+        return out
+    }
+    for x in d.status { out.push(x) }
+    out.push(d.clock)
+    return out
+}
+
+bar_area(d: *Desktop, bar: string, x: float, y: float) -> string {
+    top = bar == "topbar"
+    h = if top { d.top_h } else { d.bar_h }
+    show_bars(d, h)
+    areas = if top { topbar_areas(h as float) } else {
+        taskbar_areas(h as float, HINT) }
+    for a in areas {
+        if x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h {
+            return a.kind
+        }
+    }
+    return "bar"
+}
+
+// What the mouse would do where it is: a button and its deed, in turn.
+mouse_deeds(d: *Desktop) -> string[] {
+    if d.over_area == "launcher" { return strings(["L", "Apps"]) }
+    if d.over_area == "windows" { return strings(["L", "Next window"]) }
+    if string.starts_with(d.over_area, "#") == 1 {
+        return strings(["L", "Focus or minimize"])
+    }
+    if d.over_bar != "" { return make([]string, 0) }
+    for q in d.panes {
+        p = q as *Pane
+        match p.hover {
+            "close" -> { return strings(["L", "Close"]) }
+            "minimize" -> { return strings(["L", "Minimize"]) }
+            "maximize" -> { return strings(["L", "Maximize or restore"]) }
+            "title" -> { return strings(["L", "Move", "L2", "Maximize or restore"]) }
+            _ -> { }
+        }
+    }
+    return strings(["L", "Unfocus", "R", "Apps"])
+}
+
 paint_top(d: *Desktop) {
-    w = ui.get_width(ui.canvas_widget(d.top)) as float
-    if w < 10.0 { w = d.desk.w as float }
-    h = TOP as float
-    bold = font("ui-bold")
-    plain = font("ui")
-    y = (h - font_line_height(plain)) / 2.0
+    if d.top_h == 0 { return }
+    show_bars(d, d.top_h)
+    h = d.top_h as float
     _c = painting(d.top)
-    fill_box(0.0, 0.0, w, h, ink("panel"))
-    fill_box(0.0, h - 1.0, w, 1.0, faint(ink("panel-text"), 0.12))
-    name = "λ  Schevana"
-    if launcher_open(d) {
-        fill_box(6.0, 4.0, 24.0 + text_width(name, bold), h - 8.0,
-                 ink("panel-hover"), 6.0)
-    }
-    draw_text(18.0, y, name, ink("panel-accent"), bold)
-    x = 44.0 + text_width(name, bold)
-    p = focused_pane(d)
-    title = if p == null { "Desktop" } else { p.win.title }
-    draw_text(x, y, title, ink("panel-text"), bold)
-    says = if d.note != "" { d.note } else { d.status }
-    left = w - 14.0 - text_width(says, plain)
-    if left > x + text_width(title, bold) + 24.0 {
-        draw_text(left, y, says, ink("panel-text"), plain)
-    }
+    // the bar lets a little of the desktop through
+    push_clip(0.0, 0.0, d.desk.w as float, h)
+    paint_paper(d, 0)
+    draw_topbar(h, topbar_areas(h), launcher_open(d),
+                mouse_doc_text(mouse_deeds(d)), status_line(d))
+    pop_frame()
     ui.canvas_redraw(d.top)
 }
 
-const HINT: string = "F1 apps  ·  Ctrl+Tab switch  ·  right-click desktop"
-
-button_width(d: *Desktop) -> float {
-    n = d.panes.len
-    if n == 0 { return 0.0 }
-    room = d.desk.w - 40.0 - text_width(HINT, font("ui-small")) - 6.0 * (n - 1)
-    return fmin(210.0, fmax(40.0, room / n))
-}
-
-button_at(d: *Desktop, x: float) -> int {
-    bw = button_width(d)
-    at = 8.0
-    for q in sch_wm.by_age(d.desk) {
-        if x >= at && x < at + bw { return (q as *sch_wm.Win).id }
-        at = at + bw + 6.0
-    }
-    return 0
-}
-
-// The bottom bar: a button for each window, in the order they were opened.
 paint_bar(d: *Desktop) {
-    w = d.desk.w as float
-    h = BAR as float
-    plain = font("ui")
-    small = font("ui-small")
+    show_bars(d, d.bar_h)
+    h = d.bar_h as float
+    doc = if d.top_h == 0 { mouse_doc_text(mouse_deeds(d)) } else { none }
     _c = painting(d.bar)
-    fill_box(0.0, 0.0, w, h, ink("panel"))
-    fill_box(0.0, 0.0, w, 1.0, faint(ink("panel-text"), 0.12))
-    draw_text(w - 24.0 - text_width(HINT, small),
-              (h - font_line_height(small)) / 2.0, HINT, ink("panel-dim"),
-              small)
-    bw = button_width(d)
-    x = 8.0
-    side = 16.0
-    for q in sch_wm.by_age(d.desk) {
-        win = q as *sch_wm.Win
-        focused = d.desk.focus == win.id
-        if focused || d.hover == win.id {
-            fill_box(x, 5.0, bw, h - 10.0,
-                     faint(ink("panel-hover"), if focused { 1.0 } else { 0.6 }),
-                     6.0)
-        }
-        if focused {
-            fill_box(x + 12.0, h - 6.0, bw - 24.0, 2.0, ink("panel-accent"),
-                     1.0)
-        }
-        away = !sch_wm.is_visible(win)
-        draw_icon(win.app, x + 9.0, (h - side) / 2.0, side, away)
-        draw_text(x + 32.0, (h - font_line_height(plain)) / 2.0,
-                  text_fit(win.title, bw - 41.0, plain),
-                  if away { ink("panel-dim") } else { ink("panel-text") },
-                  plain)
-        x = x + bw + 6.0
-    }
+    push_clip(0.0, 0.0, d.desk.w as float, h)
+    paint_paper(d, d.top_h + d.desk.h)
+    draw_taskbar(h, taskbar_areas(h, HINT), launcher_open(d), doc,
+                 status_line(d), HINT)
+    pop_frame()
     ui.canvas_redraw(d.bar)
 }
 

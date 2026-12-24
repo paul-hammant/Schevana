@@ -14,7 +14,7 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
 ## Open in aether-ui
 
 - Canvas text can't be turned. The titles up the windows' sides are drawn
-  from the glyphs' outlines (`draw_text_turned`).
+  from the glyphs' outlines, as `draw_text` does when the drawing is turned.
 - Canvas work done in `on_frame` comes before everything GTK does when idle,
   the delivery of `std.worker`'s jobs included. An app whose frames take
   longer than the display's never lays itself out, and its finished jobs pile
@@ -22,6 +22,10 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
 - The driver has no press, move and release for a canvas in one route, and
   the pointer's real motion is ignored while the driver is on, so a drag on a
   canvas can only be tested without it.
+
+- `window_on_key` on GTK hears a key after the widget that has the keyboard,
+  so a text area keeps Ctrl+Tab for itself, and `shortcut` doesn't get it
+  either. The driver without `real=1` calls the handler and hides it.
 
 ## Open in Aether
 

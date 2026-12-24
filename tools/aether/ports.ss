@@ -670,8 +670,11 @@
              '(insets regions draw-under))
 (frame-port! 'spine '("schevana/styles/spine.sls")
              '(insets radius regions draw-under draw-over))
-(frame-port! 'cons '("schevana/styles/cons/cells.sls")
-             '(regions draw-under draw-over))
+(frame-port! 'cons '("schevana/styles/cons/cells.sls"
+                     "schevana/styles/cons.sls")
+             '(regions draw-under draw-over)
+             '(own-colors (cons-own-colors))
+             '(roots (cons-own-colors symbol)))
 (frame-port! 'halo '("schevana/styles/halo.sls")
   '(insets bleed radius regions draw-under draw-over)
   '(replace
@@ -734,8 +737,110 @@
                         "schevana/styles/adwaita.sls")
   '(insets radius regions draw-under draw-over)
   '(own-colors (adwaita-own-colors adwaita-headerbar
-                                  adwaita-headerbar-shade))
+                                  adwaita-headerbar-shade
+                                  ;; GNOME's dash
+                                  adwaita-dash adwaita-dash-hover
+                                  adwaita-dash-checked
+                                  adwaita-dash-text))
   '(roots (adwaita-own-colors symbol))
   '(replace ((ui-title-icon win) (title-icon? win))
             ((icon tx (adwaita-center y hh s) s (if focused? '() '(dim)))
              (title-icon win tx (adwaita-center y hh s) s focused?))))
+;;; The bars: a window is known to them by its name (what an area is called),
+;;; and the desktop's own values come from sch_bars.
+
+(define bar-words
+  '((*focus* () plain (opt symbol) "focus_name")
+    (hover-on? (symbol symbol) plain bool "is_hovered")
+    (windows-by-age () plain (slice symbol))
+    (window? (symbol) plain bool "is_window")
+    (window-title (symbol) plain string "title_of")
+    (visible? (symbol) plain bool "is_shown")
+    (ui-draw-window-icon (symbol float float float (slice symbol)) plain void
+                         "draw_window_icon")
+    (screen-w () plain float)
+    (screen-h () plain float)
+    (clock-text () plain string "short_clock")
+    (status-but-clock () plain (slice string))
+    (who-state () plain string)
+    (text-there ((opt string)) plain string)
+    (fill-wallpaper (float float float float symbol ink ink) plain void)
+    (window-count () plain int "how_many")
+    (string-join ((slice string) string) plain string "joined")
+    (text-widest ((slice string) font) plain float)
+    (ui-wrap-lines (string float font int) plain (tuple (slice string) bool)
+                   "wrapped")
+    (theme (symbol) keyed
+     ((mouse-doc bool) (wallpaper symbol) (genera-mouse-doc-lines int)
+      (genera-mouse-doc-font font))
+     "theme")))
+(define bar-forms
+  '(((equal? *hover* '(surface topbar launcher)) (hover-on? 'topbar 'launcher))
+    ((equal? *hover* '(surface taskbar launcher))
+     (hover-on? 'taskbar 'launcher))
+    ((equal? *hover* (list 'surface 'taskbar win)) (hover-on? 'taskbar win))
+    ((equal? *hover* (list 'surface 'taskbar what)) (hover-on? 'taskbar what))
+    ((sort (lambda (a b) (< (window-id a) (window-id b))) *windows*)
+     (windows-by-age))
+    ((sort (lambda (a b) (< (window-id a) (window-id b)))
+           (remp (lambda (w) (window-ref w 'icon-for)) *windows*))
+     (windows-by-age))
+    ;; the status comes as its strings, first to last
+    ((filter string? (map cdr status)) status)
+    ((length *windows*) (window-count))
+    ((list doc) (list (text-there doc)))))
+
+(define (bar-port! name files strip roots . more)
+  (define (given key)
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (apply port! name (cons 'from files)
+         (list 'says (format "The desktop's bars, as ~a draws them." strip))
+         (list 'strip strip)
+         '(imports sch_core sch_draw sch_frame sch_bars)
+         (cons 'extern (append (given 'extern-too) bar-words frame-words))
+         (cons 'replace (append (given 'replace) bar-forms))
+         (cons 'roots
+               (map (lambda (r)
+                      (let ([n (symbol->string r)])
+                        (cond [(string-suffix? "topbar-areas" n)
+                               (list r 'float)]
+                              [(or (string-suffix? "taskbar-areas" n)
+                                   (string-suffix? "line-areas" n))
+                               (list r 'float 'string)]
+                              [(string-suffix? "-height" n) (list r)]
+                              [(string-suffix? "wallpaper" n)
+                               (list r 'float 'float)]
+                              [(string-suffix? "topbar" n)
+                               (list r 'float '(slice region) 'bool
+                                     '(opt string) '(slice string))]
+                              [else
+                               (list r 'float '(slice region) 'bool
+                                     '(opt string) '(slice string)
+                                     'string)])))
+                    roots))
+         (remp (lambda (c) (memq (car c) '(extern-too replace))) more)))
+
+(bar-port! 'bars_plain
+           '("schevana/desktop/topbar.sls" "schevana/desktop/taskbar.sls") ""
+           '(topbar-areas draw-topbar taskbar-areas draw-taskbar))
+(bar-port! 'bars_cons
+           '("schevana/styles/cons/cells.sls" "schevana/styles/cons/desktop.sls"
+             "schevana/styles/cons/widgets.sls")
+           "cons-"
+           '(cons-draw-topbar cons-taskbar-areas cons-draw-taskbar
+             cons-draw-wallpaper)
+           '(types (cons-pair-h! cdr-tint (opt ink))
+                   (cons-pair! cdr-tint (opt ink))
+                   (cons-nil! cross (opt ink))))
+(bar-port! 'bars_gnome '("schevana/styles/gnome.sls") "gnome-"
+  '(gnome-topbar-areas gnome-draw-topbar gnome-taskbar-areas
+    gnome-draw-taskbar)
+  '(also (define (gnome-clock-text) (clock-text)))
+  '(replace ((eq? open? 'grid) open?)   ; its launcher is the grid
+            ((gnome-status-strings doc status) (status-but-clock))))
+(bar-port! 'bars_genera '("schevana/styles/genera.sls") "genera-"
+  '(genera-who-line-areas genera-draw-who-line genera-doc-height)
+  '(replace
+    ((genera-who-state) (who-state))
+    ((string-join (filter string? (map cdr status)) "  ")
+     (string-join status "  "))))

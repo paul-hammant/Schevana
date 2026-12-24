@@ -1,8 +1,8 @@
 # Schevana in Aether
 
 Schevana's desktop and its apps on [aether-ui](../../vendor/aether-ui): the
-windows with their titles turned up the left side (the Spine style), the
-bars, the launcher, and seventeen apps.
+windows with their titles turned up the left side, or in any other of its
+seventeen styles; the bars, the launcher, and seventeen apps.
 
 ```aether
 desktop("Schevana", 1200, 800) {
@@ -39,7 +39,9 @@ ae build ports/aether/schevana.ae --lib ports/aether/lib \
 ports/aether/build/schevana
 ```
 
-With names after it, it opens those apps: `schevana Life "Boids 3D"`.
+With names after it, it opens those apps: `schevana Life "Boids 3D"`. With
+`--style mac` before them it begins in another style than Spine; Settings and
+the REPL's `(set-style! 'genera)` change it at any time.
 
 ## How it is made
 
@@ -48,7 +50,7 @@ data, works out the types from how values are used, and writes Aether: a
 record becomes a struct, a named let a `while`, an inner procedure a function
 given what it captured, a shader a function of a pixel. It does the parts
 where a slip would be hard to see: puzzles, simulations, paints, compute
-shaders, icons, palettes, the backlog. `tools/aether/ports.ss` says what each
+shaders, icons, palettes, the styles' window frames and bars, the backlog. `tools/aether/ports.ss` says what each
 port takes. The files it writes say so at the top; don't edit them, run
 
 ```bash
@@ -62,6 +64,9 @@ scheme --script tools/aether.ss --all
 |---|---|---|
 | `sch_desktop` | the desktop as a builder: apps, panes, bars, launcher | yes |
 | `sch_wm` | the window manager alone: stacking, snapping, focus; no UI | yes |
+| `sch_style` | the style in use: seventeen ways to draw a frame and its bars | yes |
+| `sch_frame`, `sch_bars` | what the translated styles are written on | |
+| `sch_bitmap` | the CADR's, Genera's, Medley's and OLGX's bitmap fonts | yes |
 | `sch_kit` | aether-ui's widgets in the theme's colors | yes |
 | `sch_draw` | shapes, inks and text, turned text too, and a recorder that turns drawing into lines a test can read | yes |
 | `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
@@ -80,8 +85,8 @@ ports/aether/tests/run.sh
 - **translator**: the written files are what the translator writes now.
 - **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
   what they compute and draw; `trace.ae` does the same with the ports;
-  `compare.ss` holds the lists to each other, line by line. About 30,000
-  lines, over twelve scenarios.
+  `compare.ss` holds the lists to each other, line by line. About 37,000
+  lines, over fourteen scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew.
 - **desktop**: the real program, driven by presses, drags and keys.
 
@@ -95,7 +100,12 @@ even compiled.
 
 ## What differs from Schevana
 
-- One style, Spine; all the palettes.
+- The styles draw the windows' frames, the bars and the wallpaper, and set
+  the palette, the text's size and, where the port draws the text itself,
+  the face. Buttons, sliders, text fields, menus and toasts are the
+  toolkit's in the style's colors: the styles' own are still to come, and
+  so are Medley's outside scroll bar and shading a window up to its title.
+- GNOME's launcher is the desktop's list of apps, not its grid.
 - The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
   and to define things, with no macros, libraries or live redefinition of the
   system. Environments are namespaces of that Lisp, and the Debug REPL keeps
