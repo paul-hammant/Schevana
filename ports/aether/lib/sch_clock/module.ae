@@ -1,25 +1,26 @@
-// sch_clock: what time it is here. Aether's library knows UTC, so the C
-// library says how the clock on the wall stands (GAPS.md).
+// sch_clock: what time it is here, and how the bars write it.
 
 exports (here, short_text, date_text, clock_text, Stamp, ms_now)
 
+import std.heap
+import std.os
 import std.time
+import ui.civildate
 import sch_core (pad2)
 import sch_draw (Moment, moment)
-
-extern localtime_r(clock: ptr, out: ptr) -> ptr @c_import
 
 struct Stamp { year: int, month: int, day: int, weekday: int, at: Moment }
 
 ms_now() -> long { return time.now_ms() }
 
 here() -> Stamp {
-    clock = make([]long, 1)
-    clock[0] = time.now_ms() / 1000
-    tm = make([]int, 16)
-    _p = localtime_r(clock as ptr, tm as ptr)
-    return Stamp { year: 1900 + tm[5], month: tm[4] + 1, day: tm[3],
-                   weekday: tm[6], at: moment(tm[2], tm[1], tm[0]) }
+    t = os.now_local()
+    defer heap.free(t)
+    // (civildate's week begins on Monday)
+    day = civildate.date_weekday(civildate.date_of(t.year, t.month, t.day))
+    return Stamp { year: t.year, month: t.month, day: t.day,
+                   weekday: (day + 1) % 7,
+                   at: moment(t.hour, t.minute, t.second) }
 }
 
 const DAYS[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]

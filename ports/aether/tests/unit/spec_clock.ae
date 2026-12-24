@@ -1,0 +1,33 @@
+// spec_clock: the time here, against the C library's by way of `date`.
+import std.spec
+import std.os
+import std.string
+import sch_draw (moment)
+import sch_clock (*)
+
+system_says() -> string {
+    says, _e = os.exec("LC_ALL=C date '+%a %-d %b %H:%M'")
+    return string.trim(says)
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "the clock") {
+        spec.it("says what the system's does, the day of the week too") callback {
+            // (a minute may pass between the two)
+            before = system_says()
+            s = here()
+            after = system_says()
+            says = "${date_text(s)} ${string.substring(clock_text(s), 0, 5)}"
+            spec.assert_true(says == before || says == after, "${says} is ${after}")
+        }
+        spec.it("writes a time as each bar has it") callback {
+            s = Stamp { year: 2026, month: 12, day: 6, weekday: 0,
+                        at: moment(9, 5, 7) }
+            spec.assert_str_eq(date_text(s), "Sun 6 Dec", "the date")
+            spec.assert_str_eq(clock_text(s), "09:05:07", "the time")
+            spec.assert_str_eq(short_text(s), "Dec 6  09:05", "both, short")
+        }
+    }
+    return spec.run_summary(fw)
+}

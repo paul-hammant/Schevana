@@ -44,7 +44,7 @@ unit() {
 }
 
 desktop() {
-  ae build $here/schevana.ae $libs -DAETHER_UI_WITH_DRIVER -o $out/driven \
+  ae build $here/schevana.ae $libs -DAETHER_UI_WITH_DRIVER --units=auto -o $out/driven \
     >$out/driven.log 2>&1 ||
     { cat $out/driven.log; fail "building schevana"; return; }
   screen=

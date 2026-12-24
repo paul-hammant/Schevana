@@ -92,7 +92,7 @@ ports/aether/tests/run.sh
   what they compute and draw; `trace.ae` does the same with the ports;
   `compare.ss` holds the lists to each other, line by line. About 61,000
   lines, over eighteen scenarios.
-- **unit**: the window manager, the board, the Lisp, the crew, the notices, a
+- **unit**: the window manager, the board, the Lisp, the crew, the clock, the notices, a
   board's lanes.
 - **desktop**: the real program, driven by presses, drags and keys.
 
