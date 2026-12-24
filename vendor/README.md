@@ -6,7 +6,7 @@ own.
 
 | Folder | From | At | Changed here |
 |---|---|---|---|
-| `aether` | [aether-lang-dev/aether](https://github.com/aether-lang-dev/aether) (MIT) | `c6a9f5b0b7a4` (0.1025.0) | nothing |
+| `aether` | [aether-lang-dev/aether](https://github.com/aether-lang-dev/aether) (MIT) | `a7406bf6dd26` (0.1026.0) | nothing |
 | `aether-ui` | [aether-lang-dev/aether-ui](https://github.com/aether-lang-dev/aether-ui) (MIT, and the notices in its README) | `94a0ad0a91bd` | nothing: what the port needed is upstream |
 
 ae3d isn't here: Boids 3D, the one app in three dimensions, projects its own
