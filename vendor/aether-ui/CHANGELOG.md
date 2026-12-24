@@ -741,6 +741,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The driver's `/widgets` stays JSON when a long text is not ASCII.** A
+  widget's text is copied into 1023 bytes, and a copy that ended inside a
+  UTF-8 character went out as it was: the answer was no JSON, and every lookup
+  by a spec found nothing, from the moment a text grew past the cap. The cut
+  character is left out. From Schevana, whose REPL prompts with a λ.
+  `textarea_demo` and its spec show it.
+
 - **iOS and Android: `on_tab_change` runs only when the page changes**, as on
   the desktops; selecting the page already showing ran it again.
 - **GTK4: `focus` on a textarea lets it be typed in.** The focus went to the

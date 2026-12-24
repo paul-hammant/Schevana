@@ -340,6 +340,20 @@ static size_t json_put_str(char* body, size_t pos, const char* s) {
     return pos;
 }
 
+// Ends `s` before a UTF-8 character that the buffer cut short, so that what
+// is written out is still UTF-8: half a character makes the whole of /widgets
+// invalid JSON, and every client-side lookup then finds nothing.
+static void utf8_drop_cut_tail(char* s) {
+    size_t n = strlen(s);
+    size_t i = n;
+    // back over the continuation bytes to the character's first
+    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) return;
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    if (want > 1 && n - (i - 1) < want) s[i - 1] = '\0';
+}
+
 static int widget_to_json(const AetherDriverHooks* h, int handle,
                           char* buf, int bufsize) {
     const char* type = h->widget_type(handle);
@@ -351,6 +365,7 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
     // A number field's text is its buffer: what is typed, committed or not.
     if (strcmp(type, "numberfield") != 0 || !aether_ui_numberfield_text(handle, text, sizeof(text)))
         h->widget_text_into(handle, text, sizeof(text));
+    utf8_drop_cut_tail(text);
 
     // Escape for JSON. Beyond " \ \n \r \t, ANY control char (U+0000–U+001F)
     // must be emitted as \uXXXX — a raw control byte in a widget's text (e.g. a
