@@ -13,7 +13,7 @@ import sch_draw (*)
 import sch_frame (*)
 
 own_colors_names() -> string[] {
-    return strings(["adwaita-headerbar", "adwaita-popover", "adwaita-sidebar", "adwaita-slider", "adwaita-destructive", "adwaita-link", "adwaita-destructive-ink", "adwaita-toggle", "adwaita-headerbar-shade", "adwaita-sidebar-border", "adwaita-scrollbar-outline", "adwaita-tooltip", "adwaita-toast", "adwaita-shell-bg", "adwaita-shell-text", "adwaita-shell-dim", "adwaita-shell-border", "adwaita-shell-hover", "adwaita-shell-pressed", "adwaita-shell-card", "adwaita-dash", "adwaita-dash-hover", "adwaita-dash-checked", "adwaita-dash-text"])
+    return strings(["adwaita-headerbar", "adwaita-popover", "adwaita-dialog", "adwaita-sidebar", "adwaita-slider", "adwaita-destructive", "adwaita-link", "adwaita-destructive-ink", "adwaita-toggle", "adwaita-headerbar-shade", "adwaita-sidebar-border", "adwaita-dim", "adwaita-scrollbar-outline", "adwaita-tooltip", "adwaita-toast", "adwaita-shell-bg", "adwaita-shell-text", "adwaita-shell-dim", "adwaita-shell-border", "adwaita-shell-hover", "adwaita-shell-pressed", "adwaita-shell-card", "adwaita-dash", "adwaita-dash-hover", "adwaita-dash-checked", "adwaita-dash-text"])
 }
 
 // 15 round (_common.scss:16-17), and square while maximized (widgets/
@@ -109,6 +109,9 @@ own_colors(key: string) -> Ink? {
     if key == "adwaita-popover" {
         return faint(blend(ink("bg-1"), rgb(0xffffff), 0.1), 1.0)
     }
+    if key == "adwaita-dialog" {
+        return faint(if theme("adwaita-dark") != 0.0 { ink("adwaita-popover") } else { ink("bg-1") }, 1.0)
+    }
     if key == "adwaita-sidebar" {
         return faint(blend(ink("bg-1"), ink("text"), 0.06), 1.0)
     }
@@ -145,12 +148,19 @@ own_colors(key: string) -> Ink? {
         it3 = if is_dark() { dark3 } else { light3 }
         return faint(faint(rgb(0x000006), it3), 1.0)
     }
+    if key == "adwaita-dim" {
+        let it4: float = 0.0
+        light4 = 0.14
+        dark4 = 0.5
+        it4 = if is_dark() { dark4 } else { light4 }
+        return faint(faint(rgb(0x000006), it4), 1.0)
+    }
     if key == "adwaita-scrollbar-outline" {
-        let it4: Ink = rgb(0)
-        light4 = 16777215
-        dark4 = faint(rgb(0x00000c), 0.95)
-        it4 = if is_dark() { dark4 } else { rgb(light4) }
-        return faint(it4, 1.0)
+        let it5: Ink = rgb(0)
+        light5 = 16777215
+        dark5 = faint(rgb(0x00000c), 0.95)
+        it5 = if is_dark() { dark5 } else { rgb(light5) }
+        return faint(it5, 1.0)
     }
     if key == "adwaita-tooltip" {
         return faint(faint(rgb(0x000006), 0.8), 1.0)

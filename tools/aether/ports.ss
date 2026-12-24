@@ -773,6 +773,7 @@
   '(own-colors (adwaita-own-colors adwaita-headerbar
                                   adwaita-headerbar-shade
                                   adwaita-scrollbar-outline
+                                  adwaita-dialog adwaita-dim
                                   ;; GNOME's dash
                                   adwaita-dash adwaita-dash-hover
                                   adwaita-dash-checked
@@ -793,7 +794,9 @@
                                   adwaita-toggle))
   '(roots (adwaita-own-colors symbol))
   '(inline (adwaita-by-style))
-  '(replace ((ui-title-icon win) (title-icon? win))
+  '(replace ((adwaita-by-style (theme 'bg-1) (theme 'adwaita-popover))
+             (if (theme 'adwaita-dark) 'adwaita-popover 'bg-1))
+            ((ui-title-icon win) (title-icon? win))
             ((icon tx (adwaita-center y hh s) s (if focused? '() '(dim)))
              (title-icon win tx (adwaita-center y hh s) s focused?))))
 ;;; The bars: a window is known to them by its name (what an area is called),
@@ -1299,6 +1302,198 @@
            (if (eq? (theme 'scrollbar-show) 'bar)
                (cadr-scrollbar-areas x y w h start size)
                (genera-scrollbar-areas x y w h start size)))))
+
+;;; What pops up, and what a page is made of besides: tooltips, dialogs,
+;;; calendars, banners and radio buttons.
+
+(define popup-words
+  '((ui-wrap-lines (string float font int) plain (tuple (slice string) bool)
+                   "wrap_lines")
+    (ui-label-lines (string float font) plain (slice string) "label_lines")
+    (line-count (string) plain int)
+    (hint-size (string float) plain (tuple float float))
+    (button-widths ((slice string)) plain (slice float))
+    (banner-button ((opt string)) plain (tuple float float))
+    (dialog-labels () plain (slice string))
+    (ui-button-size ((opt string) (opt symbol)) plain (tuple float float)
+                    "button_size")
+    (theme (symbol) keyed
+     ((genera-panel-border int) (genera-standout-font font)
+      (genera-command-font font) (genera-heading-font font)
+      (genera-heading-underline bool) (genera-shadow bool)
+      (genera-choice-side int) (genera-hover-nudge int)
+      (genera-hover-ink-gap bool) (adwaita-dark bool))
+     "theme")))
+(define popup-forms
+  '(((fold-left (lambda (n c) (if (char=? c #\newline) (+ n 1) n))
+                1 (string->list text))
+     (line-count text))
+    ;; an area has four numbers: a grid's fourth is its cell's again
+    ((grid ,(+ x 10) ,gy ,cell) (grid ,(+ x 10) ,gy ,cell ,cell))
+    ((grid ,gx ,gy ,cell) (grid ,gx ,gy ,cell ,cell))
+    ((let ([l (cons-flag flags 'labels)]) (if l (cdr l) '()))
+     (dialog-labels))
+    ((adwaita-lines (lambda (line) (+ x 10)) (+ y 6)
+                    (adwaita-tooltip-lines text) #xffffff 'ui)
+     (left-lines (+ x 10) (+ y 6) (adwaita-tooltip-lines text) #xffffff 'ui))
+    ((adwaita-lines (lambda (line) tx) (+ ly lh 2)
+                    (ui-label-lines hint (max 0 (- (+ x w) tx)) 'ui-small)
+                    (ink 'text-dim) 'ui-small)
+     (left-lines tx (+ ly lh 2)
+                 (ui-label-lines hint (max 0 (- (+ x w) tx)) 'ui-small)
+                 (ink 'text-dim) 'ui-small))
+    ((adwaita-lines (lambda (line)
+                      (adwaita-center (car m) (caddr m)
+                                      (text-width line 'ui)))
+                    (cadr m) (ui-dialog-lines message (caddr m)) 'text 'ui)
+     (centered-lines (car m) (caddr m) (cadr m)
+                     (ui-dialog-lines message (caddr m)) 'text 'ui))
+    ((apply text-draw-centered (append t (list title 'text 'ui-bold)))
+     (text-draw-centered (car t) (cadr t) (caddr t) (cadddr t) title 'text
+                         'ui-bold))
+    ((apply adwaita-text-centered (append t (list title 'text 'ui-bold)))
+     (adwaita-text-centered (car t) (cadr t) (caddr t) (cadddr t) title 'text
+                            'ui-bold))
+    ((apply text-draw-centered
+            (append t (list title 'text (theme 'genera-standout-font))))
+     (text-draw-centered (car t) (cadr t) (caddr t) (cadddr t) title 'text
+                         (theme 'genera-standout-font)))
+    ((string (string-ref "MTWTFSS" i))
+     (substring "MTWTFSS" i (+ i 1)))
+    ((map (lambda (l)
+            (let-values ([(bw bh) (ui-button-size l #f)]) (max bw 88)))
+          labels)
+     (button-widths labels))
+    ((if label (ui-button-size label #f) (values 0 0)) (banner-button label))
+    ((ui-label-size '(hint wrap) hint tw) (hint-size hint tw))
+    ((and close 'window-bg) (if close (ink-of 'window-bg) #f))
+    ((ui-draw-radio* x y w h (remq 'hover flags) label hint icon)
+     (ui-draw-radio x y w h (remq 'hover flags) label hint icon))))
+
+(define (popup-port! name files strip parts . more)
+  (define (given key)
+    (let ([e (assq key more)]) (if e (cdr e) '())))
+  (define box '(float float float float (slice symbol)))
+  (apply port! name (cons 'from files)
+         (list 'says (format "Tooltips, dialogs, calendars, banners and radio \
+                              buttons, as ~a draws them."
+                             (if (string=? strip "ui-") "no style of its own"
+                                 strip)))
+         (list 'strip strip)
+         (append '(imports sch_core sch_draw sch_frame sch_table_words
+                           sch_popup_words)
+                 (given 'imports-too))
+         ;; no radio button here has an icon
+         (cons 'never (append '(icon icon?) (given 'never)))
+         (cons 'extern (append (given 'extern-too) popup-words table-words
+                               control-words frame-words))
+         (cons 'replace (append (given 'replace) popup-forms table-forms
+                                control-forms))
+         (cons 'roots
+               (map (lambda (p)
+                      (cons (car p)
+                            (case (cdr p)
+                              [(box) box]
+                              [(text) (append box '(string))]
+                              [(text-size) '(string)]
+                              [(radio) (append box '(string (opt string) bool))]
+                              [(radio-size) '(string (opt string) bool float)]
+                              [(dialog) (append box '(string string))]
+                              [(dialog-size) '(string string (slice string))]
+                              [(dialog-areas) '(float float float float
+                                                      (slice string))]
+                              [(banner) (append box '(string (opt string)))]
+                              [(banner-areas) '(float float float float string
+                                                      (opt string))]
+                              [(areas) '(float float float float)]
+                              [else '()])))
+                    parts))
+         (remp (lambda (c) (memq (car c) '(extern-too imports-too replace
+                                                      never)))
+               more)))
+
+(popup-port! 'popups_plain '("schevana/kits/ui.sls") "ui-"
+  '((ui-draw-tooltip . text) (ui-tooltip-size . text-size)
+    (ui-draw-radio . radio) (ui-radio-size . radio-size)
+    (ui-draw-dialog . dialog) (ui-dialog-size . dialog-size)
+    (ui-dialog-areas . dialog-areas) (ui-draw-scrim . box)
+    (ui-draw-banner . banner) (ui-banner-areas . banner-areas)
+    (ui-banner-height . none)
+    (ui-draw-calendar . text) (ui-calendar-size . none)
+    (ui-calendar-areas . areas) (ui-draw-day . text)))
+(popup-port! 'popups_interlisp
+  '("schevana/styles/interlisp.sls" "schevana/kits/ui.sls") "ui-"
+  '((ui-draw-tooltip . text) (ui-draw-dialog . dialog)
+    (ui-draw-calendar . text))
+  '(types (ui-dialog-areas labels (slice string)))
+  '(also (define (ui-draw-panel x y w h flags)
+           (interlisp-panel x y w h flags))))
+(popup-port! 'popups_adwaita
+  '("schevana/styles/adwaita/controls.sls" "schevana/styles/adwaita/popups.sls"
+    "schevana/styles/adwaita/pages.sls" "schevana/styles/adwaita/text.sls"
+    "schevana/kits/ui.sls")
+  "adwaita-"
+  '((adwaita-tooltip . text) (adwaita-tooltip-size . text-size)
+    (adwaita-radio . radio) (adwaita-radio-size . radio-size)
+    (adwaita-dialog . dialog) (adwaita-dialog-size . dialog-size)
+    (adwaita-dialog-areas . dialog-areas) (adwaita-scrim . box)
+    (adwaita-banner . banner) (adwaita-banner-height . none)
+    (adwaita-calendar . text) (adwaita-day . text))
+  '(extern-too (widest-of (float (slice float)) plain float))
+  '(replace ((apply max 60 (adwaita-dialog-button-widths labels))
+             (widest-of 60 (adwaita-dialog-button-widths labels))))
+  '(also (define (ui-draw-panel x y w h flags)
+           (adwaita-panel x y w h flags))
+         (define (ui-dialog-areas x y w h labels)
+           (adwaita-dialog-areas x y w h labels))
+         (define (left-lines x y lines color font)
+           (for-each (lambda (line i)
+                       (adwaita-text x (+ y (* i (font-line-height font))) line
+                                     color font))
+                     lines (iota (length lines))))
+         (define (centered-lines x w y lines color font)
+           (for-each (lambda (line i)
+                       (adwaita-text (adwaita-center x w
+                                                     (text-width line font))
+                                     (+ y (* i (font-line-height font))) line
+                                     color font))
+                     lines (iota (length lines))))))
+(popup-port! 'popups_cons
+  '("schevana/styles/cons/cells.sls" "schevana/styles/cons/widgets.sls"
+    "schevana/styles/cons/popups.sls" "schevana/kits/ui.sls")
+  "cons-"
+  '((cons-tooltip . text) (cons-tooltip-size . text-size)
+    (cons-dialog . dialog) (cons-dialog-size . dialog-size)
+    (cons-dialog-areas . dialog-areas) (cons-scrim . box) (cons-day . text)
+    (ui-draw-calendar . text))
+  '(also (define (ui-draw-panel x y w h flags) (cons-panel x y w h flags))
+         (define (ui-dialog-areas x y w h labels)
+           (cons-dialog-areas x y w h labels)))
+  '(types (cons-pair-h! cdr-tint (opt ink)) (cons-pair-h! car-tint (opt ink))
+          (cons-pair! car-tint (opt ink)) (cons-pair! cdr-tint (opt ink))
+          (cons-nil! cross (opt ink))
+          (cons-nil-h! cross (opt ink))))
+(popup-port! 'popups_genera
+  '("schevana/styles/genera.sls" "schevana/styles/cadr.sls"
+    "schevana/kits/px.sls" "schevana/kits/ui.sls")
+  "genera-"
+  '((genera-tooltip . text) (genera-tooltip-size . text-size)
+    (genera-radio . radio)
+    (genera-dialog . dialog) (genera-dialog-size . dialog-size)
+    (genera-dialog-areas . dialog-areas)
+    (genera-banner . banner)
+    (genera-calendar . text) (genera-calendar-size . none)
+    (genera-calendar-areas . areas) (genera-day . text))
+  '(as (genera-box "draw_box"))
+  '(types (genera-box ink (slice ink)))
+  '(replace ((and (pair? rule) (eq? (car rule) 'mac)) #f))
+  '(also (define (ui-draw-panel x y w h flags) (genera-panel x y w h flags))
+         (define (ui-draw-focus x y w h flags r)
+           (genera-focus x y w h flags r))
+         (define (ui-dialog-areas x y w h labels)
+           (genera-dialog-areas x y w h labels))
+         (define (ui-calendar-areas x y w h)
+           (genera-calendar-areas x y w h))))
 
 ;;; The menus: where each entry goes and how it is drawn. A menu and an entry
 ;;; are sch_menu's; an entry's area is called by its place, #0 and on.

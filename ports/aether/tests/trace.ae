@@ -23,6 +23,8 @@ import sch_menus (*)
 import sch_board (sign)
 import sch_boards
 import sch_tables
+import sch_popups
+import sch_popup_words
 import sch_text_draw (*)
 import sch_edit
 import sch_edit (Edit, Layout)
@@ -381,6 +383,72 @@ say_tables(style: string) {
     sch_tables.draw_dim(10.0, 40.0, 300.0, 28.0, words_of("dim"))
     print_drawing()
     text_boxes()
+}
+
+popups() {
+    for s in ["spine", "curses", "mac", "interlisp", "adwaita", "gnome", "cons",
+              "genera", "cadr"] { say_popups(s) }
+}
+
+say_size(what: string, w: float, h: float) { println("${what} ${n2(w)} ${n2(h)} ") }
+
+say_popups(style: string) {
+    _u = use_style(style)
+    println("popups ${style} ")
+    asks = "The task and its checklist go, and nothing brings them back. Is it to go all the same, or stay?"
+    none_ = make([]string, 0)
+    for text in ["Close", "New task\nin To do", asks] {
+        record_drawing()
+        w, h = sch_popups.tooltip_size(text)
+        say_size("size", w, h)
+        sch_popups.draw_tooltip(10.0, 20.0, w, h, none_, text)
+        print_drawing()
+    }
+    states = strings(["", "checked", "hover", "checked focused", "disabled", "disabled checked"])
+    hints = strings(["", "", "Drag them where they should go, one after another", "Short", "", ""])
+    for (i = 0; i < 6; i++) {
+        record_drawing()
+        let hint: string? = none
+        if hints[i] != "" { hint = hints[i] }
+        w, h = sch_popups.radio_size("By hand", hint, 200.0)
+        say_size("size", w, h)
+        sch_popups.draw_radio(10.0, 20.0, w, h, words_of(states[i]), "By hand", hint)
+        print_drawing()
+    }
+    say_dialog("Delete TASK-12?", asks, strings(["Cancel", "Delete"]))
+    say_dialog("A much longer title than there is any need for", "Short.", strings(["OK"]))
+    record_drawing()
+    sch_popups.draw_scrim(0.0, 0.0, 1200.0, 800.0, none_)
+    print_drawing()
+    record_drawing()
+    println("banner ${n2(sch_popups.banner_height())} ")
+    say_areas(sch_popups.banner_areas(10.0, 20.0, 400.0, 40.0, "Something has changed", "Reload"))
+    sch_popups.draw_banner(10.0, 20.0, 400.0, 40.0, none_, "Something has changed", "Reload")
+    print_drawing()
+    record_drawing()
+    say_areas(sch_popups.banner_areas(10.0, 20.0, 160.0, 40.0, "Something has changed", none))
+    sch_popups.draw_banner(10.0, 20.0, 160.0, 40.0, none_, "Something has changed", none)
+    print_drawing()
+    record_drawing()
+    w, h = sch_popups.calendar_size()
+    say_size("size", w, h)
+    say_areas(sch_popups.calendar_areas(10.0, 20.0, w, h))
+    sch_popups.draw_calendar(10.0, 20.0, w, h, none_, "December 2026")
+    for f in ["", "hover", "selected", "today", "outside", "cursor", "disabled",
+              "selected today cursor", "outside hover"] {
+        sch_popups.draw_day(40.0, 60.0, 30.0, 28.0, words_of(f), "24")
+    }
+    print_drawing()
+}
+
+say_dialog(title: string, words_: string, labels: string[]) {
+    record_drawing()
+    sch_popup_words.set_dialog_labels(labels)
+    w, h = sch_popups.dialog_size(title, words_, labels)
+    say_size("size", w, h)
+    say_areas(sch_popups.dialog_areas(10.0, 20.0, w, h, labels))
+    sch_popups.draw_dialog(10.0, 20.0, w, h, make([]string, 0), title, words_)
+    print_drawing()
 }
 
 text_boxes() {
@@ -917,6 +985,7 @@ main() {
         "menus" -> { menus() }
         "boards" -> { boards() }
         "tables" -> { tables() }
+        "popups" -> { popups() }
         "edit" -> { edits() }
         "cards" -> { cards() }
         "frames" -> { frames() }

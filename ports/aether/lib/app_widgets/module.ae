@@ -12,6 +12,7 @@ import sch_table (*)
 import sch_tables (cell_inset)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_dialog (*)
 
 open(p: *Pane) {
     build(p)
@@ -30,9 +31,12 @@ build(p: *Pane) {
         panel() {
             line = says("")
             ui.bind_text(line, did)
+            banner("A banner says what a page is about", "Good") callback {
+                _s = ui.ui_set_s(did, "Good")
+            }
             heading("Buttons")
             hstack(8) {
-                press("Press") callback { _s = ui.ui_set_s(did, "Pressed") }
+                _t = tip(press("Press") callback { _s = ui.ui_set_s(did, "Pressed") }, "A hint, after a moment")
                 primary("Primary") callback {
                     _s = ui.ui_set_s(did, "The one that matters")
                 }
@@ -75,6 +79,25 @@ build(p: *Pane) {
                 _c = choice("A number", "", strings(["One", "Two", "Three"]), 0) callback |i: int| {
                     _s = ui.ui_set_s(did, "Choice ${i + 1}")
                 }
+            }
+            hstack(8) {
+                press("Ask") callback {
+                    ask(body(p) as Widget, "Is this a dialog?",
+                        "It waits for an answer, and has every key until then.",
+                        strings(["No", "Yes"]), -1) callback |i: int| {
+                        _s = ui.ui_set_s(did, if i == 1 { "Yes" } else { "No" })
+                    }
+                }
+                date_button("A date", "") callback |under: Widget| {
+                    pick_date(under, NO_DAY) callback |_day: int| {
+                        _s = ui.ui_set_s(did, "A date")
+                    }
+                }
+            }
+            heading("One of three")
+            radios(strings(["In order", "By name", "By hand"]),
+                   strings(["", "", "Drag them where they should go"]), 0, 300.0) callback |i: int| {
+                _s = ui.ui_set_s(did, "Order ${i + 1}")
             }
             heading("Marks")
             hstack(6) {

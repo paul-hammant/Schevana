@@ -552,6 +552,60 @@
     (lambda vs (apply say what (map inexact vs)))))
 
 ;; The fields, the scroll bars and a table's parts in the style that is on.
+;; Dialogs, tooltips and the rest in the style that is on.
+(define (say-popups name)
+  ((eval 'set-style!) name)
+  (say "popups" name)
+  (let ([areas (lambda (p . args)
+                 (for-each (lambda (a)
+                             (apply say (car a) (map inexact (cdr a))))
+                           (apply (eval p) args)))]
+        [asks "The task and its checklist go, and nothing brings them back. \
+               Is it to go all the same, or stay?"])
+    (for-each
+     (lambda (text)
+       (let-values ([(w h) ((eval 'ui-tooltip-size) text)])
+         (say "size" (inexact w) (inexact h))
+         ((eval 'ui-draw-tooltip) 10 20 w h '() text)))
+     (list "Close" "New task\nin To do" asks))
+    (for-each
+     (lambda (flags hint)
+       (let-values ([(w h) ((eval 'ui-radio-size) "By hand" hint #f 200)])
+         (say "size" (inexact w) (inexact h))
+         ((eval 'ui-draw-radio) 10 20 w h flags "By hand" hint #f)))
+     '(() (checked) (hover) (checked focused) (disabled) (disabled checked))
+     (list #f #f "Drag them where they should go, one after another" "Short"
+           #f #f))
+    (for-each
+     (lambda (title message labels)
+       (let-values ([(w h) ((eval 'ui-dialog-size) title message labels)])
+         (say "size" (inexact w) (inexact h))
+         (areas 'ui-dialog-areas 10 20 w h labels)
+         ((eval 'ui-draw-dialog) 10 20 w h (list (cons 'labels labels)) title
+                                 message)))
+     '("Delete TASK-12?" "A much longer title than there is any need for")
+     (list asks "Short.") '(("Cancel" "Delete") ("OK")))
+    ((eval 'ui-draw-scrim) 0 0 1200 800 '())
+    (say-numbers "banner" (eval 'ui-banner-height))
+    (for-each
+     (lambda (w label)
+       (areas 'ui-banner-areas 10 20 w 40 "Something has changed" label)
+       ((eval 'ui-draw-banner) 10 20 w 40 '() "Something has changed" label))
+     '(400 160) '("Reload" #f))
+    (let-values ([(w h) ((eval 'ui-calendar-size))])
+      (say "size" (inexact w) (inexact h))
+      (for-each (lambda (a)
+                  (apply say (car a)
+                         (map inexact (if (eq? (car a) 'grid)
+                                          (append (cdr a) (list (cadddr a)))
+                                          (cdr a)))))
+                ((eval 'ui-calendar-areas) 10 20 w h))
+      ((eval 'ui-draw-calendar) 10 20 w h '() "December 2026"))
+    (for-each
+     (lambda (flags) ((eval 'ui-draw-day) 40 60 30 28 flags "24"))
+     '(() (hover) (selected) (today) (outside) (cursor) (disabled)
+       (selected today cursor) (outside hover)))))
+
 (define long-text
   "one two three four five six seven eight nine ten\neleven, and so on to \
    the end of it")
@@ -1248,6 +1302,107 @@
              (lambda () (say-tables name))))
          '(genera cadr) '(genera-scrollbar cadr-scrollbar)
          '(genera-scrollbar-areas cadr-scrollbar-areas))))
+    (popups .
+     ,(lambda ()
+        (frame-world!)
+        (for-each invoke-library '((schevana styles adwaita)
+                                   (schevana styles gnome)
+                                   (schevana styles cons)
+                                   (schevana styles curses)
+                                   (schevana styles mac)
+                                   (schevana styles interlisp)
+                                   (schevana styles genera)
+                                   (schevana styles cadr)))
+        (eval '(import (only (schevana base) clamp plist-ref string-suffix?)
+                       (schevana kits edit)))
+        (eval '(define (draw-shadow x y w h r size)   ; none of no size
+                 (when (> size 0)
+                   (shape "shadow" (list x y w h r size) 0))))
+        (take-library! "schevana/kits/px.sls")
+        ;; a block caret is a box of ink here, with its character again
+        (for-each
+         eval
+         '((define caret-on #f)
+           (define (px-invert x y w h)
+             (fill-box x y w h 'text)
+             (when caret-on (draw-text x y caret-on 'window-bg 'ui)))))
+        (for-each   ; its procedures: its tables need more of the kit
+         (lambda (x)
+           (when (and (pair? x) (memq (car x) '(define define-part))
+                      (pair? (cadr x)))
+             (eval x)))
+         (library-forms "schevana/kits/ui.sls"))
+        (frame-words!)
+        (for-each
+         eval
+         '((define (ui-small-glyph-size)
+             (if (theme 'adwaita?)
+                 12
+                 (exact (round (* 4/5 (font-line-height 'ui-small))))))
+           (define (text-widest texts font)
+             (fold-left (lambda (w t) (max w (text-width t font))) 0 texts))
+           (define ui-button-size* ui-button-size)
+           ;; a face is its role here, so its slant is not told
+           (define (genera-italic-of f) f)))
+        (for-each say-popups '(spine curses mac))
+        (take-library! "schevana/styles/interlisp.sls")
+        (with-parts '((ui-draw-panel . interlisp-panel))
+          (lambda () (say-popups 'interlisp)))
+        (for-each take-library! '("schevana/styles/adwaita/colors.sls"
+                                  "schevana/styles/adwaita/text.sls"
+                                  "schevana/styles/adwaita/controls.sls"
+                                  "schevana/styles/adwaita/fields.sls"
+                                  "schevana/styles/adwaita/popups.sls"
+                                  "schevana/styles/adwaita/pages.sls"))
+        (with-parts '((ui-draw-panel . adwaita-panel)
+                      (ui-draw-tooltip . adwaita-tooltip)
+                      (ui-tooltip-size . adwaita-tooltip-size)
+                      (ui-draw-radio . adwaita-radio)
+                      (ui-radio-size . adwaita-radio-size)
+                      (ui-draw-dialog . adwaita-dialog)
+                      (ui-dialog-size . adwaita-dialog-size)
+                      (ui-dialog-areas . adwaita-dialog-areas)
+                      (ui-draw-scrim . adwaita-scrim)
+                      (ui-draw-banner . adwaita-banner)
+                      (ui-banner-height . adwaita-banner-height)
+                      (ui-draw-calendar . adwaita-calendar)
+                      (ui-draw-day . adwaita-day)
+                      (ui-button-size . adwaita-button-size))
+          (lambda () (for-each say-popups '(adwaita gnome))))
+        (for-each take-library! '("schevana/styles/cons/cells.sls"
+                                  "schevana/styles/cons/widgets.sls"
+                                  "schevana/styles/cons/popups.sls"
+                                  "schevana/styles/cons/board.sls"))
+        (with-parts '((ui-draw-panel . cons-panel)
+                      (ui-draw-tooltip . cons-tooltip)
+                      (ui-tooltip-size . cons-tooltip-size)
+                      (ui-draw-dialog . cons-dialog)
+                      (ui-dialog-size . cons-dialog-size)
+                      (ui-dialog-areas . cons-dialog-areas)
+                      (ui-draw-scrim . cons-scrim)
+                      (ui-draw-day . cons-day)
+                      (ui-button-size . cons-button-size))
+          (lambda () (say-popups 'cons)))
+        (for-each take-library! '("schevana/styles/genera.sls"
+                                  "schevana/styles/cadr.sls"))
+        (eval '(define (genera-italic-of f) f))
+        (eval '(define ui-draw-radio* ui-draw-radio))
+        (with-parts '((ui-draw-panel . genera-panel)
+                      (ui-draw-tooltip . genera-tooltip)
+                      (ui-tooltip-size . genera-tooltip-size)
+                      (ui-draw-radio . genera-radio)
+                      (ui-draw-dialog . genera-dialog)
+                      (ui-dialog-size . genera-dialog-size)
+                      (ui-dialog-areas . genera-dialog-areas)
+                      (ui-draw-scrim . genera-scrim)
+                      (ui-draw-banner . genera-banner)
+                      (ui-draw-calendar . genera-calendar)
+                      (ui-calendar-size . genera-calendar-size)
+                      (ui-calendar-areas . genera-calendar-areas)
+                      (ui-draw-day . genera-day)
+                      (ui-draw-focus . genera-focus)
+                      (ui-button-size . genera-button-size))
+          (lambda () (for-each say-popups '(genera cadr))))))
     (cards .
      ,(lambda ()
         (frame-world!)

@@ -12,7 +12,7 @@ exports (
     swatch, turn_off,
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
-    slide_set, line_of, pill, choice, choice_set, meter, meter_set, field, field_width, field_grows,
+    slide_set, line_of, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
     field_set
 )
 
@@ -21,7 +21,8 @@ import ui
 import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
-import sch_desktop (typing, works_by_key, open_choices)
+import sch_desktop (typing, works_by_key, open_choices, tip_shows, tip_goes)
+import sch_popups
 import sch_write (*)
 import sch_menu (Entry, separator)
 import sch_menu
@@ -108,6 +109,8 @@ const BUTTON: int = 0
 const SWITCH: int = 1
 const SLIDER: int = 2
 const CHOICE: int = 3
+const DATE: int = 4
+const RADIO: int = 5
 
 // Room around a control for its focus ring, and beside a slider's track for
 // its knob.
@@ -150,7 +153,7 @@ flags_of(c: *Control) -> string[] {
     if c.selected { out.push("selected") }
     if c.on { out.push("checked") }
     if c.open { out.push("open") }
-    if c.hint != "" && c.at >= 0 { out.push("set") }
+    if c.kind == CHOICE && c.hint != "" && c.at >= 0 { out.push("set") }
     if c.off { out.push("disabled") }
     if c.hover { out.push("hover") }
     if c.pressed { out.push("pressed") }
@@ -168,6 +171,16 @@ paint_control(c: *Control) {
         0 -> { draw_button(0.0, 0.0, w, h, flags_of(c), c.label, "") }
         1 -> { draw_switch(0.0, 0.0, w, h, flags_of(c), c.label) }
         3 -> { sch_tables.draw_dropdown(0.0, 0.0, w, h, flags_of(c), choice_says(c)) }
+        4 -> {
+            flags = flags_of(c)
+            if c.at < 0 { flags.push("placeholder") }
+            sch_tables.draw_dropdown(0.0, 0.0, w, h, flags, c.named[0])
+        }
+        5 -> {
+            let hint: string? = none
+            if c.hint != "" { hint = c.hint }
+            sch_popups.draw_radio(0.0, 0.0, w, h, flags_of(c), c.label, hint)
+        }
         _ -> {
             frac = clamp01((c.value - c.lo) / (c.hi - c.lo))
             draw_slider((KNOB - RING) as float, 0.0, w - 2 * (KNOB - RING), h,
@@ -196,6 +209,8 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
     ui.a11y_role(c.face, match kind { 0 -> "button"
                                       1 -> "switch"
                                       3 -> "combobox"
+                                      4 -> "button"
+                                      5 -> "radio"
                                       _ -> "slider" })
     ui.a11y_label(c.face, label)
     ui.set_focusable(c.face, 1)
@@ -240,6 +255,8 @@ act_on(c: *Control) {
         c.on = !c.on
         paint_control(c)
         call(act, if c.on { 1 } else { 0 })
+    } else if c.kind == DATE {
+        call(act, c.face)
     } else if c.kind == CHOICE {
         open_choice(c)
     } else {
@@ -292,6 +309,108 @@ choice_set(w: Widget, at: int) {
     c.at = at
     ui.a11y_label(w, "${c.label}: ${choice_says(c)}")
     paint_control(c)
+}
+
+// One of several that all show, with what each is about under it, or "" for
+// nothing. cb hears which is chosen, by its number.
+radios(_ctx: ptr, named: string[], about: string[], at: int, w: float, cb: @keep fn) {
+    all = make([]ptr, 0)
+    for (i = 0; i < named.len; i++) {
+        which = i
+        let hint: string? = none
+        if about[i] != "" { hint = about[i] }
+        rw, rh = sch_popups.radio_size(named[i], hint, w)
+        c = new_control(_ctx, RADIO, named[i], rw, rh, || {
+            for p in all {
+                other = p as *Control
+                other.on = other.at == which
+                paint_control(other)
+            }
+            call(cb, which)
+        })
+        c.hint = about[i]
+        c.at = i
+        c.on = i == at
+        paint_control(c)
+        all.push(c as ptr)
+    }
+}
+
+// A line across the top of a page, with one button.
+banner(_ctx: ptr, says_: string, button: string, cb: @keep fn) -> Widget {
+    high = sch_popups.banner_height()
+    cid = ui.canvas_create(_ctx, 200, high as int)
+    face = ui.canvas_widget(cid)
+    ui.a11y_role(face, "alert")
+    ui.a11y_label(face, "${says_} ${button}")
+    ui.style_height(face, high as int)
+    hot = heap.new(Rested)
+    ui.canvas_on_resize(cid) callback |w: float, _h: float| {
+        paint_banner(cid, w, high, says_, button, hot.inside)
+    }
+    ui.canvas_on_move(cid) callback |x: float, y: float| {
+        w = ui.get_width(face) as float
+        now = is_on_button(w, high, says_, button, x, y)
+        if now != hot.inside {
+            hot.inside = now
+            paint_banner(cid, w, high, says_, button, now)
+        }
+    }
+    ui.canvas_on_click(cid) callback |x: float, y: float| {
+        if is_on_button(ui.get_width(face) as float, high, says_, button, x, y) { call(cb) }
+    }
+    return face
+}
+is_on_button(w: float, h: float, says_: string, button: string, x: float, y: float) -> bool {
+    b = region_named(sch_popups.banner_areas(0.0, 0.0, w, h, says_, button), "button")!
+    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+}
+paint_banner(cid: int, w: float, h: float, says_: string, button: string, hot: bool) {
+    _p = painting(cid)
+    none_ = make([]string, 0)
+    sch_popups.draw_banner(0.0, 0.0, w, h, none_, says_, button)
+    b = region_named(sch_popups.banner_areas(0.0, 0.0, w, h, says_, button), "button")!
+    draw_button(b.x, b.y, b.w, b.h, if hot { strings(["hover"]) } else { none_ }, button, "")
+    ui.canvas_redraw(cid)
+}
+
+// A hint that comes up under a widget that the pointer rests on.
+struct Rested { inside: bool, times: int }
+
+tip(w: Widget, says_: string) -> Widget {
+    r = heap.new(Rested)
+    _h = ui.on_hover(w) callback |inside: int| {
+        r.inside = inside != 0
+        r.times = r.times + 1
+        this_time = r.times
+        if r.inside {
+            _t = ui.timer_once(TIP_MS) callback {
+                if r.inside && this_time == r.times { tip_shows(w, says_) }
+            }
+        } else {
+            tip_goes()
+        }
+        c = control_of(w)
+        if c != null {
+            c.hover = r.inside
+            paint_control(c)
+        }
+    }
+    ui.a11y_description(w, says_)
+    return w
+}
+const TIP_MS: int = 600
+
+// A date as a drop-down that opens something else: cb hears the widget to
+// open it under. It says No date for "".
+date_button(_ctx: ptr, label: string, says_: string, cb: @keep fn) -> Widget {
+    w, h = sch_tables.dropdown_size(strings(["No date", "Nov 15, 2026"]))
+    c = new_control(_ctx, DATE, label, w, h, cb)
+    c.named.push(if says_ == "" { "No date" } else { says_ })
+    c.at = if says_ == "" { -1 } else { 0 }
+    ui.a11y_label(c.face, "${label}: ${c.named[0]}")
+    paint_control(c)
+    return c.face
 }
 
 choice_says(c: *Control) -> string {

@@ -1,0 +1,78 @@
+// sch_popup_words: what the translated dialogs, tooltips and the rest
+// (popups_*) are written on.
+
+exports (
+    wrap_lines, label_lines, line_count, hint_size, dialog_labels,
+    set_dialog_labels, button_size, widest_of, banner_button,
+    button_widths
+)
+
+import std.string
+import sch_core (*)
+import sch_draw (*)
+import sch_text
+import sch_controls
+
+wrap_lines(s: string, w: float, f: Font, n: int) -> (string[], bool) {
+    lines, cut = sch_text.wrap_lines(s, w, f, n)
+    return (lines, cut)
+}
+
+// All of a label's lines, without the spaces they break after.
+label_lines(s: string, w: float, f: Font) -> string[] {
+    lines, _cut = sch_text.wrap_lines(s, w, f, 1000)
+    out = make([]string, 0)
+    for (i = 0; i < lines.len; i++) {
+        l = lines[i]
+        n = string.length(l)
+        goes_on = i < lines.len - 1 && n > 1 && string.ends_with(l, " ") == 1
+        out.push(if goes_on { string.substring(l, 0, n - 1) } else { l })
+    }
+    return out
+}
+
+line_count(s: string) -> int {
+    n = 1
+    for c in letters_of(s) { if c == 10 { n = n + 1 } }
+    return n
+}
+
+hint_size(hint: string, w: float) -> (float, float) {
+    f = font("ui-small")
+    return (w, label_lines(hint, w, f).len * font_line_height(f))
+}
+
+widest_of(least: float, ws: float[]) -> float {
+    out = least
+    for w in ws { out = fmax(out, w) }
+    return out
+}
+
+// The buttons of the dialog that is being drawn: Cons draws a pair for each.
+var labels: string[]? = none
+set_dialog_labels(ls: string[]) { labels = ls }
+dialog_labels() -> string[] {
+    return if labels != none { labels! } else { make([]string, 0) }
+}
+
+button_size(label: string?, glyph: string) -> (float, float) {
+    w, h = sch_controls.button_size(label, glyph)
+    return (w, h)
+}
+
+// A banner's button, or no room for one that it hasn't.
+banner_button(label: string?) -> (float, float) {
+    if label == none { return (0.0, 0.0) }
+    w, h = sch_controls.button_size(label, "")
+    return (w, h)
+}
+
+// A dialog's buttons are 88 wide at least.
+button_widths(names: string[]) -> float[] {
+    out = make([]float, 0)
+    for n in names {
+        w, _h = sch_controls.button_size(n, "")
+        out.push(fmax(w, 88.0))
+    }
+    return out
+}

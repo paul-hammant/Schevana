@@ -1,0 +1,277 @@
+// sch_dialog: a question that waits for its answer, and a date to choose:
+// each lies over a window and has every press and key until it is done.
+//
+//   ask(face, "Delete TASK-12?", "It will be gone.", ["Cancel", "Delete"], 1)
+//       callback |i: int| { ... }                  // which one, or -1
+//   pick_date(field, day) callback |day: int| { ... }
+
+exports (ask, pick_date, NO_DAY)
+
+import std.heap
+import ui
+import ui (Widget)
+import ui.civildate (date_day)
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (Region, region_named, theme)
+import sch_look (look_yes)
+import sch_controls
+import sch_desktop (open_over, close_over, rect_in_layer)
+import sch_month (*)
+import sch_popups
+import sch_popup_words
+import sch_tasks (today)
+
+const NO_DAY: int = -2147483647
+
+// A button of what lies over: where it is, and what it is.
+struct Spot { x: float, y: float, w: float, h: float, label: string, glyph: string,
+              kind: string }
+
+is_in(s: Spot, x: float, y: float) -> bool {
+    return x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h
+}
+spot_at(spots: Spot[], x: float, y: float) -> int {
+    for (i = 0; i < spots.len; i++) { if is_in(spots[i], x, y) { return i } }
+    return -1
+}
+
+struct Asked {
+    cid: int
+    x: float
+    y: float
+    w: float
+    h: float
+    view: Region        // the window's content, which is dimmed
+    title: string
+    says: string
+    labels: string[]
+    spots: Spot[]
+    hover: int
+    held: int
+    focus: int
+    answer: fn
+}
+
+// Asks over the window that this widget is in. The last button is the one
+// that is asked about; danger is the number of one that destroys, or -1.
+ask(over: Widget, title: string, says: string, labels: string[], danger: int,
+    answer: @keep fn) {
+    a = heap.new(Asked)
+    a.title = title
+    a.says = says
+    a.labels = labels
+    a.hover = -1
+    a.held = -1
+    a.focus = 0
+    a.answer = answer
+    vx, vy, vw, vh = rect_in_layer(over)
+    a.view = Region { kind: "", x: vx, y: vy, w: vw, h: vh }
+    a.w, a.h = sch_popups.dialog_size(title, says, labels)
+    a.x = round_even(vx + (vw - a.w) / 2.0)
+    a.y = round_even(vy + (vh - a.h) / 2.0)
+    a.spots = make([]Spot, 0)
+    for r in sch_popups.dialog_areas(a.x, a.y, a.w, a.h, labels) {
+        if r.kind == "button" {
+            i = a.spots.len
+            a.spots.push(Spot { x: r.x, y: r.y, w: r.w, h: r.h, label: labels[i], glyph: "",
+                                kind: if i == danger { "danger" } else { "" } })
+        }
+    }
+    a.cid = open_over("${title} ${says}") callback |k: string| { ask_key(a, k) }
+    ui.canvas_on_move(a.cid) callback |x: float, y: float| {
+        i = spot_at(a.spots, x, y)
+        if i != a.hover {
+            a.hover = i
+            paint_asked(a)
+        }
+    }
+    ui.canvas_on_click(a.cid) callback |x: float, y: float| {
+        a.held = spot_at(a.spots, x, y)
+        paint_asked(a)
+    }
+    ui.canvas_on_release(a.cid) callback |x: float, y: float| {
+        i = spot_at(a.spots, x, y)
+        was = a.held
+        a.held = -1
+        if i >= 0 && i == was { finish(a, i) } else { paint_asked(a) }
+    }
+    ui.canvas_on_resize(a.cid) callback |_w: float, _h: float| { paint_asked(a) }
+    paint_asked(a)
+}
+
+finish(a: *Asked, i: int) {
+    close_over()
+    answer = a.answer
+    call(answer, i)
+}
+
+ask_key(a: *Asked, k: string) {
+    n = a.spots.len
+    match k {
+        "escape" -> { finish(a, -1) }
+        "return" -> { finish(a, a.focus) }
+        " " -> { finish(a, a.focus) }
+        "tab" -> { a.focus = (a.focus + 1) % n }
+        "right" -> { a.focus = (a.focus + 1) % n }
+        "left" -> { a.focus = (a.focus + n - 1) % n }
+        _ -> { }
+    }
+    if k == "tab" || k == "left" || k == "right" { paint_asked(a) }
+}
+
+paint_asked(a: *Asked) {
+    _p = painting(a.cid)
+    none_ = make([]string, 0)
+    sch_popups.draw_scrim(a.view.x, a.view.y, a.view.w, a.view.h, none_)
+    sch_popup_words.set_dialog_labels(a.labels)
+    sch_popups.draw_dialog(a.x, a.y, a.w, a.h, none_, a.title, a.says)
+    draw_spots(a.spots, a.hover, a.held, a.focus)
+    ui.canvas_redraw(a.cid)
+}
+
+draw_spots(spots: Spot[], hover: int, held: int, focus: int) {
+    for (i = 0; i < spots.len; i++) {
+        s = spots[i]
+        flags = make([]string, 0)
+        if s.kind != "" { flags.push(s.kind) }
+        if i == hover { flags.push("hover") }
+        if i == held { flags.push("pressed") }
+        if i == focus { flags.push("focused") }
+        let label: string? = none
+        if s.label != "" { label = s.label }
+        sch_controls.draw_button(s.x, s.y, s.w, s.h, flags, label, s.glyph)
+    }
+}
+
+// ---- a date
+
+struct Calendar {
+    cid: int
+    x: float
+    y: float
+    w: float
+    h: float
+    cursor: int
+    chosen: int
+    now: int
+    at_x: float
+    at_y: float
+    answer: fn
+}
+
+// A month under a widget, at a day, or at today for NO_DAY. The answer is a
+// day, or NO_DAY for none; there is no answer when it is left.
+pick_date(under: Widget, day: int, answer: @keep fn) {
+    c = heap.new(Calendar)
+    c.now = today()
+    c.chosen = day
+    c.cursor = if day == NO_DAY { c.now } else { day }
+    c.answer = answer
+    c.w, c.h = sch_popups.calendar_size()
+    fx, fy, _fw, fh = rect_in_layer(under)
+    c.cid = open_over("Choose a date") callback |k: string| { calendar_key(c, k) }
+    ui.canvas_on_resize(c.cid) callback |w: float, h: float| {
+        // under the field, or over it where there is no room
+        c.x = fmax(0.0, fmin(fx, w - c.w))
+        c.y = fmax(0.0, if fy + fh + 4.0 + c.h <= h { fy + fh + 4.0 } else { fy - 4.0 - c.h })
+        paint_calendar(c)
+    }
+    ui.canvas_on_move(c.cid) callback |x: float, y: float| {
+        c.at_x = x
+        c.at_y = y
+        paint_calendar(c)
+    }
+    ui.canvas_on_click(c.cid) callback |x: float, y: float| { press_calendar(c, x, y) }
+}
+
+area(c: *Calendar, name: string) -> Region {
+    return region_named(sch_popups.calendar_areas(c.x, c.y, c.w, c.h), name)!
+}
+
+calendar_buttons(c: *Calendar) -> Spot[] {
+    words_ = look_yes("calendar-step-words")
+    out = make([]Spot, 0)
+    names = strings(["prev", "next", "today", "clear"])
+    labels = strings([if words_ { "Previous" } else { "" }, if words_ { "Next" } else { "" },
+                      "Today", "Clear"])
+    glyphs = strings(["chevron-left", "chevron-right", "", ""])
+    for (i = 0; i < 4; i++) {
+        r = area(c, names[i])
+        out.push(Spot { x: r.x, y: r.y, w: r.w, h: r.h, label: labels[i], glyph: glyphs[i],
+                        kind: "quiet" })
+    }
+    return out
+}
+
+// The place of a day of the month among the 42, or -1.
+day_under(c: *Calendar, x: float, y: float) -> int {
+    g = area(c, "grid")
+    if x < g.x || y < g.y { return -1 }
+    column = ((x - g.x) / g.w) as int
+    line = ((y - g.y) / g.w) as int
+    return if column < 7 && line < 6 { line * 7 + column } else { -1 }
+}
+
+leave(c: *Calendar, day: int) {
+    close_over()
+    answer = c.answer
+    call(answer, day)
+}
+
+press_calendar(c: *Calendar, x: float, y: float) {
+    if x < c.x || x >= c.x + c.w || y < c.y || y >= c.y + c.h {
+        close_over()
+        return
+    }
+    match spot_at(calendar_buttons(c), x, y) {
+        0 -> {
+            c.cursor, _k = month_key(c.cursor, "page-up", c.now)
+            paint_calendar(c)
+        }
+        1 -> {
+            c.cursor, _k = month_key(c.cursor, "page-down", c.now)
+            paint_calendar(c)
+        }
+        2 -> { leave(c, c.now) }
+        3 -> { leave(c, NO_DAY) }
+        _ -> {
+            i = day_under(c, x, y)
+            if i >= 0 { leave(c, month_days(c.cursor)[i]) }
+        }
+    }
+}
+
+calendar_key(c: *Calendar, k: string) {
+    if k == "escape" {
+        close_over()
+        return
+    }
+    if k == "return" || k == " " {
+        leave(c, c.cursor)
+        return
+    }
+    to, known = month_key(c.cursor, k, c.now)
+    if known {
+        c.cursor = to
+        paint_calendar(c)
+    }
+}
+
+paint_calendar(c: *Calendar) {
+    _p = painting(c.cid)
+    none_ = make([]string, 0)
+    sch_popups.draw_calendar(c.x, c.y, c.w, c.h, none_, month_title(c.cursor))
+    buttons = calendar_buttons(c)
+    draw_spots(buttons, spot_at(buttons, c.at_x, c.at_y), -1, -1)
+    g = area(c, "grid")
+    days = month_days(c.cursor)
+    hot = day_under(c, c.at_x, c.at_y)
+    for (i = 0; i < 42; i++) {
+        flags = day_flags(days[i], c.cursor, c.chosen, c.now)
+        if i == hot { flags.push("hover") }
+        sch_popups.draw_day(g.x + g.w * (i % 7), g.y + g.w * (i / 7), g.w, g.w, flags,
+                            "${date_day(days[i])}")
+    }
+    ui.canvas_redraw(c.cid)
+}

@@ -1,0 +1,189 @@
+// sch_popups: tooltips, dialogs, calendars, banners and radio buttons as the
+// style in use draws them. A style with none of its own has the plain ones,
+// in its colors.
+
+exports (
+    draw_tooltip, tooltip_size, draw_radio, radio_size, draw_dialog,
+    dialog_size, dialog_areas, draw_scrim, draw_banner, banner_areas,
+    banner_height, draw_calendar, calendar_size, calendar_areas, draw_day
+)
+
+import sch_frame (Region)
+import sch_look (look)
+import popups_plain
+import popups_interlisp
+import popups_adwaita
+import popups_cons
+import popups_genera
+
+// A widget's hint, in its box.
+draw_tooltip(x: float, y: float, w: float, h: float, flags: string[], text: string) {
+    match look() {
+        "adwaita" -> { popups_adwaita.tooltip(x, y, w, h, flags, text) }
+        "gnome" -> { popups_adwaita.tooltip(x, y, w, h, flags, text) }
+        "cons" -> { popups_cons.tooltip(x, y, w, h, flags, text) }
+        "genera" -> { popups_genera.tooltip(x, y, w, h, flags, text) }
+        "cadr" -> { popups_genera.tooltip(x, y, w, h, flags, text) }
+        "interlisp" -> { popups_interlisp.draw_tooltip(x, y, w, h, flags, text) }
+        _ -> { popups_plain.draw_tooltip(x, y, w, h, flags, text) }
+    }
+}
+
+tooltip_size(text: string) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "adwaita" -> { a, b = popups_adwaita.tooltip_size(text) }
+        "gnome" -> { a, b = popups_adwaita.tooltip_size(text) }
+        "cons" -> { a, b = popups_cons.tooltip_size(text) }
+        "genera" -> { a, b = popups_genera.tooltip_size(text) }
+        "cadr" -> { a, b = popups_genera.tooltip_size(text) }
+        _ -> { a, b = popups_plain.tooltip_size(text) }
+    }
+    return (a, b)
+}
+
+// One of several. Flags: checked, hover, focused, disabled.
+draw_radio(x: float, y: float, w: float, h: float, flags: string[],
+           label: string, hint: string?) {
+    match look() {
+        "adwaita" -> { popups_adwaita.radio(x, y, w, h, flags, label, hint, false) }
+        "gnome" -> { popups_adwaita.radio(x, y, w, h, flags, label, hint, false) }
+        "genera" -> { popups_genera.radio(x, y, w, h, flags, label, hint, false) }
+        "cadr" -> { popups_genera.radio(x, y, w, h, flags, label, hint, false) }
+        _ -> { popups_plain.draw_radio(x, y, w, h, flags, label, hint, false) }
+    }
+}
+
+radio_size(label: string, hint: string?, w: float) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "adwaita" -> { a, b = popups_adwaita.radio_size(label, hint, false, w) }
+        "gnome" -> { a, b = popups_adwaita.radio_size(label, hint, false, w) }
+        _ -> { a, b = popups_plain.radio_size(label, hint, false, w) }
+    }
+    return (a, b)
+}
+
+// A dialog without its buttons.
+draw_dialog(x: float, y: float, w: float, h: float, flags: string[],
+            title: string, message_: string) {
+    match look() {
+        "adwaita" -> { popups_adwaita.dialog(x, y, w, h, flags, title, message_) }
+        "gnome" -> { popups_adwaita.dialog(x, y, w, h, flags, title, message_) }
+        "cons" -> { popups_cons.dialog(x, y, w, h, flags, title, message_) }
+        "genera" -> { popups_genera.dialog(x, y, w, h, flags, title, message_) }
+        "cadr" -> { popups_genera.dialog(x, y, w, h, flags, title, message_) }
+        "interlisp" -> { popups_interlisp.draw_dialog(x, y, w, h, flags, title, message_) }
+        _ -> { popups_plain.draw_dialog(x, y, w, h, flags, title, message_) }
+    }
+}
+
+dialog_size(title: string, message_: string, labels: string[]) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "adwaita" -> { a, b = popups_adwaita.dialog_size(title, message_, labels) }
+        "gnome" -> { a, b = popups_adwaita.dialog_size(title, message_, labels) }
+        "cons" -> { a, b = popups_cons.dialog_size(title, message_, labels) }
+        "genera" -> { a, b = popups_genera.dialog_size(title, message_, labels) }
+        "cadr" -> { a, b = popups_genera.dialog_size(title, message_, labels) }
+        _ -> { a, b = popups_plain.dialog_size(title, message_, labels) }
+    }
+    return (a, b)
+}
+
+// Its title, its message, and a button for each label.
+dialog_areas(x: float, y: float, w: float, h: float, labels: string[]) -> Region[] {
+    return match look() {
+        "adwaita" -> popups_adwaita.dialog_areas(x, y, w, h, labels)
+        "gnome" -> popups_adwaita.dialog_areas(x, y, w, h, labels)
+        "cons" -> popups_cons.dialog_areas(x, y, w, h, labels)
+        "genera" -> popups_genera.dialog_areas(x, y, w, h, labels)
+        "cadr" -> popups_genera.dialog_areas(x, y, w, h, labels)
+        _ -> popups_plain.dialog_areas(x, y, w, h, labels)
+    }
+}
+
+// What dims the rest while a dialog is open.
+draw_scrim(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { popups_adwaita.scrim(x, y, w, h, flags) }
+        "gnome" -> { popups_adwaita.scrim(x, y, w, h, flags) }
+        "cons" -> { popups_cons.scrim(x, y, w, h, flags) }
+        "genera" -> { }
+        "cadr" -> { }
+        _ -> { popups_plain.draw_scrim(x, y, w, h, flags) }
+    }
+}
+
+// A line across the top of a page, with a button or none.
+draw_banner(x: float, y: float, w: float, h: float, flags: string[],
+            title: string, label: string?) {
+    match look() {
+        "adwaita" -> { popups_adwaita.banner(x, y, w, h, flags, title, label) }
+        "gnome" -> { popups_adwaita.banner(x, y, w, h, flags, title, label) }
+        "genera" -> { popups_genera.banner(x, y, w, h, flags, title, label) }
+        "cadr" -> { popups_genera.banner(x, y, w, h, flags, title, label) }
+        _ -> { popups_plain.draw_banner(x, y, w, h, flags, title, label) }
+    }
+}
+
+banner_areas(x: float, y: float, w: float, h: float, title: string, label: string?) -> Region[] {
+    return popups_plain.banner_areas(x, y, w, h, title, label)
+}
+
+banner_height() -> float {
+    return match look() {
+        "adwaita" -> popups_adwaita.banner_height()
+        "gnome" -> popups_adwaita.banner_height()
+        _ -> popups_plain.banner_height()
+    }
+}
+
+// A month, without its days and buttons.
+draw_calendar(x: float, y: float, w: float, h: float, flags: string[], title: string) {
+    match look() {
+        "adwaita" -> { popups_adwaita.calendar(x, y, w, h, flags, title) }
+        "gnome" -> { popups_adwaita.calendar(x, y, w, h, flags, title) }
+        "cons" -> { popups_cons.ui_draw_calendar(x, y, w, h, flags, title) }
+        "genera" -> { popups_genera.calendar(x, y, w, h, flags, title) }
+        "cadr" -> { popups_genera.calendar(x, y, w, h, flags, title) }
+        "interlisp" -> { popups_interlisp.draw_calendar(x, y, w, h, flags, title) }
+        _ -> { popups_plain.draw_calendar(x, y, w, h, flags, title) }
+    }
+}
+
+calendar_size() -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "genera" -> { a, b = popups_genera.calendar_size() }
+        "cadr" -> { a, b = popups_genera.calendar_size() }
+        _ -> { a, b = popups_plain.calendar_size() }
+    }
+    return (a, b)
+}
+
+// The month's title, its week, its grid (whose cells are as wide as it
+// says), and the buttons prev, next, today and clear.
+calendar_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    return match look() {
+        "genera" -> popups_genera.calendar_areas(x, y, w, h)
+        "cadr" -> popups_genera.calendar_areas(x, y, w, h)
+        _ -> popups_plain.calendar_areas(x, y, w, h)
+    }
+}
+
+// A day of it. Flags: selected, today, outside, cursor, hover, disabled.
+draw_day(x: float, y: float, w: float, h: float, flags: string[], label: string) {
+    match look() {
+        "adwaita" -> { popups_adwaita.day(x, y, w, h, flags, label) }
+        "gnome" -> { popups_adwaita.day(x, y, w, h, flags, label) }
+        "cons" -> { popups_cons.day(x, y, w, h, flags, label) }
+        "genera" -> { popups_genera.day(x, y, w, h, flags, label) }
+        "cadr" -> { popups_genera.day(x, y, w, h, flags, label) }
+        _ -> { popups_plain.draw_day(x, y, w, h, flags, label) }
+    }
+}

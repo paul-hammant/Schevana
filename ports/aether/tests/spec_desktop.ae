@@ -101,6 +101,14 @@ write_there(s: string) {
     uidriver.post_ok("/canvas/${canvas_named("A form to run")}/text?s=${url.encode(s)}", "type ${s}")
     settle()
 }
+// How many tasks Tasks says it shows.
+tasks_shown() -> int {
+    for (i = 0; i < 60; i++) {
+        if uidriver.widget_id_by_text("${i} tasks") != 0 { return i }
+    }
+    return -1
+}
+
 // How many menus are open.
 menus_open() -> int {
     v, _e = json.parse(uidriver.get_body("/widgets"))
@@ -474,6 +482,46 @@ main() {
             uidriver.post_ok("/widget/${search_field()}/set_text?v=", "all again")
             settle()
             spec.assert_eq(uidriver.widget_id_by_text("0 tasks"), 0, "some")
+        }
+    }
+
+    spec.describe(fw, "what lies over a window") {
+        spec.it("asks before a task is deleted, and Escape keeps it") callback {
+            // (Tasks is in front, with one chosen)
+            n = tasks_shown()
+            press("Delete")
+            settle()
+            spec.assert_true(named_like("Delete TASK-") != 0, "it asks")
+            press("Escape")
+            settle()
+            spec.assert_eq(tasks_shown(), n, "none is gone")
+            press("Delete")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_eq(tasks_shown(), n - 1, "one is")
+            spec.assert_eq(named_like("Delete TASK-"), 0, "and the question with it")
+        }
+        spec.it("has a calendar, whose keys choose a task's date") callback {
+            at = f(named_like("List: "), "canvas")
+            uidriver.post_ok("/canvas/${at}/click?x=60&y=70", "a task")
+            settle()
+            uidriver.focus_widget(named_like("Due: "))
+            press("space")
+            settle()
+            spec.assert_true(named("Choose a date") != 0, "it is open")
+            press("Home")
+            press("Return")
+            settle()
+            spec.assert_true(named("Due: Today") != 0, "today")
+            uidriver.focus_widget(named("Due: Today"))
+            press("space")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_true(named("Due: Tomorrow") != 0, "a day on")
         }
     }
 

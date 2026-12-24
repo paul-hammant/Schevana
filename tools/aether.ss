@@ -418,6 +418,14 @@
 
 (define (unquasi x)
   (cond [(and (pair? x) (eq? (car x) 'unquote)) (cadr x)]
+        ;; a list and, after its last item, those of another
+        [(and (pair? x) (list? x)
+              (exists (lambda (i) (and (pair? i) (eq? (car i)
+                                                      'unquote-splicing)))
+                      x))
+         (let ([k (- (length x) 1)])
+           `(append (list ,@(map unquasi (list-head x k)))
+                    ,(cadr (list-ref x k))))]
         [(and (pair? x) (list? x) (not (memq 'unquote x)))
          `(list ,@(map unquasi x))]
         [(pair? x) `(cons ,(unquasi (car x))

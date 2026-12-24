@@ -10,12 +10,13 @@ import ui
 import ui (Widget, NO_WIDGET, vstack, hstack, scrollview, spacer, weight,
     width, height, btn)
 import sch_core (*)
-import sch_draw (Ink, ink, faint, blend, readable_on, font)
+import sch_draw (Ink, text_fit, ink, faint, blend, readable_on, font)
 import sch_desktop (*)
 import sch_kit
 import sch_kit (*)
 import sch_tasks
-import sch_tasks (Board, Task, Filter, Node)
+import sch_tasks (Board, Task, Filter, Node, NO_DATE)
+import sch_dialog (ask, pick_date)
 import sch_backlog
 import sch_task_board (*)
 import sch_table (*)
@@ -398,16 +399,25 @@ show_help(v: *View) {
     _c = mono(side, "(move-task! 12 'done)")
 }
 
+ask_delete(v: *View, id: int) {
+    t = sch_tasks.find_task(v.board, id)
+    ask(body(v.pane) as Widget, "Delete ${sch_tasks.label_of(t)}?",
+        "“${text_fit(sch_tasks.title_of(t), 260.0, font("ui"))}” and its checklist will be gone. This cannot be undone.",
+        strings(["Cancel", "Delete"]), 1) callback |i: int| {
+        if i == 1 {
+            sch_tasks.remove(v.board, id)
+            v.stale = true
+        }
+    }
+}
+
 show_details(v: *View, t: *Task) {
     side = v.side as int
     id = t.id
     hstack(side, 6) {
         _l = faintly(sch_tasks.label_of(t))
         spacer()
-        _d = press("Delete") callback {
-            sch_tasks.remove(v.board, id)
-            v.stale = true
-        }
+        _d = press("Delete") callback { ask_delete(v, id) }
     }
     v.title = field(side, "Title", "plain") callback |s: string| {
         if s != t.title {
@@ -430,6 +440,18 @@ show_details(v: *View, t: *Task) {
              sch_task_cells.named(sch_tasks.priorities()), t.priority) callback |s: string| {
         t.priority = s
         v.stale = true
+    }
+    hstack(side, 6) {
+        name = faintly("Due")
+        ui.style_width(name, 64)
+        now = sch_tasks.today()
+        due = date_button("Due", if t.due == NO_DATE { "" } else { sch_tasks.due_label(t, now) }) callback |under: Widget| {
+            pick_date(under, t.due) callback |day: int| {
+                t.due = day
+                v.stale = true
+            }
+        }
+        ui.style_weight(due, 1)
     }
     hstack(side, 6) {
         name = faintly("Assignee")
@@ -556,10 +578,7 @@ key(v: *View, k: string) {
         "right" -> { across(v, t, 1) }
         "left" -> { across(v, t, -1) }
         "return" -> { ui.focus(v.title) }
-        "delete" -> {
-            sch_tasks.remove(v.board, t.id)
-            v.stale = true
-        }
+        "delete" -> { ask_delete(v, t.id) }
         _ -> { }
     }
 }
