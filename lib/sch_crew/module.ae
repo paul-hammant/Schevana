@@ -1,35 +1,15 @@
 // sch_crew: a loop shared out among threads, as Schevana's crew does it. The
-// caller takes a share itself and gets control back once every share is done.
+// caller takes shares too, and gets control back once every share is done.
 
 exports (crew_shares)
 
 import std.worker
-import std.sync
-import sch_core (*)
 
 const HANDS: int = 4
 
 // Calls part(from, to) for each share of 0 up to n. The shares run at the
 // same time, so a share may read what all of them see and write only cells
-// of its own. The window's own loop delivers a finished job, which is why
-// this counts the shares rather than waiting for the pool, which would wait
-// for that loop.
+// of its own.
 crew_shares(n: int, part: @keep fn) {
-    left = sync.atomic_new(0)
-    for (k = 1; k < HANDS; k++) {
-        from = n * k / HANDS
-        to = n * (k + 1) / HANDS
-        sync.atomic_add(left, 1)
-        started = worker.run(|| {
-            call(part, from, to)
-            sync.atomic_sub(left, 1)
-        }, |_r: @keep ptr| { })
-        if !started {
-            call(part, from, to)
-            sync.atomic_sub(left, 1)
-        }
-    }
-    call(part, 0, n / HANDS)
-    while sync.atomic_load(left) > 0 { sleep(0) }
-    sync.atomic_free(left)
+    _all = worker.shares(HANDS, |k: int| { call(part, n * k / HANDS, n * (k + 1) / HANDS) })
 }
