@@ -59,17 +59,26 @@ What has been fixed is taken out: the history of this file has it.
   and `n.a` give `request for member 'a' in something not a structure or union`.
   With the two the other way round Aether's own checker says what is wrong.
 
-## Aether: missing
+## Aether: the build
 
-- **A program can't have a variable for each thread.** A module's `var` is every
-  thread's. `std` has thread-locals of its own, but a program that runs one
-  interpreter on several threads must call `pthread_getspecific` by `extern`, as
-  `sch_lisp` does, which isn't Windows'. A `@thread_local var` would do.
+- **The build cache misses a change to a file that an `@source` file
+  includes.** With `lib/withc/module.ae` naming `@source("answer.c")`, and
+  `answer.c` beginning `#include "inner.c"`, a change to `inner.c` builds the
+  old program again; `ae cache clear` brings the new one. A change to
+  `answer.c` itself is seen. aether-ui's backends include their driver so.
 
 ## Aether: the guide
 
 - The guide to closures says that they capture by value. Closures share a
   local that one of them sets, which is what a program wants of them.
+
+## aether-ui: bugs
+
+- **The driver's `/widgets` is no JSON once a long text is cut inside a
+  character.** A widget's text is copied into 1023 bytes, and half a UTF-8
+  character went out as it was, so every lookup of a spec's found nothing from
+  then on. Fixed in `vendor/aether-ui` here, in a commit of its own with a spec
+  that fails without it (`textarea_demo`), to be taken upstream.
 
 ## aether-ui: missing
 
