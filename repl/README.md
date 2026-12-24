@@ -1,6 +1,6 @@
 # REPL
 
-A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole, and Tab completes a name by its parts. What was said can be copied, and whatever is typed or pasted goes to the form. `(repl 'thread)` opens one whose forms a thread evaluates, so that a long one holds nothing up.
+A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole, and Tab completes a name by its parts. What was said can be copied, and whatever is typed or pasted goes to the form. A form is a process, which has a turn between the desktop's frames, so that an endless one holds nothing up; `(spawn 'x (lambda () ...))` begins one of its own, and `(sleep-ms 200)` waits in it. `(repl 'thread)` opens a REPL whose forms a thread evaluates.
 
 The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/REPL.md)).
 
@@ -16,8 +16,8 @@ The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevan
 |---|---|
 | Original | `schevana/apps/repl.sls` |
 | Port | [`app_repl.ae`](app_repl.ae), by hand; the Scheme is [`sch_lisp`](../lib/sch_lisp/module.ae), and what it can reach [`sch_world`](../lib/sch_world/module.ae) |
-| Stands on | `sch_lisp`, `sch_vat`, `sch_edit`, `sch_write`, `sch_complete` |
-| Checked by | oracle `edit`, `complete`; unit `spec_lisp`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
+| Stands on | `sch_lisp`, `sch_proc`, `sch_vat`, `sch_edit`, `sch_write`, `sch_complete` |
+| Checked by | oracle `edit`, `complete`; unit `spec_lisp`, `spec_proc`, `spec_fiber`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -58,13 +58,13 @@ The port's:
 build/schevana REPL
 ```
 
-Ctrl+Shift+C copies what is selected, in what was said or in the form; Ctrl+V pastes into the form; Ctrl+L clears; a right press has a menu of them. On a thread, Ctrl+C stops what runs and what waits.
+Ctrl+Shift+C copies what is selected, in what was said or in the form; Ctrl+V pastes into the form; Ctrl+L clears; a right press has a menu of them. Ctrl+C stops what runs and what waits.
 
 Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_lisp` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts, and stops an endless form on a thread. What isn't there: macros, libraries, and redefining the running system.
+1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_lisp` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts, and stops an endless form, in the world and on a thread. What isn't there: macros, libraries, and redefining the running system.
 
 ## The pictures
 

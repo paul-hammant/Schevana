@@ -73,9 +73,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   shared with it. A REPL sends it text and gets text back, so a program can't
   send it a job as Schevana's `vat-send!` does, and there is no pool of threads
   to set the size of. A name is shared under itself, and the Debug REPL says a
-  frame's variables but evaluates nothing in it, and hears nothing of what went
-  wrong on a thread.
-- What the other REPLs' forms make is never freed; a thread's is.
+  frame's variables but evaluates nothing in it.
+- A form is a process, as in Schevana, and has a turn of some milliseconds
+  between frames; but a window's own handlers are Aether's, with no watchdog to
+  stop one that loops.
 - The paints of Rings, Prism Relay and Boids 3D run on the GPU. The flock's own
   compute shaders, a step of it and each bird's place on the screen, still run
   on the CPU, on four threads.
@@ -86,7 +87,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band,
   as nothing here can tell them apart. Late is past one and a half sixtieths
-  of a second on any screen. It has no processes to list yet.
+  of a second on any screen.
 - Pipeline has a window's records, not the whole screen's, and no GPU to look
   into: no costs by drawer, no refreshes, no memory.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,

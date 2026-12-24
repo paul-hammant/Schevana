@@ -103,6 +103,10 @@ def wave(x0, y0, w, high, times):
 
 # The picture's file, the style, what is opened, the window that is shown (or
 # "" for the whole desktop), and what is done first.
+# Two processes, and Monitor to see them with.
+BUSY = ["(spawn 'busy (lambda () (let l () (l))))",
+        "(spawn 'nap (lambda () (sleep-ms 60000)))", "(monitor)"]
+
 SHOTS = [
     ("desktop.png", "spine", ["Life", "Rings", "Tasks", "REPL"], "",
      lambda d: (d.press_in("Life", "h"), d.run("(map window-title (windows))", "(tile-windows!)"),
@@ -121,8 +125,10 @@ SHOTS = [
     ("fireflies/fireflies.png", "spine", ["Fireflies"], "Fireflies", lambda d: d.wait(4)),
     ("life/life.png", "spine", ["Life"], "Life",
      lambda d: (d.press_in("Life", "h"), d.wait(3))),
-    ("monitor/monitor.png", "spine", ["Rings", "Clock", "Monitor"], "Monitor",
-     lambda d: (d.press("Flags"), d.press("Ticks"), d.wait(6))),
+    ("monitor/monitor.png", "spine", ["Clock", "REPL"], "Monitor",
+     lambda d: (d.run(*BUSY), d.wait(4))),
+    ("monitor/monitor_ticks.png", "spine", ["Clock", "REPL"], "Monitor",
+     lambda d: (d.run(*BUSY), d.press("Flags"), d.press("Ticks"), d.wait(6))),
     ("pipeline/pipeline.png", "spine", ["Clock", "Pipeline"], "Pipeline",
      lambda d: (d.click("Picture", 134, 150), d.wait(1))),
     ("pipeline/pipeline_heat.png", "spine", ["Fireflies", "Pipeline"], "Pipeline",

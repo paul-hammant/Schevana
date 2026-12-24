@@ -5,7 +5,7 @@
 #   ./build.sh --driver   build/driven, which the desktop's specs and the
 #                         screenshots drive over HTTP
 #
-# It needs Aether (ae) on the path, 0.1025.0 or later, and what aether-ui
+# It needs Aether (ae) on the path, 0.1027.0 or later, and what aether-ui
 # needs: GTK 4 on Linux.
 cd "$(dirname "$0")" || exit 1
 out=build/schevana
