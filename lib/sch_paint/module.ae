@@ -1,0 +1,77 @@
+// sch_paint: a window whose drawing lies over a paint that the GPU runs, or,
+// where there is none, over the same paint run here.
+//
+//   content(p) {
+//       u = paint_under(shader) callback |w: float, h: float| {
+//           if paints_here(s.under) { ... }    // on the CPU
+//           draw_text(...)                     // over it, either way
+//       }
+//       s.under = u
+//       paint_given(u) callback |k: float| {
+//           _t = gpu.set_float(u.view.shader, "t", now)
+//       }
+//       each(16) callback { paint_again(u) }
+//   }
+//
+// SCHEVANA_GPU=off has every paint run here, for a GPU that draws them wrong.
+//
+// k is how many of the screen's own pixels one of the window's is.
+
+exports (Under, paint_under, paint_given, paints_here, paint_again)
+
+import std.heap
+import std.os
+import ae3d.gpu (GpuShader)
+import sch_desktop (*)
+import sch_gpu (*)
+
+struct Under {
+    pane: *Pane
+    view: *GpuView      // null where there is no GPU
+    give: fn
+    gives: bool
+    was_here: bool      // who painted it last
+}
+
+gpu_wanted() -> bool {
+    said = os.getenv("SCHEVANA_GPU")
+    return said == null || said != "off"
+}
+
+paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
+    u = heap.new(Under)
+    u.pane = _ctx as *Pane
+    if !gpu_wanted() || !gpu_here() {
+        surface(_ctx, draw)
+        return u
+    }
+    surface_over(_ctx, |below: ptr| {
+        u.view = gpu_view(below, shader)
+        before_each(u.view) callback {
+            wide, _h = gpu_size(u.view)
+            width, _g = pane_size(u.pane)
+            if u.gives { call(u.give, wide as float / (if width > 1.0 { width } else { 1.0 })) }
+        }
+    }, draw)
+    return u
+}
+
+// Called before each time the GPU paints: the time to give the shader what it
+// is to show.
+paint_given(u: *Under, give: @keep fn) {
+    u.give = give
+    u.gives = true
+}
+
+// Whether the window has to paint it itself.
+// (Not before it is made.)
+paints_here(u: *Under) -> bool { return u != null && (u.view == null || gpu_failed(u.view) != "") }
+
+// The paint has changed.
+paint_again(u: *Under) {
+    here = paints_here(u)
+    // what lies over the paint may have the CPU's in it
+    if here != u.was_here { repaint(u.pane) }
+    u.was_here = here
+    if here { repaint(u.pane) } else { gpu_draw(u.view) }
+}
