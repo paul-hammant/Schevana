@@ -66,11 +66,12 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   and to define things, with no macros, libraries or live redefinition of the
   system. Its environments are of Schevana's kinds: a sandbox, a private and a
   pure namespace have Scheme and what is shared with them, and none changes
-  what it was given. A thread's environment has Scheme alone: nothing can be
-  shared with it. A REPL sends it text and gets text back, so a program can't
-  send it a job as Schevana's `vat-send!` does, and there is no pool of threads
-  to set the size of. A name is shared under itself, and the Debug REPL says a
-  frame's variables but evaluates nothing in it.
+  what it was given. What is shared with a thread's environment is a copy of
+  what it is then, where another's is live. `vat-send!` calls a procedure of the
+  vat's by its name: there are no worklets, and no pool of threads to set the
+  size of. The Debug REPL is another thing than Schevana's, which is a socket
+  for programs outside: it shows what went wrong last, and evaluates among the
+  variables of any procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
   between frames; but a window's own handlers are Aether's, with no watchdog to
   stop one that loops.

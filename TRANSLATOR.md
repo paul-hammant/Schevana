@@ -95,6 +95,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_gpu`, `sch_shade` | a shader over a box of a window, drawn by the GPU, and the words and lists a paint needs besides ae3d's | yes |
 | `sch_paint` | a window drawn over a paint, on the GPU or, where there is none, here | yes |
 | `sch_proc`, `sch_fiber` | processes: forms that run a turn at a time, and the stacks they rest on | yes |
+| `sch_envs` | what a form says of environments and their threads: `env-fork`, `vat-send!`, `proc-wait` | yes |
 | `sch_vat` | an environment whose forms a thread of its own evaluates, and its jobs | yes |
 | `sch_grid`, `sch_grid_view` | GNOME's app grid: its keys and pages, and showing it | yes |
 | `sch_page` | a page that scrolls, by the bar that the style draws | yes |
