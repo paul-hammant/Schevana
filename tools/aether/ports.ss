@@ -369,6 +369,117 @@
       '("        _ -> Rule { from: \"\", into: \"\", t: 0.0 }" "    }" "}"))
      "\n")))
 
+;; What Settings can change: the options each style honors, from its own list
+;; or the common ones, those of its behaviors that the port has, and the
+;; colors by group.
+(data-port! 'sch_options
+  (lambda ()
+    (define settings-file "schevana/apps/settings.sls")
+    (define common (cadr (made-value "schevana/core/theme.sls"
+                                     'common-options)))
+    ;; a palette for the dark needs the system's word on it, and a typeface
+    ;; the toolkit's
+    (define left-out '(palette-dark ui-font mono-font))
+    (define behaviors
+      (let ([has '(menu-hover scrollbar-show)])
+        (filter (lambda (o) (memq (car o) has))
+                (cadr (made-value settings-file 'settings-behaviors)))))
+    (define (settings-of name)
+      (pairs-of (cdddr (car (forms-of 'define-style
+                                      (list (style-file name)))))))
+    ;; a setting's value in the style or in the one it is made from
+    (define (given name key)
+      (let* ([ps (settings-of name)] [quoted (list 'quote key)]
+             [own (assoc quoted ps)] [parent (assoc ''parent ps)])
+        (cond [own (cdr own)]
+              [parent (given (cadr (cdr parent)) key)]
+              [else #f])))
+    ;; its list is Scheme, over the common options' names
+    (define (options name)
+      (let* ([x (given name 'options)]
+             [os (if x (eval `(let ([common-options ',common]) ,x))
+                     (map car common))])
+        (remp (lambda (o) (memq (car o) left-out))
+              (append (map (lambda (o) (if (pair? o) o (assq o common))) os)
+                      behaviors))))
+    (define (choice c)
+      (format "~a|~a" (car c)
+              (let ([v (cdr c)]) (if (number? v) (number->string v) v))))
+    (define (line name o)
+      (let ([kind (cddr o)] [own? (not (or (assq (car o) common)
+                                           (assq (car o) behaviors)))])
+        (format (string-append "        \"~a/~a\" -> option(\"~a\", \"~a\", "
+                               "\"~a\", ~a, ~a, \"~a\")")
+                name (car o) (car o) (cadr o)
+                (cond [(assq (car o) behaviors) "Behavior"]
+                      [own? "Own"]
+                      [(memq (car kind) '(palette color)) "Colors"]
+                      [(eq? (car kind) 'wallpaper) "Desktop"]
+                      [(memq (car o) '(ui-font-size mono-font-size)) "Text"]
+                      [else "Shape"])
+                (if (number? (car kind)) (number-text (car kind) 'float) "0.0")
+                (if (number? (car kind)) (number-text (cadr kind) 'float)
+                    "0.0")
+                (cond [(list? (car kind))
+                       (join-strings
+                        (map choice
+                             ;; the bar in the margin goes with the Lisp
+                             ;; machines' clicks, which are their styles'
+                             (remp (lambda (c) (eq? (cdr c) 'bar))
+                                   (car kind)))
+                        "|")]
+                      [(eq? (car kind) 'wallpaper)
+                       (join-strings
+                        (map (lambda (f)
+                               (format "~a|~a" (caddr f) (cadr f)))
+                             (forms-of 'define-wallpaper
+                                       (files-in "schevana/wallpapers")))
+                        "|")]
+                      [else ""]))))
+    (define groups
+      (cadr (find (lambda (x) (equal? (car x) ''color-groups))
+                  (map cdr (forms-of 'theme-default! (list settings-file))))))
+    (join-strings
+     (append
+      (data-header "schevana/styles and schevana/apps/settings.sls"
+                   "What can be changed of each style: its options, by group,"
+                   "and the colors.")
+      '("" "exports (Option, option_keys, style_option, color_groups)" ""
+        "// An option: from lo to hi for a number, or its choices, each its"
+        "// title and its value."
+        "struct Option { key: string, title: string, group: string, lo: float,"
+        "                hi: float, choices: string }"
+        ""
+        "option(key: string, title: string, group: string, lo: float,"
+        "       hi: float, choices: string) -> Option {"
+        "    return Option { key: key, title: title, group: group, lo: lo,"
+        "                    hi: hi, choices: choices }"
+        "}" ""
+        "// The options that a style honors, their keys with a space between."
+        "option_keys(style: string) -> string {" "    return match style {")
+      (map (lambda (n)
+             (format "        \"~a\" -> \"~a\"" n
+                     (join-strings (map (lambda (o) (symbol->string (car o)))
+                                        (options n))
+                                   " ")))
+           style-names)
+      '("        _ -> \"\"" "    }" "}" ""
+        "style_option(style: string, key: string) -> Option {"
+        "    return match \"${style}/${key}\" {")
+      (apply append
+             (map (lambda (n) (map (lambda (o) (line n o)) (options n)))
+                  style-names))
+      '("        _ -> option(\"\", \"\", \"\", 0.0, 0.0, \"\")" "    }" "}"
+        ""
+        "// The colors, by group: a title in capitals, then its keys."
+        "color_groups() -> string[] {" "    out = make([]string, 0)")
+      (apply append
+             (map (lambda (g)
+                    (map (lambda (x) (format "    out.push(\"~a\")" x)) g))
+                  (cadr groups)))
+      '("    return out" "}"))
+     "\n")))
+
 ;; The demos' backlog: each add-task! is a task with what is said of it in
 ;; its block, then what waits for what and where each goes.
 (data-port! 'sch_backlog

@@ -4,8 +4,8 @@
 
 exports (
     look, set_look, look_text, look_number, look_yes, look_names, look_title,
-    look_version, look_alias, look_family, ui_family, set_look_number,
-    own_numbers
+    look_version, look_alias, look_family, ui_family, change_of, change_in, set_change, drop_change,
+    forget_changes, changes_of, set_change_in, changed_styles
 )
 
 import std.string
@@ -14,9 +14,11 @@ import sch_looks
 
 var style: string = "spine"
 var version: int = 0
-// numbers changed by hand, over the style's
-var own_keys: string[] = []
-var own_values: float[] = []
+// What was changed by hand, each for one style: its key and its value, as
+// text. A color's key is "color:accent".
+var ch_styles: string[] = []
+var ch_keys: string[] = []
+var ch_values: string[] = []
 
 look() -> string { return style }
 look_version() -> int { return version }
@@ -31,13 +33,66 @@ set_look(name: string) -> bool {
     return true
 }
 
-// The numbers changed by hand, and their keys.
-own_numbers() -> (string[], float[]) {
+// ---- what was changed by hand
+
+place_of(name: string, key: string) -> int {
+    for (i = 0; i < ch_keys.len; i++) {
+        if ch_keys[i] == key && ch_styles[i] == name { return i }
+    }
+    return -1
+}
+
+// What key was changed to in the style in use, or "".
+change_of(key: string) -> string { return change_in(style, key) }
+change_in(name: string, key: string) -> string {
+    i = place_of(name, key)
+    return if i < 0 { "" } else { ch_values[i] }
+}
+
+set_change(key: string, value: string) { set_change_in(style, key, value) }
+set_change_in(name: string, key: string, value: string) {
+    version = version + 1
+    i = place_of(name, key)
+    if i >= 0 {
+        ch_values[i] = value
+        return
+    }
+    ch_styles.push(name)
+    ch_keys.push(key)
+    ch_values.push(value)
+}
+
+// The keys that were changed in a style, the first first.
+changes_of(name: string) -> string[] {
+    out = make([]string, 0)
+    for (i = 0; i < ch_keys.len; i++) { if ch_styles[i] == name { out.push(ch_keys[i]) } }
+    return out
+}
+changed_styles() -> string[] {
+    out = make([]string, 0)
+    for s in ch_styles { if !has_text(s, out) { out.push(s) } }
+    return out
+}
+
+// Key is the style's own again.
+drop_change(key: string) { keep_changes(style, key) }
+forget_changes(name: string) { keep_changes(name, "") }
+
+// Keeps all but those of a style: its key, or every one for "".
+keep_changes(name: string, key: string) {
+    version = version + 1
+    styles = make([]string, 0)
     keys = make([]string, 0)
-    values = make([]float, 0)
-    for k in own_keys { keys.push(k) }
-    for v in own_values { values.push(v) }
-    return (keys, values)
+    values = make([]string, 0)
+    for (i = 0; i < ch_keys.len; i++) {
+        if ch_styles[i] == name && (key == "" || ch_keys[i] == key) { continue }
+        styles.push(ch_styles[i])
+        keys.push(ch_keys[i])
+        values.push(ch_values[i])
+    }
+    ch_styles = styles
+    ch_keys = keys
+    ch_values = values
 }
 
 // The style in use, then its parent, then its parent's.
@@ -54,6 +109,10 @@ look_family() -> string[] {
 default_text(key: string) -> string {
     return match key {
         "corner-radius" -> "9"
+        "label-group-font" -> "ui-bold"
+        "ui-font-size" -> "13"
+        "mono-font-size" -> "14"
+        "palette" -> "tokyo-night"
         "title-height" -> "30"
         "shadow" -> "14"
         "scrollbar-side" -> "right"
@@ -104,8 +163,11 @@ default_text(key: string) -> string {
     }
 }
 
-// What the style sets key to, as text: "" if nothing does.
+// What key is in the style, as text, with what was changed over it: "" if
+// nothing sets it.
 look_text(key: string) -> string {
+    mine = change_of(key)
+    if mine != "" { return mine }
     for s in look_family() {
         v = sch_looks.style_setting(s, key)
         if v != "" { return v }
@@ -123,23 +185,8 @@ look_alias(key: string) -> string {
 look_yes(key: string) -> bool { return look_text(key) == "yes" }
 
 look_number(key: string) -> float {
-    for (i = 0; i < own_keys.len; i++) {
-        if own_keys[i] == key { return own_values[i] }
-    }
     v, err = string.to_float(look_text(key))
     return if err == "" { v } else { 0.0 }
-}
-
-set_look_number(key: string, v: float) {
-    version = version + 1
-    for (i = 0; i < own_keys.len; i++) {
-        if own_keys[i] == key {
-            own_values[i] = v
-            return
-        }
-    }
-    own_keys.push(key)
-    own_values.push(v)
 }
 
 // The face the style sets text in: a bitmap font of its own, or "" for the

@@ -35,6 +35,8 @@ For Aether's and aether-ui's maintainers, as seen at the commits in
   field can't be read aloud or edited by a screen reader's keys.
 - A canvas can't be asked its size: whoever draws on it keeps what
   `canvas_on_resize` said last.
+- A `scrollview` can't be asked or told how far it is scrolled, nor to hide
+  its bar, so a page can't have a scroll bar drawn in the style of the rest.
 - The pointer's real motion is ignored while the driver is on, so what follows
   it (hover, a drag) can be driven only through the canvas's own routes.
 

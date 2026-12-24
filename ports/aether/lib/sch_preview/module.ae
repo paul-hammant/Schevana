@@ -1,0 +1,49 @@
+// sch_preview: a style in small: its wallpaper and a focused window in its
+// frame that holds a button, a check box and a field, all drawn by the
+// style's own procedures at half their size, as Schevana's Settings has it.
+
+exports (draw_style_preview)
+
+import sch_bars (fill_wallpaper)
+import sch_controls
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (Frame, ui_control_height)
+import sch_look (*)
+import sch_style (*)
+import sch_tables
+import sch_theme
+
+// The style named, in a palette of its own choosing for "". The style in use
+// is another for as long as this draws.
+draw_style_preview(name: string, palette: string, x: float, y: float, w: float, h: float) {
+    was = look()
+    _u = use_style(name)
+    if palette != "" {
+        _p = sch_theme.set_palette(palette)
+        refresh_colors()
+    }
+    fill_wallpaper(x, y, w, h, look_text("wallpaper"), ink("desktop-top"), ink("desktop-bottom"))
+    push_clip(x, y, w, h)
+    push_shift(x, y)
+    push_scale(0.5)
+    win = Frame { app: "", title: "Preview", w: 2.0 * w - 32.0, h: 2.0 * h - 28.0,
+                  maximized: false, covered: false, pop_up: false, icon: true }
+    draw_back(win, 16.0, 14.0, true, "", "")
+    l, t, r, _b = frame_insets(win)
+    inside_(16.0 + l, 14.0 + t, win.w - l - r)
+    draw_over(win, 16.0, 14.0, true, "", "")
+    pop_frame()
+    pop_frame()
+    pop_frame()
+    _b2 = use_style(was)
+}
+
+inside_(x: float, y: float, w: float) {
+    none_ = make([]string, 0)
+    h = ui_control_height()
+    room = w - 28.0
+    sch_controls.draw_button(x + 14.0, y + 12.0, fmin(room, 120.0), h, none_, "Button", "")
+    sch_controls.draw_checkbox(x + 14.0, y + 20.0 + h, room, h, strings(["checked"]), "Checkbox")
+    sch_tables.draw_field(x + 14.0, y + 28.0 + 2.0 * h, room, h, none_)
+}

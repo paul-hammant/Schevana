@@ -11,8 +11,8 @@
 exports (
     swatch, turn_off,
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
-    slide, slide_shows, switch_row, tint, ground, ink_of, entry, Slide,
-    slide_set, line_of, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
+    slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
+    slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
     field_set
 )
 
@@ -24,6 +24,8 @@ import sch_core (*)
 import sch_desktop (typing, works_by_key, open_choices, tip_shows, tip_goes)
 import sch_popups
 import sch_write (*)
+import sch_label (*)
+import sch_look (look_text)
 import sch_menu (Entry, separator)
 import sch_menu
 import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height)
@@ -31,12 +33,12 @@ import sch_frame (theme)
 import sch_boards
 import sch_tables
 import sch_draw (Ink, ink, faint, blend, readable_on, font, painting, push_shift,
-    pop_frame)
+    pop_frame, text_fit)
 import sch_controls (*)
 import sch_look (look_number)
 
 tint(w: Widget, c: Ink) -> Widget {
-    ui.style_text_color(w, c.r, c.g, c.b)
+    label_color(w, c)
     return w
 }
 
@@ -68,30 +70,15 @@ card(_ctx: ptr) -> Widget {
     return w
 }
 
-line_of(_ctx: ptr, size: float, s: string, c: Ink) -> Widget {
-    w = text(_ctx, s)
-    // the theme's sizes are pixels, and a widget's points
-    ui.style_font_size(w, 0.75 * size)
-    ui.text_anchor(w, "start")
-    return tint(w, c)
-}
-
+// A group's title, in the style's font for one.
 heading(_ctx: ptr, s: string) -> Widget {
-    w = line_of(_ctx, 17.0, s, ink("text"))
-    ui.style_font_bold(w)
-    return w
+    return label(_ctx, s, look_text("label-group-font"), ink("text"))
 }
-says(_ctx: ptr, s: string) -> Widget {
-    return line_of(_ctx, font("ui").size, s, ink("text"))
-}
+says(_ctx: ptr, s: string) -> Widget { return label(_ctx, s, "ui", ink("text")) }
 faintly(_ctx: ptr, s: string) -> Widget {
-    return line_of(_ctx, font("ui-small").size, s, ink("text-dim"))
+    return label(_ctx, s, "ui-small", ink("text-dim"))
 }
-mono(_ctx: ptr, s: string) -> Widget {
-    w = line_of(_ctx, font("mono-small").size, s, ink("accent"))
-    ui.style_font_family(w, "monospace")
-    return w
-}
+mono(_ctx: ptr, s: string) -> Widget { return label(_ctx, s, "mono-small", ink("accent")) }
 
 // A picker, in the colors of a button.
 choices(w: Widget) -> Widget { return dressed(w, ink("bg-3"), ink("text")) }
@@ -477,7 +464,7 @@ swatch(_ctx: ptr, c: Ink, cb: fn) -> Widget {
 
 // A small rounded label, tinted.
 pill(_ctx: ptr, s: string, c: Ink) -> Widget {
-    w = line_of(_ctx, 11.0, s, ink("text"))
+    w = hstack(_ctx, 0) { _t = label(s, "ui-small", ink("text")) }
     _g = ground(w, blend(ink("bg-2"), c, 0.35), 8.0)
     ui.edge_insets(w, 2.0, 8.0, 2.0, 8.0)
     return w
@@ -590,13 +577,13 @@ paint_field(f: *Field) {
 }
 
 // A row of a label, a slider and what the slider says.
-struct Slide { bar: Widget, readout: Widget }
+struct Slide { row: Widget, name: Widget, bar: Widget, readout: Widget }
 
 slide(_ctx: ptr, label: string, lo: float, hi: float, v: float,
         cb: @keep fn) -> Slide {
     row = hstack(_ctx, 8)
     name = says(row as int, label)
-    ui.style_width(name, 130)
+    label_width(name, 130)
     c = new_control(row as int, SLIDER, label, 120.0, 24.0, cb)
     c.lo = lo
     c.hi = hi
@@ -605,12 +592,12 @@ slide(_ctx: ptr, label: string, lo: float, hi: float, v: float,
     ui.style_weight(bar, 1)
     _w = ui.fill_width(bar)
     out = says(row as int, "")
-    ui.style_width(out, 64)
-    ui.text_anchor(out, "end")
-    return Slide { bar: bar, readout: out }
+    label_width(out, 64)
+    label_right(out)
+    return Slide { row: row, name: name, bar: bar, readout: out }
 }
 
-slide_shows(s: Slide, readout: string) { ui.set_text(s.readout, readout) }
+slide_shows(s: Slide, readout: string) { label_set(s.readout, readout) }
 // Shows v, and says nothing of it to whoever listens to the slider.
 slide_set(s: Slide, v: float) {
     c = control_of(s.bar)
@@ -620,8 +607,16 @@ slide_set(s: Slide, v: float) {
 }
 
 switch_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {
-    w, h = switch_size(label)
-    c = new_control(_ctx, SWITCH, label, w, h, cb)
+    return switch_within(_ctx, label, on, 100000.0, cb)
+}
+
+// In so much room: a label that is too long for it ends in "…".
+switch_within(_ctx: ptr, label: string, on: bool, room: float, cb: @keep fn) -> Widget {
+    bare, _h = switch_size("")
+    shown = text_fit(label, room - bare - 2 * RING, font("ui"))
+    w, h = switch_size(shown)
+    c = new_control(_ctx, SWITCH, shown, w, h, cb)
+    ui.a11y_label(c.face, label)
     c.on = on
     paint_control(c)
     return c.face

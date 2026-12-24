@@ -13,6 +13,7 @@ import sch_core (*)
 import sch_draw (Ink, ink, font)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_label (*)
 import sch_write (*)
 import sch_complete
 import sch_lisp
@@ -117,7 +118,7 @@ evaluate(s: *Session, form: string) {
     // the form may have closed its own window
     if find_pane(shell(), pane_id_of(s)) != null {
         write(s.typed, "")
-        ui.set_text(s.offers, "")
+        label_set(s.offers, "")
         show(s)
     }
 }
@@ -156,7 +157,7 @@ complete(s: *Session) {
     if word == "" { return }
     names = sch_complete.rank(word, sch_lisp.names_of(s.env))
     if names.len == 0 {
-        ui.set_text(s.offers, "No completions")
+        label_set(s.offers, "No completions")
         return
     }
     shared = sch_complete.shared_start(word, names)
@@ -168,7 +169,7 @@ complete(s: *Session) {
     for (i = 0; i < imin(7, names.len); i++) {
         offers = if i == 0 { names[0] } else { "${offers}   ${names[i]}" }
     }
-    ui.set_text(s.offers, if names.len == 1 { "Sole completion" } else { offers })
+    label_set(s.offers, if names.len == 1 { "Sole completion" } else { offers })
 }
 
 press_key(s: *Session, key: string, mods: int) -> int {

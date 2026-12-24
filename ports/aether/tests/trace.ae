@@ -25,6 +25,7 @@ import sch_boards
 import sch_tables
 import sch_popups
 import sch_charts
+import sch_hues (*)
 import sch_charts (Bar, Rule, Part, Series, part)
 import sch_popup_words
 import sch_text_draw (*)
@@ -451,6 +452,26 @@ say_dialog(title: string, words_: string, labels: string[]) {
     say_areas(sch_popups.dialog_areas(10.0, 20.0, w, h, labels))
     sch_popups.draw_dialog(10.0, 20.0, w, h, make([]string, 0), title, words_)
     print_drawing()
+}
+
+hues() {
+    colors = make([]int, 0)
+    for c in [0, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff, 0xff00ff] { colors.push(c) }
+    for (i = 0; i < 200; i++) {
+        let big: long = (i + 1) as long * 7919 * 613
+        colors.push((big % 16777216) as int)
+    }
+    for c in colors {
+        h, s, l = hsl_of(c)
+        println("hsl ${c} ${n2(h)} ${n2(s)} ${n2(l)}")
+    }
+    for (h = 0; h <= 380; h += 23) {
+        for s in [0.0, 0.37, 1.0] {
+            for l in [0.0, 0.21, 0.5, 0.83, 1.0] {
+                println("color ${color_from_hsl(h as float, s, l)}")
+            }
+        }
+    }
 }
 
 charts() {
@@ -1045,6 +1066,7 @@ main() {
         "tables" -> { tables() }
         "popups" -> { popups() }
         "charts" -> { charts() }
+        "hues" -> { hues() }
         "edit" -> { edits() }
         "cards" -> { cards() }
         "frames" -> { frames() }

@@ -90,6 +90,9 @@ scheme --script tools/aether.ss --all
 | `sch_popups` | dialogs, calendars, tooltips, banners and radio buttons in the style in use | |
 | `sch_profile` | whose time each tick was, and which came late: what Monitor tells | yes |
 | `sch_charts` | stacked bars, lines, a sparkline and a legend, in the style's colors or patterns | |
+| `sch_label` | text to read, the toolkit's or drawn in a style's bitmap font | |
+| `sch_options` | what can be changed of each style, written from Schevana's own lists | |
+| `sch_hues`, `sch_preview` | a color's hue, saturation and lightness; a style in small | |
 | `sch_saved` | the look, kept from one run to the next with `std.recoverable` | |
 | `sch_text` | text wrapped in rows as Schevana's editor wraps it | yes |
 | `app_*` | an app each | |
@@ -104,7 +107,7 @@ ports/aether/tests/run.sh
 - **oracle**: `oracle.ss` runs Schevana's own libraries in Chez and prints
   what they compute and draw; `trace.ae` does the same with the ports;
   `compare.ss` holds the lists to each other, line by line. About 68,000
-  lines, over twenty-two scenarios.
+  lines, over twenty-three scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew, the clock, the
   notices, a board's lanes, scroll bars, undo,
   a month, the look's file, the profiler.
@@ -128,8 +131,8 @@ even compiled.
   and the text's size. Where a style has bitmap fonts (Genera, the CADR,
   Interlisp), the text in a field and in the REPL is drawn in them; a screen
   reader hears such a text's name and not what is in it, so the other styles
-  keep the toolkit's. The labels between the controls are the toolkit's
-  everywhere. A page that scrolls has the toolkit's scroll bar.
+  keep the toolkit's; labels are drawn in them too, where their name is all
+  they say. A page that scrolls has the toolkit's scroll bar.
   Medley's outside scroll bar stands inside, and a window can't be shaded up
   to its title.
 - GNOME's launcher is the desktop's list of apps, not its grid.
@@ -139,6 +142,9 @@ even compiled.
   names only.
 - Paints and compute shaders run on the CPU, on four threads, at half the
   size. Boids 3D takes up to 2000 birds, not 4096.
+- Settings has no typefaces to choose, no Overrides that hold in every style,
+  no saving a style as a new one, and no Display or Paths tab. Of the
+  behaviors it has the two that the port knows.
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band,
   as nothing here can tell them apart. Late is past one and a half sixtieths

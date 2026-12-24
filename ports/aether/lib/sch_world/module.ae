@@ -16,6 +16,7 @@ import sch_lisp (*)
 import sch_palettes
 import sch_look (look_names)
 import sch_tasks
+import sch_style (change, change_color, drop_colors, reset_style)
 import sch_theme
 import app_tasks
 
@@ -187,12 +188,12 @@ looks(e: *Env) {
         if !sch_theme.is_color(key) { return fail("unknown theme key ${key}") }
         c = int_of(at(args, 1), "set-theme!")
         if failed() { return null as *Val }
-        sch_theme.set_color(key, c & 0xffffff)
+        change_color(key, c & 0xffffff)
         look_changed(shell())
         return nothing()
     }
     give(e, "reset-theme!", 0, 0) callback |_args: ptr[]| {
-        sch_theme.clear_colors()
+        drop_colors()
         look_changed(shell())
         return nothing()
     }
@@ -211,9 +212,15 @@ looks(e: *Env) {
         if !restyle(shell(), name) { return fail("no style ${name}") }
         return nothing()
     }
+    give(e, "reset-style!", 0, 0) callback |_args: ptr[]| {
+        reset_style()
+        look_changed(shell())
+        return nothing()
+    }
     give(e, "set-palette!", 1, 1) callback |args: ptr[]| {
         name = at(args, 0).text
-        if !sch_theme.set_palette(name) { return fail("no palette ${name}") }
+        if !is_palette(name) { return fail("no palette ${name}") }
+        change("palette", name)
         look_changed(shell())
         return nothing()
     }
@@ -341,4 +348,9 @@ tasks(e: *Env) {
         app_tasks.tasks_changed()
         return nothing()
     }
+}
+
+is_palette(name: string) -> bool {
+    for p in sch_palettes.palette_names() { if p == name { return true } }
+    return false
 }

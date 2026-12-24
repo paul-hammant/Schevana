@@ -1,0 +1,191 @@
+// sch_label: a line or a paragraph to read, whoever draws it: the toolkit's
+// text, which can be selected by what it is, or, where the style's fonts are
+// bitmaps, a canvas with the same accessible name (sch_write does the same
+// for text to type in). What is done to one is done by the words here.
+
+exports (
+    label, paragraph, label_set, label_width, label_cut, label_bold, label_right,
+    label_color, label_text
+)
+
+import std.heap
+import std.math
+import ui
+import ui (Widget)
+import sch_core (*)
+import sch_draw (*)
+import sch_text (wrap_lines)
+import sch_write (draws_text)
+
+struct Label {
+    face: Widget
+    cid: int
+    says: string
+    role: string        // its font's
+    color: Ink
+    w: float            // how wide and high it is shown
+    h: float
+    right: bool
+    fixed: bool         // its width was asked for
+    lines: string[]     // a paragraph's, or none
+}
+
+var labels: ptr[] = []
+
+const MOST_LINES: int = 1000
+
+// The drawn label that a widget is, or null for the toolkit's.
+drawn(w: Widget) -> *Label {
+    // the last made are those that are asked for
+    for (i = labels.len - 1; i >= 0; i--) {
+        if (labels[i] as *Label).face == w { return labels[i] as *Label }
+    }
+    return null
+}
+
+label(_ctx: ptr, says: string, role: string, color: Ink) -> Widget {
+    f = font(role)
+    if draws_text() {
+        l = drawn_label(_ctx, says, role, color)
+        fit_to(l)
+        return l.face
+    }
+    w = ui.text(_ctx, says)
+    ui.text_anchor(w, "start")
+    dress(w, role, f)
+    ui.style_text_color(w, color.r, color.g, color.b)
+    return w
+}
+
+// Text over as many lines as it takes, in so much room.
+paragraph(_ctx: ptr, says: string, role: string, color: Ink, room: int) -> Widget {
+    if draws_text() {
+        l = drawn_label(_ctx, says, role, color)
+        l.fixed = true
+        l.w = room as float
+        lines, _cut = wrap_lines(says, l.w, font(role), MOST_LINES)
+        l.lines = lines
+        ui.canvas_size(l.cid, room, high_of(l))
+        return l.face
+    }
+    w = ui.text_wrapped(_ctx, says, room)
+    ui.text_anchor(w, "start")
+    dress(w, role, font(role))
+    ui.style_text_color(w, color.r, color.g, color.b)
+    return w
+}
+
+dress(w: Widget, role: string, f: Font) {
+    // the theme's sizes are pixels, and a widget's points
+    ui.style_font_size(w, 0.75 * f.size)
+    if role == "ui-bold" || role == "heading" { ui.style_font_bold(w) }
+    if role == "mono" || role == "mono-small" { ui.style_font_family(w, "monospace") }
+}
+
+drawn_label(_ctx: ptr, says: string, role: string, color: Ink) -> *Label {
+    l = heap.new(Label)
+    l.says = says
+    l.role = role
+    l.color = color
+    l.lines = make([]string, 0)
+    l.cid = ui.canvas_create(_ctx, 1, font_line_height(font(role)) as int)
+    l.face = ui.canvas_widget(l.cid)
+    labels.push(l as ptr)
+    ui.a11y_role(l.face, "label")
+    ui.a11y_label(l.face, says)
+    ui.canvas_on_resize(l.cid) callback |w: float, h: float| {
+        l.w = w
+        l.h = h
+        paint(l)
+    }
+    return l
+}
+
+high_of(l: *Label) -> int {
+    return math.ceil(font_line_height(font(l.role)) * imax(1, l.lines.len)) as int
+}
+
+fit_to(l: *Label) {
+    if l.fixed { return }
+    ui.canvas_size(l.cid, math.ceil(text_width(l.says, font(l.role))) as int + 1, high_of(l))
+}
+
+paint(l: *Label) {
+    f = font(l.role)
+    _p = painting(l.cid)
+    if l.lines.len == 0 {
+        s = text_fit(l.says, l.w, f)
+        x = if l.right { l.w - text_width(s, f) } else { 0.0 }
+        // in the middle of a row that is higher, as the toolkit's is
+        y = fmax(0.0, math.floor((l.h - font_line_height(f)) / 2.0))
+        _e = draw_text(x, y, s, l.color, f)
+    }
+    for (i = 0; i < l.lines.len; i++) {
+        _e = draw_text(0.0, font_line_height(f) * i, l.lines[i], l.color, f)
+    }
+    ui.canvas_redraw(l.cid)
+}
+
+label_text(w: Widget) -> string {
+    l = drawn(w)
+    return if l == null { ui.get_text(w) } else { l.says }
+}
+
+label_set(w: Widget, says: string) {
+    l = drawn(w)
+    if l == null {
+        ui.set_text(w, says)
+        return
+    }
+    if l.says == says { return }
+    l.says = says
+    ui.a11y_label(w, says)
+    fit_to(l)
+    paint(l)
+}
+
+label_width(w: Widget, wide: int) {
+    l = drawn(w)
+    if l != null {
+        l.fixed = true
+        l.w = wide as float
+        ui.canvas_size(l.cid, wide, high_of(l))
+    }
+    ui.style_width(w, wide)
+}
+
+// What there is no room for ends in "…", as a drawn one's does by itself.
+label_cut(w: Widget) {
+    if drawn(w) == null { ui.text_truncate(w, "tail") }
+}
+
+// It ends at its right edge, as numbers under each other do.
+label_right(w: Widget) {
+    l = drawn(w)
+    if l == null {
+        ui.text_anchor(w, "end")
+        return
+    }
+    l.right = true
+    paint(l)
+}
+
+label_bold(w: Widget) {
+    l = drawn(w)
+    if l == null {
+        ui.style_font_bold(w)
+        return
+    }
+    l.role = "ui-bold"
+    fit_to(l)
+    paint(l)
+}
+
+label_color(w: Widget, c: Ink) {
+    ui.style_text_color(w, c.r, c.g, c.b)
+    l = drawn(w)
+    if l != null {
+        l.color = c
+        paint(l)
+    }
+}

@@ -12,6 +12,7 @@ import sch_core (*)
 import sch_draw (ink)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_label (*)
 import sch_lisp
 import sch_lisp (Env, Val)
 import sch_world
@@ -90,7 +91,7 @@ refresh(l: *Look) {
     }
     if now == l.seen { return }
     l.seen = now
-    ui.set_text(l.title, sch_lisp.env_path(l.env))
+    label_set(l.title, sch_lisp.env_path(l.env))
     ui.clear_children(l.tree)
     branch(l.tree as int, l, sch_world.world(), 0)
     ui.clear_children(l.names)
@@ -118,7 +119,7 @@ branch(_ctx: ptr, l: *Look, e: *Env, depth: int) {
     kids = sch_lisp.children_of(e)
     row = hstack(_ctx, 6) {
         gap = says("")
-        ui.style_width(gap, 1 + 14 * depth)
+        label_width(gap, 1 + 14 * depth)
         _n = says(label)
         spacer()
         _c = faintly("${sch_lisp.own_names(e).len}")
@@ -136,22 +137,20 @@ branch(_ctx: ptr, l: *Look, e: *Env, depth: int) {
 name_row(_ctx: ptr, l: *Look, name: string, v: *Val) {
     hstack(_ctx, 8) {
         n = mono(name)
-        ui.style_width(n, 170)
-        ui.text_truncate(n, "tail")
+        label_width(n, 170)
+        label_cut(n)
         kind = faintly(sch_lisp.kind_name(v))
-        ui.style_width(kind, 90)
+        label_width(kind, 90)
         value = says(sch_lisp.show_val(v))
-        ui.text_truncate(value, "tail")
+        label_cut(value)
         ui.style_weight(value, 1)
         if v.kind != sch_lisp.PRIMITIVE {
-            gone = ui.btn("Forget") callback {
+            press("Forget") callback {
                 _t = ui.timer_once(1) callback {
                     sch_lisp.forget(l.env, name)
                     refresh(l)
                 }
             }
-            ui.style_flat(gone)
-            _i = tint(gone, ink("red"))
         }
     }
 }

@@ -5,19 +5,21 @@ import std.recoverable
 import std.string
 import sch_look
 import sch_saved (*)
-import sch_style (use_style)
+import sch_style (*)
 import sch_theme
 
 // Another look than the one a run begins with.
 mine() -> string {
+    _s = use_style("mac")
+    change("shadow", "3")
     _s = use_style("cadr")
-    _p = sch_theme.set_palette("nord")
-    sch_theme.set_color("accent", 0xff9e64)
-    sch_theme.set_font_size("mono", 17.0)
+    change("palette", "nord")
+    change_color("accent", 0xff9e64)
+    change("mono-font-size", "17")
     return look_as_text()
 }
 begins() {
-    sch_theme.clear_colors()
+    for s in sch_look.changed_styles() { sch_look.forget_changes(s) }
     _s = use_style("spine")
 }
 
@@ -31,16 +33,41 @@ main() {
             take_look(text)
             spec.assert_str_eq(look_as_text(), text, "the same again")
             spec.assert_str_eq(sch_look.look(), "cadr", "its style")
+            spec.assert_eq(sch_theme.theme_color("accent"), 0xff9e64, "its color")
+            spec.assert_eq(sch_theme.theme_font_size("mono") as int, 17, "its text")
+            begins()
+        }
+        spec.it("has each style's own changes, which go with it") callback {
+            _t = mine()
+            _s = use_style("mac")
+            spec.assert_eq(sch_look.look_number("shadow") as int, 3, "the Mac's")
+            spec.assert_true(sch_theme.theme_color("accent") != 0xff9e64, "and none of the CADR's")
+            _s = use_style("cadr")
+            spec.assert_eq(sch_theme.theme_color("accent"), 0xff9e64, "which come back")
+            reset_style()
+            spec.assert_str_eq(sch_theme.theme_palette(), "p4", "until it is reset")
+            _s = use_style("mac")
+            spec.assert_eq(sch_look.look_number("shadow") as int, 3, "alone")
             begins()
         }
         spec.it("is taken without a style that there is none of") callback {
-            take_look("schevana-look 1\nstyle motif\npalette nord\n")
+            take_look("schevana-look 2\nstyle motif\nchange spine palette nord\n")
             spec.assert_str_eq(sch_look.look(), "spine", "the one it had")
             spec.assert_str_eq(sch_theme.theme_palette(), "nord", "and the rest")
             begins()
         }
     }
     spec.describe(fw, "a look's file") {
+        spec.it("of the first version is read") callback {
+            text = "schevana-look 1\nstyle mac\npalette nord\ncolor accent ff9e64\nsize ui 15\n"
+            spec.assert_eq(look_check(text), recoverable.GOOD, "whole")
+            take_look(text)
+            spec.assert_str_eq(sch_look.look(), "mac", "its style")
+            spec.assert_str_eq(sch_theme.theme_palette(), "nord", "its palette")
+            spec.assert_eq(sch_theme.theme_color("accent"), 0xff9e64, "its color")
+            spec.assert_eq(sch_theme.theme_font_size("ui") as int, 15, "its text")
+            begins()
+        }
         spec.it("is damaged when it was cut short, or holds something else") callback {
             text = mine()
             begins()
@@ -48,11 +75,11 @@ main() {
             cut = string.substring(text, 0, string.length(text) - 4)
             spec.assert_eq(look_check(cut), recoverable.DAMAGED, "cut short")
             spec.assert_eq(look_check(""), recoverable.DAMAGED, "empty")
-            spec.assert_eq(look_check("schevana-look 1\ncolor accent red\n"), recoverable.DAMAGED, "no color")
-            spec.assert_eq(look_check("schevana-look 1\nsize ui 900\n"), recoverable.DAMAGED, "no size")
+            spec.assert_eq(look_check("schevana-look 2\nchange mac color:accent red\n"), recoverable.DAMAGED, "no color")
+            spec.assert_eq(look_check("schevana-look 2\nchange mac ui-font-size 900\n"), recoverable.DAMAGED, "no size")
         }
         spec.it("of a later version is left alone") callback {
-            spec.assert_eq(look_check("schevana-look 2\nglow 7\n"), recoverable.NEWER, "newer")
+            spec.assert_eq(look_check("schevana-look 3\nglow 7\n"), recoverable.NEWER, "newer")
         }
         spec.it("is behind the one that was damaged") callback {
             check = |t: string| { return look_check(t) }

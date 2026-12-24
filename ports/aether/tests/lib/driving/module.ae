@@ -69,15 +69,9 @@ at_control(label: string, dx: int, dy: int) {
 }
 
 // Whether a text says just this somewhere.
-shown(what: string) -> bool {
-    v, _e = json.parse(uidriver.get_body("/widgets"))
-    found = false
-    for (i = 0; i < json.json_array_size(v); i++) {
-        w = json.json_array_get_raw(v, i)
-        if uidriver.field_str(w, "text") == what { found = true }
-    }
-    json.json_free(v)
-    return found
+// (a label is the toolkit's text, or a drawn one that has it for a name)
+shown(s: string) -> bool {
+    return uidriver.widget_id_by_text(s) != 0 || named(s) != 0
 }
 
 // The widget whose accessible name has this in it, or 0.

@@ -12,6 +12,7 @@ import sch_table (*)
 import sch_tables (cell_inset)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_label (*)
 import sch_dialog (*)
 
 open(p: *Pane) {
@@ -25,20 +26,19 @@ open(p: *Pane) {
 }
 
 build(p: *Pane) {
-    did = ui.ui_state_s("Every widget of the kit, in the palette in use")
     scrollview(body(p)) {
         weight(1)
         panel() {
-            line = says("")
-            ui.bind_text(line, did)
+            // what was done last
+            line = says("Every widget of the kit, in the palette in use")
             banner("A banner says what a page is about", "Good") callback {
-                _s = ui.ui_set_s(did, "Good")
+                label_set(line, "Good")
             }
             heading("Buttons")
             hstack(8) {
-                _t = tip(press("Press") callback { _s = ui.ui_set_s(did, "Pressed") }, "A hint, after a moment")
+                _t = tip(press("Press") callback { label_set(line, "Pressed") }, "A hint, after a moment")
                 primary("Primary") callback {
-                    _s = ui.ui_set_s(did, "The one that matters")
+                    label_set(line, "The one that matters")
                 }
                 off = press("Off") callback { }
                 turn_off(off, true)
@@ -54,30 +54,30 @@ build(p: *Pane) {
             heading("Switches and a slider")
             hstack(16) {
                 switch_row("Gravity", true) callback |on: int| {
-                    _s = ui.ui_set_s(did, "Gravity ${on}")
+                    label_set(line, "Gravity ${on}")
                 }
                 switch_row("Grid", false) callback |on: int| {
-                    _s = ui.ui_set_s(did, "Grid ${on}")
+                    label_set(line, "Grid ${on}")
                 }
             }
             bar = meter(0.4)
             s = slide("Amount", 0.0, 1.0, 0.4) callback |v: float| {
                 meter_set(bar, v)
-                _s = ui.ui_set_s(did, "Amount ${fixed(v, 2)}")
+                label_set(line, "Amount ${fixed(v, 2)}")
             }
             slide_shows(s, "to 1")
             heading("Fields")
             hstack(8) {
                 name = field("A name", "plain") callback |t: string| {
-                    _s = ui.ui_set_s(did, "Typed ${letters(t)} letters: ${t}")
+                    label_set(line, "Typed ${letters(t)} letters: ${t}")
                 }
                 field_width(name, 140)
                 secret = field("A secret", "secret") callback |t: string| {
-                    _s = ui.ui_set_s(did, "A secret of ${letters(t)} letters")
+                    label_set(line, "A secret of ${letters(t)} letters")
                 }
                 field_width(secret, 140)
                 _c = choice("A number", "", strings(["One", "Two", "Three"]), 0) callback |i: int| {
-                    _s = ui.ui_set_s(did, "Choice ${i + 1}")
+                    label_set(line, "Choice ${i + 1}")
                 }
             }
             hstack(8) {
@@ -85,19 +85,19 @@ build(p: *Pane) {
                     ask(body(p) as Widget, "Is this a dialog?",
                         "It waits for an answer, and has every key until then.",
                         strings(["No", "Yes"]), -1) callback |i: int| {
-                        _s = ui.ui_set_s(did, if i == 1 { "Yes" } else { "No" })
+                        label_set(line, if i == 1 { "Yes" } else { "No" })
                     }
                 }
                 date_button("A date", "") callback |under: Widget| {
                     pick_date(under, NO_DAY) callback |_day: int| {
-                        _s = ui.ui_set_s(did, "A date")
+                        label_set(line, "A date")
                     }
                 }
             }
             heading("One of three")
             radios(strings(["In order", "By name", "By hand"]),
                    strings(["", "", "Drag them where they should go"]), 0, 300.0) callback |i: int| {
-                _s = ui.ui_set_s(did, "Order ${i + 1}")
+                label_set(line, "Order ${i + 1}")
             }
             heading("Marks")
             hstack(6) {
@@ -107,13 +107,13 @@ build(p: *Pane) {
                 }
             }
             heading("A table")
-            machines(did)
+            machines(line)
         }
     }
 }
 
 // Three machines and their years: a press on a heading sorts them.
-machines(_ctx: ptr, did: @keep ptr) {
+machines(_ctx: ptr, line: Widget) {
     all = strings(["Genera|1982", "Interlisp|1967", "CADR|1978"])
     columns = make([]Column, 0)
     columns.push(column("name", "Machine", 180.0))
@@ -128,7 +128,7 @@ machines(_ctx: ptr, did: @keep ptr) {
                        ink(if k == "name" { "text" } else { "text-dim" }), f)
     }
     on_row(t) callback |id: int| {
-        _s = ui.ui_set_s(did, cell_of(all[id - 1], 0))
+        label_set(line, cell_of(all[id - 1], 0))
         list_machines(t, columns, t.sort_by, id)
     }
     on_sort(t) callback |k: string| { list_machines(t, columns, k, t.selected) }

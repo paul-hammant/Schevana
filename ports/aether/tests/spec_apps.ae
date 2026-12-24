@@ -87,10 +87,10 @@ main() {
         spec.it("finds what is typed in its field") callback {
             uidriver.post_ok("/widget/${search_field()}/set_text?v=zebra", "nothing has it")
             settle()
-            spec.assert_true(uidriver.widget_id_by_text("0 tasks") != 0, "none")
+            spec.assert_true(shown("0 tasks"), "none")
             uidriver.post_ok("/widget/${search_field()}/set_text?v=", "all again")
             settle()
-            spec.assert_eq(uidriver.widget_id_by_text("0 tasks"), 0, "some")
+            spec.assert_true(!shown("0 tasks"), "some")
         }
     }
 
@@ -137,7 +137,7 @@ main() {
     spec.describe(fw, "Monitor") {
         spec.it("has the facts, and who spends the time, on its tabs") callback {
             launch(["m", "o", "n", "i"])
-            spec.assert_true(uidriver.widget_id_by_text("Spine") != 0, "the style in use")
+            spec.assert_true(shown("Spine"), "the style in use")
             // (until Overview, which has a fact called Ticks, is gone)
             for tab in ["Flags", "Ticks"] {
                 uidriver.focus_widget(named(tab))
@@ -154,6 +154,41 @@ main() {
             spec.assert_eq(named("Consumers"), 0, "nothing to tell")
             press("space")
             settle()
+        }
+    }
+
+    spec.describe(fw, "Settings") {
+        spec.it("changes the style in use, and takes it all back") callback {
+            launch(["s", "e", "t", "t"])
+            uidriver.focus_widget(named("Palette"))
+            press("space")
+            settle()
+            uidriver.focus_widget(named("Nord"))
+            press("space")
+            settle()
+            uidriver.focus_widget(named("Style"))
+            press("space")
+            settle()
+            spec.assert_true(shown("Spine, your version"), "it is yours")
+            uidriver.focus_widget(named("Reset Spine"))
+            press("space")
+            settle()
+            spec.assert_true(named_like("Reset Spine? Your changes to Spine go: Palette.") != 0,
+                             "it asks, and says what goes")
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_true(!shown("Spine, your version"), "as it came")
+        }
+        spec.it("shows any style by its card") callback {
+            uidriver.focus_widget(named("Genera"))
+            press("space")
+            settle()
+            spec.assert_true(named("Reset Genera") != 0, "in Genera, with Genera's words")
+            uidriver.focus_widget(named("Spine"))
+            press("space")
+            settle()
+            spec.assert_true(named("Reset Spine") != 0, "and back")
         }
     }
 

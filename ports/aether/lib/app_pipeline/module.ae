@@ -12,6 +12,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_label (*)
 
 struct Tape { pane: *Pane, of: int, records: string[], upto: int,
               preview: int, tape: int, list: Widget, says: Widget,
@@ -109,7 +110,7 @@ rebuild(t: *Tape) {
 take(t: *Tape) {
     p = find_pane(shell(), t.of)
     if p == null || !drawn_pane(p) {
-        ui.set_text(t.says, "Open a window that draws, as the Clock, and take it.")
+        label_set(t.says, "Open a window that draws, as the Clock, and take it.")
         return
     }
     t.records = records_of(p)
@@ -130,7 +131,7 @@ show(t: *Tape) {
         for r in t.records { if kind_of(r) == k { c = c + 1 } }
         if c > 0 { counts = "${counts}   ${c} ${k}" }
     }
-    ui.set_text(t.says, "${upto} of ${n} records drawn ·${counts}")
+    label_set(t.says, "${upto} of ${n} records drawn ·${counts}")
     _c = painting(t.tape)
     fill_box(0.0, 0.0, LONG as float, 40.0, ink("bg-0"), 4.0)
     if n > 0 {

@@ -1069,19 +1069,8 @@ paint_frame(p: *Pane) {
     win = frame_of(p)
     focused = p.shell.desk.focus == p.win.id
     at = REACH as float
-    // a first time for the shadow alone, which lies under everything
-    _n = painting(p.back)
-    only_first(0)
-    draw_under(win, at, at, focused, p.hover, p.pressed)
-    only_first(-1)
     _c = painting(p.back)
-    draw_shadow(take_shadow())
-    draw_under(win, at, at, focused, p.hover, p.pressed)
-    // the content stands on the window's own color, whatever it fills of it
-    l, t, r, b = frame_insets(win)
-    push_clip(at, at, win.w, win.h, frame_radius(win))
-    fill_box(at + l, at + t, win.w - l - r, win.h - t - b, window_bg(win))
-    pop_frame()
+    draw_back(win, at, at, focused, p.hover, p.pressed)
     ui.canvas_redraw(p.back)
     _o = painting(p.over)
     draw_over(win, 0.0, 0.0, focused, p.hover, p.pressed)

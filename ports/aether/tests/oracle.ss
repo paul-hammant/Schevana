@@ -1435,6 +1435,26 @@
                       (ui-draw-focus . genera-focus)
                       (ui-button-size . genera-button-size))
           (lambda () (for-each say-popups '(genera cadr))))))
+    (hues .
+     ,(lambda ()
+        (eval '(import (only (schevana base) clamp)))
+        (take-library! "schevana/kits/color.sls")
+        (for-each
+         (lambda (c)
+           (let-values ([(h s l) ((eval 'color->hsl) c)])
+             (say "hsl" c (inexact h) (inexact s) (inexact l))))
+         (append '(0 #xffffff #x808080 #xff0000 #x00ff00 #x0000ff
+                   #xff00ff)
+                 (map (lambda (i) (mod (* (+ i 1) 7919 613) #x1000000))
+                      (iota 200))))
+        (do ([h 0 (+ h 23)]) ((> h 380))
+          (for-each
+           (lambda (s)
+             (for-each (lambda (l)
+                         (say "color" ((eval 'color-from-hsl)
+                                       (inexact h) s l)))
+                       '(0.0 0.21 0.5 0.83 1.0)))
+           '(0.0 0.37 1.0)))))
     (charts .
      ,(lambda ()
         (frame-world!)

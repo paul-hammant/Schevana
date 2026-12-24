@@ -16,7 +16,7 @@ here=ports/aether
 out=$here/build
 libs="--lib $here/lib --lib vendor/aether-ui"
 scenarios="prism glass frames bars controls menus boards cards tables edit
-           popups charts rings boids3d rules springies boids life fireflies clock palettes complete"
+           popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
 mkdir -p $out

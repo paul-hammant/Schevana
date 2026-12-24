@@ -1,142 +1,449 @@
-// app_settings: Settings: the palettes, your own accent, and the sizes of
-// the text. A change shows at once, everywhere.
+// app_settings: Settings: the style, and what it lets you change, on five
+// tabs. What each style's options are is Schevana's own list (sch_options).
+// A change shows at once, everywhere, and is kept for the style it was made
+// in; a REPL does the same: (set-style! 'genera), (set-palette! 'nord),
+// (set-theme! 'accent #xff9e64), (reset-style!).
 
 exports (open)
 
+import std.heap
+import std.string
 import ui
 import ui (Widget, vstack, hstack, scrollview, grid, weight, spacer)
 import sch_core (*)
-import sch_draw (*)
 import sch_desktop (*)
+import sch_dialog (ask)
+import sch_draw (*)
+import sch_hues (*)
 import sch_kit (*)
+import sch_label (*)
 import sch_look (*)
+import sch_options (*)
 import sch_palettes
+import sch_preview (draw_style_preview)
+import sch_style (change, change_color, drop_color, reset_style, hex_color, color_from_hex)
+import sch_table (*)
+import sch_table
 import sch_theme
+import sch_scrollbar (ScrollBar, scroll_bar)
 
-changed() { look_changed(shell()) }
+struct View {
+    pane: *Pane
+    tab: string
+    key: string         // the color that is edited, as hue, saturation and
+    h: float            // lightness, which keep the hue of a gray
+    s: float
+    l: float
+    top: ScrollBar      // where the colors' list was
+    big: int            // the edited color's picture
+    slides: Slide[]
+    hex: Widget
+}
+
+const TABS[] = ["Style", "Palette", "Options", "Colors", "Fonts"]
+const CARD_W: int = 134
+const CARD_H: int = 114
+const NAME_W: int = 170     // an option's name
+const LABEL_H: float = 26.0
 
 open(p: *Pane) {
-    build(p)
+    v = heap.new(View)
+    v.pane = p
+    v.tab = "Style"
+    v.top = scroll_bar(0.0, 0.0, 1.0, 0.0, 1.0, 0.0)
+    choose_key(v, "accent")
+    build(v)
     content(p) {
         on_look() callback {
             ui.clear_children(body(p) as Widget)
-            build(p)
+            build(v)
         }
     }
 }
 
-// The color key has in the palette named, whichever is in use.
-color_in(palette: string, key: string) -> Ink {
-    return rgb(sch_palettes.palette_color(palette, key))
-}
+changed() { look_changed(shell()) }
 
-// A palette, as a small window in its colors.
-draw_preview(name: string, w: float, h: float) {
-    fill_box(0.0, 0.0, w, h, linear_gradient(0.0, 0.0, 0.0, h)
-        .stop(color_in(name, "desktop-top"))
-        .stop(color_in(name, "desktop-bottom")), 6.0)
-    fill_box(12.0, 9.0, w - 24.0, h - 18.0, color_in(name, "bg-1"), 5.0)
-    fill_box(12.0, 9.0, 12.0, h - 18.0, color_in(name, "accent"), 3.0)
-    fill_box(32.0, 17.0, w - 68.0, 4.0, color_in(name, "text"), 2.0)
-    fill_box(32.0, 26.0, w - 90.0, 3.0, color_in(name, "text-dim"), 1.5)
-    keys = ["red", "orange", "yellow", "green", "cyan", "accent-2"]
-    for (i = 0; i < 6; i++) {
-        fill_circle(36.0 + 13.0 * i, h - 19.0, 4.0, color_in(name, keys[i]))
-    }
-}
-
-palette_card(_ctx: ptr, name: string) {
-    palette = name
-    now = sch_theme.theme_palette() == name
-    c = card(_ctx)
-    cid = 0
-    vstack(c as int, 4) {
-        cid = ui.canvas_create(132, 62)
-        ui.canvas_size(cid, 132, 62)
-        _p = painting(cid)
-        draw_preview(name, 132.0, 62.0)
-        ui.canvas_redraw(cid)
-        title = says(sch_palettes.palette_title(name))
-        if now { ui.style_font_bold(title) }
-    }
-    ui.canvas_on_click(cid) callback |_x: float, _y: float| {
-        _s = sch_theme.set_palette(palette)
-        changed()
-    }
-    if now {
-        e = ink("accent")
-        _b = ui.style_border(c, 2.0, e.r, e.g, e.b)
-    }
-}
-
-// The styles numbered from a up to b.
-some_looks(a: int, b: int) -> string[] {
-    out = make([]string, 0)
-    i = 0
-    for n in look_names() {
-        if i >= a && i < b { out.push(n) }
-        i++
-    }
-    return out
-}
-
-style_button(_ctx: ptr, name: string) {
-    style = name
-    b = press(_ctx, look_title(name)) callback {
-        // when the press is over, since the button is made anew
-        _t = ui.timer_once(1) callback { _r = restyle(shell(), style) }
-    }
-    _c = chosen(b, look() == name)
-}
-
-build(p: *Pane) {
-    scrollview(body(p)) {
-        weight(1)
-        panel() {
-            heading("Style")
-            faintly("How the windows' frames are drawn, each with its palette.")
-            hstack(6) { for n in some_looks(0, 6) { style_button(n) } }
-            hstack(6) { for n in some_looks(6, 12) { style_button(n) } }
-            hstack(6) { for n in some_looks(12, 18) { style_button(n) } }
-            heading("Palette")
-            faintly("Pick one: every window, bar and mark takes its colors.")
-            grid(4, 8, 8) {
-                for name in sch_palettes.palette_names() { palette_card(name) }
-            }
-            heading("Accent")
-            hstack(6) {
-                for c in [0x7aa2f7, 0xbb9af7, 0xf7768e, 0xff9e64, 0xe0af68,
-                          0x9ece6a, 0x73daca] {
-                    color = c
-                    b = swatch(rgb(c)) callback {
-                        sch_theme.set_color("accent", color)
-                        changed()
-                    }
-                    ui.a11y_label(b, "Accent ${color}")
-                }
-                press("The palette's own") callback {
-                    sch_theme.clear_colors()
-                    changed()
-                }
-            }
-            heading("Text")
-            size = slide("Size", 9.0, 20.0, sch_theme.theme_font_size("ui")) callback |v: float| {
-                v = round_even(v)
-                if v != sch_theme.theme_font_size("ui") {
-                    sch_theme.set_font_size("ui", v)
-                    look_soon()
-                }
-            }
-            slide_shows(size, "${fixed(sch_theme.theme_font_size("ui"), 0)} px")
-        }
-    }
+// When the press is over, since what was pressed is made anew.
+soon(does: @keep fn) {
+    _t = ui.timer_once(1) callback { call(does) }
 }
 
 // A moment later, so that the slider being dragged is not made anew under
 // the pointer.
-var asked: int = 0
-look_soon() {
-    asked = asked + 1
-    mine = asked
-    _t = ui.timer_once(400) callback { if mine == asked { changed() } }
+struct Asked { times: int }
+var asked: ptr = null
+in_a_moment() {
+    if asked == null { asked = heap.new(Asked) as ptr }
+    a = asked as *Asked
+    a.times = a.times + 1
+    this_time = a.times
+    _t = ui.timer_once(400) callback { if this_time == a.times { changed() } }
+}
+
+build(v: *View) {
+    hstack(body(v.pane), 0) {
+        weight(1)
+        side = vstack(4) {
+            for t in TABS {
+                name = t
+                b = press(t) callback {
+                    v.tab = name
+                    soon(|| {
+                        ui.clear_children(body(v.pane) as Widget)
+                        build(v)
+                    })
+                }
+                _c = chosen(b, t == v.tab)
+            }
+        }
+        ui.edge_insets(side, 14.0, 0.0, 14.0, 14.0)
+        if v.tab == "Colors" {
+            page = panel()
+            build_colors(v, page as int)
+        } else {
+            scrollview() {
+                weight(1)
+                page = panel()
+                match v.tab {
+                    "Style" -> { build_styles(v, page as int) }
+                    "Palette" -> { build_palettes(page as int) }
+                    "Options" -> { build_options(page as int) }
+                    _ -> { build_fonts(page as int) }
+                }
+            }
+        }
+    }
+}
+
+// ---- cards: a picture of a style over its name
+
+card_picture(_ctx: ptr, title: string, style: string, palette: string, on: bool, dot: bool,
+             act: @keep fn) {
+    cid = ui.canvas_create(_ctx, CARD_W, CARD_H)
+    ui.canvas_size(cid, CARD_W, CARD_H)
+    face = ui.canvas_widget(cid)
+    ui.a11y_role(face, "button")
+    ui.a11y_label(face, title)
+    ui.set_focusable(face, 1)
+    w = CARD_W as float
+    h = CARD_H as float
+    _p = painting(cid)
+    push_clip(0.0, 0.0, w, h, 8.0)
+    draw_style_preview(style, palette, 0.0, 0.0, w, h - LABEL_H)
+    fill_box(0.0, h - LABEL_H, w, LABEL_H, ink("panel"))
+    f = font("ui")
+    _e = draw_text(12.0, h - LABEL_H + (LABEL_H - font_line_height(f)) / 2.0,
+                   text_fit(title, w - 34.0, f), ink("panel-text"), f)
+    if dot { fill_circle(w - 15.0, h - LABEL_H / 2.0, 3.5, ink("panel-accent")) }
+    pop_frame()
+    stroke_box(0.0, 0.0, w, h, ink(if on { "accent" } else { "window-border" }),
+               if on { 2.0 } else { 1.0 }, 8.0)
+    ui.canvas_redraw(cid)
+    ui.canvas_on_click(cid) callback |_x: float, _y: float| { call(act) }
+    works_by_key(face) callback |k: string| {
+        if k == "space" || k == " " || k == "return" { call(act) }
+    }
+}
+
+build_styles(v: *View, _ctx: ptr) {
+    _h = heading(_ctx, "Style")
+    _s = faintly(_ctx, "Pick one: it brings its colors, sizes and behaviors. What you change is kept for that style.")
+    grid(_ctx, 5, 8, 8) {
+        for n in look_names() {
+            name = n
+            card_picture(look_title(n), n, "", look() == n, changes_of(n).len > 0) callback {
+                soon(|| { _r = restyle(shell(), name) })
+            }
+        }
+    }
+    title = look_title(look())
+    keys = changes_of(look())
+    hstack(_ctx, 8) {
+        says(if keys.len == 0 { title } else { "${title}, your version" })
+        spacer()
+        reset = press("Reset ${title}") callback { ask_reset(v) }
+        turn_off(reset, keys.len == 0)
+    }
+}
+
+ask_reset(v: *View) {
+    title = look_title(look())
+    named = ""
+    for k in changes_of(look()) {
+        named = "${named}${if named == "" { "" } else { ", " }}${key_title(k)}"
+    }
+    ask(body(v.pane) as Widget, "Reset ${title}?", "Your changes to ${title} go: ${named}.",
+        strings(["Cancel", "Reset ${title}"]), -1) callback |i: int| {
+        if i == 1 {
+            reset_style()
+            changed()
+        }
+    }
+}
+
+key_title(key: string) -> string {
+    o = style_option(look(), key)
+    return if o.key != "" { o.title } else if string.starts_with(key, "color:") == 1 {
+        string.substring(key, 6, string.length(key)) } else { key }
+}
+
+build_palettes(_ctx: ptr) {
+    _h = heading(_ctx, "Palette")
+    _s = faintly(_ctx, "Every window, bar and mark takes its colors, in the style in use.")
+    grid(_ctx, 5, 8, 8) {
+        for p in sch_palettes.palette_names() {
+            name = p
+            card_picture(sch_palettes.palette_title(p), look(), p,
+                         sch_theme.theme_palette() == p, false) callback {
+                soon(|| {
+                    change("palette", name)
+                    changed()
+                })
+            }
+        }
+    }
+    revert(_ctx, "palette")
+}
+
+// ---- the options
+
+words(s: string, by: string) -> string[] {
+    out = make([]string, 0)
+    parts = string.split(s, by)
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        out.push(string.copy(string.array_get(parts, i)))
+    }
+    return out
+}
+
+build_options(_ctx: ptr) {
+    title = look_title(look())
+    for g in ["Colors", "Desktop", "Shape", "Own", "Behavior"] {
+        first = true
+        for k in words(option_keys(look()), " ") {
+            o = style_option(look(), k)
+            // the palettes have a tab
+            if o.group != g || k == "palette" { continue }
+            if first { _h = heading(_ctx, if g == "Own" { "${title}'s own" } else { g }) }
+            first = false
+            if k == "accent" { accents(_ctx) } else { option_row(_ctx, o) }
+        }
+    }
+}
+
+// Takes a change back, where there is one.
+revert(_ctx: ptr, key: string) {
+    if change_of(key) == "" { return }
+    k = key
+    _b = press(_ctx, "Back to ${look_title(look())}'s") callback {
+        soon(|| {
+            change(k, "")
+            changed()
+        })
+    }
+}
+
+option_row(_ctx: ptr, o: Option) {
+    key = o.key
+    r = hstack(_ctx, 8)
+    if o.choices == "" {
+        number = look_number(key)
+        // a slider says its own name
+        s = slide(r as int, o.title, o.lo, o.hi, fmax(o.lo, fmin(o.hi, number))) callback |v: float| {
+            n = round_even(v) as int
+            if n != look_number(key) as int {
+                change(key, "${n}")
+                in_a_moment()
+            }
+        }
+        slide_shows(s, "${number as int} px")
+        label_width(s.name, NAME_W)
+        ui.style_weight(s.row, 1)
+    } else {
+        name = says(r as int, o.title)
+        label_width(name, NAME_W)
+        titles = make([]string, 0)
+        values = make([]string, 0)
+        parts = words(o.choices, "|")
+        at = 0
+        for (i = 0; i + 1 < parts.len; i += 2) {
+            if parts[i + 1] == look_text(key) { at = i / 2 }
+            titles.push(parts[i])
+            values.push(parts[i + 1])
+        }
+        _c = choice(r as int, o.title, "", titles, at) callback |i: int| {
+            soon(|| {
+                change(key, values[i])
+                changed()
+            })
+        }
+    }
+    revert(r as int, key)
+}
+
+accents(_ctx: ptr) {
+    r = hstack(_ctx, 6)
+    name = says(r as int, "Accent")
+    label_width(name, NAME_W)
+    for k in ["accent", "cyan", "teal", "green", "yellow", "orange", "red", "magenta", "accent-2"] {
+        color = sch_palettes.palette_color(sch_theme.theme_palette(), k)
+        if color < 0 { continue }
+        b = swatch(r as int, rgb(color)) callback {
+            soon(|| {
+                change_color("accent", color)
+                changed()
+            })
+        }
+        ui.style_width(b, 40)
+        ui.a11y_label(b, "Accent ${k}")
+    }
+    revert(r as int, "color:accent")
+}
+
+// ---- the colors
+
+choose_key(v: *View, key: string) {
+    v.key = key
+    v.h, v.s, v.l = hsl_of(ink_code(ink(key)))
+}
+
+build_colors(v: *View, _ctx: ptr) {
+    _h = heading(_ctx, "Colors")
+    _s = faintly(_ctx, "Pick a color to edit it, for ${look_title(look())} alone.")
+    r = hstack(_ctx, 14)
+    ui.style_weight(r, 1)
+    list = vstack(r as int, 0)
+    ui.style_width(list, 230)
+    keys = color_groups()
+    rows = make([]Row, 0)
+    at = 0
+    for (i = 0; i < keys.len; i++) {
+        rows.push(sch_table.row(i + 1, 0, false, false))
+        if keys[i] == v.key { at = i + 1 }
+    }
+    t = table(list as int, false)
+    ui.style_weight(table_canvas(t), 1)
+    say_table(t, "Colors: ${v.key}")
+    on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, _k: string| {
+        color_cell(color_groups()[id - 1], x, y, w, h)
+    }
+    on_row(t) callback |id: int| {
+        key = color_groups()[id - 1]
+        if is_key(key) {
+            soon(|| {
+                v.top = t.bar
+                choose_key(v, key)
+                ui.clear_children(body(v.pane) as Widget)
+                build(v)
+            })
+        }
+    }
+    on_fit(t) callback { show_rows(t, one_column(t.w), t.rows, t.selected, "", "") }
+    t.bar = v.top
+    show_rows(t, one_column(230.0), rows, at, "", "")
+    editor = vstack(r as int, 6)
+    ui.style_weight(editor, 1)
+    build_editor(v, editor as int)
+}
+
+one_column(w: float) -> Column[] {
+    out = make([]Column, 0)
+    out.push(column("color", "Color", w))
+    return out
+}
+
+// (a group's title is in capitals)
+is_key(s: string) -> bool { return s != string.to_upper(s) }
+
+color_cell(key: string, x: float, y: float, w: float, h: float) {
+    f = font(if is_key(key) { "ui" } else { "ui-small" })
+    ty = y + (h - font_line_height(f)) / 2.0
+    if !is_key(key) {
+        _t = draw_text(x + 8.0, ty, key, ink("text-faint"), f)
+        return
+    }
+    fill_box(x + 12.0, y + (h - 14.0) / 2.0, 14.0, 14.0, ink(key), 4.0)
+    stroke_box(x + 12.0, y + (h - 14.0) / 2.0, 14.0, 14.0, faint(ink("text"), 0.25), 1.0, 4.0)
+    _e = draw_text(x + 36.0, ty, text_fit(key, w - 40.0, f), ink("text"), f)
+}
+
+build_editor(v: *View, _ctx: ptr) {
+    r = hstack(_ctx, 10)
+    v.big = ui.canvas_create(r as int, 56, 56)
+    ui.canvas_size(v.big, 56, 56)
+    about = vstack(r as int, 4)
+    _n = heading(about as int, v.key)
+    v.hex = field(about as int, "ff9e64", "plain") callback |s: string| {
+        c = color_from_hex(s)
+        if c >= 0 && c != edited(v) {
+            v.h, v.s, v.l = hsl_of(c)
+            show_edited(v, false)
+        }
+    }
+    field_width(v.hex, 110)
+    v.slides = make([]Slide, 0)
+    v.slides.push(slide(_ctx, "Hue", 0.0, 359.0, v.h) callback |x: float| {
+        v.h = x
+        show_edited(v, true)
+    })
+    v.slides.push(slide(_ctx, "Saturation", 0.0, 1.0, v.s) callback |x: float| {
+        v.s = x
+        show_edited(v, true)
+    })
+    v.slides.push(slide(_ctx, "Lightness", 0.0, 1.0, v.l) callback |x: float| {
+        v.l = x
+        show_edited(v, true)
+    })
+    say_edited(v)
+    field_set(v.hex, hex_color(edited(v)))
+    revert(_ctx, "color:${v.key}")
+    _r = mono(_ctx, "(set-theme! '${v.key} #x${hex_color(edited(v))})")
+}
+
+edited(v: *View) -> int { return color_from_hsl(v.h, v.s, v.l) }
+
+// The color has changed here: it is everywhere in a moment.
+show_edited(v: *View, by_slider: bool) {
+    change_color(v.key, edited(v))
+    say_edited(v)
+    if by_slider { field_set(v.hex, hex_color(edited(v))) }
+    in_a_moment()
+}
+
+say_edited(v: *View) {
+    _p = painting(v.big)
+    fill_box(0.0, 0.0, 56.0, 56.0, rgb(edited(v)), 10.0)
+    stroke_box(0.0, 0.0, 56.0, 56.0, faint(ink("text"), 0.25), 1.0, 10.0)
+    ui.canvas_redraw(v.big)
+    if v.slides.len == 3 {
+        slide_set(v.slides[0], v.h)
+        slide_set(v.slides[1], v.s)
+        slide_set(v.slides[2], v.l)
+        slide_shows(v.slides[0], "${round_even(v.h) as int}°")
+        slide_shows(v.slides[1], "${round_even(100.0 * v.s) as int}%")
+        slide_shows(v.slides[2], "${round_even(100.0 * v.l) as int}%")
+    }
+}
+
+// ---- the fonts
+
+build_fonts(_ctx: ptr) {
+    _h = heading(_ctx, "Fonts")
+    _s = faintly(_ctx, "Interface text and code.")
+    any = false
+    for k in ["ui-font-size", "mono-font-size"] {
+        o = style_option(look(), k)
+        if o.key == "" { continue }
+        any = true
+        option_row(_ctx, o)
+    }
+    if !any { _n = says(_ctx, "${look_title(look())} sets its own fonts.") }
+    sample = card(_ctx)
+    _a = says(sample as int, "The quick brown fox jumps over the lazy dog.")
+    b = says(sample as int, "Window titles and menus use the bold weight.")
+    label_bold(b)
+    _c = label(sample as int, "λ> (define (square x) (* x x))  ; code", "mono", ink("text"))
+    _d = label(sample as int, "λ> (map square '(1 2 3))", "mono", ink("text"))
+    _e = label(sample as int, "(1 4 9)", "mono", ink("teal"))
 }

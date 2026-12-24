@@ -14,6 +14,7 @@ import sch_draw (Ink, text_fit, ink, faint, blend, readable_on, font)
 import sch_desktop (*)
 import sch_kit
 import sch_kit (*)
+import sch_label (*)
 import sch_tasks
 import sch_tasks (Board, Task, Filter, Node, NO_DATE)
 import sch_dialog (ask, pick_date)
@@ -180,7 +181,7 @@ show(v: *View) {
         _ -> { show_table(v) }
     }
     n = shown(v).len
-    ui.set_text(v.count, if n == 1 { "1 task" } else { "${n} tasks" })
+    label_set(v.count, if n == 1 { "1 task" } else { "${n} tasks" })
     show_side(v)
 }
 
@@ -422,7 +423,7 @@ show_help(v: *View) {
     for (i = 0; i < 8; i++) {
         hstack(side, 8) {
             k = mono(keys[i])
-            ui.style_width(k, 96)
+            label_width(k, 96)
             _d = says(does[i])
         }
     }
@@ -479,7 +480,7 @@ show_details(v: *View, t: *Task) {
     }
     hstack(side, 6) {
         name = faintly("Due")
-        ui.style_width(name, 64)
+        label_width(name, 64)
         now = sch_tasks.today()
         due = date_button("Due", if t.due == NO_DATE { "" } else { sch_tasks.due_label(t, now) }) callback |under: Widget| {
             pick_date(under, t.due) callback |day: int| {
@@ -492,7 +493,7 @@ show_details(v: *View, t: *Task) {
     }
     hstack(side, 6) {
         name = faintly("Assignee")
-        ui.style_width(name, 64)
+        label_width(name, 64)
         who = field("Nobody", "plain") callback |s: string| {
             t.assignee = s
             sch_tasks.touch(t)
@@ -501,13 +502,11 @@ show_details(v: *View, t: *Task) {
         field_set(who, t.assignee)
     }
     if t.about != "" {
-        about = ui.text_wrapped(side, t.about, 236)
-        _a = tint(about, ink("text-dim"))
-        ui.style_font_size(about, 9.0)
+        _a = paragraph(side, t.about, "ui-small", ink("text-dim"), 236)
     }
     for (i = 0; i < t.checks.len; i++) {
         at = i
-        switch_row(side, t.checks[i].text, t.checks[i].done) callback |on: int| {
+        switch_within(side, t.checks[i].text, t.checks[i].done, 236.0) callback |on: int| {
             if (on != 0) != t.checks[at].done {
                 sch_tasks.toggle_check(t, at)
                 sch_tasks.touch(t)
@@ -535,7 +534,7 @@ show_links(v: *View, side: int, name: string, ts: ptr[]) {
         t = p as *Task
         id = t.id
         link = says(side, "${sch_tasks.label_of(t)}  ${sch_tasks.title_of(t)}")
-        ui.text_truncate(link, "tail")
+        label_cut(link)
         _t = tint(link, if t.status == "done" { ink("text-dim") } else {
             ink("accent") })
         _o = ui.on_click(link) callback { select(v, id) }
@@ -548,7 +547,7 @@ pick_row(_ctx: ptr, name: string, choices_: string[], shown_as: string[], now: s
     all = choices_
     hstack(_ctx, 6) {
         label = faintly(name)
-        ui.style_width(label, 64)
+        label_width(label, 64)
         p = choice(name, "", shown_as, sch_tasks.rank(choices_, now)) callback |i: int| {
             call(cb, all[i])
         }

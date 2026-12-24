@@ -3,8 +3,9 @@
 // of the six procedures each has, and what stands for those it lacks.
 
 exports (
-    use_style, refresh_colors, frame_insets, frame_regions, frame_radius,
-    frame_bleed, draw_under, draw_over, region_at,
+    use_style, change, change_color, drop_color, drop_colors, reset_style,
+    hex_color, color_from_hex, refresh_colors, frame_insets, frame_regions, frame_radius,
+    frame_bleed, draw_under, draw_back, draw_over, region_at,
     topbar_height, taskbar_height, topbar_areas, taskbar_areas,
     draw_topbar, draw_taskbar, draw_wallpaper, mouse_doc_text
 )
@@ -52,14 +53,58 @@ drawer() -> string {
 // there is none of that name.
 use_style(name: string) -> bool {
     if !set_look(name) { return false }
-    palette = look_text("palette")
-    _p = sch_theme.set_palette(if palette == "" { "tokyo-night" } else { palette })
-    ui_size = look_number("ui-font-size")
-    mono_size = look_number("mono-font-size")
-    sch_theme.set_font_size("ui", if ui_size > 0.0 { ui_size } else { 13.0 })
-    sch_theme.set_font_size("mono", if mono_size > 0.0 { mono_size } else { 14.0 })
+    _p = sch_theme.set_palette(look_text("palette"))
+    sch_theme.set_font_size("ui", look_number("ui-font-size"))
+    sch_theme.set_font_size("mono", look_number("mono-font-size"))
+    sch_theme.clear_colors()
+    for k in changes_of(name) {
+        if string.starts_with(k, COLOR) == 1 {
+            sch_theme.set_color(string.substring(k, string.length(COLOR), string.length(k)),
+                                color_from_hex(change_of(k)))
+        }
+    }
     refresh_colors()
     return true
+}
+
+const COLOR: string = "color:"
+
+// Changes a setting of the style in use, by hand; "" takes the change back.
+change(key: string, value: string) {
+    if value == "" { drop_change(key) } else { set_change(key, value) }
+    _u = use_style(look())
+}
+change_color(key: string, color: int) { change("${COLOR}${key}", hex_color(color)) }
+drop_color(key: string) { change("${COLOR}${key}", "") }
+drop_colors() {
+    for k in changes_of(look()) { if string.starts_with(k, COLOR) == 1 { drop_change(k) } }
+    _u = use_style(look())
+}
+// The style in use as it came.
+reset_style() {
+    forget_changes(look())
+    _u = use_style(look())
+}
+
+// A color as "ff9e64", and one from it, or -1 for what is none.
+hex_color(c: int) -> string {
+    digits = "0123456789abcdef"
+    out = ""
+    for (by = 20; by >= 0; by -= 4) {
+        d = (c >> by) & 15
+        out = "${out}${string.substring(digits, d, d + 1)}"
+    }
+    return out
+}
+color_from_hex(s: string) -> int {
+    if string.length(s) != 6 { return -1 }
+    out = 0
+    for c in letters_of(string.to_lower(s)) {
+        d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+        if d < 0 { return -1 }
+        out = 16 * out + d
+    }
+    return out
 }
 
 names_of() -> string[] {
@@ -115,6 +160,7 @@ refresh_colors() {
 // A color that has a default: the pattern that the style or the palette gives
 // it, or the default, or none where the palette gives the color itself.
 own_ink(key: string, made: Ink?) -> Ink? {
+    if sch_theme.color_changed(key) { return none }
     pattern = look_text(key)
     if string.starts_with(pattern, "%") != 1 {
         pattern = palette_pattern(sch_theme.theme_palette(), key)
@@ -225,6 +271,22 @@ draw_under(win: Frame, x: float, y: float, focused: bool, hover: string,
 }
 
 // What lies over it.
+// All that is behind a window's content: its shadow, which lies under
+// everything, its frame, and its own color, whatever the content fills of it.
+draw_back(win: Frame, x: float, y: float, focused: bool, hover: string,
+        pressed: string) {
+    // a first time for the shadow alone
+    only_first(0)
+    draw_under(win, x, y, focused, hover, pressed)
+    only_first(-1)
+    draw_shadow(take_shadow())
+    draw_under(win, x, y, focused, hover, pressed)
+    l, t, r, b = frame_insets(win)
+    push_clip(x, y, win.w, win.h, frame_radius(win))
+    fill_box(x + l, y + t, win.w - l - r, win.h - t - b, window_bg(win))
+    pop_frame()
+}
+
 draw_over(win: Frame, x: float, y: float, focused: bool, hover: string,
         pressed: string) {
     w = win.w

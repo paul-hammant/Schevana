@@ -1,0 +1,37 @@
+// sch_hues: a color as its hue in degrees and its saturation and lightness,
+// from 0 to 1, and back, as (schevana kits color) has them.
+
+exports (hsl_of, color_from_hsl)
+
+import std.math
+import sch_core (*)
+
+hsl_of(color: int) -> (float, float, float) {
+    r = ((color >> 16) & 255) / 255.0
+    g = ((color >> 8) & 255) / 255.0
+    b = (color & 255) / 255.0
+    hi = fmax(r, fmax(g, b))
+    lo = fmin(r, fmin(g, b))
+    l = (hi + lo) / 2.0
+    d = hi - lo
+    if d < 0.000000001 { return (0.0, 0.0, l) }
+    h = if hi == r { turned((g - b) / d, 6.0) } else if hi == g { (b - r) / d + 2.0 } else {
+        (r - g) / d + 4.0 }
+    return (60.0 * h, d / (1.0 - fabs_of(2.0 * l - 1.0)), l)
+}
+
+color_from_hsl(h: float, s: float, l: float) -> int {
+    c = (1.0 - fabs_of(2.0 * l - 1.0)) * s
+    hp = turned(h, 360.0) / 60.0
+    x = c * (1.0 - fabs_of(turned(hp, 2.0) - 1.0))
+    m = l - c / 2.0
+    r = if hp < 1.0 || hp >= 5.0 { c } else if hp < 2.0 || hp >= 4.0 { x } else { 0.0 }
+    g = if hp >= 1.0 && hp < 3.0 { c } else if hp < 4.0 { x } else { 0.0 }
+    b = if hp >= 3.0 && hp < 5.0 { c } else if hp >= 2.0 { x } else { 0.0 }
+    return (level_of(r + m) << 16) | (level_of(g + m) << 8) | level_of(b + m)
+}
+
+level_of(v: float) -> int { return imax(0, imin(255, round_even(255.0 * v) as int)) }
+
+// v in [0, by), however far round it is.
+turned(v: float, by: float) -> float { return v - by * math.floor(v / by) }
