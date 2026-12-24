@@ -3,11 +3,13 @@
 
 exports (
     clamp01, shr, ink_of, round_even, imod, word_of, Held, held, words_held,
-    numbers_held
+    numbers_held, lists_of
 )
 
 import std.heap
 import std.mem
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
 import ae3d.shaderlib (vec3, vec4, float_of, int_of, clamp, floor, Floats, floats_of, floats_at_i)
 
 @quotable
@@ -71,6 +73,18 @@ numbers_held(h: *Held, numbers: float[]) -> Floats {
     fit(h, numbers.len)
     for (i = 0; i < numbers.len; i++) { _a = mem.set_float32(h.data, 4 * i, numbers[i]) }
     return floats_of(h.data, numbers.len)
+}
+
+// The names of the lists that a shader reads, each given its place. On OpenGL a
+// list is a texture, which a helper can't be handed: it reads it where it is.
+lists_of(shader: *GpuShader) -> string[] {
+    names = make([]string, 0)
+    gpu.read_in_place(shader)
+    for (k = 0; k < gpu.buffers_count(shader); k++) {
+        names.push(gpu.buffers_name(shader, k))
+        _placed = gpu.capture_binding(shader, names[k], 0, 1 + k)
+    }
+    return names
 }
 
 // A pixel, 0xAARRGGBB, as a shader's color. It has no alpha of its own.

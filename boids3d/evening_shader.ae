@@ -1,0 +1,25 @@
+// evening_shader: the evening and the birds in it, for the GPU: the paint of
+// Boids 3D over the top `h` pixels of a view.
+
+exports (evening_shader)
+
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (vec2, int_of, frag_coord, Floats)
+import boids3d.evening
+import sch_shade (ink_of)
+
+// `high` is the view's height, h the field's, and `foot` the color below it; the
+// rest is as evening's
+// view has it.
+evening_shader(high: int, shapes: Floats, tiles: Floats, across: int, most: int, tile: int,
+               h: int, top: int, middle: int, low: int, bird: int, foot: int, left: float, step: float,
+               drift: float, seconds: float, horizon: float) -> *GpuShader {
+    return gpu.fragment("evening") quote |_uv: vec2| {
+        at = frag_coord()
+        y = high - 1 - int_of(at.y)
+        if y >= h { return ink_of(foot) }
+        return ink_of(evening.view(int_of(at.x), y, shapes, tiles, across, most, tile, h, top,
+                                   middle, low, bird, left, step, drift, seconds, horizon))
+    }
+}

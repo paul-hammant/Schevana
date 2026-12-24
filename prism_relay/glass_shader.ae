@@ -1,0 +1,27 @@
+// glass_shader: Prism Relay's glass at its place in the window, for the GPU.
+
+exports (glass_shader)
+
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (vec2, float_of, int_of, frag_coord, Floats)
+import prism_relay.prism_glass
+import sch_shade (ink_of)
+
+// The glass of cols by rows cells, each pitch wide, with its corner at
+// (left, top) of a view `high` pixels high; around it is `back`. The rest is
+// as prism_glass has it.
+glass_shader(high: int, left: int, top: int, back: int, cells: Floats, cols: int, rows: int,
+             pitch: float, selected: int, hover: int, phase: float, swing_cell: int,
+             swing: float, surge: float, solved: int, ring: int, burst: float) -> *GpuShader {
+    return gpu.fragment("glass") quote |_uv: vec2| {
+        at = frag_coord()
+        x = int_of(at.x) - left
+        y = high - 1 - int_of(at.y) - top
+        if x < 0 || y < 0 || float_of(x) >= pitch * float_of(cols) || float_of(y) >= pitch * float_of(rows) {
+            return ink_of(back)
+        }
+        return ink_of(prism_glass.glass(x, y, cells, cols, rows, pitch, selected, hover, phase,
+                                        swing_cell, swing, surge, solved, ring, burst))
+    }
+}

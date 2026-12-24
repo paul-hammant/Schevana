@@ -1,10 +1,13 @@
 // spec_shaders: the GPU's shaders, with no GPU: what is written for OpenGL, and
-// which paint a pixel of the window is of.
+// which paint a pixel of the window is of; and the words that the paints share.
 import std.spec
 import std.string
 import ae3d.gpu
 import rings.rings
 import rings.rings_shader (*)
+import boids3d.evening_shader (evening_shader)
+import prism_relay.glass_shader (glass_shader)
+import sch_shade (*)
 
 main() {
     fw = spec.init()
@@ -38,6 +41,50 @@ main() {
                 spec.assert_contains(text, "uniform ${u};", u)
             }
             spec.assert_contains(text, "fire(int x, int y", "with the paints")
+        }
+    }
+    spec.describe(fw, "the shaders that read lists") {
+        spec.it("reads a list as a texture, in the function that uses it") callback {
+            cells = words_held(held(), [1, 2, 3])
+            glass = glass_shader(9, 0, 0, 0, cells, 1, 1, 1.0, -1, -1, 0.0, -1, 0.0, -1.0, 0, 0, -1.0)
+            spec.assert_eq(lists_of(glass).len, 1, "the glass reads one")
+            text = gpu.emit_glsl(glass, gpu.GL)
+            spec.assert_str_eq(gpu.last_error(), "", "the glass")
+            spec.assert_contains(text, "uniform sampler2D cells;", "its cells")
+            evening = evening_shader(9, cells, cells, 1, 48, 16, 9, 1, 2, 3, 4, 5, 0.0, 1.0, 0.0, 0.0, 0.5)
+            spec.assert_eq(lists_of(evening).len, 2, "the evening reads two")
+            text2 = gpu.emit_glsl(evening, gpu.GL)
+            spec.assert_str_eq(gpu.last_error(), "", "the evening")
+            spec.assert_contains(text2, "uniform sampler2D shapes;", "its birds")
+            spec.assert_contains(text2, "uniform sampler2D tiles;", "its tiles")
+        }
+    }
+    spec.describe(fw, "the paints' words") {
+        spec.it("shifts right with no sign, and not at all by 0") callback {
+            spec.assert_eq(shr(-1, 24), 255, "the top byte")
+            spec.assert_eq(shr(0x12345678, 0), 0x12345678, "by 0")
+            spec.assert_eq(shr(-2, 0), -2, "a negative one by 0")
+        }
+        spec.it("rounds a half to the even one") callback {
+            spec.assert_true(round_even(0.5) == 0.0, "0.5")
+            spec.assert_true(round_even(1.5) == 2.0, "1.5")
+            spec.assert_true(round_even(2.5) == 2.0, "2.5")
+            spec.assert_true(round_even(-1.5) == -2.0, "-1.5")
+            spec.assert_true(round_even(1.4) == 1.0, "1.4")
+        }
+        spec.it("takes a remainder that is never negative") callback {
+            spec.assert_eq(imod(-1, 7), 6, "-1")
+            spec.assert_eq(imod(15, 7), 1, "15")
+        }
+        spec.it("reads a word of 32 bits back out of a buffer of floats") callback {
+            h = held()
+            b = words_held(h, [0, 0x12345678, -1, -16777216, 16777217])
+            spec.assert_eq(word_of(b, 1), 0x12345678, "a positive one")
+            spec.assert_eq(word_of(b, 2), -1, "all bits")
+            spec.assert_eq(word_of(b, 3), -16777216, "the top byte")
+            spec.assert_eq(word_of(b, 4), 16777217, "one that a float can't hold")
+            c = words_held(h, [7])
+            spec.assert_eq(word_of(c, 0), 7, "the room used again")
         }
     }
     return spec.run_summary(fw)

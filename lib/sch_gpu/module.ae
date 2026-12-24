@@ -8,10 +8,14 @@
 //       gpu_draw(v)                        // once, or each frame
 //   }
 //
+// A list that the shader reads is a Floats that it captures; gpu_buffer gives
+// it what it holds now.
+//
 // Where there is no GPU, no OpenGL or no shader that it takes, gpu_failed says
 // what is wrong, and the program paints on the CPU as if this weren't here.
 
-exports (GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size)
+exports (
+    gpu_buffer, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size)
 
 import std.heap
 import std.mem
@@ -20,6 +24,12 @@ import ui
 import ui (Widget)
 import ae3d.gpu
 import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (Floats)
+import sch_shade (lists_of)
+
+// A buffer as OpenGL 4.1 has it, a texture ACROSS floats wide: its number and
+// place, and what is still to be sent.
+struct List { name: string, texture: int, place: int, data: ptr, count: int, waits: bool }
 
 struct GpuView {
     id: int
@@ -29,6 +39,7 @@ struct GpuView {
     program: int        // 0 until it is made
     block: ptr          // the values of the shader, as it would read them
     places: int[]       // where each goes in the program
+    lists: List[]       // the buffers it reads
     failed: string
     drawn: int
     w: int              // its size, in the screen's own pixels
@@ -64,6 +75,16 @@ const COMPILED: int = 0x8B81
 const LINKED: int = 0x8B82
 const TRIANGLES: int = 4
 const DEPTH_TEST: int = 0x0B71
+const TEXTURE_2D: int = 0x0DE1
+const TEXTURE0: int = 0x84C0
+const R32F: int = 0x822E
+const RED: int = 0x1903
+const FLOAT: int = 0x1406
+const NEAREST: int = 0x2600
+const MIN_FILTER: int = 0x2801
+const MAG_FILTER: int = 0x2800
+// how wide ae3d.gpu has such a texture
+const ACROSS: int = 4096
 
 // One triangle that covers the view, with no buffers to make: the corners come
 // from their numbers.
@@ -132,8 +153,55 @@ make_program(v: *GpuView) {
     for (i = 0; i < gpu.uniforms_count(v.shader); i++) {
         v.places.push(place(program, aether_string_data(gpu.uniforms_name(v.shader, i))))
     }
+    for (i = 0; i < v.lists.len; i++) {
+        l = v.lists[i]
+        l.place = place(program, aether_string_data(l.name))
+        l.texture = new_texture()
+        v.lists[i] = l
+    }
     v.block = calloc(1, imax(16, gpu.params_size(v.shader)))
     if v.failed == "" { v.program = program }
+}
+
+new_texture() -> int {
+    names = entry("glGenTextures") as fn(int, ptr)
+    bind = entry("glBindTexture") as fn(int, int)
+    set = entry("glTexParameteri") as fn(int, int, int)
+    at = malloc(4)
+    names(1, at)
+    n = mem.get_int(at, 0)
+    free(at)
+    bind(TEXTURE_2D, n)
+    set(TEXTURE_2D, MIN_FILTER, NEAREST)
+    set(TEXTURE_2D, MAG_FILTER, NEAREST)
+    return n
+}
+
+// Sends what the buffers hold, if it is new, and puts each where the shader
+// looks for it.
+give_lists(v: *GpuView) {
+    unit = entry("glActiveTexture") as fn(int)
+    bind = entry("glBindTexture") as fn(int, int)
+    whole = entry("glUniform1i") as fn(int, int)
+    image = entry("glTexImage2D") as fn(int, int, int, int, int, int, int, int, ptr)
+    part = entry("glTexSubImage2D") as fn(int, int, int, int, int, int, int, int, ptr)
+    for (i = 0; i < v.lists.len; i++) {
+        l = v.lists[i]
+        unit(TEXTURE0 + i)
+        bind(TEXTURE_2D, l.texture)
+        whole(l.place, i)
+        if l.waits {
+            rows = l.count / ACROSS
+            rest = l.count % ACROSS
+            image(TEXTURE_2D, 0, R32F, ACROSS, rows + 1, 0, RED, FLOAT, null)
+            if rows > 0 { part(TEXTURE_2D, 0, 0, 0, ACROSS, rows, RED, FLOAT, l.data) }
+            if rest > 0 {
+                part(TEXTURE_2D, 0, 0, rows, rest, 1, RED, FLOAT, mem.long_to_ptr(mem.ptr_to_long(l.data) + 4 * rows * ACROSS))
+            }
+            l.waits = false
+            v.lists[i] = l
+        }
+    }
 }
 
 // Hands the shader's values over, whatever they are now.
@@ -163,6 +231,7 @@ render(v: *GpuView) {
     off(DEPTH_TEST)
     use(v.program)
     give_values(v)
+    give_lists(v)
     draw(TRIANGLES, 0, 3)
     v.drawn = v.drawn + 1
 }
@@ -177,6 +246,10 @@ gpu_view(_ctx: ptr, shader: *GpuShader) -> *GpuView {
     v = heap.new(GpuView)
     v.shader = shader
     v.failed = ""
+    v.lists = make([]List, 0)
+    for name in lists_of(shader) {
+        v.lists.push(List { name: name, texture: 0, place: -1, data: null, count: 0, waits: false })
+    }
     v.id = ui.gpuview_create(_ctx, 64, 64)
     ui.gpuview_on_resize(v.id) callback |w: int, h: int| {
         // (pixels, not points)
@@ -195,6 +268,20 @@ gpu_view(_ctx: ptr, shader: *GpuShader) -> *GpuView {
 before_each(v: *GpuView, cb: @keep fn) {
     v.before = cb
     v.has_before = true
+}
+
+// What a buffer that the shader reads holds from now on. The block is read when
+// the view is next drawn, and is the program's still.
+gpu_buffer(v: *GpuView, name: string, held: @keep Floats) {
+    for (i = 0; i < v.lists.len; i++) {
+        l = v.lists[i]
+        if l.name == name {
+            l.data = held.data
+            l.count = held.count
+            l.waits = true
+            v.lists[i] = l
+        }
+    }
 }
 
 gpu_draw(v: *GpuView) { ui.gpuview_request_render(v.id) }
