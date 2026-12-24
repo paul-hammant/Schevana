@@ -254,6 +254,42 @@ main() {
         }
     }
 
+    spec.describe(fw, "a process") {
+        spec.it("runs on while the desktop does, and the next form waits for it") callback {
+            run_form("(let loop () (loop))")
+            run_form("(* 6 7)")
+            spec.assert_true(shown("Running, and 1 more to come… Ctrl+C stops them"), "both are there")
+            launch(["m", "o", "n", "i"])
+            spec.assert_true(shown_like("running · a click chooses one"), "Monitor lists it")
+        }
+        spec.it("is killed from Monitor") callback {
+            table = named("Processes. A table")
+            if table == 0 { table = named_like("Processes") }
+            uidriver.post_ok("/canvas/${f(table, "canvas")}/click?x=60&y=40", "its row")
+            settle()
+            uidriver.focus_widget(named("Kill"))
+            press("space")
+            settle()
+            spec.assert_true(shown_like("none · (spawn"), "it is gone")
+            on_spine("Monitor", CLOSE, 0, 0)
+            uidriver.focus_widget(text_area(0))
+        }
+        spec.it("is stopped from its REPL") callback {
+            run_form("(let loop () (loop))")
+            press("ctrl%2Bc")
+            settle()
+            run_form("(+ 40 2)")
+            spec.assert_contains(said(), "Stopped", "it says so")
+            spec.assert_contains(said(), "(+ 40 2)\n42", "and the next one runs")
+        }
+        spec.it("sleeps, and does things later") callback {
+            run_form("(spawn 'later (lambda () (sleep-ms 300) (notify \"It is later\")))")
+            spec.assert_eq(named("It is later"), 0, "not yet")
+            sleep(700)
+            spec.assert_true(named_like("It is later") != 0, "now")
+        }
+    }
+
     spec.describe(fw, "a REPL whose environment has a thread") {
         spec.it("evaluates there, and prints what comes back") callback {
             run_form("(repl 'thread)")

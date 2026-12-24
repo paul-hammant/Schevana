@@ -6,14 +6,18 @@
 //   (set-theme! 'accent #xff9e64)
 //   (move-window! (find-window 'clock) 40 40)
 //   (add-task! "Fix the menu" 'priority 'high)
+//   (spawn "count" (lambda () (sleep-ms 500) (notify "done")))
 
-exports (world, last_error, last_trace, last_trace_with, run, open_repl_in, take_env, fork_named, allows)
+exports (world, last_error, last_trace, last_trace_with, went_wrong, start, open_repl_in, take_env, fork_named, allows)
 
 import std.string
+import ui
 import sch_core (*)
 import sch_desktop (*)
 import sch_lisp (*)
 import sch_palettes
+import sch_proc (*)
+import sch_profile (charge, PROCESS)
 import sch_look (look_names)
 import sch_tasks
 import sch_style (change, change_color, drop_colors, reset_style)
@@ -26,12 +30,20 @@ var the_world: ptr = null
 // The environment "/", made the first time it is asked for.
 world() -> *Env {
     if the_world == null {
+        // what its forms leave behind is freed: nobody keeps their values
+        turn().heap.keeps = true
         e = new_env("/", null)
         builtins(e)
+        own = names_of(e).len
         apps(e)
         windows(e)
         looks(e)
         tasks(e)
+        processes(e)
+        // these touch the desktop, so a process has it run them
+        for (i = own; i < e.values.len; i++) { (e.values[i] as *Val).outside = true }
+        // but it sleeps by itself
+        own_value(e, "sleep-ms").outside = false
         the_world = e as ptr
     }
     return the_world as *Env
@@ -46,18 +58,85 @@ last_trace() -> string[] { return trace }
 var trace_vars: string[] = []
 last_trace_with() -> string[] { return trace_vars }
 
-run(e: *Env, text: string) -> Result {
-    r = eval_text(e, text)
-    if r.error != "" {
-        error = r.error
-        kept = make([]string, 0)
-        for t in trace_of() { kept.push(t) }
-        trace = kept
-        vars = make([]string, 0)
-        for t in trace_with() { vars.push(t) }
-        trace_vars = vars
+// Keeps what a form ended with, for the Debug REPL.
+went_wrong(says: string, at: string[], with_: string[]) {
+    error = says
+    kept = make([]string, 0)
+    for t in at { kept.push(t) }
+    trace = kept
+    vars = make([]string, 0)
+    for t in with_ { vars.push(t) }
+    trace_vars = vars
+}
+
+// ---- processes
+
+const FIRST_NS: long = 12000000     // a form's first turn, which most need no more than
+const EVERY: int = 16               // ms from one round of turns to the next
+const ROUND: int = 6                // and how much of them is theirs
+var rounds: int = 0                 // the timer, while there is any process
+
+// Runs a form as a process. A short one has answered when this returns.
+start(e: *Env, text: string, from: int, answer: @keep fn) -> *Proc {
+    p = proc_text(e, one_line(text), text, from, answer)
+    keep_going()
+    proc_turn(p, FIRST_NS)
+    return p
+}
+
+one_line(text: string) -> string {
+    return string.trim(string.replace_all(text, "\n", " "))
+}
+
+// Gives the processes their turns for as long as there are any.
+keep_going() {
+    if rounds != 0 { return }
+    on_turn_taken() callback |id: int, ns: long| { charge(shell().profile, -id, PROCESS, ns) }
+    rounds = ui.timer(EVERY) callback {
+        run_procs(ROUND)
+        if procs().len == 0 {
+            ui.timer_cancel(rounds)
+            rounds = 0
+        }
     }
-    return r
+}
+
+// (its number is less than 0, so that it is no window's)
+proc_val(p: *Proc) -> *Val { return object("proc ${p.id} ${p.name}", -p.id) }
+
+processes(e: *Env) {
+    give(e, "spawn", 2, 2) callback |args: ptr[]| {
+        f = at(args, 1)
+        if !is_procedure(f) { return fail("spawn: ${show_val(f)} is not a procedure") }
+        p = proc_call(e, display_val(at(args, 0)), f, 0) callback |p: *Proc| {
+            if p.printed != "" { note(shell(), "${p.name}: ${string.trim(p.printed)}", "accent") }
+            if p.error != "" {
+                went_wrong(p.error, p.turn.trace, p.turn.trace_vars)
+                note(shell(), "${p.name}: ${p.error}", "red")
+            }
+        }
+        keep_going()
+        return proc_val(p)
+    }
+    give(e, "procs", 0, 0) callback |_args: ptr[]| {
+        out = make([]ptr, 0)
+        for p in procs() { out.push(proc_val(p as *Proc) as ptr) }
+        return list_of(out)
+    }
+    // a process, or its number; one that is gone is no error
+    give(e, "kill!", 1, 1) callback |args: ptr[]| {
+        v = at(args, 0)
+        n = v.number as int
+        p = find_proc(if n < 0 { -n } else { n })
+        if p != null { proc_kill(p) }
+        return nothing()
+    }
+    give(e, "sleep-ms", 1, 1) callback |args: ptr[]| {
+        ms = int_of(at(args, 0), "sleep-ms")
+        if failed() { return null as *Val }
+        if !proc_sleep(ms) { return fail("sleep-ms: only a process sleeps") }
+        return nothing()
+    }
 }
 
 // The environment the next REPL opens in, when one is chosen for it.
@@ -372,7 +451,7 @@ allows(e: *Env, kind: string) -> bool {
 
 // What reads the world, and changes nothing in it: a private namespace's.
 const READS[] = ["windows", "find-window", "window-title", "window-box", "apps", "styles",
-                 "palettes", "theme", "tasks-list"]
+                 "palettes", "theme", "tasks-list", "procs", "sleep-ms"]
 
 // A child of a kind, with what its kind is shared: by its name, or for "" by
 // its kind and the first number that is free.

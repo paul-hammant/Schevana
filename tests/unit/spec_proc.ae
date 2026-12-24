@@ -178,5 +178,47 @@ main() {
             spec.assert_true(sch_lisp.made_count() < 1000, "and after them: ${sch_lisp.made_count()}")
         }
     }
+    spec.describe(fw, "one that sleeps in the middle of something") {
+        spec.it("keeps what it holds, and lets the rest be freed") callback {
+            o = heard()
+            e = top(o)
+            nap = begin(e, "(define (nap x) (sleep-ms 100000) x) (list (list 1 2) (nap (list 3 4)) (nap 'c))", o)
+            busy = begin(e, "(let loop ([i 0]) (loop (+ i 1)))", o)
+            most = 0
+            naps = 0
+            swept = 0
+            while o.says == "" && proc_steps(busy) < 40000000 {
+                run_procs(10)
+                // the world wakes it once it was swept some more
+                if sch_lisp.turn().heap.sweeps > swept + 2 {
+                    swept = sch_lisp.turn().heap.sweeps
+                    naps = naps + 1
+                    nap.wake = 0
+                }
+                n = sch_lisp.made_count()
+                if n > most { most = n }
+            }
+            spec.assert_str_eq(o.says, "[((1 2) (3 4) c)]", "it has it all")
+            spec.assert_eq(naps, 2, "though the world was swept in both naps")
+            spec.assert_true(most < 1000000, "in little room: ${most}")
+            proc_kill(busy)
+        }
+        spec.it("does so though it naps again and again") callback {
+            o = heard()
+            e = top(o)
+            nap = begin(e, "(define (nap) (sleep-ms 3) 1) (let loop ([i 0]) (loop (+ i (nap))))", o)
+            busy = begin(e, "(let loop ([i 0]) (loop (+ i 1)))", o)
+            most = 0
+            while proc_steps(busy) < 12000000 && procs().len == 2 {
+                run_procs(5)
+                n = sch_lisp.made_count()
+                if n > most { most = n }
+            }
+            spec.assert_eq(procs().len, 2, "both go on")
+            spec.assert_true(most < 1500000, "in little room: ${most}")
+            proc_kill(busy)
+            proc_kill(nap)
+        }
+    }
     return spec.run_summary(fw)
 }

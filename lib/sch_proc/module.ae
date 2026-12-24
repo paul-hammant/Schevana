@@ -122,8 +122,15 @@ run(p: *Proc) {
     if r.error == "" && r.value.kind != sch_lisp.NOTHING { p.value = sch_lisp.show_val(r.value) }
 }
 
+// Lets the others go on.
+rest(p: *Proc) {
+    if !p.turn.parked { sch_lisp.pin(p.turn) }
+    fiber_rest(p.fiber)
+    if !p.turn.parked { sch_lisp.unpin(p.turn) }
+}
+
 paused(p: *Proc) {
-    if !p.killed && now_ns() >= p.until { fiber_rest(p.fiber) }
+    if !p.killed && now_ns() >= p.until { rest(p) }
     if p.killed { _f = sch_lisp.fail("killed") }
 }
 
@@ -132,7 +139,7 @@ ask(p: *Proc, f: *Val, args: ptr[]) -> *Val {
     p.args = args
     p.got = null
     p.asks = true
-    fiber_rest(p.fiber)
+    rest(p)
     if p.killed { return sch_lisp.fail("killed") }
     return p.got
 }
@@ -142,7 +149,7 @@ proc_sleep(ms: long) -> bool {
     p = sch_lisp.turn().owner as *Proc
     if p == null { return false }
     p.wake = now() + ms
-    while now() < p.wake && !p.killed { fiber_rest(p.fiber) }
+    while now() < p.wake && !p.killed { rest(p) }
     if p.killed { _f = sch_lisp.fail("killed") }
     return true
 }

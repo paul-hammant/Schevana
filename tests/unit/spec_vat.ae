@@ -5,7 +5,7 @@ import std.heap
 import std.os
 import std.spec
 import std.worker
-import sch_lisp (Env, new_env, builtins, fork, eval_text, show_val, own_names)
+import sch_lisp (turn, sweep_all, Env, new_env, builtins, fork, eval_text, show_val, own_names)
 import sch_vat (*)
 
 // The work that was handed over and isn't done yet.
@@ -124,6 +124,17 @@ main() {
             spec.assert_true(vat_of(e) == null, "gone")
             o = heard()
             spec.assert_true(ask_for(v, "1", o) == null, "and takes no more jobs")
+        }
+        spec.it("keeps its values when the world that it came from is swept") callback {
+            turn().heap.keeps = true
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            sweep_all()
+            _1 = ask_for(v, "(list (eq? '() (cdr '(1))) (if #f 1 '()))", o)
+            go(h)
+            turn().heap.keeps = false
+            spec.assert_str_eq(o.says, "[(#t ())]", "its own nothing, too")
         }
         spec.it("goes with the environment that it is under") callback {
             h = hand()

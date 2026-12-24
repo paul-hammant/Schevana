@@ -26,7 +26,8 @@ exports (
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
     children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn, turn_on, turn_apart,
-    take_turn, sweep_all, made_count, eval_val, run_built_in
+    take_turn, sweep_all, made_count, eval_val, run_built_in,
+    pin, unpin
 )
 
 import std.heap
@@ -84,10 +85,16 @@ struct Result { value: *Val, printed: string, error: string }
 
 // ---- values
 
-new_val(kind: int) -> *Val {
+// One that no heap knows of, and so that stays.
+lasting_val(kind: int) -> *Val {
     v = heap.new(Val)
     v.kind = kind
     v.text = ""
+    return v
+}
+
+new_val(kind: int) -> *Val {
+    v = lasting_val(kind)
     t = turn_now()
     if t != null && t.heap.keeps { t.heap.vals.push(v as ptr) }
     return v
@@ -262,6 +269,10 @@ struct Turn {
     at_env: *Env
     at_running: *Val
     at_inside: *Env
+    // or how much there was when it stopped in the middle of something: it may
+    // hold any of that, but nothing newer
+    pin_vals: int
+    pin_envs: int
 }
 
 // What was made, for the Turns that work on the same values, one at a time.
@@ -276,14 +287,16 @@ struct Heap {
     homes: ptr[]            // the tree's, which stay
     turns: ptr[]            // who is in the middle of something
     sweeps: int
+    live: int               // what the last sweep that could free it all left
     sweep_at: int
     most: int               // how much there may be at once
 }
 
-// Some hundred bytes each.
-const SWEEP_AT: int = 200000
+// Some hundred bytes each. (So few between sweeps that one fits in a frame.)
+const SWEEP_AT: int = 20000
 const MOST: int = 3000000
 
+// (Whoever makes it may be at work on another.)
 new_heap() -> *Heap {
     h = heap.new(Heap)
     h.vals = make([]ptr, 0)
@@ -292,9 +305,9 @@ new_heap() -> *Heap {
     h.turns = make([]ptr, 0)
     h.sweep_at = SWEEP_AT
     h.most = MOST
-    h.nil_ = new_val(NIL)
-    h.nothing_ = new_val(NOTHING)
-    h.mark = new_val(NOTHING)
+    h.nil_ = lasting_val(NIL)
+    h.nothing_ = lasting_val(NOTHING)
+    h.mark = lasting_val(NOTHING)
     return h
 }
 
@@ -360,16 +373,20 @@ take_turn(t: @keep *Turn) {
 
 // ---- freeing
 
-// Whether all that anyone is in the middle of is known: every other Turn stands
-// where it said what it needs.
-can_sweep(t: *Turn) -> bool {
-    if !t.heap.keeps { return false }
-    for o in t.heap.turns { if o != t as ptr && !(o as *Turn).parked { return false } }
-    return true
+// t stops in the middle of something, until unpin.
+pin(t: *Turn) {
+    t.pin_vals = t.heap.vals.len
+    t.pin_envs = t.heap.envs.len
+}
+unpin(t: *Turn) {
+    // much of what it kept may be nobody's
+    if t.pin_vals + t.pin_envs > imax(SWEEP_AT, 2 * t.heap.live) { t.heap.sweep_at = 0 }
+    t.pin_vals = 0
+    t.pin_envs = 0
 }
 
-// Frees what can't be reached from the tree, from Scheme's own names, or from
-// where a Turn is parked. So it is for when nothing else is in anyone's hands:
+// Frees what can't be reached from the tree, from Scheme's own names, from
+// where a Turn is parked, or from what one has pinned. So it is for when nothing else is in anyone's hands:
 // after a form, or between the turns of a loop that no other form waits for.
 sweep(t: *Turn) {
     h = t.heap
@@ -389,6 +406,18 @@ sweep(t: *Turn) {
         if w.at_env != null { envs.push(w.at_env as ptr) }
         if w.at_inside != null { envs.push(w.at_inside as ptr) }
     }
+    // (what is pinned is the oldest, and as none of it goes, stays so)
+    pin_vals = 0
+    pin_envs = 0
+    for o in h.turns {
+        w = o as *Turn
+        if !w.parked {
+            pin_vals = imax(pin_vals, w.pin_vals)
+            pin_envs = imax(pin_envs, w.pin_envs)
+        }
+    }
+    for (m = 0; m < pin_vals; m++) { vals.push(h.vals[m]) }
+    for (m = 0; m < pin_envs; m++) { envs.push(h.envs[m]) }
     // two lists of what is still to be looked into, as a list may be long
     i = 0
     k = 0
@@ -423,13 +452,15 @@ sweep(t: *Turn) {
         if (made as *Env).seen == h.sweeps { left.push(made) } else { heap.free(made as *Env) }
     }
     h.envs = left
-    h.sweep_at = imax(SWEEP_AT, 2 * (h.vals.len + h.envs.len))
+    count = h.vals.len + h.envs.len
+    if pin_vals == 0 && pin_envs == 0 { h.live = count }
+    h.sweep_at = count + imax(SWEEP_AT, h.live)
 }
 
 // After a form, once its value isn't wanted any more.
 sweep_all() {
     t = turn()
-    if can_sweep(t) { sweep(t) }
+    if t.heap.keeps { sweep(t) }
 }
 
 // How many of the values and environments that were made there are.
@@ -468,13 +499,14 @@ new_env(name: string, parent: *Env) -> *Env {
     e = heap.new(Env)
     e.name = name
     e.parent = parent
-    e.children = make([]ptr, 0)
     e.names = make([]string, 0)
     e.values = make([]ptr, 0)
-    e.shares = make([]string, 0)
-    e.targets = make([]string, 0)
     e.kind = ""
     if name != "" {
+        // (a call's has none of these, and there are a great many calls)
+        e.children = make([]ptr, 0)
+        e.shares = make([]string, 0)
+        e.targets = make([]string, 0)
         last_id = last_id + 1
         e.id = last_id
     }
@@ -982,7 +1014,7 @@ eval_loop(x0: *Val, e0: *Env) -> *Val {
             full = t.heap.keeps && made_count() > t.heap.sweep_at
             if wants || full {
                 park(t, x, e, running, inside_)
-                if full && can_sweep(t) { sweep(t) }
+                if full { sweep(t) }
                 if wants { pause_now(t) }
                 t.parked = false
             }

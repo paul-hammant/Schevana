@@ -1,8 +1,9 @@
 // app_repl: the REPL's window. Above is what was said; below, the form
 // being typed: Enter runs it once it is whole, and Shift+Enter adds a line.
 // Up and Down go through the history, and Tab completes a name by its
-// parts. What runs is sch_lisp's Scheme, in the world of sch_world. In a
-// thread's environment the forms are sent to its thread, and Ctrl+C stops them.
+// parts. What runs is sch_lisp's Scheme, in the world of sch_world: each form
+// is a process, or, in a thread's environment, is sent to its thread. Forms wait
+// for the one before, and Ctrl+C stops them all.
 
 exports (open)
 
@@ -21,6 +22,7 @@ import sch_write (*)
 import sch_complete
 import sch_lisp
 import sch_lisp (Env)
+import sch_proc (*)
 import sch_vat (*)
 import sch_world
 
@@ -35,6 +37,7 @@ struct Session {
     text: string
     runs: Run[]
     history: string[]
+    waiting: string[]   // the forms that wait for the one that runs
     at: int
 }
 
@@ -50,12 +53,13 @@ open(p: *Pane) {
     s.text = ""
     s.runs = make([]Run, 0)
     s.history = make([]string, 0)
+    s.waiting = make([]string, 0)
     set_title(p, "REPL — ${sch_lisp.env_path(s.env)}")
     say(s, HELLO, "accent")
     say(s, if vat_of(s.env) != null { THREAD_HINTS } else { HINTS }, "text-faint")
     build(s)
     content(p) {
-        on_closed() callback { kill_jobs_from(pane_id(p)) }
+        on_closed() callback { kill_all_from(pane_id(p)) }
         on_look() callback {
             ui.clear_children(body(p) as Widget)
             build(s)
@@ -163,28 +167,41 @@ evaluate(s: *Session, form: string) {
     s.at = s.history.len
     say(s, "\nλ> ", "accent")
     say(s, "${form}\n", "text")
+    write(s.typed, "")
     v = vat_of(s.env)
     if v != null {
-        write(s.typed, "")
         sent = vat_send(v, form, pane_id(s.pane)) callback |j: *Job| {
+            if j.error != "" { sch_world.went_wrong(j.error, v.turn.trace, v.turn.trace_vars) }
             answer(s, j.printed, j.value, j.error)
             show(s)
-            tell_jobs(s)
+            tell_pending(s)
         }
         if sent == null { answer(s, "", "", "This environment was dropped") }
-        show(s)
-        tell_jobs(s)
-        return
+    } else {
+        s.waiting.push(form)
+        go_on(s)
     }
-    r = sch_world.run(s.env, form)
-    answer(s, r.printed,
-           if r.error == "" && r.value.kind != sch_lisp.NOTHING { sch_lisp.show_val(r.value) } else { "" },
-           r.error)
     // the form may have closed its own window
     if find_pane(shell(), pane_id_of(s)) != null {
-        write(s.typed, "")
-        label_set(s.offers, "")
         show(s)
+        tell_pending(s)
+    }
+}
+
+// Runs the oldest form that waits, unless one is running.
+go_on(s: *Session) {
+    if running(s) > 0 || s.waiting.len == 0 { return }
+    form = s.waiting[0]
+    rest = make([]string, 0)
+    for (i = 1; i < s.waiting.len; i++) { rest.push(s.waiting[i]) }
+    s.waiting = rest
+    _p = sch_world.start(s.env, form, pane_id(s.pane)) callback |p: *Proc| {
+        if p.error != "" { sch_world.went_wrong(p.error, p.turn.trace, p.turn.trace_vars) }
+        answer(s, p.printed, p.value, p.error)
+        show(s)
+        tell_pending(s)
+        // not from in here, where this one isn't over yet
+        if s.waiting.len > 0 { _t = ui.timer_once(1) callback { go_on(s) } }
     }
 }
 
@@ -197,27 +214,36 @@ answer(s: *Session, printed: string, value: string, error: string) {
     }
 }
 
-// The jobs of this REPL's that its thread has yet to answer.
-pending(s: *Session) -> int {
-    v = vat_of(s.env)
+// How many of this REPL's forms are processes, or jobs that its thread has yet
+// to answer.
+running(s: *Session) -> int {
     n = 0
+    for p in procs() { if (p as *Proc).from == pane_id(s.pane) { n = n + 1 } }
+    v = vat_of(s.env)
     if v != null {
         for j in jobs_of(v) { if (j as *Job).from == pane_id(s.pane) { n = n + 1 } }
     }
     return n
 }
+pending(s: *Session) -> int { return running(s) + s.waiting.len }
 
-tell_jobs(s: *Session) {
+tell_pending(s: *Session) {
     n = pending(s)
     label_set(s.offers, if n == 0 { "" } else if n == 1 { "Running… Ctrl+C stops it" } else {
         "Running, and ${n - 1} more to come… Ctrl+C stops them" })
 }
 
-stop_jobs(s: *Session) {
-    kill_jobs_from(pane_id(s.pane))
+kill_all_from(window: int) {
+    kill_procs_from(window)
+    kill_jobs_from(window)
+}
+
+stop_all(s: *Session) {
+    s.waiting = make([]string, 0)
+    kill_all_from(pane_id(s.pane))
     say(s, "Stopped\n", "yellow")
     show(s)
-    tell_jobs(s)
+    tell_pending(s)
 }
 
 pane_id_of(s: *Session) -> int {
@@ -303,7 +329,7 @@ press_key(s: *Session, key: string, mods: int) -> int {
         return 1
     }
     if ctrl && !shift && key == "c" && selected_in(s.typed) == "" && pending(s) > 0 {
-        stop_jobs(s)
+        stop_all(s)
         return 1
     }
     // the form's own Ctrl+C is the text's, unless only the other has a selection
