@@ -61,9 +61,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   Interlisp), the text in a field and in the REPL is drawn in them; a screen
   reader hears such a text's name and not what is in it, so the other styles
   keep the toolkit's; labels are drawn in them too, where their name is all
-  they say. A page that scrolls has the toolkit's scroll bar.
-  Medley's outside scroll bar stands inside, and a window can't be shaded up
-  to its title.
+  they say. Medley's outside scroll bar stands inside.
 - GNOME's launcher is the desktop's list of apps, not its grid.
 - The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
   and to define things, with no macros, libraries or live redefinition of the

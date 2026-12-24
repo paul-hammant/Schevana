@@ -96,6 +96,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_paint` | a window drawn over a paint, on the GPU or, where there is none, here | yes |
 | `sch_proc`, `sch_fiber` | processes: forms that run a turn at a time, and the stacks they rest on | yes |
 | `sch_vat` | an environment whose forms a thread of its own evaluates, and its jobs | yes |
+| `sch_page` | a page that scrolls, by the bar that the style draws | yes |
 | `sch_crew` | a loop shared out among threads | yes |
 | `sch_tasks` | a task board, and boards written as blocks | yes |
 | `sch_lanes` | where a board's cards lie and a dragged one lands; no UI | yes |
