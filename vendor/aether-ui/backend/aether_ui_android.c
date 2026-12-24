@@ -9387,6 +9387,9 @@ void aether_ui_canvas_on_key_release_impl(int canvas_id, void* boxed_closure) {
 // input method (onCreateInputConnection, commitText) and hands a hardware
 // key's character over too (AetherCanvas.typed); both reach
 // native_canvas_text.
+// A View here takes the keyboard on a touch, not when it appears.
+void aether_ui_canvas_waits_for_focus_impl(int canvas_id) { (void)canvas_id; }
+
 void aether_ui_canvas_on_text_impl(int canvas_id, void* boxed_closure) {
     CanvasState* cs = get_canvas_state(canvas_id);
     if (!cs || !boxed_closure) return;

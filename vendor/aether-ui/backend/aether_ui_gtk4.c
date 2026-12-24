@@ -9025,7 +9025,13 @@ static gboolean on_canvas_key(GtkEventControllerKey* ctrl, guint keyval,
 // the grab doesn't stick and keys go nowhere. Defer it to the "map" signal.
 static void on_canvas_map_focus(GtkWidget* w, gpointer data) {
     (void)data;
-    gtk_widget_grab_focus(w);
+    if (!g_object_get_data(G_OBJECT(w), "aeui-waits-focus")) gtk_widget_grab_focus(w);
+}
+
+void aether_ui_canvas_waits_for_focus_impl(int canvas_id) {
+    CanvasState* cs = get_canvas_state(canvas_id);
+    GtkWidget* w = cs ? aether_ui_get_widget(cs->widget_handle) : NULL;
+    if (w) g_object_set_data(G_OBJECT(w), "aeui-waits-focus", GINT_TO_POINTER(1));
 }
 
 // A click anywhere on the canvas returns keyboard focus to it (clicking a
@@ -9052,7 +9058,7 @@ void aether_ui_canvas_on_key_impl(int canvas_id, void* boxed_closure) {
 
     // Take focus when mapped (grab here is too early — window not shown yet).
     g_signal_connect(w, "map", G_CALLBACK(on_canvas_map_focus), NULL);
-    if (gtk_widget_get_mapped(w)) gtk_widget_grab_focus(w);
+    if (gtk_widget_get_mapped(w)) on_canvas_map_focus(w, NULL);
 
     // Re-focus on click so the canvas keeps keyboard input after a button steals
     // focus. Capture phase so it co-exists with the coords click gesture.
@@ -9158,7 +9164,7 @@ void aether_ui_canvas_on_text_impl(int canvas_id, void* boxed_closure) {
     // on a click.
     gtk_widget_set_focusable(w, TRUE);
     g_signal_connect(w, "map", G_CALLBACK(on_canvas_map_focus), NULL);
-    if (gtk_widget_get_mapped(w)) gtk_widget_grab_focus(w);
+    if (gtk_widget_get_mapped(w)) on_canvas_map_focus(w, NULL);
     GtkGesture* fclick = gtk_gesture_click_new();
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(fclick),
                                                GTK_PHASE_CAPTURE);

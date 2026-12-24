@@ -9557,6 +9557,9 @@ void aether_ui_canvas_on_key_release_impl(int canvas_id, void* boxed_closure) {
 // to interpretKeyEvents:, and the view, an NSTextInputClient, gets the text
 // in insertText: -- the layout's character, a dead key's composition, an
 // input method's word.
+// AppKit gives a canvas the keyboard only on a click or a makeFirstResponder:.
+void aether_ui_canvas_waits_for_focus_impl(int canvas_id) { (void)canvas_id; }
+
 void aether_ui_canvas_on_text_impl(int canvas_id, void* boxed_closure) {
     CanvasState* cs = get_canvas_state(canvas_id);
     if (!cs || !boxed_closure) return;

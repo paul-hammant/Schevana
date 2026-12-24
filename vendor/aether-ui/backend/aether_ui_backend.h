@@ -1039,6 +1039,9 @@ void aether_ui_canvas_on_right_release_impl(int canvas_id, void* boxed_closure);
 /* Relative pointer motion (dx, dy) in points: every movement over the canvas,
    and while captured every movement wherever it went. */
 void aether_ui_canvas_on_pointer_delta_impl(int canvas_id, void* boxed_closure);
+/* A canvas with a key or text handler takes the keyboard when it appears;
+   one told to wait takes it only when it is clicked or given it. */
+void aether_ui_canvas_waits_for_focus_impl(int canvas_id);
 /* Capture the pointer for a canvas (on 1) or let it go (on 0). Answers the
    EFFECTIVE capture: 1 held, 2 hidden only (deltas stop at the screen's
    edge), 0 none. */

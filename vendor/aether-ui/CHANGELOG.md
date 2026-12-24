@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`canvas_waits_for_focus(cid)`: a canvas that takes text and doesn't take
+  the keyboard by itself.** One with a key or text handler has it as soon as
+  it is on screen, so of several drawn fields the last one had it. All five
+  backends; run on GTK4, the Win32 one compiled. `canvasinput_demo` and its
+  spec show it.
+
 - **`zstack_raise(h)`: a zstack's child above the others.** It keeps its
   place, its state and the keyboard, so panels that overlap can come forward
   when they are clicked. All five backends; run on GTK4 only, the Win32 one

@@ -121,7 +121,7 @@ exports (
     transition_overlay, overlay_is_exiting,
     overlay_material, overlay_material_effective,
     transition,
-    canvas_on_hover, canvas_on_scroll, canvas_gesture_probe,
+    canvas_waits_for_focus, canvas_on_hover, canvas_on_scroll, canvas_gesture_probe,
     edge,
     vg_tooltip_show, vg_tooltip_hide, vg_tooltip_drawn,
     each, each_update, each_count, each_parent,
@@ -304,6 +304,7 @@ extern aether_ui_canvas_on_move_impl(canvas_id: int, boxed_closure: ptr)
 extern aether_ui_canvas_on_key_impl(canvas_id: int, boxed_closure: ptr)
 extern aether_ui_canvas_on_key_release_impl(canvas_id: int, boxed_closure: ptr)
 extern aether_ui_canvas_on_text_impl(canvas_id: int, boxed_closure: ptr)
+extern aether_ui_canvas_waits_for_focus_impl(canvas_id: int)
 extern aether_ui_canvas_on_release_impl(canvas_id: int, boxed_closure: ptr)
 extern aether_ui_canvas_on_right_press_impl(canvas_id: int, boxed_closure: ptr)
 extern aether_ui_canvas_on_right_release_impl(canvas_id: int, boxed_closure: ptr)
@@ -1354,6 +1355,16 @@ canvas_on_key_release(cid: int, cb: fn) {
 canvas_on_text(cid: int, cb: fn) {
     boxed = box_closure(cb)
     aether_ui_canvas_on_text_impl(cid, boxed)
+}
+
+// canvas_waits_for_focus(cid) — a canvas with canvas_on_key or canvas_on_text
+// takes the keyboard as soon as it is on screen, which a game wants. One
+// field among several says this first, and has the keyboard only once it is
+// clicked, tabbed to or given it with focus(). Before the handlers:
+//   canvas_waits_for_focus(cv)
+//   canvas_on_text(cv) callback |t: string| { ... }
+canvas_waits_for_focus(cid: int) {
+    aether_ui_canvas_waits_for_focus_impl(cid)
 }
 
 // canvas_on_release(cid, cb) — fire cb(x, y) (canvas-local px) when the pointer

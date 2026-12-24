@@ -11800,6 +11800,7 @@ typedef struct {
     AeClosure* on_pointer_delta; // relative motion (dx,dy) from WM_MOUSEMOVE
     int delta_x, delta_y, delta_known, tracking_leave;
     int captured;          // the pointer's capture: 0 none, 1 held
+    int waits_focus;       // doesn't take the keyboard when shown
     // Last-paint metrics for the compositor instrumentation
     // (GET /canvas/{id}/debug). `last_paint_area` is the pixel area the
     // last paint covered: the summed clip-rect area when the paint was
@@ -12255,7 +12256,12 @@ void aether_ui_canvas_on_key_impl(int canvas_id, void* boxed_closure) {
     // parented to the hidden holder, so SetFocus wouldn't stick (mirrors the
     // GTK "focus on map" lesson). The window-show path grabs it once the
     // window is up; clicking the canvas also focuses it (WM_LBUTTONDOWN).
-    pending_key_canvas = canvas_id;
+    if (!cv->waits_focus) pending_key_canvas = canvas_id;
+}
+
+void aether_ui_canvas_waits_for_focus_impl(int canvas_id) {
+    if (canvas_id < 1 || canvas_id > canvas_count) return;
+    canvases[canvas_id - 1].waits_focus = 1;
 }
 
 // Key-up hook: WM_KEYUP → same GDK-style name into the closure. Focus/tab-stop
@@ -12278,7 +12284,7 @@ void aether_ui_canvas_on_text_impl(int canvas_id, void* boxed_closure) {
     cv->text_high = 0;
     LONG_PTR st = GetWindowLongPtrW(cv->hwnd, GWL_STYLE);
     SetWindowLongPtrW(cv->hwnd, GWL_STYLE, st | WS_TABSTOP);
-    if (!pending_key_canvas) pending_key_canvas = canvas_id;
+    if (!pending_key_canvas && !cv->waits_focus) pending_key_canvas = canvas_id;
 }
 
 // One WM_CHAR code unit for a canvas: surrogate pairs joined, control
