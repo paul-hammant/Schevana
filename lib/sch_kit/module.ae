@@ -32,7 +32,7 @@ import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height)
 import sch_frame (theme)
 import sch_boards
 import sch_tables
-import sch_draw (Ink, ink, faint, blend, readable_on, font, painting, push_shift,
+import sch_draw (font_css, Ink, ink, faint, blend, readable_on, font, painting, push_shift,
     pop_frame, text_fit)
 import sch_controls (*)
 import sch_look (look_number)
@@ -460,7 +460,7 @@ turn_off(w: Widget, off: bool) {
 
 // A button that is a color.
 swatch(_ctx: ptr, c: Ink, cb: fn) -> Widget {
-    return ground(btn(_ctx, "      ", cb), c, 6.0)
+    return ground(ui.edge_insets(btn(_ctx, " ", cb), 6.0, 4.0, 6.0, 4.0), c, 6.0)
 }
 
 // A small rounded label, tinted.
@@ -531,6 +531,7 @@ field(_ctx: ptr, hint: string, how: string, cb: @keep fn) -> Widget {
     ui.style_bg_color(e, 0.0, 0.0, 0.0, 0.0)
     _b = ui.style_border(e, 0.0, 0.0, 0.0, 0.0)
     ui.style_font_size(e, 0.75 * font("ui").size)
+    if font_css(font("ui")) != "" { ui.style_font_family(e, font_css(font("ui"))) }
     ui.edge_insets(e, 0.0, 0.0, 0.0, 0.0)
     _t = tint(e, ink("text"))
     ui.canvas_on_resize(f.cid) callback |_w: float, _h: float| { paint_field(f) }

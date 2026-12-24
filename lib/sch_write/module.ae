@@ -21,7 +21,7 @@ import std.string
 import ui
 import ui (Widget, NO_WIDGET)
 import sch_core (*)
-import sch_draw (ink, font)
+import sch_draw (font_css, ink, font)
 import sch_desktop (typing, key_name)
 import sch_look (look)
 import sch_textbox (*)
@@ -58,8 +58,7 @@ writing(_ctx: ptr, how: string, hint: string, role: string) -> *Writing {
     }
     if t.lines {
         t.native = ui.textarea(_ctx, hint) callback |s: string| { call(t.text, s) }
-        family = if role == "mono" { "monospace" } else { "" }
-        _f = ui.textarea_font(t.native, family, 0.75 * font(role).size)
+        _f = ui.textarea_font(t.native, font_css(font(role)), 0.75 * font(role).size)
         if how == "said" { _r = ui.textarea_read_only(t.native, true) }
     } else if how == "secret" {
         t.native = ui.securefield(_ctx, hint) callback |s: string| { call(t.text, s) }

@@ -13,7 +13,7 @@ exports (
     Ink, Pt, Font, Moment,
     ink, rgb, faint, icon_ink, blend, linear_gradient, radial_gradient, stop,
     readable_on, points,
-    font, font_of, font_line_height, text_width, text_fit, font_ascent,
+    font, font_of, font_css, font_line_height, text_width, text_fit, font_ascent,
     painting, paint_on, push_shift, push_scale, push_turn, pop_frame, push_clip,
     fill_box, stroke_box, fill_circle, stroke_circle, draw_line,
     draw_polyline, fill_polygon, draw_text,
@@ -234,8 +234,25 @@ font(role: string) -> Font {
     }
     bold = role == "ui-bold" || role == "title" || role == "heading" || role == "big" || role == "ui-small-bold" || role == "mono-bold"
     if role == "huge" { return Font { family: "serif", size: 360.0, flags: BOLD } }
-    return Font { family: "", size: base + by,
-                  flags: (if mono { MONO } else { 0 }) | (if bold { BOLD } else { 0 }) }
+    family, fixed = face_given(mono)
+    return Font { family: family, size: base + by,
+                  flags: (if fixed { MONO } else { 0 }) | (if bold { BOLD } else { 0 }) }
+}
+
+// The typeface that the interface's text or code is set in: a family, "" for
+// the toolkit's own, and whether that is its fixed one.
+face_given(mono: bool) -> (string, bool) {
+    return match look_text(if mono { "mono-font" } else { "ui-font" }) {
+        "serif" -> ("serif", false)
+        "sans-serif" -> ("", false)
+        "monospace" -> ("", true)
+        _ -> ("", mono)
+    }
+}
+
+// A font's family as the toolkit's own widgets are told of it, or "".
+font_css(f: Font) -> string {
+    return if (f.flags & MONO) != 0 { "monospace" } else if f.family == "serif" { "serif" } else { "" }
 }
 
 font_itself(f: Font) -> Font { return f }
@@ -299,8 +316,23 @@ text_width(s: string, f: Font) -> float {
     if (f.flags & MONO) != 0 {
         return 0.602 * f.size * letters(s)
     }
-    w = vg.text_width(f.size, s)
+    w = vg.text_width(f.size, s) * (if f.family == "serif" { serif_by() } else { 1.0 })
     return if (f.flags & BOLD) != 0 { 1.07 * w } else { w }
+}
+
+// How much wider the serif face is than the plain one, which is the only one
+// that vg measures: a label that is never shown tells.
+var serif_wider: float = 0.0
+const PANGRAM: string = "The quick brown fox jumps over the lazy dog"
+serif_by() -> float {
+    if serif_wider == 0.0 {
+        probe = ui.text(null, "")
+        ui.style_font_size(probe, 75.0)
+        ui.style_font_family(probe, "serif")
+        wide = ui.text_measure(probe, PANGRAM) as float
+        serif_wider = if wide > 0.0 { wide / vg.text_width(100.0, PANGRAM) } else { 1.0 }
+    }
+    return serif_wider
 }
 
 // s, cut with an ellipsis to fit in w.
