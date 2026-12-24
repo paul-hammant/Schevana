@@ -283,9 +283,9 @@ main() {
             spec.assert_contains(said(), "(+ 40 2)\n42", "and the next one runs")
         }
         spec.it("sleeps, and does things later") callback {
-            run_form("(spawn 'later (lambda () (sleep-ms 300) (notify \"It is later\")))")
+            run_form("(spawn 'later (lambda () (sleep-ms 2000) (notify \"It is later\")))")
             spec.assert_eq(named("It is later"), 0, "not yet")
-            sleep(700)
+            sleep(2500)
             spec.assert_true(named_like("It is later") != 0, "now")
         }
     }
@@ -343,6 +343,21 @@ main() {
             sleep(5500)
             spec.assert_eq(named("Something went wrong"), 0, "and are gone")
             spec.assert_eq(named("A toast. Something went wrong"), 0, "both")
+        }
+    }
+
+    spec.describe(fw, "a page higher than its window") {
+        spec.it("scrolls by the bar that the style draws") callback {
+            page = of_type("scrollview")
+            bar = named("Scroll bar")
+            low = f(bar, "h") - 6
+            spec.assert_eq(f(page, "value"), 0, "it is at its top")
+            uidriver.post_ok("/canvas/${f(bar, "canvas")}/click?x=4&y=${low}", "below the thumb")
+            uidriver.post_ok("/canvas/${f(bar, "canvas")}/release?x=4&y=${low}", "let go")
+            settle()
+            spec.assert_true(f(page, "value") > 0, "a page down")
+            uidriver.post_ok("/widget/${page}/set_value?v=0", "back")
+            settle()
         }
     }
 

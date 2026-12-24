@@ -5,13 +5,14 @@ exports (open)
 
 import std.string
 import ui
-import ui (Widget, vstack, hstack, scrollview, weight, spacer)
+import ui (Widget, vstack, hstack, weight, spacer)
 import sch_core (*)
 import sch_draw (ink, font, font_line_height, draw_text)
 import sch_table (*)
 import sch_tables (cell_inset)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_page (scroll_page)
 import sch_label (*)
 import sch_dialog (*)
 
@@ -26,89 +27,86 @@ open(p: *Pane) {
 }
 
 build(p: *Pane) {
-    scrollview(body(p)) {
-        weight(1)
-        panel() {
-            // what was done last
-            line = says("Every widget of the kit, in the palette in use")
-            banner("A banner says what a page is about", "Good") callback {
-                label_set(line, "Good")
-            }
-            heading("Buttons")
-            hstack(8) {
-                _t = tip(press("Press") callback { label_set(line, "Pressed") }, "A hint, after a moment")
-                primary("Primary") callback {
-                    label_set(line, "The one that matters")
-                }
-                off = press("Off") callback { }
-                turn_off(off, true)
-            }
-            heading("Notices")
-            hstack(8) {
-                press("Toast") callback { note(p.shell, "A toast", "accent") }
-                press("Error") callback {
-                    note(p.shell, "Something went wrong", "red")
-                }
-                press("Success") callback { note(p.shell, "Done", "green") }
-            }
-            heading("Switches and a slider")
-            hstack(16) {
-                switch_row("Gravity", true) callback |on: int| {
-                    label_set(line, "Gravity ${on}")
-                }
-                switch_row("Grid", false) callback |on: int| {
-                    label_set(line, "Grid ${on}")
-                }
-            }
-            bar = meter(0.4)
-            s = slide("Amount", 0.0, 1.0, 0.4) callback |v: float| {
-                meter_set(bar, v)
-                label_set(line, "Amount ${fixed(v, 2)}")
-            }
-            slide_shows(s, "to 1")
-            heading("Fields")
-            hstack(8) {
-                name = field("A name", "plain") callback |t: string| {
-                    label_set(line, "Typed ${letters(t)} letters: ${t}")
-                }
-                field_width(name, 140)
-                secret = field("A secret", "secret") callback |t: string| {
-                    label_set(line, "A secret of ${letters(t)} letters")
-                }
-                field_width(secret, 140)
-                _c = choice("A number", "", strings(["One", "Two", "Three"]), 0) callback |i: int| {
-                    label_set(line, "Choice ${i + 1}")
-                }
-            }
-            hstack(8) {
-                press("Ask") callback {
-                    ask(body(p) as Widget, "Is this a dialog?",
-                        "It waits for an answer, and has every key until then.",
-                        strings(["No", "Yes"]), -1) callback |i: int| {
-                        label_set(line, if i == 1 { "Yes" } else { "No" })
-                    }
-                }
-                date_button("A date", "") callback |under: Widget| {
-                    pick_date(under, NO_DAY) callback |_day: int| {
-                        label_set(line, "A date")
-                    }
-                }
-            }
-            heading("One of three")
-            radios(strings(["In order", "By name", "By hand"]),
-                   strings(["", "", "Drag them where they should go"]), 0, 300.0) callback |i: int| {
-                label_set(line, "Order ${i + 1}")
-            }
-            heading("Marks")
-            hstack(6) {
-                for c in ["accent", "green", "orange", "red", "cyan",
-                          "magenta"] {
-                    _p = pill(c, ink(c))
-                }
-            }
-            heading("A table")
-            machines(line)
+    vstack(scroll_page(body(p)) as int, 4) {
+        // what was done last
+        line = says("Every widget of the kit, in the palette in use")
+        banner("A banner says what a page is about", "Good") callback {
+            label_set(line, "Good")
         }
+        heading("Buttons")
+        hstack(8) {
+            _t = tip(press("Press") callback { label_set(line, "Pressed") }, "A hint, after a moment")
+            primary("Primary") callback {
+                label_set(line, "The one that matters")
+            }
+            off = press("Off") callback { }
+            turn_off(off, true)
+        }
+        heading("Notices")
+        hstack(8) {
+            press("Toast") callback { note(p.shell, "A toast", "accent") }
+            press("Error") callback {
+                note(p.shell, "Something went wrong", "red")
+            }
+            press("Success") callback { note(p.shell, "Done", "green") }
+        }
+        heading("Switches and a slider")
+        hstack(16) {
+            switch_row("Gravity", true) callback |on: int| {
+                label_set(line, "Gravity ${on}")
+            }
+            switch_row("Grid", false) callback |on: int| {
+                label_set(line, "Grid ${on}")
+            }
+        }
+        bar = meter(0.4)
+        s = slide("Amount", 0.0, 1.0, 0.4) callback |v: float| {
+            meter_set(bar, v)
+            label_set(line, "Amount ${fixed(v, 2)}")
+        }
+        slide_shows(s, "to 1")
+        heading("Fields")
+        hstack(8) {
+            name = field("A name", "plain") callback |t: string| {
+                label_set(line, "Typed ${letters(t)} letters: ${t}")
+            }
+            field_width(name, 140)
+            secret = field("A secret", "secret") callback |t: string| {
+                label_set(line, "A secret of ${letters(t)} letters")
+            }
+            field_width(secret, 140)
+            _c = choice("A number", "", strings(["One", "Two", "Three"]), 0) callback |i: int| {
+                label_set(line, "Choice ${i + 1}")
+            }
+        }
+        hstack(8) {
+            press("Ask") callback {
+                ask(body(p) as Widget, "Is this a dialog?",
+                    "It waits for an answer, and has every key until then.",
+                    strings(["No", "Yes"]), -1) callback |i: int| {
+                    label_set(line, if i == 1 { "Yes" } else { "No" })
+                }
+            }
+            date_button("A date", "") callback |under: Widget| {
+                pick_date(under, NO_DAY) callback |_day: int| {
+                    label_set(line, "A date")
+                }
+            }
+        }
+        heading("One of three")
+        radios(strings(["In order", "By name", "By hand"]),
+               strings(["", "", "Drag them where they should go"]), 0, 300.0) callback |i: int| {
+            label_set(line, "Order ${i + 1}")
+        }
+        heading("Marks")
+        hstack(6) {
+            for c in ["accent", "green", "orange", "red", "cyan",
+                      "magenta"] {
+                _p = pill(c, ink(c))
+            }
+        }
+        heading("A table")
+        machines(line)
     }
 }
 

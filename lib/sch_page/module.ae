@@ -1,0 +1,102 @@
+// sch_page: a page that scrolls, with the scroll bar that the style draws.
+//
+//   page = scroll_page(body(p))
+//   heading(page as int, "...")
+
+exports (scroll_page)
+
+import std.heap
+import ui
+import ui (Widget, hstack, scrollview, weight)
+import sch_core (*)
+import sch_draw (*)
+import sch_kit (panel)
+import sch_look (look_text)
+import sch_scrollbar (*)
+
+struct Page {
+    bar: ScrollBar
+    cid: int            // where the bar is drawn, beside the page
+    all: Widget         // the page that scrolls
+    over: bool          // the pointer is over either
+    x: float            // where it is on the bar
+    y: float
+}
+
+// Returns the stack that the page's own widgets go in.
+scroll_page(_ctx: ptr) -> Widget {
+    g = heap.new(Page)
+    g.bar = scroll_bar(0.0, 0.0, 1.0, 0.0, 1.0, 0.0)
+    g.x = -1.0
+    row = hstack(_ctx, 0)
+    ui.style_weight(row, 1)
+    left = look_text("scrollbar-side") == "left"
+    if left { add_bar(g, row as int) }
+    g.all = ui.scrollview(row as int)
+    ui.style_weight(g.all, 1)
+    ui.scrollview_bar(g.all, 0)
+    if !left { add_bar(g, row as int) }
+    ui.scrollview_on_scroll(g.all) callback |_pos: int, _range: int| { look(g) }
+    _h = ui.on_hover(row) callback |inside: int| {
+        g.over = inside != 0
+        if !g.over { g.x = -1.0 }
+        paint(g)
+    }
+    return panel(g.all as int)
+}
+
+add_bar(g: *Page, _ctx: ptr) {
+    wide = bar_width() as int
+    g.cid = ui.canvas_create(_ctx, wide, 40)
+    face = ui.canvas_widget(g.cid)
+    ui.style_width(face, wide)
+    ui.a11y_label(face, "Scroll bar")
+    ui.canvas_on_resize(g.cid) callback |_w: float, _h: float| { look(g) }
+    ui.canvas_on_click(g.cid) callback |x: float, y: float| {
+        if is_on_bar(g.bar, x, y) {
+            g.bar = bar_press(g.bar, y)
+            go(g)
+        }
+    }
+    ui.canvas_on_move(g.cid) callback |x: float, y: float| {
+        g.x = x
+        g.y = y
+        if g.bar.held {
+            g.bar = bar_drag(g.bar, y)
+            go(g)
+        } else {
+            paint(g)
+        }
+    }
+    ui.canvas_on_release(g.cid) callback |_x: float, _y: float| {
+        g.bar = bar_release(g.bar)
+        paint(g)
+    }
+}
+
+// Has the page show what the bar says.
+go(g: *Page) {
+    ui.scrollview_scroll_to(g.all, round_even(g.bar.top) as int)
+    paint(g)
+}
+
+// Has the bar say what the page shows.
+look(g: *Page) {
+    high = ui.canvas_height(g.cid) as float
+    if high < 1.0 { return }
+    top = ui.scrollview_pos(g.all) as float
+    b = scroll_bar(0.0, 0.0, high, high + ui.scrollview_range(g.all), high, top)
+    b.held = g.bar.held
+    b.grip = g.bar.grip
+    // while it is held, it is where the pointer has it, between the points
+    if b.held { b.top = held_top(b, g.bar.top) }
+    g.bar = b
+    paint(g)
+}
+
+paint(g: *Page) {
+    if ui.canvas_height(g.cid) < 1 { return }
+    _p = painting(g.cid)
+    if bar_shows(g.bar, g.over) { draw_bar(g.bar, is_on_bar(g.bar, g.x, g.y)) }
+    ui.canvas_redraw(g.cid)
+}

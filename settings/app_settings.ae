@@ -9,7 +9,7 @@ exports (open)
 import std.heap
 import std.string
 import ui
-import ui (Widget, vstack, hstack, scrollview, grid, weight, spacer)
+import ui (Widget, vstack, hstack, grid, weight, spacer)
 import sch_core (*)
 import sch_desktop (*)
 import sch_dialog (ask)
@@ -25,6 +25,7 @@ import sch_style (change, change_color, drop_color, reset_style, hex_color, colo
 import sch_table (*)
 import sch_table
 import sch_theme
+import sch_page (scroll_page)
 import sch_scrollbar (ScrollBar, scroll_bar)
 
 struct View {
@@ -101,15 +102,12 @@ build(v: *View) {
             page = panel()
             build_colors(v, page as int)
         } else {
-            scrollview() {
-                weight(1)
-                page = panel()
-                match v.tab {
-                    "Style" -> { build_styles(v, page as int) }
-                    "Palette" -> { build_palettes(page as int) }
-                    "Options" -> { build_options(page as int) }
-                    _ -> { build_fonts(page as int) }
-                }
+            page = scroll_page()
+            match v.tab {
+                "Style" -> { build_styles(v, page as int) }
+                "Palette" -> { build_palettes(page as int) }
+                "Options" -> { build_options(page as int) }
+                _ -> { build_fonts(page as int) }
             }
         }
     }
