@@ -8,7 +8,10 @@
 //   (add-task! "Fix the menu" 'priority 'high)
 //   (spawn "count" (lambda () (sleep-ms 500) (notify "done")))
 
-exports (world, last_error, last_trace, last_trace_with, went_wrong, start, open_repl_in, take_env, fork_named, allows)
+exports (
+    world, last_error, last_trace, last_trace_with, last_place, went_wrong, went_wrong_on,
+    ask_frame, start, open_repl_in, take_env
+)
 
 import std.string
 import ui
@@ -22,7 +25,9 @@ import sch_look (look_names, overrides, override_of)
 import sch_tasks
 import sch_style (change, change_color, drop_colors, reset_style, override, save_style_as, remove_style, hex_color)
 import sch_theme
-import sch_vat (vat_start)
+import sch_envs
+import sch_vat
+import sch_vat (Vat, Job)
 import tasks.app_tasks
 
 var the_world: ptr = null
@@ -40,10 +45,11 @@ world() -> *Env {
         looks(e)
         tasks(e)
         processes(e)
+        sch_envs.env_words(e, || { keep_going() }, |p: *Proc| { told(p) })
         // these touch the desktop, so a process has it run them
         for (i = own; i < e.values.len; i++) { (e.values[i] as *Val).outside = true }
-        // but it sleeps by itself
-        own_value(e, "sleep-ms").outside = false
+        // but it sleeps, waits and evaluates by itself
+        for name in ["sleep-ms", "proc-wait", "env-eval"] { own_value(e, name).outside = false }
         the_world = e as ptr
     }
     return the_world as *Env
@@ -58,15 +64,49 @@ last_trace() -> string[] { return trace }
 var trace_vars: string[] = []
 last_trace_with() -> string[] { return trace_vars }
 
-// Keeps what a form ended with, for the Debug REPL.
-went_wrong(says: string, at: string[], with_: string[]) {
+// Where that was: a process's environment, or a vat's, on its thread.
+var place: ptr = null
+var on_vat: ptr = null
+last_place() -> string { return if place == null { "" } else { env_path(place as *Env) } }
+
+// Keeps what a form ended with, for the Debug REPL, and its frames.
+went_wrong(p: *Proc) {
+    keep_wrong(p.error, p.turn.trace, p.turn.trace_vars, p.env)
+    keep_frames(p.turn)
+    on_vat = null
+}
+went_wrong_on(v: *Vat, says: string) {
+    // (the vat has kept the frames itself)
+    keep_wrong(says, v.turn.trace, v.turn.trace_vars, v.env)
+    on_vat = v as ptr
+}
+keep_wrong(says: string, at_: string[], with_: string[], e: @keep *Env) {
     error = says
+    place = e as ptr
     kept = make([]string, 0)
-    for t in at { kept.push(t) }
+    for t in at_ { kept.push(t) }
     trace = kept
     vars = make([]string, 0)
     for t in with_ { vars.push(t) }
     trace_vars = vars
+}
+
+// Evaluates a text among the variables of the i-th procedure that was running,
+// or, for a built-in's, where the form was. answer(printed, value, error) hears.
+ask_frame(i: int, text: string, from: int, answer: @keep fn) {
+    v = on_vat as *Vat
+    frames = if v != null { sch_vat.vat_frames(v) } else { kept_frames(turn().heap) }
+    if v != null && sch_vat.is_busy(v) {
+        call(answer, "", "", "Its thread is at work")
+        return
+    }
+    e = if i < frames.len && frames[i] != null { frames[i] as *Env } else { place as *Env }
+    if v == null {
+        _p = start(e, text, from) callback |p: *Proc| { call(answer, p.printed, p.value, p.error) }
+        return
+    }
+    j = sch_vat.vat_send_in(v, e, text, from) callback |j: *Job| { call(answer, j.printed, j.value, j.error) }
+    if j == null { call(answer, "", "", "This environment was dropped") }
 }
 
 // ---- processes
@@ -104,16 +144,21 @@ keep_going() {
 // (its number is less than 0, so that it is no window's)
 proc_val(p: *Proc) -> *Val { return object("proc ${p.id} ${p.name}", -p.id) }
 
+// What a process that no window waits for came to.
+told(p: *Proc) {
+    if p.printed != "" { note(shell(), "${p.name}: ${string.trim(p.printed)}", "accent") }
+    if p.error != "" {
+        went_wrong(p)
+        note(shell(), "${p.name}: ${p.error}", "red")
+    }
+}
+
 processes(e: *Env) {
     give(e, "spawn", 2, 2) callback |args: ptr[]| {
         f = at(args, 1)
         if !is_procedure(f) { return fail("spawn: ${show_val(f)} is not a procedure") }
         p = proc_call(e, display_val(at(args, 0)), f, 0) callback |p: *Proc| {
-            if p.printed != "" { note(shell(), "${p.name}: ${string.trim(p.printed)}", "accent") }
-            if p.error != "" {
-                went_wrong(p.error, p.turn.trace, p.turn.trace_vars)
-                note(shell(), "${p.name}: ${p.error}", "red")
-            }
+            told(p)
         }
         keep_going()
         return proc_val(p)
@@ -164,12 +209,19 @@ apps(e: *Env) {
         }
     }
     // (repl) is in "/"; (repl 'sandbox) in a new child of that kind, and
-    // (repl 'thread) in one that evaluates on a thread of its own
+    // (repl 'thread) in one that evaluates on a thread of its own; and (repl
+    // "/lab"), or with an environment, in one that there is
     give(e, "repl", 0, 1) callback |args: ptr[]| {
         if args.len > 0 {
-            kind = display_val(at(args, 0))
-            if !allows(world(), kind) { return fail("no kind of environment ${kind}") }
-            open_repl_in(fork_named(world(), kind, ""))
+            v = at(args, 0)
+            if v.kind == SYMBOL {
+                if !sch_envs.allows(world(), v.text) { return fail("no kind of environment ${v.text}") }
+                open_repl_in(sch_envs.fork_named(world(), v.text, ""))
+                return nothing()
+            }
+            there = sch_envs.env_of(world(), v, "repl")
+            if there == null { return null as *Val }
+            open_repl_in(there)
         } else {
             open_repl_in(world())
         }
@@ -188,8 +240,9 @@ window_val(p: *Pane) -> *Val {
 
 // The window a value names, or null once it has said there is none.
 window_of(v: *Val, who: string) -> *Pane {
-    p = find_pane(shell(), v.number as int)
-    if v.kind != OBJECT || p == null {
+    is_one = v.kind == OBJECT && string.starts_with(v.text, "window ") == 1
+    p = if is_one { find_pane(shell(), v.number as int) } else { null as *Pane }
+    if p == null {
         _f = fail("${who}: ${show_val(v)} is no window that is open")
         return null
     }
@@ -482,29 +535,4 @@ tasks(e: *Env) {
 is_palette(name: string) -> bool {
     for p in sch_palettes.palette_names() { if p == name { return true } }
     return false
-}
-
-// ---- children of the tree
-
-allows(e: *Env, kind: string) -> bool {
-    return kind != "" && string.contains(" ${kinds_for(e)} ", " ${kind} ") == 1
-}
-
-// What reads the world, and changes nothing in it: a private namespace's.
-const READS[] = ["windows", "find-window", "window-title", "window-box", "apps", "styles",
-                 "palettes", "theme", "tasks-list", "procs", "sleep-ms"]
-
-// A child of a kind, with what its kind is shared: by its name, or for "" by
-// its kind and the first number that is free.
-fork_named(parent: *Env, kind: string, name: string) -> *Env {
-    called = name
-    if called == "" {
-        n = 1
-        while child_named(parent, "${kind}-${n}") != null { n = n + 1 }
-        called = "${kind}-${n}"
-    }
-    e = fork(parent, kind, called)
-    if kind == "thread" { _v = vat_start(e) }
-    if kind == "private" { for r in READS { _w = share(e, r, r) } }
-    return e
 }

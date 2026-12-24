@@ -20,7 +20,7 @@
 exports (
     Vat, Job, vat_start, vat_start_by, vat_of, vat_send, jobs_of, is_busy,
     job_kill, kill_jobs_from, vat_drop_env,
-    vat_eval, vat_result, vat_share, vat_send_in, vat_frames
+    job_keep, find_job, vat_eval, vat_result, vat_share, vat_send_in, vat_frames
 )
 
 import std.heap
@@ -40,6 +40,7 @@ struct Vat {
 }
 
 struct Job {
+    id: int
     vat: *Vat
     text: string    // what it runs: this, or form when it isn't null
     form: *Val      // the sender's, until it begins
@@ -53,9 +54,11 @@ struct Job {
     value: string   // "" for a form with no value
     error: string
     result: *Val    // the vat's own
+    kept: ptr[]     // the sender's, held for as long as it may answer
 }
 
 var vats: ptr[] = []
+var next_job: int = 1
 
 // A vat with real threads.
 vat_start(e: @keep *Env) -> *Vat { return vat_start_by(e, on_thread) }
@@ -134,8 +137,8 @@ vat_share(v: *Vat, name: string, target: string) -> string {
     if value == null { return "there is no ${target} to share" }
     c, err = sch_lisp.copy_to(v.turn, e, value, true)
     if err != "" { return err }
-    sch_lisp.define(e, name, c)
-    return sch_lisp.share(e, name, target)
+    sch_lisp.define(e, string.copy(name), c)
+    return sch_lisp.share(e, string.copy(name), string.copy(target))
 }
 
 // The variables of the procedures that were running when a job went wrong last,
@@ -147,6 +150,9 @@ vat_frames(v: *Vat) -> ptr[] {
 post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: @keep fn) -> *Job {
     if v.dropped { return null }
     j = heap.new(Job)
+    j.id = next_job
+    next_job = next_job + 1
+    j.kept = make([]ptr, 0)
     j.vat = v
     // a copy, since the thread that reads it counts who else has it
     j.text = string.copy(text)
@@ -216,6 +222,7 @@ finished(j: *Job) {
         answer = j.answer
         call(answer, j)
     }
+    let_kept_go(j)
     next(v)
 }
 
@@ -230,10 +237,31 @@ jobs_of(v: *Vat) -> ptr[] {
 // Whether a thread is at work in its environment, which is then its alone.
 is_busy(v: *Vat) -> bool { return v.running != null }
 
+// Holds a value of the sender's until j has answered, or never will.
+job_keep(j: *Job, v: @keep *Val) {
+    sch_lisp.hold(v)
+    j.kept.push(v as ptr)
+}
+let_kept_go(j: *Job) {
+    for v in j.kept { sch_lisp.let_go(v as *Val) }
+    j.kept = make([]ptr, 0)
+}
+
+// The one of that number that will still answer, or null.
+find_job(id: int) -> *Job {
+    for v in vats {
+        for j in jobs_of(v as *Vat) { if (j as *Job).id == id { return j as *Job } }
+    }
+    return null
+}
+
 job_kill(j: *Job) {
     if j.killed { return }
     j.killed = true
-    if j.form != null && j.vat.running as ptr != j as ptr { sch_lisp.let_go(j.form) }
+    if j.vat.running as ptr != j as ptr {
+        if j.form != null { sch_lisp.let_go(j.form) }
+        let_kept_go(j)
+    }
     j.vat.waiting = without(j.vat.waiting, j)
     if j.stop != null { sync.atomic_store(j.stop, 1) }
 }

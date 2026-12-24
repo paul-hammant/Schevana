@@ -1,0 +1,124 @@
+// spec_envs: what a form can say of environments and their threads, said by
+// real processes to real threads.
+import std.heap
+import std.os
+import std.spec
+import std.worker
+import sch_envs (*)
+import sch_lisp
+import sch_lisp (Env)
+import sch_proc (*)
+import sch_vat (is_busy, vat_of, job_kill, jobs_of, Job)
+
+struct Told { says: string }
+
+// "/", and what came of the processes that nobody waits for.
+world(t: *Told) -> *Env {
+    sch_lisp.take_turn(sch_lisp.new_turn())
+    sch_lisp.turn().heap.keeps = true
+    top = sch_lisp.new_env("/", null)
+    sch_lisp.builtins(top)
+    own = top.values.len
+    env_words(top, || { nothing_more() }, |p: *Proc| { t.says = "${t.says}<${p.value}${p.error}>" })
+    for (i = own; i < top.values.len; i++) { (top.values[i] as *sch_lisp.Val).outside = true }
+    for name in ["proc-wait", "env-eval"] { sch_lisp.own_value(top, name).outside = false }
+    return top
+}
+nothing_more() { }
+// (but one that a spec has left looping is no one's to wait for)
+any_busy(e: *Env) -> bool {
+    v = vat_of(e)
+    if v != null && jobs_of(v).len > 0 && e.name != "k" { return true }
+    for c in sch_lisp.children_of(e) { if any_busy(c as *Env) { return true } }
+    return false
+}
+told() -> *Told {
+    t = heap.new(Told)
+    t.says = ""
+    return t
+}
+
+// What a form gives, once every process and job that it began is done.
+says(top: *Env, text: string) -> string {
+    o = told()
+    _p = proc_text(top, "a form", text, 1) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
+    began = os.now_monotonic_ms()
+    quiet = 0
+    while (o.says == "" && procs().len > 0 || quiet < 5) && os.now_monotonic_ms() - began < 10000 {
+        run_procs(5)
+        _n = worker.drain(0)
+        quiet = if procs().len == 0 && !any_busy(top) { quiet + 1 } else { 0 }
+        sleep(1)
+    }
+    return o.says
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "the tree") {
+        spec.it("is made, found and dropped by forms") callback {
+            w = world(told())
+            spec.assert_str_eq(says(w, "(define lab (env-fork (env-root) 'sandbox 'name 'lab)) lab"), "#<env /lab>", "made")
+            spec.assert_str_eq(says(w, "(list (env-path lab) (env-kind lab) (env-find \"/lab\") (env-find \"/none\"))"),
+                               "(\"/lab\" sandbox #<env /lab> #f)", "found")
+            _i = says(w, "(env-fork \"/lab\" 'thread 'name 'in)")
+            spec.assert_str_eq(says(w, "(map env-path (env-children lab))"), "(\"/lab/in\")", "and what is under it")
+            spec.assert_str_eq(says(w, "(env-drop! lab) (env-children (env-root))"), "()", "dropped")
+            spec.assert_contains(says(w, "(env-path lab)"), "no environment", "it is no more")
+        }
+        spec.it("refuses what a kind doesn't fork, and a name twice") callback {
+            w = world(told())
+            _1 = says(w, "(env-fork (env-root) 'pure 'name 'p)")
+            spec.assert_contains(says(w, "(env-fork \"/p\" 'sandbox)"), "/p forks no sandbox", "the kind")
+            spec.assert_contains(says(w, "(env-fork (env-root) 'pure 'name 'p)"), "has a p already", "the name")
+            spec.assert_contains(says(w, "(env-fork (env-root) 'sandbox 'name 'q 'share '(nobody))"), "nobody", "a share")
+            spec.assert_str_eq(says(w, "(env-find \"/q\")"), "#f", "which leaves none behind")
+        }
+        spec.it("shares names, live with a sandbox, and evaluates in it") callback {
+            w = world(told())
+            _1 = says(w, "(define base 10) (define lab (env-fork (env-root) 'sandbox 'share '(base (b base))))")
+            spec.assert_str_eq(says(w, "(env-eval lab '(+ base b))"), "20", "under both names")
+            spec.assert_str_eq(says(w, "(set! base 1) (env-eval lab '(+ base b))"), "2", "as it is now")
+        }
+    }
+    spec.describe(fw, "a vat") {
+        spec.it("keeps its state, as Schevana's guide has it") callback {
+            w = world(told())
+            _1 = says(w, "(define tally (vat-of (env-fork (env-root) 'thread 'name 'tally)))")
+            _2 = says(w, "(vat-eval! tally '(define n 0) #f) (vat-eval! tally '(define (add! k) (set! n (+ n k)) n) #f)")
+            spec.assert_str_eq(says(w, "(proc-wait 'tally (lambda (done) (vat-send! tally 'add! '(5) done)))"), "5", "five")
+            spec.assert_str_eq(says(w, "(proc-wait 'tally (lambda (done) (vat-send! tally 'add! '(2) done)))"), "7", "and two")
+            spec.assert_str_eq(says(w, "tally"), "#<vat /tally>", "its name")
+            spec.assert_contains(says(w, "(env-eval \"/tally\" 'n)"), "vat-eval!", "nobody else evaluates in it")
+            _d = says(w, "(env-drop! \"/tally\")")
+            spec.assert_contains(says(w, "(vat-eval! tally 'n #f)"), "dropped", "nor it, once it is dropped")
+        }
+        spec.it("calls the one after with what it gives, and the last with what went wrong") callback {
+            w = world(told())
+            _1 = says(w, "(define v (vat-of (env-fork (env-root) 'thread))) (define heard '()) (define (hear x) (set! heard (cons x heard)))")
+            _2 = says(w, "(vat-eval! v ''(a (b)) hear) (vat-eval! v '(car 1) #f hear)")
+            spec.assert_contains(says(w, "heard"), "(a (b))", "the value")
+            spec.assert_contains(says(w, "heard"), "car", "the error")
+        }
+        spec.it("has an error told that nobody asked for") callback {
+            t = told()
+            w = world(t)
+            _1 = says(w, "(define v (vat-of (env-fork (env-root) 'thread))) (vat-eval! v '(car 1) #f)")
+            spec.assert_contains(t.says, "car", "it is told")
+        }
+        spec.it("takes no procedure, and is shared a copy of one") callback {
+            w = world(told())
+            _1 = says(w, "(define base 5) (define (up x) (+ base x)) (define v (vat-of (env-fork (env-root) 'thread 'share '(base up))))")
+            spec.assert_contains(says(w, "(vat-send! v 'up (list car) #f)"), "no procedure", "not as a value")
+            spec.assert_str_eq(says(w, "(set! base 100) (proc-wait 'v (lambda (done) (vat-send! v 'up '(1) done)))"), "6", "as it was")
+        }
+        spec.it("has a job killed by its value") callback {
+            w = world(told())
+            _1 = says(w, "(define v (vat-of (env-fork (env-root) 'thread 'name 'k))) (define j (vat-eval! v '(let loop () (loop)) #f))")
+            spec.assert_contains(says(w, "(vat-jobs-of v)"), "of /k>)", "it is pending")
+            spec.assert_str_eq(says(w, "(vat-job-kill! j) (vat-jobs-of v)"), "()", "and is no more")
+            spec.assert_str_eq(says(w, "(vat-job-kill! j) (proc-wait 'v (lambda (done) (vat-eval! v '(+ 1 1) done)))"), "2", "the next one runs")
+        }
+    }
+    return spec.run_summary(fw)
+}

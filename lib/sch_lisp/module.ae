@@ -27,7 +27,7 @@ exports (
     child_named, drop,
     children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn, turn_on, turn_apart,
     take_turn, sweep_all, made_count, eval_val, run_built_in,
-    built_in, pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
+    eval_here, built_in, pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
 )
 
 import std.heap
@@ -811,7 +811,10 @@ copied(c: *Copying, v: *Val) -> *Val {
         out.tail = copied(c, v.tail)
         out.env = copied_env(c, v.env)
     }
-    if v.kind != NIL && v.kind != NOTHING && v.kind != PRIMITIVE { out.text = v.text }
+    if v.kind != NIL && v.kind != NOTHING && v.kind != PRIMITIVE {
+        // (a string knows who has it, and two threads may not count at once)
+        out.text = string.copy(v.text)
+    }
     return out
 }
 
@@ -845,7 +848,7 @@ copied_env(c: *Copying, e: *Env) -> *Env {
     e.twin_of = c.of
     out.parent = copied_env(c, e.parent)
     for (i = 0; i < e.names.len; i++) {
-        out.names.push(e.names[i])
+        out.names.push(string.copy(e.names[i]))
         out.values.push(copied(c, e.values[i] as *Val) as ptr)
     }
     return out
@@ -1206,6 +1209,9 @@ eval_once(x: *Val, e: *Env) -> *Val {
     }
     return enter(f, args)
 }
+
+// The value of a form in e, for a procedure of the program's own.
+eval_here(x: *Val, e: *Env) -> *Val { return eval_form(x, e) }
 
 // Calls f, for a procedure of the program's own.
 apply_val(f: *Val, args: ptr[]) -> *Val {

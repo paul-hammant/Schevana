@@ -24,6 +24,7 @@ import sch_table (*)
 import sch_table
 import sch_tables
 import sch_vat (*)
+import sch_envs
 import sch_world
 
 struct Look {
@@ -75,8 +76,7 @@ build(l: *Look) {
             turn_off(fork, kinds == "")
             press("REPL") callback { sch_world.open_repl_in(l.env) }
             shared = press("Share…") callback { share_menu(l) }
-            // a thread's is its own: what it is given it would share with this one
-            turn_off(shared, root || !l.env.sealed || vat_of(l.env) != null)
+            turn_off(shared, root || !l.env.sealed)
             gone = press("Drop…") callback { ask_drop(l) }
             turn_off(gone, root)
         }
@@ -148,16 +148,16 @@ build_tree(l: *Look, _ctx: ptr) {
     l.tree = t as ptr
     ui.style_weight(table_canvas(t), 1)
     on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
-        e = env_by_id(sch_world.world(), id)
+        e = sch_envs.env_by_id(sch_world.world(), id)
         if e != null { cell(x, y, w, h, if k == "name" { env_title(e) } else {
             if at_work(e) { "…" } else { "${sch_lisp.own_names(e).len}" } }, if k == "name" { "text" } else { "text-dim" }) }
     }
     on_row(t) callback |id: int| {
-        e = env_by_id(sch_world.world(), id)
+        e = sch_envs.env_by_id(sch_world.world(), id)
         if e != null { show_env(l, e) }
     }
     on_open(t) callback |id: int| {
-        e = env_by_id(sch_world.world(), id)
+        e = sch_envs.env_by_id(sch_world.world(), id)
         if e != null { sch_world.open_repl_in(e) }
     }
     on_fit(t) callback { fill_tree(l) }
@@ -169,15 +169,6 @@ forks_text(kinds: string) -> string {
 }
 
 env_title(e: *Env) -> string { return if e.parent == null { "/" } else { e.name } }
-
-env_by_id(e: *Env, id: int) -> *Env {
-    if e.id == id { return e }
-    for c in sch_lisp.children_of(e) {
-        found = env_by_id(c as *Env, id)
-        if found != null { return found }
-    }
-    return null
-}
 
 // Shows another one: when the press is over, since the tree is made anew.
 show_env(l: *Look, e: *Env) {
@@ -308,7 +299,7 @@ has_find(l: *Look, n: string) -> bool {
 fork_menu(l: *Look) {
     items = make([]Entry, 0)
     for k in ["private", "world", "pure", "sandbox", "thread"] {
-        if !sch_world.allows(l.env, k) { continue }
+        if !sch_envs.allows(l.env, k) { continue }
         kind = k
         items.push(sch_menu.entry(sch_lisp.kind_title(k), "", || { fork_it(l, kind) }))
     }
@@ -324,7 +315,7 @@ fork_it(l: *Look, kind: string) {
         note(shell(), "A name has no space or / in it", "red")
         return
     }
-    e = sch_world.fork_named(l.env, kind, l.name)
+    e = sch_envs.fork_named(l.env, kind, l.name)
     l.name = ""
     show_env(l, e)
 }
@@ -338,7 +329,8 @@ share_menu(l: *Look) {
         if sch_lisp.lookup(l.env, n) != null || !has_find(l, n) { continue }
         name = n
         items.push(sch_menu.entry(n, "", || {
-            _w = sch_lisp.share(l.env, name, name)
+            wrong = sch_envs.share_name(l.env, name, name)
+            if wrong != "" { note(shell(), "${name}: ${wrong}", "yellow") }
             l.shows = "shared"
             refresh(l)
         }))

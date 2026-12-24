@@ -171,7 +171,7 @@ evaluate(s: *Session, form: string) {
     v = vat_of(s.env)
     if v != null {
         sent = vat_send(v, form, pane_id(s.pane)) callback |j: *Job| {
-            if j.error != "" { sch_world.went_wrong(j.error, v.turn.trace, v.turn.trace_vars) }
+            if j.error != "" { sch_world.went_wrong_on(v, j.error) }
             answer(s, j.printed, j.value, j.error)
             show(s)
             tell_pending(s)
@@ -196,7 +196,7 @@ go_on(s: *Session) {
     for (i = 1; i < s.waiting.len; i++) { rest.push(s.waiting[i]) }
     s.waiting = rest
     _p = sch_world.start(s.env, form, pane_id(s.pane)) callback |p: *Proc| {
-        if p.error != "" { sch_world.went_wrong(p.error, p.turn.trace, p.turn.trace_vars) }
+        if p.error != "" { sch_world.went_wrong(p) }
         answer(s, p.printed, p.value, p.error)
         show(s)
         tell_pending(s)
