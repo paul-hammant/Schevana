@@ -3,8 +3,8 @@
 //   scheme --script tools/aether.ss --all
 // From games/prism-relay/board.sls, games/prism-relay/solver.sls, games/prism-relay/generator.sls, games/prism-relay/glass.sls.
 //
-// Prism Relay's bench, its solver, the chambers made from their
-// numbers, and the paint of the glass.
+// Prism Relay's bench, its solver, and the chambers made from their
+// numbers.
 
 import std.math
 import std.string
@@ -28,16 +28,6 @@ struct IntMaybeInt { head: int, tail: int? }
 
 struct IntInt { head: int, tail: int }
 
-const backslash: int = 92 /* \ */
-
-const crystal: int = 42 /* * */
-
-const east: int = 62 /* > */
-
-const half_backslash: int = 78 /* N */
-
-const half_slash: int = 90 /* Z */
-
 const most_cells: int = most_cols * most_rows
 
 // The largest bench, which the chambers grow to.
@@ -45,214 +35,14 @@ const most_cols: int = 12
 
 const most_rows: int = 8
 
-const north: int = 94 /* ^ */
-
-const ring: int = 79 /* O */
-
-const slash: int = 47 /* / */
-
-const south: int = 118 /* v */
-
 // The first chamber, counting from 0, with half-silvered mirrors.
 const splitters_from: int = 8
-
-const wall: int = 35 /* # */
-
-const west: int = 60 /* < */
 
 // Returns how far a mirror's swing has gone at p, from 0 to 1 of its
 // quarter turn: fast at first, settling at the end.
 swing_ease(p: float) -> float {
     q = 1.0 - fmax(0.0, fmin(1.0, p))
     return 1.0 - q * q * q
-}
-
-glass_byte_(v2: float, n: float) -> int {
-    return (255.0 * clamp01(v2) + n) as int
-}
-
-glass_frac(a: float) -> float {
-    return a - math.floor(a)
-}
-
-glass_grain(x: int, y: int) -> float {
-    return glass_frac(52.9829189 * glass_frac(0.06711056 * x as float + 0.00583715 * y as float))
-}
-
-glass_ink_(x: int, y: int, r2: float, g: float, b: float) -> int {
-    n2 = glass_grain(x, y)
-    return -16777216 | glass_byte_(r2, n2) << 16 | glass_byte_(g, n2) << 8 | glass_byte_(b, n2)
-}
-
-glass_side_gold(sides: int, solved: int, surge: float, far: float, side: int,
-        ahead2: float) -> float {
-    leg = 15 & shr(sides, 4 * side)
-    if solved == 0 || leg == 0 {
-        return 0.0
-    }
-    return clamp01(2.0 * (surge - glass_leg_whole(far, glass_leg_at(leg, fmax(ahead2, 0.0)))))
-}
-
-glass_fade(d2: float) -> float {
-    return clamp01(5.0 * (0.5 - d2))
-}
-
-glass_band(pitch: float, d: float, w: float) -> float {
-    return clamp01(0.5 + pitch * (w - d))
-}
-
-glass_leg_whole(far: float, at: float) -> float {
-    return at + 4.0 * round_even(0.25 * (far - at))
-}
-
-glass_leg_at(leg2: int, along: float) -> float {
-    return (leg2 & 3) as float + (if 0 == (leg2 & 4) { -along } else { along })
-}
-
-glass_leg_light(phase: float, surge: float, pitch: float, far: float,
-        leg4: int, along2: float, across: float) -> float {
-    if leg4 == 0 {
-        return 0.0
-    }
-    at2 = glass_leg_at(leg4, along2)
-    wave3 = math.cos(1.5707963 * at2 - phase)
-    pulse = clamp01(4.0 * wave3 - 3.0)
-    whole = glass_leg_whole(far, at2)
-    ahead4 = fabs_of(whole - surge)
-    rush = if surge < 0.0 { 0.0 } else { clamp01(1.0 - 0.6 * ahead4) }
-    return (0.72 + 0.68 * pulse + 1.6 * rush) * (glass_band(pitch, across, 0.021) + 0.62 * glass_fade(across) / (1.0 + 245.0 * across * across))
-}
-
-glass_side_light(sides: int, r: float, phase: float, surge: float,
-        pitch: float, far: float, side2: int, ahead3: float,
-        off: float) -> float {
-    leg3 = 15 & shr(sides, 4 * side2)
-    if ahead3 < 0.0 {
-        return glass_leg_light(phase, surge, pitch, far, leg3, 0.0, r)
-    }
-    return glass_leg_light(phase, surge, pitch, far, leg3, ahead3, off)
-}
-
-// Each pixel is shaded in cell coordinates, cells being pitch device
-// pixels wide. The mirror at swing-cell is drawn turned by swing (from 0
-// to 1 of its quarter turn) from the leaning the map gives it. surge is
-// where the light's flourish runs, in cells from the source, or less than
-// 0 for none; solved is 1 once the chamber is solved, and the light
-// turns gold where the flourish has passed. ring is the ring's cell, and
-// burst the time since the flourish reached it, in seconds, or less than
-// 0 before: a wave runs out from the ring through the glass, and rays
-// flare from it and settle to a glow that stays.
-glass(x: int, y: int, cells: int[], cols: int, rows: int, pitch: float,
-        selected: int, hover: int, phase: float, swing_cell: int, swing: float,
-        surge: float, solved: int, ring2: int, burst: float) -> int {
-    gx = (x as float + 0.5) / pitch
-    gy = (y as float + 0.5) / pitch
-    col = math.floor(gx)
-    row = math.floor(gy)
-    i = col as int + cols * row as int
-    u = gx - col - 0.5
-    v = gy - row - 0.5
-    au = fabs_of(u)
-    av = fabs_of(v)
-    r = math.sqrt(u * u + v * v)
-    edge = fmax(au, av)
-    word = cells[i]
-    tile = word & 255
-    sides = shr(word, 8) & 65535
-    far = (shr(word, 24) & 255) as float
-    is_lit = sides != 0
-    east2 = glass_side_light(sides, r, phase, surge, pitch, far, 0, u, av)
-    south2 = glass_side_light(sides, r, phase, surge, pitch, far, 1, v, au)
-    west2 = glass_side_light(sides, r, phase, surge, pitch, far, 2, -u, av)
-    north2 = glass_side_light(sides, r, phase, surge, pitch, far, 3, -v, au)
-    beam = fmax(fmax(fmax(east2, south2), west2), north2)
-    charged = fmax(fmax(fmax(east2 * glass_side_gold(sides, solved, surge, far, 0, u), south2 * glass_side_gold(sides, solved, surge, far, 1, v)), west2 * glass_side_gold(sides, solved, surge, far, 2, -u)), north2 * glass_side_gold(sides, solved, surge, far, 3, -v))
-    cool = beam - charged
-    is_half = tile == half_slash || tile == half_backslash
-    is_mirror = is_half || tile == slash || tile == backslash
-    lean = if tile == slash || tile == half_slash { -0.7853982 } else { 0.7853982 }
-    angle = if i == swing_cell { lean + 1.5707963 * swing } else { lean }
-    ca = math.cos(angle)
-    sa = math.sin(angle)
-    bar_off = fabs_of(ca * v - sa * u)
-    bar_along = fabs_of(ca * u + sa * v)
-    mount = (if i == hover { 0.6 } else { 0.23 }) * glass_band(pitch, fabs_of(r - 0.34), 0.014)
-    let steel: float = 0.0
-    if is_mirror && !is_half {
-        steel = mount + glass_band(pitch, bar_along, 0.375) * (0.28 * glass_band(pitch, bar_off, 0.06) + 0.68 * glass_band(pitch, bar_off, 0.0226))
-    } else if tile == east || tile == south || tile == west || tile == north {
-        steel = 0.65 * glass_band(pitch, fabs_of(r - 0.23), 0.029) + 0.9 * glass_band(pitch, r, 0.115)
-    } else if tile == wall {
-        steel = glass_band(pitch, edge, 0.4) * (0.09 + 0.08 * math.cos(35.0 * (u + v)))
-    } else {
-        steel = 0.0
-    }
-    let violet: float = 0.0
-    if is_half {
-        wave = math.cos(56.0 * bar_along)
-        dash = 0.55 + 0.45 * clamp01(0.5 + 2.0 * wave)
-        violet = 0.7 * mount + glass_band(pitch, bar_along, 0.375) * (0.22 * glass_band(pitch, bar_off, 0.05) + 0.7 * dash * glass_band(pitch, bar_off, 0.016))
-    } else {
-        violet = 0.0
-    }
-    flare = if surge < 0.0 { 0.0 } else { clamp01(1.0 - 0.7 * fabs_of(far - surge)) }
-    bloom = if solved == 0 { 0.0 } else { clamp01(0.8 * (surge - far)) }
-    let gold: float = 0.0
-    if tile == crystal {
-        facet = 1.24 * au + av
-        gold = (if is_lit { 1.0 } else { 0.65 }) * (0.65 * glass_band(pitch, fabs_of(facet - 0.32), 0.024) + glass_band(pitch, facet, 0.3) * (0.25 + (if u < 0.0 { 0.25 } else { 0.0 }) + (if v < 0.0 { 0.25 } else { 0.0 }))) + (if is_lit { (0.12 + 0.5 * flare) * glass_fade(edge) / (1.0 + 30.0 * r * r) } else { 0.0 })
-    } else if tile == ring {
-        gold = (0.8 + 0.2 * bloom) * glass_band(pitch, fabs_of(r - 0.31), 0.025) + 0.5 * glass_band(pitch, fabs_of(r - 0.21), 0.014) + (if !is_lit { 0.0 } else if solved == 0 { glass_band(pitch, r, 0.13) * (0.3 + 0.12 * math.sin(3.0 * phase)) } else { glass_band(pitch, r, 0.13) * (0.55 + 0.45 * bloom) + 0.45 * bloom * glass_fade(edge) / (1.0 + 25.0 * r * r) })
-    } else {
-        gold = 0.0
-    }
-    let cursor: float = 0.0
-    if selected == i && fmin(au, av) > 0.31 {
-        cursor = glass_band(pitch, fabs_of(edge - 0.43), 0.012)
-    } else {
-        cursor = 0.0
-    }
-    plate = 0.045 + 0.022 * (1.0 - gy / rows as float) + 0.045 * glass_band(pitch, fabs_of(edge - 0.48), 0.006) + 0.02 * clamp01(1.0 - 1.6 * r * r)
-    is_burst = burst >= 0.0 && ring2 >= 0
-    bx = gx - imod(ring2, cols) as float - 0.5
-    by = gy - (ring2 / cols) as float - 0.5
-    bd = math.sqrt(bx * bx + by * by)
-    flash = if is_burst { clamp01(1.0 - 0.8 * burst) } else { 0.0 }
-    let wave2: float = 0.0
-    if is_burst {
-        ahead = bd - 11.0 * burst
-        wave2 = flash * flash * (if ahead > 0.0 { clamp01(1.0 - 5.0 * ahead) } else { clamp01(1.0 + 0.8 * ahead) }) * (0.2 + steel + 0.8 * clamp01(1.0 - 12.0 * (0.5 - edge)))
-    } else {
-        wave2 = 0.0
-    }
-    let rays: float = 0.0
-    if is_burst {
-        spin = phase / 12.0
-        c = (bx * math.cos(spin) + by * math.sin(spin)) / fmax(bd, 0.001)
-        c2 = 2.0 * c * c - 1.0
-        c4 = 2.0 * c2 * c2 - 1.0
-        c12 = c4 * (4.0 * c4 * c4 - 3.0)
-        spoke = clamp01(2.5 * (c12 - 0.5))
-        reach = 1.7 + 6.0 * flash * clamp01(4.0 * burst)
-        rays = (0.28 + 0.9 * flash) * spoke * spoke * clamp01(1.0 - bd / reach) * clamp01(4.0 * (bd - 0.36)) + (0.05 + 0.5 * flash) / (1.0 + 1.5 * bd * bd)
-    } else {
-        rays = 0.0
-    }
-    warm = wave2 + rays
-    return glass_ink_(x, y, 0.036 + plate + 0.58 * steel + gold + 0.36 * cool + charged + cursor + 0.8 * violet + warm, 0.079 + plate + 0.87 * steel + 0.62 * gold + cool + 0.76 * charged + 0.79 * cursor + 0.62 * violet + 0.82 * warm, 0.108 + plate + steel + 0.19 * gold + 0.91 * cool + 0.36 * charged + 0.45 * cursor + violet + 0.5 * warm)
-}
-
-// Fills rows [from, to) of a picture across pixels wide with
-// glass's paint.
-paint_glass(pix: byte[], pixels: int, from: int, to: int, cells: int[],
-        cols: int, rows: int, pitch: float, selected: int, hover: int,
-        phase: float, swing_cell: int, swing: float, surge: float, solved: int,
-        ring2: int, burst: float) {
-    for (py = from; py < to; py++) {
-        for (px = 0; px < pixels; px++) {
-            put_pixel(pix, 4 * (py * pixels + px), glass(px, py, cells, cols, rows, pitch, selected, hover, phase, swing_cell, swing, surge, solved, ring2, burst))
-        }
-    }
 }
 
 is_turnable(c: int) -> bool {

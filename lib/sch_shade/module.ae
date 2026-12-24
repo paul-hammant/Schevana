@@ -1,16 +1,77 @@
 // sch_shade: what a paint is written with besides ae3d.shaderlib's words, so
 // that the same function runs here and, through a quote, on the GPU.
 
-exports (clamp01, shr, ink_of)
+exports (
+    clamp01, shr, ink_of, round_even, imod, word_of, Held, held, words_held,
+    numbers_held
+)
 
-import ae3d.shaderlib (vec3, vec4, float_of, clamp)
+import std.heap
+import std.mem
+import ae3d.shaderlib (vec3, vec4, float_of, int_of, clamp, floor, Floats, floats_of, floats_at_i)
 
 @quotable
 clamp01(v: float) -> float { return clamp(v, 0.0, 1.0) }
 
 // A word of 32 bits shifted right without its sign.
 @quotable
-shr(a: int, n: int) -> int { return (a >> n) & ((1 << (32 - n)) - 1) }
+shr(a: int, n: int) -> int {
+    // (a shift by all 32 bits is nobody's)
+    if n == 0 { return a }
+    return (a >> n) & ((1 << (32 - n)) - 1)
+}
+
+// To the nearest whole number, and to the even one from halfway.
+@quotable
+round_even(v: float) -> float {
+    low = floor(v)
+    part = v - low
+    if part < 0.5 { return low }
+    if part > 0.5 { return low + 1.0 }
+    return if low - 2.0 * floor(0.5 * low) == 0.0 { low } else { low + 1.0 }
+}
+
+// a's place in 0 to n - 1, whatever its sign.
+@quotable
+imod(a: int, n: int) -> int { return ((a % n) + n) % n }
+
+// The i-th of the words that a buffer holds. A shader's buffer is of single
+// floats, which hold no 32 bits, so each word is two halves in it.
+@quotable
+word_of(b: Floats, i: int) -> int {
+    return int_of(floats_at_i(b, 2 * i)) | (int_of(floats_at_i(b, 2 * i + 1)) << 16)
+}
+
+// ---- buffers for a paint, on the GPU or here
+
+// Room for a buffer that is filled again and again.
+struct Held { data: ptr, room: int }
+extern realloc(p: ptr, size: int) -> ptr
+
+held() -> *Held { return heap.new(Held) }
+
+fit(h: *Held, count: int) {
+    if count > h.room {
+        h.data = realloc(h.data, 4 * count)
+        h.room = count
+    }
+}
+
+// The words as a paint reads them, by word_of.
+words_held(h: *Held, words: int[]) -> Floats {
+    fit(h, 2 * words.len)
+    for (i = 0; i < words.len; i++) {
+        w = words[i]
+        _a = mem.set_float32(h.data, 8 * i, (w & 65535) as float)
+        _b = mem.set_float32(h.data, 8 * i + 4, ((w >> 16) & 65535) as float)
+    }
+    return floats_of(h.data, 2 * words.len)
+}
+numbers_held(h: *Held, numbers: float[]) -> Floats {
+    fit(h, numbers.len)
+    for (i = 0; i < numbers.len; i++) { _a = mem.set_float32(h.data, 4 * i, numbers[i]) }
+    return floats_of(h.data, numbers.len)
+}
 
 // A pixel, 0xAARRGGBB, as a shader's color. It has no alpha of its own.
 @quotable

@@ -22,7 +22,8 @@
 ;; The apps that have ports of their own, and where.
 (homes! '(boids . "boids") '(boids3d . "boids3d") '(clock_face . "clock")
         '(fireflies . "fireflies") '(life . "life")
-        '(prism_relay . "prism_relay") '(rings . "rings")
+        '(prism_relay . "prism_relay") '(prism_glass . "prism_relay")
+        '(evening . "boids3d") '(rings . "rings")
         '(springies . "springies"))
 
 ;; The core's drawing, which lib/sch_draw provides.
@@ -50,8 +51,8 @@
 (port! 'prism_relay
   '(from "games/prism-relay/board.sls" "games/prism-relay/solver.sls"
          "games/prism-relay/generator.sls" "games/prism-relay/glass.sls")
-  '(says "Prism Relay's bench, its solver, the chambers made from their"
-         "numbers, and the paint of the glass.")
+  '(says "Prism Relay's bench, its solver, and the chambers made from their"
+         "numbers.")
   '(strip "prism-")
   '(as (prism-trace! "trace_into"))
   '(values prism-most-cells prism-splitters-from)
@@ -67,8 +68,18 @@
           (prism-ring-at text)
           (prism-next-optic text int int)
           (prism-optic-toward text int int int)
-          (prism-swing-ease float)
-          (prism-glass)))
+          (prism-swing-ease float)))
+
+(port! 'prism_glass
+  '(from "games/prism-relay/board.sls" "games/prism-relay/glass.sls")
+  '(says "The paint of Prism Relay's glass, for the GPU and for here"
+         "(glass_shader).")
+  '(quotable)
+  '(strip "prism-")
+  '(imports "sch_core (put_pixel)"
+            "ae3d.shaderlib (sin, cos, sqrt, floor, min, max, abs, float_of)"
+            "ae3d.shaderlib (int_of, Floats, floats_at_i)" sch_shade)
+  '(roots (prism-glass)))
 
 (port! 'springies
   '(from "demo/springies.sls")
@@ -139,16 +150,27 @@
   '(from "demo/boids3d/shaders.sls" "demo/boids3d/rules.sls"
          "demo/boids3d/view.sls")
   '(says "Boids 3D's shaders: a step of the flock, each bird's place on the"
-         "screen, the birds each tile lists, and the evening they fly in.")
+         "screen, and the birds each tile lists.")
   '(strip "boids3d-")
   '(values boids3d-default-rules boids3d-span boids3d-haze boids3d-words
            boids3d-shape-words boids3d-tile boids3d-tile-most boids3d-space)
   '(extern (boids3d-rule (plist symbol) keyed () "plist_ref"))
   '(imports sch_core)
-  '(roots (boids3d-steer) (boids3d-place) (boids3d-bin) (boids3d-view)
+  '(roots (boids3d-steer) (boids3d-place) (boids3d-bin)
           (boids3d-steering plist)
           (boids3d-camera float float float)
           (boids3d-horizon float)))
+
+(port! 'evening
+  '(from "demo/boids3d/shaders.sls")
+  '(says "The evening that Boids 3D's birds fly in, and the birds, for the"
+         "GPU and for here (evening_shader).")
+  '(quotable)
+  '(strip "boids3d-")
+  '(imports "sch_core (put_pixel)"
+            "ae3d.shaderlib (sin, cos, sqrt, floor, min, max, abs, float_of)"
+            "ae3d.shaderlib (int_of, Floats, floats_at_i)" sch_shade)
+  '(roots (boids3d-view)))
 
 (port! 'rings
   '(from "demo/rings.sls")

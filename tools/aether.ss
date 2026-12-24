@@ -1431,9 +1431,16 @@
   (lambda (args)
     (if (row? (strip-opt (type (car args))))
         (item-text (car args) (cadr (cadr args)))
-    (cons (format "~a[~a]" (tight-plain (car args))
-                  (if (null? (cdr args)) "0" (plain (cadr args))))
-          99))))
+        (if (quotable?)
+            ;; a shader's buffer is of floats: a word is two halves in it
+            (cons (format "~a(~a, ~a)"
+                          (if (equal? (type (car args)) '(slice float))
+                              "floats_at_i" "word_of")
+                          (plain (car args)) (plain (cadr args)))
+                  99)
+            (cons (format "~a[~a]" (tight-plain (car args))
+                          (if (null? (cdr args)) "0" (plain (cadr args))))
+                  99)))))
 (define-prim (bytevector-u8-ref) 'int
   (lambda (args)
     (cons (format "~a[~a] as int" (tight-plain (car args))
@@ -1696,9 +1703,11 @@
     [else
      (case (car t)
        [(slice)
-        ;; there is no slice of pointers: such a list holds bare ones
-        (if (ref? (cadr t)) "ptr[]"
-            (string-append (type-text (cadr t)) "[]"))]
+        (cond
+          [(and (quotable?) (memq (cadr t) '(int float))) "Floats"]
+          ;; there is no slice of pointers: such a list holds bare ones
+          [(ref? (cadr t)) "ptr[]"]
+          [else (string-append (type-text (cadr t)) "[]")])]
        [(opt) (if (bare? (cadr t)) (type-text (cadr t))
                   (string-append (type-text (cadr t)) "?"))]
        [(tuple) (format "(~a)" (join-strings (map type-text (cdr t)) ", "))]

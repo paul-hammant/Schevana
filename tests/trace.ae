@@ -10,6 +10,9 @@ import sch_draw (*)
 import sch_theme
 import sch_palettes
 import prism_relay.prism_relay
+import prism_relay.prism_glass
+import boids3d.evening
+import sch_shade (held, words_held, numbers_held)
 import rings.rings
 import springies.springies
 import boids.boids
@@ -84,6 +87,7 @@ glass() {
     c = prism_relay.generate(9)
     rays = prism_relay.trace(c.start, c.cols)
     println("ease ${n2(prism_relay.swing_ease(0.25))} ${n2(prism_relay.swing_ease(0.9))}")
+    cells = words_held(held(), rays)
     solved = [0, 1, 1]
     surge = [-1.0, 3.0, 12.0]
     burst = [-1.0, -1.0, 0.3]
@@ -91,7 +95,7 @@ glass() {
     for (k = 0; k < 3; k++) {
         for (j = 0; j < 40; j++) {
             for (i = 0; i < 40; i++) {
-                pixel(prism_relay.glass(i * 5, j * 3, rays, 7, 5, 30.0, 3, 5,
+                pixel(prism_glass.glass(i * 5, j * 3, cells, 7, 5, 30.0, 3, 5,
                     1.25, 4, swing[k], surge[k], solved[k], 20, burst[k]))
             }
         }
@@ -129,9 +133,11 @@ boids3d_look(flock: float[], yaw: float, pitch: float, distance: float,
     for (i = 0; i < 20 * 14; i++) {
         println("tile ${i} ${tiles[i * 49]} ${tiles[i * 49 + 1]}")
     }
+    places = numbers_held(held(), shapes)
+    lists = words_held(held(), tiles)
     for (j = 0; j < 224 / 7; j++) {
         for (i = 0; i < 320 / 7; i++) {
-            pixel(boids3d.view(i * 7, j * 7, shapes, tiles, across, 48, 16, 224,
+            pixel(evening.view(i * 7, j * 7, places, lists, across, 48, 16, 224,
                 0xff22385f as int, 0xff6f88aa as int, 0xffe7bb93 as int,
                 0xff17161d as int, left, 1.0 / (224 * 1.07), 3.7, 12.5,
                 boids3d.horizon(pitch)))
