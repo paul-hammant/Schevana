@@ -75,7 +75,7 @@ fi
 # -------------------------------------------------------------------------
 
 # All examples that must compile in Phase 1.
-EXAMPLES=(aecs_dark_demo disclosure_demo icons_demo pills_demo textpath_demo counter form picker styled system canvas testable calculator context_menu overlay_demo vg_tooltip each_demo rebuild_demo fileicon_demo scrollbg_demo dropon_demo markdown_demo scrollwide_demo keyhandler_demo focus_order_demo focusable_demo selfrebuild_demo scrollcanvas_demo imagefill_demo filedrop_demo barfill_demo listbox_demo table_demo transitions_demo split_demo fixed_scene_resize splitreenter_demo bindings_demo tabs_demo tabsfill_demo scrollbar_demo secondary_demo typography_demo menu rbind_demo typo_demo multiselect_demo selmode_demo dblclick_demo tree_demo tabledeleg_demo weightclamp_demo splithold_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo flexround_demo shortcut_demo polish_demo vlist_demo wshortcut_demo multiwindow_demo timer_demo settle_demo frametick_demo background_demo canvasscroll_demo canvasinput_demo canvasclip_demo canvasresetclip_demo styledbg_demo gpuview_demo gameinput_demo gpuanim_demo native_view_demo panelcanvas_demo resizecb_demo splitcanvas_demo quit_demo panelsize_demo pinsize_demo cssbatch_demo insets_demo blitborrow_demo groupalpha_demo offscreen_hud hoverpaint_demo gradspread_demo placeholder_demo button_content_demo textarea_demo multikey_demo sheet_demo winmenu_demo reorder_demo reorderable_demo overlaytr_demo a11y_demo material_demo themes_demo csssem_demo zen_demo states_demo undo_demo roles_demo command_demo palette_demo popover_demo numberfield_demo toolbar_demo clipboard window_title openurl_demo prompt_demo raise_demo)
+EXAMPLES=(aecs_dark_demo disclosure_demo icons_demo pills_demo textpath_demo counter form picker styled system canvas testable calculator context_menu overlay_demo vg_tooltip each_demo rebuild_demo fileicon_demo scrollbg_demo dropon_demo markdown_demo scrollwide_demo keyhandler_demo focus_order_demo focusable_demo selfrebuild_demo scrollcanvas_demo imagefill_demo filedrop_demo barfill_demo listbox_demo table_demo transitions_demo split_demo fixed_scene_resize splitreenter_demo bindings_demo tabs_demo tabsfill_demo scrollbar_demo secondary_demo typography_demo menu rbind_demo typo_demo multiselect_demo selmode_demo dblclick_demo tree_demo tabledeleg_demo weightclamp_demo splithold_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo flexround_demo shortcut_demo polish_demo vlist_demo wshortcut_demo multiwindow_demo timer_demo settle_demo frametick_demo background_demo canvasscroll_demo canvasinput_demo canvasclip_demo canvasresetclip_demo styledbg_demo gpuview_demo gameinput_demo gpuanim_demo native_view_demo panelcanvas_demo resizecb_demo splitcanvas_demo quit_demo panelsize_demo pinsize_demo cssbatch_demo insets_demo blitborrow_demo groupalpha_demo offscreen_hud hoverpaint_demo gradspread_demo placeholder_demo button_content_demo textarea_demo multikey_demo sheet_demo winmenu_demo reorder_demo reorderable_demo overlaytr_demo a11y_demo material_demo themes_demo csssem_demo zen_demo states_demo undo_demo roles_demo command_demo palette_demo popover_demo numberfield_demo toolbar_demo clipboard window_title openurl_demo prompt_demo raise_demo glass_demo windowstate_demo vgicon_demo device_demo)
 # Examples without a test server — Phase 2 smoke-launches each.
 # calculator and testable are exercised through their HTTP drivers in
 # Phases 3-4, so they are not smoke-tested here.
@@ -340,7 +340,7 @@ run_smoke_test() {
 # AeVG port unit tests — pure Aether (no GTK/display), so they run even
 # under SKIP_RUNTIME. Each is a self-contained `main()` that exits non-zero
 # on the first failed assertion. Append new modules' tests here as they land.
-AEVG_TESTS=(test_paint_memory test_flatpath test_font test_text_path test_transform test_normalizer test_easing test_parser test_bbox test_region test_blur test_rasterize test_grammar_utils test_chrome test_grammar_context test_grammar_element test_grammar_rendering test_grammar_style test_grammar_shapes test_grammar_factories test_grammar_animations test_loader test_grammar_defs test_grammar_text test_grammar_css test_grammar_events test_path_builder test_polypath test_vg3d test_render_as_raster test_grammar_bind test_grammar_reactive test_gradient_transform test_font_family test_refresh test_reactive_bindpos test_backend_dispatch test_raster_roundtrip test_filter_routing test_gradient_fill test_vg test_transpiler test_grammar_interaction test_vg_interactive test_vg_when test_vg_bindto test_vg_bindpos test_vg_clock test_vg_hidpi test_vg_anim test_live_region test_effects test_behavior test_base64 test_vg_image test_vg_live_paint test_offscreen)
+AEVG_TESTS=(test_paint_memory test_flatpath test_font test_text_path test_transform test_normalizer test_easing test_parser test_bbox test_region test_blur test_rasterize test_grammar_utils test_chrome test_grammar_context test_grammar_element test_grammar_rendering test_grammar_style test_grammar_shapes test_grammar_factories test_grammar_animations test_loader test_grammar_defs test_grammar_text test_grammar_css test_grammar_events test_path_builder test_polypath test_vg3d test_render_as_raster test_grammar_bind test_grammar_reactive test_gradient_transform test_font_family test_refresh test_reactive_bindpos test_backend_dispatch test_raster_roundtrip test_filter_routing test_gradient_fill test_vg test_transpiler test_grammar_interaction test_vg_interactive test_vg_when test_vg_bindto test_vg_bindpos test_vg_clock test_vg_hidpi test_vg_anim test_live_region test_effects test_behavior test_base64 test_vg_image test_vg_live_paint test_offscreen test_glass test_icon test_image_turned)
 # Tests that exercise the REAL cairo text metrics — linked against the GTK4
 # backend (the pure-Aether AEVG_TESTS link with $(ae cflags) only).
 AEVG_GTK_TESTS=(test_text_metrics test_group_pixels)
@@ -439,6 +439,18 @@ for cmd in 0 1; do
         FAIL=$((FAIL + 1))
     fi
 done
+
+echo
+echo "=== Phase 0e: a file dialog's types are read one way (tests/test_file_types.c) ==="
+if "$HOST_CC" -Wall -Wextra -Werror "$ROOT/tests/test_file_types.c" -o /tmp/ci_test_file_types \
+        > /tmp/ci_test_file_types.log 2>&1 \
+        && /tmp/ci_test_file_types >> /tmp/ci_test_file_types.log 2>&1; then
+    echo "  OK   test_file_types"
+else
+    echo "  FAIL test_file_types"
+    tail -20 /tmp/ci_test_file_types.log | sed 's/^/       /'
+    FAIL=$((FAIL + 1))
+fi
 
 echo
 echo "=== Phase 0: AeVG unit tests (pure Aether) ==="
@@ -1121,8 +1133,9 @@ else
     # submit_demo (on_submit: Return in a field), datagrid_demo (the
     # virtualised grid, with a vslider: a rotated UISlider in a box),
     # a11y_demo (roles, names, and a11y_announce through UIAccessibility),
-    # vg_chart_demo (vg/chart's charts on UIKit's vg scenes).
-    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo; do
+    # vg_chart_demo (vg/chart's charts on UIKit's vg scenes),
+    # glass_demo (a blurred backdrop, and a picture masked by a picture).
+    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo glass_demo vgicon_demo device_demo; do
         [ "$sim_fail" -eq 0 ] || break
         SIM_FRAME_SOURCE=""
         if [ "$SIM_EX" = frametick_demo ]; then SIM_FRAME_SOURCE=cadisplaylink; fi
@@ -1778,6 +1791,9 @@ if [ "$SPEC_OK" -eq 1 ]; then
     UI_SPEC=vg_image_demo/spec_vg_image_demo \
     run_server_test "$(EX_BIN vg_image_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" vg_image_demo || FAIL=$((FAIL + 1))
+    UI_SPEC=vgicon_demo/spec_vgicon_demo \
+    run_server_test "$(EX_BIN vgicon_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" vgicon_demo || FAIL=$((FAIL + 1))
 fi
 
 echo
@@ -2152,6 +2168,11 @@ if [ "$SPEC_OK" -eq 1 ]; then
     run_server_test "$(EX_BIN canvasresetclip_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" canvasresetclip_demo || FAIL=$((FAIL + 1))
 
+    echo "-- Phase 5e19b: frosted glass, and a picture masked by a picture --"
+    UI_SPEC=glass_demo/spec_glass_demo \
+    run_server_test "$(EX_BIN glass_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" glass_demo || FAIL=$((FAIL + 1))
+
     echo "-- Phase 5e20: a sized canvas does not collapse its panel --"
     UI_SPEC=panelcanvas_demo/spec_panelcanvas_demo \
     run_server_test "$(EX_BIN panelcanvas_demo)" \
@@ -2239,7 +2260,11 @@ echo "=== Phase 5e17b: AetherUIDriver textarea-as-editor spec ==="
 # a line), and a key filter that sees a real key first and keeps the one it
 # takes. Every fact read back as the backend applied it.
 if [ "$SPEC_OK" -eq 1 ]; then
-    UI_SPEC=textarea_demo/spec_textarea_demo \
+    # A locked Mac gives no program its menu keys: that one case is skipped,
+    # and says so.
+    LOCKED=0
+    if [ "$PLATFORM" = macos ] && ioreg -n Root -d1 | grep -q '"CGSSessionScreenIsLocked"=Yes'; then LOCKED=1; fi
+    SCREEN_LOCKED="$LOCKED" UI_SPEC=textarea_demo/spec_textarea_demo \
     run_server_test "$(EX_BIN textarea_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" textarea_demo || FAIL=$((FAIL + 1))
 fi
@@ -2468,12 +2493,27 @@ if [ "$SPEC_OK" -eq 1 ]; then
     UI_SPEC=multiwindow_demo/spec_multiwindow_demo \
     run_server_test "$(EX_BIN multiwindow_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" multiwindow_demo || FAIL=$((FAIL + 1))
+    KEEPS=""
+    [ "$PLATFORM" = macos ] && KEEPS=1
+    AETHER_UI_TEST_CLIPBOARD=1 KEEPS_SCREEN="$KEEPS" UI_SPEC=device_demo/spec_device_demo \
+    run_server_test "$(EX_BIN device_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" device_demo || FAIL=$((FAIL + 1))
     # GET /windows "mapped": the OS shows the window, which is not "live" for a
     # window AETHER_UI_HEADLESS realizes and never presents. The windowed twin
     # above asserts mapped:true; this one asserts live and not mapped.
     AETHER_UI_HEADLESS=1 UI_SPEC=multiwindow_demo/spec_headless_mapped \
     run_server_test "$(EX_BIN multiwindow_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" multiwindow_demo_headless || FAIL=$((FAIL + 1))
+    # A window's size, least size, state and closing. macOS keeps a window on
+    # top and minimises it, Wayland (weston, where there is one) does the rest.
+    MINIMIZES=""
+    [ "$PLATFORM" = macos ] && MINIMIZES=1
+    WINDOW_MINIMIZES="$MINIMIZES" UI_SPEC=windowstate_demo/spec_windowstate_demo \
+    run_server_test "$(EX_BIN windowstate_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" windowstate_demo || FAIL=$((FAIL + 1))
+    if [ "$PLATFORM" = linux ] && command -v weston > /dev/null; then
+        "$SCRIPT_DIR/tests/windowstate_demo/on_weston.sh" "$(EX_BIN windowstate_demo)" 9392 || FAIL=$((FAIL + 1))
+    fi
     UI_SPEC=winmenu_demo/spec_winmenu_demo \
     run_server_test "$(EX_BIN winmenu_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" winmenu_demo || FAIL=$((FAIL + 1))
@@ -2562,6 +2602,13 @@ if [ "$SPEC_OK" -eq 1 ]; then
     AETHER_UI_HEADLESS=1 UI_SPEC=prompt_demo/spec_prompt_demo \
     run_server_test "$(EX_BIN prompt_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" prompt_demo || FAIL=$((FAIL + 1))
+    # GTK's own dialogs, opened and answered with a keyboard: what they offer.
+    if [ "$PLATFORM" = linux ]; then
+        # shellcheck disable=SC2086
+        $LAUNCH_PREFIX python3 "$SCRIPT_DIR/tests/prompt_demo/real_dialogs_x11.py" "$(EX_BIN prompt_demo)" 9391
+        rc=$?
+        [ $rc -eq 0 ] || [ $rc -eq 77 ] || FAIL=$((FAIL + 1))
+    fi
     # And in a window that is shown, where a queued answer is used too.
     UI_SPEC=prompt_demo/spec_shown_prompt \
     run_server_test "$(EX_BIN prompt_demo)" \

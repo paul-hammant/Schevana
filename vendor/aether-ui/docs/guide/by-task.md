@@ -55,7 +55,10 @@ The in-block words and their handle forms are tabled in
 |---|---|
 | Work off the UI thread, the result back on it | `apps/LisMusic`, `lis_net.ae`: `worker.run(|| { … }, |r| { … })`; the done closure runs on the UI thread |
 | A lookup at each keystroke, where only the latest answer may be shown | `background_keyed("search", results, work, done, dropped)`: starting work under a key cancels the work in flight under it; `tests/background_keyed` |
-| Open and save dialogs, answerable from a test | `examples/prompt_demo`: `open_file`, and the driver's queued answers |
+| Keep the display on, look at the battery, tap the hand, know a copy was made | `examples/device_demo`: `keep_screen_on(1)`, `battery_level()`, `plugged_in()`, `haptic("tap")`, `clipboard_write(text)` |
+| Draw an SVG icon in any colour inside a scene; turn or mirror a picture | `examples/vgicon_demo`: `icon_open(svg)`, `icon(doc, x, y, w, h) { fill(…) }`, `image(…) { transform("rotate(…)") }` |
+| Know when a window closes or changes size; a least size, maximised, full screen, minimised, kept on top | `examples/windowstate_demo`: `window_on_close(win, cb)`, `window_on_resize`, `window_min_size`, `window_maximize`, `window_state` |
+| Open and save dialogs, for some kinds of file or for several at once, answerable from a test | `examples/prompt_demo`: `open_file`, `open_files`, `save_file_types`, and the driver's queued answers |
 | Keyboard shortcuts, chords, shortcuts in a scope | `examples/shortcut_demo` |
 | A context menu | `examples/context_menu` |
 | A command palette over every command | `examples/palette_demo`: `command_palette("Primary+Shift+P")` |
@@ -69,6 +72,7 @@ The in-block words and their handle forms are tabled in
 
 | To | Look at |
 |---|---|
+| Frosted glass over a drawing, or a picture cut to the shape of another picture | `examples/glass_demo`: `rrect(…) { backdrop_blur(12); fill("rgba(255,255,255,0.25)") }`, `image(…) { image_pixels(…); image_mask(…) }` |
 | A game's HUD and menus drawn by aether-ui into the game's own frame (a texture, or a list of ops for its renderer), with the game's input passed in | `examples/offscreen_hud`: `offscreen(w, h)`, `frame(off) { …vg DSL… }`, `pixels(off)` or `draw_list(off)`, `input_pointer` / `input_key` / `on_key`; [design/offscreen-host-frame.md](../design/offscreen-host-frame.md) |
 
 ## Testing it

@@ -9,6 +9,7 @@
 #endif
 
 #include "aether_ui_system_extras.h"
+#include "aether_ui_file_types.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -540,6 +541,8 @@ typedef struct {
     char* title;
     char* detail;
     char* answer;
+    char* types;
+    int   several;
 } PromptRec;
 
 // One FIFO per kind: head is the next answer out, count how many wait.
@@ -615,6 +618,11 @@ char* aether_ui_clipboard_headless_read(void) {
 }
 
 char* aether_ui_prompt_headless(int kind, const char* title, const char* detail) {
+    return aether_ui_prompt_headless_files(kind, title, detail, "", 0);
+}
+
+char* aether_ui_prompt_headless_files(int kind, const char* title, const char* detail,
+                                      const char* types, int several) {
     if (kind < 0 || kind >= PROMPT_KINDS) return prompt_dup("");
     char* queued = NULL;
     PROMPT_LOCK();
@@ -633,6 +641,8 @@ char* aether_ui_prompt_headless(int kind, const char* title, const char* detail)
         r->title = prompt_dup(title);
         r->detail = prompt_dup(detail);
         r->answer = prompt_dup(queued ? queued : "");
+        r->types = prompt_dup(types);
+        r->several = several ? 1 : 0;
         g_prompt_count++;
     }
     PROMPT_UNLOCK();
@@ -672,6 +682,21 @@ int aether_ui_prompt_scripted_at(int index) {
     const PromptRec* r = prompt_at(index);
     return r ? r->scripted : 0;
 }
+
+const char* aether_ui_prompt_types_at(int index) {
+    const PromptRec* r = prompt_at(index);
+    return r && r->types ? r->types : "";
+}
+int aether_ui_prompt_several_at(int index) {
+    const PromptRec* r = prompt_at(index);
+    return r ? r->several : 0;
+}
+
+int aether_ui_file_type_at(const char* types, int i, char* name, int name_cap,
+                           char* exts, int exts_cap) {
+    return aeui_file_type_at(types, i, name, name_cap, exts, exts_cap);
+}
+int aether_ui_path_has_ext(const char* path) { return aeui_path_has_ext(path); }
 
 int aether_ui_prompt_unattended(int kind, int headless) {
     if (headless) return 1;
@@ -1610,3 +1635,184 @@ int aether_ui_scroll_natural_impl(void) { return g_scroll_natural; }
 static int g_key_claimed = 0;
 void aether_ui_key_claim_impl(void) { g_key_claimed = 1; }
 int aether_ui_key_claim_take(void) { int c = g_key_claimed; g_key_claimed = 0; return c; }
+
+// ---------------------------------------------------------------------------
+// A window's events and state (see aether_ui_backend.h). UI thread, but for
+// the reads the driver makes.
+// ---------------------------------------------------------------------------
+typedef struct {
+    int min_w, min_h, state, on_top;
+    int w, h;
+    void* on_close;
+    void* on_resize;
+} WindowWants;
+static WindowWants* g_wins = NULL;
+static int g_wins_n = 0;
+
+static WindowWants* window_wants(int id) {
+    if (id < 1) return NULL;
+    if (id > g_wins_n) {
+        int n = id + 4;
+        WindowWants* grown = (WindowWants*)realloc(g_wins, sizeof(WindowWants) * (size_t)n);
+        if (!grown) return NULL;
+        memset(grown + g_wins_n, 0, sizeof(WindowWants) * (size_t)(n - g_wins_n));
+        g_wins = grown;
+        g_wins_n = n;
+    }
+    return &g_wins[id - 1];
+}
+
+int aether_ui_window_wants(int id, int what) {
+    if (id < 1 || id > g_wins_n) return 0;
+    const WindowWants* w = &g_wins[id - 1];
+    switch (what) {
+        case 0: return w->min_w;
+        case 1: return w->min_h;
+        case 2: return w->state;
+        case 3: return w->on_top;
+        case 4: return w->w;
+        case 5: return w->h;
+    }
+    return 0;
+}
+
+void aether_ui_window_on_close_impl(int id, void* boxed) {
+    WindowWants* w = window_wants(id);
+    if (!w) { aeui_box_release(boxed); return; }
+    w->on_close = boxed;
+}
+void aether_ui_window_on_resize_impl(int id, void* boxed) {
+    WindowWants* w = window_wants(id);
+    if (!w) { aeui_box_release(boxed); return; }
+    w->on_resize = boxed;
+}
+void aether_ui_window_set_min_size_impl(int id, int mw, int mh) {
+    WindowWants* w = window_wants(id);
+    if (!w) return;
+    w->min_w = mw > 0 ? mw : 0;
+    w->min_h = mh > 0 ? mh : 0;
+    aether_ui_window_apply_impl(id, AEUI_WINDOW_WANT_MIN_SIZE);
+}
+void aether_ui_window_set_state_impl(int id, int state) {
+    WindowWants* w = window_wants(id);
+    if (!w || state < AEUI_WINDOW_NORMAL || state > AEUI_WINDOW_FULLSCREEN) return;
+    w->state = state;
+    aether_ui_window_apply_impl(id, AEUI_WINDOW_WANT_STATE);
+}
+int aether_ui_window_state_impl(int id) {
+    int now = aether_ui_window_state_now_impl(id);
+    return now >= 0 ? now : aether_ui_window_wants(id, 2);
+}
+void aether_ui_window_set_on_top_impl(int id, int on) {
+    WindowWants* w = window_wants(id);
+    if (!w) return;
+    w->on_top = on ? 1 : 0;
+    aether_ui_window_apply_impl(id, AEUI_WINDOW_WANT_ON_TOP);
+}
+int aether_ui_window_on_top_impl(int id) {
+    int now = aether_ui_window_on_top_now_impl(id);
+    return now >= 0 ? now : aether_ui_window_wants(id, 3);
+}
+
+void aether_ui_window_resized(int id, int cw, int ch) {
+    WindowWants* w = cw > 0 && ch > 0 ? window_wants(id) : NULL;
+    if (!w || (w->w == cw && w->h == ch)) return;
+    w->w = cw;
+    w->h = ch;
+    AeClosureLocal* c = (AeClosureLocal*)w->on_resize;
+    if (c && c->fn) ((void (*)(void*, intptr_t, intptr_t))c->fn)(c->env, cw, ch);
+}
+
+void aether_ui_window_closed(int id) {
+    if (id < 1 || id > g_wins_n) return;
+    void* box = g_wins[id - 1].on_close;
+    void* sized = g_wins[id - 1].on_resize;
+    g_wins[id - 1].on_close = g_wins[id - 1].on_resize = NULL;   // it closes once
+    aeui_box_release(sized);
+    AeClosureLocal* c = (AeClosureLocal*)box;
+    if (c && c->fn) ((void (*)(void*))c->fn)(c->env);
+    aeui_box_release(box);
+}
+
+// ---------------------------------------------------------------------------
+// The device (see aether_ui_backend.h)
+// ---------------------------------------------------------------------------
+
+static int device_headless(void) {
+    const char* v = getenv("AETHER_UI_HEADLESS");
+    return v && v[0] && v[0] != '0';
+}
+
+static int g_screen_asked = 0;              // headless: what was asked for
+static int g_battery = -2, g_plugged = 1;   // the driver's, or -2
+
+int aether_ui_keep_screen_on(int on) {
+    g_screen_asked = on != 0;
+    if (device_headless()) return g_screen_asked;
+    aether_ui_keep_screen_on_impl(on != 0);
+    return aether_ui_screen_kept_on_impl();
+}
+int aether_ui_screen_kept_on(void) {
+    return device_headless() ? g_screen_asked : aether_ui_screen_kept_on_impl();
+}
+
+void aether_ui_battery_pretend(int level, int plugged_in) {
+    g_battery = level < -2 ? -2 : level > 100 ? 100 : level;
+    g_plugged = plugged_in != 0;
+}
+int aether_ui_battery_level(void) {
+    int plugged = 1;
+    if (g_battery != -2) return g_battery;
+    return device_headless() ? -1 : aether_ui_battery_impl(&plugged);
+}
+int aether_ui_plugged_in(void) {
+    int plugged = 1;
+    if (g_battery != -2) return g_plugged;
+    if (!device_headless()) aether_ui_battery_impl(&plugged);
+    return plugged;
+}
+
+static const char* const g_haptic_names[] = { "tap", "selection", "success", "warning", "error" };
+#define HAPTIC_LOG 16
+static int g_haptic_log[HAPTIC_LOG], g_haptic_count = 0;
+
+int aether_ui_haptic(const char* kind) {
+    for (int k = 0; kind && k < 5; k++) {
+        if (strcmp(kind, g_haptic_names[k]) != 0) continue;
+        g_haptic_log[g_haptic_count++ % HAPTIC_LOG] = k;
+        return device_headless() ? 0 : aether_ui_haptic_impl(k);
+    }
+    return 0;
+}
+char* aether_ui_haptics_log(void) {
+    char* s = (char*)calloc(1, HAPTIC_LOG * 12);
+    int first = g_haptic_count > HAPTIC_LOG ? g_haptic_count - HAPTIC_LOG : 0;
+    for (int i = first; s && i < g_haptic_count; i++) {
+        if (i > first) strcat(s, ",");
+        strcat(s, g_haptic_names[g_haptic_log[i % HAPTIC_LOG]]);
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// The driver's pointer (see aether_ui_backend.h)
+// ---------------------------------------------------------------------------
+
+#define HOVER_DEEP 128
+static int g_hover_in[HOVER_DEEP], g_hover_in_n = 0;   // the widget, then what holds it
+
+static int hover_has(const int* list, int n, int handle) {
+    for (int i = 0; i < n; i++) if (list[i] == handle) return 1;
+    return 0;
+}
+
+void aether_ui_driver_hover_to(int handle) {
+    int was[HOVER_DEEP], now[HOVER_DEEP], n = 0, nwas = g_hover_in_n;
+    for (int h = handle; h > 0 && n < HOVER_DEEP; h = aether_ui_widget_parent_impl(h)) now[n++] = h;
+    memcpy(was, g_hover_in, sizeof(int) * (size_t)nwas);
+    // Kept first: what a handler does may move the pointer again.
+    memcpy(g_hover_in, now, sizeof(int) * (size_t)n);
+    g_hover_in_n = n;
+    for (int i = 0; i < nwas; i++) if (!hover_has(now, n, was[i])) aether_ui_hover_tell_impl(was[i], 0);
+    for (int i = n - 1; i >= 0; i--) if (!hover_has(was, nwas, now[i])) aether_ui_hover_tell_impl(now[i], 1);
+}

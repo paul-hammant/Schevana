@@ -439,6 +439,12 @@ dir  = ui.pick_folder("New file in", "")   // native folder chooser
 | `image_tint(h, r, g, b)` / `image_untint(h)` | CSS colour of a symbolic `GIcon` | template image + `contentTintColor` | bitmap recoloured once, original kept for untint |
 | `file_icon(path)` / `set_file_icon(h, path)` | `GIcon` from the content type | `NSWorkspace iconForFile` | `SHGetFileInfoW` |
 | `pick_folder(title, start_dir)` | `SELECT_FOLDER` chooser | `NSOpenPanel` (directories) | `SHBrowseForFolderW` |
+| `window_on_close(win, cb)`, `window_on_resize(win, cb)` | `destroy`, the surface's `layout` | `windowWillClose:`, `windowDidResize:` | `WM_DESTROY`, `WM_SIZE` |
+| `window_minimize` / `_maximize` / `_fullscreen` / `_restore`, `window_state(win)` | `GtkWindow`, `GdkToplevelState` | `NSWindow` | `ShowWindow`; full screen is the window without its frame |
+| `window_min_size(win, w, h)`, `window_keep_on_top(win, on)` | a size request; not kept on top (GTK 4 has no way) | constraints; the floating level | `WM_GETMINMAXINFO`; `HWND_TOPMOST` |
+| `keep_screen_on(on)`, `screen_kept_on()` | `gtk_application_inhibit` | an `NSProcessInfo` activity | `SetThreadExecutionState` |
+| `battery_level()`, `plugged_in()` | `/sys/class/power_supply` | IOKit's power sources | `GetSystemPowerStatus` |
+| `haptic(kind)` | none, and it says so | `NSHapticFeedbackManager` | none, and it says so |
 | `window_on_key(cb)` / `on_key(widget, cb)` | BUBBLE-phase key controller | `NSEvent` local monitor | `WM_KEYDOWN` translated ahead of `IsDialogMessageW` |
 | `on_file_drop(cb)` | `GtkDropTarget` over `GDK_TYPE_FILE_LIST` | `NSPasteboardTypeFileURL` | `DragAcceptFiles` + `WM_DROPFILES` |
 | `draggable(h, path)` | `GtkDragSource` over a `GFile` | `NSDraggingSession` over an `NSURL` | OLE `DoDragDrop` offering `CF_HDROP` |
@@ -449,10 +455,14 @@ dir  = ui.pick_folder("New file in", "")   // native folder chooser
 native modals, so under `AETHER_UI_HEADLESS` none of them opens: each takes
 the next answer a spec queued for its kind with the driver's
 `POST /prompts/answer?kind=open|save|folder&value=<path>` (FIFO per kind),
-and returns `""` (cancel) when none is queued. `alert` does not block either.
+and returns `""` (cancel) when none is queued. `open_file_types` and
+`save_file_types` are the same dialogs told which files to offer, as
+`"Pictures: png jpg | Text: txt md | All files: *"`, and `open_files` lets
+several be chosen and returns a `string[]` (queue its answer with a newline
+between the paths). `alert` does not block either.
 `GET /prompts` lists every dialog the app asked for, in order, with its
-title, start folder or default name (an alert's message) and the answer it
-got. `open_url(url)` under
+title, start folder or default name (an alert's message), the types it
+offered, and the answer it got. `open_url(url)` under
 `AETHER_UI_HEADLESS` does not hand the URL to the OS at all, so a spec that
 clicks a link never launches a browser; it is recorded instead, and the
 driver's `GET /opened_urls` lists every URL asked for, in order. `print_pdf` under
@@ -540,6 +550,20 @@ a bitmap, so `image_fill` and `image_tint` have nothing to act on; size it at
 the call. A file that cannot be read returns handle 0 rather than taking the
 window down.
 
+### SVG icons in a scene, in one colour
+
+```aether
+save = icon_open("<svg viewBox=\"0 0 24 24\">...</svg>")   // once, from the SVG's text
+
+vg(view_box(0, 0, 300, 200), 300, 200) {
+    icon(save, 10, 10, 24, 24) { fill("#2563eb") }     // all of it in this colour
+    icon(save, 40, 10, 24, 24)                         // in its own colours
+}
+```
+
+An icon is an AeVG shape: `on_click`, `transform`, `opacity`, `bind_fill` and
+the rest are as on any other. See `examples/vgicon_demo`.
+
 ### Pixels in a scene: `vg.image`
 
 The other way round from `ui.svg`: a buffer of pixels a program computes,
@@ -577,10 +601,37 @@ asks every backend for nearest-neighbour sampling, each source pixel a
 crisp square, for that image; it is `canvas_image_smoothing(cid, 0)`, the
 web canvas's `imageSmoothingEnabled`, around the one blit
 (`examples/pixelated_demo`). A transform
-maps the box's corners and draws into their axis-aligned bounds: translate
-and scale are exact, a rotation draws the unrotated image into the rotated
-box's bounds. `examples/vg_image_demo` and `tests/vg_image_demo` are the
+moves, scales, turns, mirrors or slants the picture as it does any shape
+(`examples/vgicon_demo`); a turned one is worked out once and kept until its
+pixels or its place change. `examples/vg_image_demo` and `tests/vg_image_demo` are the
 example and the pixel-reading spec; sae's `vg.raster` / `vg.image` sit on it.
+
+`image_mask(rgba, w, h)` shows an image only where another picture has ink:
+its alpha times the mask's, the mask stretched over the image's box whatever
+the two sizes are. Borrowed, as `image_pixels` is; `image_mask_bytes(data,
+len)` decodes one. Only the mask's alpha is read, not its colours.
+
+### Frosted glass: `backdrop_blur`
+
+```aether
+rrect(40, 40, 220, 120, 18) {
+    backdrop_blur(12)                       // the blur's standard deviation, in viewBox units
+    fill("rgba(255,255,255,0.25)")          // the glass's tint; fill("none") for clear
+    stroke("rgba(255,255,255,0.5)", 1)      // its edge
+}
+```
+
+Inside the shape's outline, what was drawn before it on the same canvas is
+blurred, and the shape's own paint goes on top: CSS's `backdrop-filter:
+blur()`, for any rect, circle, path or image. It follows the shape's
+transform, `opacity` fades it with the shape, and the shape's own `shadow` is
+not seen through it. Two limits: a *widget* behind the canvas is not blurred,
+and where the canvas was left see-through so is the glass, so paint a
+background first. On Windows the plain GDI renderer
+(`AETHER_UI_WIN32_RENDERER=legacy`) draws the shape without the blur. It is
+worked out at every flush: about 1 ms for a window-sized pane in optimised
+code, 10 ms at `-O0`, besides drawing what is behind it once more.
+`examples/glass_demo` shows both.
 
 ## Reactive state
 
@@ -903,6 +954,7 @@ To find the example that already does what you are writing, start from
 | [`examples/keyhandler_demo`](examples/keyhandler_demo) | window_on_key type-ahead, and accelerator priority |
 | [`examples/filedrop_demo`](examples/filedrop_demo) | on_file_drop, files dropped from another app |
 | [`examples/svgimage_demo`](examples/svgimage_demo) | ui.svg: an SVG file as a widget, drawn through vg |
+| [`examples/glass_demo`](examples/glass_demo) | Frosted glass (`backdrop_blur`) and a picture masked by a picture (`image_mask`) |
 | [`examples/vg_image_demo`](examples/vg_image_demo) | vg.image: a program's RGBA buffer, a decoded PNG, fit modes, opacity and transform in a scene |
 | [`examples/scrollbg_demo`](examples/scrollbg_demo) | small content inside a scroll area, and theming it |
 | [`examples/dropon_demo`](examples/dropon_demo) | a grid's row dragged onto a target: `on_drag`, `widget_rect`, `widget_shown_rect` |

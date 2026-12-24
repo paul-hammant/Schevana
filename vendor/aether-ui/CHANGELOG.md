@@ -9,6 +9,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`backdrop_blur(blur)`: frosted glass, for any AeVG shape.** What was drawn
+  before the shape on its canvas is blurred inside its outline, under the
+  shape's own translucent fill. All five backends and the offscreen one; run
+  on GTK4, macOS, Windows and the iOS simulator. `examples/glass_demo` and its
+  spec show it.
+- **`image_mask(rgba, w, h)`, `image_mask_bytes`**: a `vg` image shown only
+  where another picture has ink. Same places.
+- **File dialogs told which files to offer, and to let several be chosen**:
+  `open_file_types(title, folder, "Pictures: png jpg | Text: txt md")`,
+  `open_files(...)`, which returns a list of paths, and `save_file_types(...)`,
+  which gives a bare name the chosen group's extension. All five backends; the
+  real dialogs run on GTK4, macOS and Windows, answered by a queued path on
+  iOS, not compiled for Android. `GET /prompts` lists the types asked for.
+  `prompt_demo` and its specs show them; `maerkdown` uses them.
+- **The device: `keep_screen_on(on)`, `screen_kept_on()`, `battery_level()`,
+  `plugged_in()` and `haptic(kind)`.** The display held on while something is
+  shown; the battery's charge, -1 for none; a tap felt by the hand on a phone
+  or a Mac's trackpad. Each says what the platform did, not what was asked.
+  The driver's `GET /system` shows them, and `POST /system?battery=15&plugged_in=0`
+  gives the app another battery. `device_demo` shows them.
+- **`clipboard_write` says whether the text is on the clipboard**, 1 or 0; on
+  Windows it waits a moment for a program that has the clipboard open.
+- **`vg.icon`: an SVG in a box, in one colour.** `save = icon_open(svg_text)`
+  reads it once; `icon(save, x, y, w, h) { fill("#2563eb") }` draws it as
+  shapes, sharp at any size, all in that colour whatever the SVG says of its
+  own, or in its own colours with no `fill`. A see-through colour or
+  `opacity` is the whole icon's. `vgicon_demo` shows it.
+- **`vg.image` turns.** A picture under `rotate`, a mirroring or a slant is
+  drawn so, with its fit and mask, on every backend; it was drawn unturned.
+- **A window's events, size and state.** `window_on_close(win, cb)` hears a
+  window close however it is closed; `window_on_resize(win, cb)` its content's
+  size; `window_is_open`, `window_min_size`, `window_minimize`,
+  `window_maximize`, `window_restore`, `window_fullscreen`, `window_state`,
+  `window_keep_on_top` and `window_is_on_top` do as they say. `win` is 0 for
+  the main window, else `window_create`'s. All five backends; run on GTK4,
+  macOS and Windows. GTK 4 can not keep a window on top, and says so. The
+  driver's `GET /windows` has each window's state, size and least size.
+  `windowstate_demo` and its spec show them.
+- **`canvas_render_range_rgba` on Windows** (GDI+), so `ui.frames` keeps a
+  frame that has not changed there too, instead of drawing it at every paint.
+  A range that stops inside a group now shows what the group has so far, on
+  every backend.
 - **`zstack_raise(h)`: a zstack's child above the others.** It keeps its
   place, its state and the keyboard, so panels that overlap can come forward
   when they are clicked. All five backends; run on GTK4, macOS and Windows,
@@ -635,6 +677,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **GTK4: a shortcut and a `window_on_key` handler are heard in every window**,
+  a sheet and a second window too; only the first window had them. Escape
+  closes an overlay of the window it was pressed in. The driver's `/focus`,
+  `/focus/move` and `/window/key` act on the window the keyboard is in, and
+  `/window/key?real=1` no longer says a key was typed into a window that is
+  not shown. `sheet_demo` and its spec show it.
+- **GTK4: a timer whose work takes longer than its interval no longer stops
+  everything else** (finished background jobs, `on_layout`, quitting). `on_frame`
+  in a headless app is such a timer when its frames are slow; `background_demo`'s
+  spec, run headless, shows it.
+- **Windows: `set_text` on a field bound to a state updates the state**, as on
+  GTK4 and macOS; **a field hidden while it has the keyboard gives it up**,
+  where typing went on into it unseen. `bindings_demo` and its spec show both.
+- **`on_hover` works on Windows and on an iPad.** On Windows it was stored and
+  never called, for any widget; on UIKit it was called with no value and never
+  for the pointer leaving. The driver's `/widget/{id}/hover` now calls it on
+  every backend (it only changed colours, so no spec could tell), for the
+  widget and what holds it, and `/widget/0/hover` tells them the pointer left.
+- **`canvas_on_hover` and `canvas_on_move` go together on one canvas**, and a
+  pointer that rests over the canvas is still over it: the hover took the
+  canvas's one move handler and counted 80 ms without a move as leaving. On
+  macOS a canvas also dropped the areas `on_hover` and the cursor track.
+- GTK: a focused textarea leaves Ctrl+Tab and Ctrl+Shift+Tab to the app's
+  shortcut or `window_on_key`, as on macOS and Windows.
+- GTK: a toast, an overlay or its closing animation that ends after its
+  window has closed no longer crashes the app: the window takes its overlays
+  with it.
+- GTK: an app whose `on_frame` work fills every frame still receives finished
+  `background` jobs, `on_layout`, canvas and window sizes, and its own quit:
+  they waited for an idle moment that never came.
+- **vg: an SVG or an offscreen frame drawn again and again keeps nothing.**
+  Each shape the SVG loader drew, each shape with a `style` attribute, and
+  each op of an offscreen surface left some memory behind at every paint.
+  `currentColor` in an SVG is black, as it is meant to be to begin with.
+- **GTK: an app whose windows are all closed ends.** A window opened after
+  another had closed could be taken for the closed one, and then its own
+  closing was missed: `/windows` said it was open, and the app never ended.
+  Closing or showing a window the person had closed used freed memory.
+- **macOS: a second window can be minimised**, as on Linux and Windows, and
+  `/windows` says when the main one has closed.
+- **Windows: a file dialog leaves the app's working folder alone.** After one
+  the app was in the folder the person had looked at, and its relative paths
+  no longer led anywhere.
 - **A text area's and a picker's colours, on GTK4.** `bg_color` and
   `text_color` coloured the scrolled window or the drop-down and not the text
   view or the button that the theme paints over it, so both stayed white in a
@@ -644,6 +729,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was heard only under `AETHER_UI_HEADLESS`, so a spec with a window on screen
   got the real file dialog, waiting for a person. On all five backends;
   `spec_shown_prompt` covers it. From the Slint ports, for GTK4.
+- **A menu popped for a right click opens at the click, on GTK4**, as it does
+  on macOS and Windows. It hung under the middle of its anchor, which for a
+  list that fills its window was off the window's bottom edge. One popped a
+  while after the click opens there too; a button's is under the button still.
+  Reported by Grove.
 - **Windows: a text area's colours are in the driver's `/screenshot`** of a
   window that is not on the screen. It took them only when it was painted, so
   the picture showed it white.

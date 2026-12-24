@@ -1957,7 +1957,7 @@ static void handle_request_inner(AeuiReply* out,
         // Every top-level window: 1=primary, 2..=extras. "live": it exists and is not
         // closed; "mapped": the OS has it on screen (backend hook window_mapped_impl).
         int nw = aether_ui_window_count_impl();
-        char* body = (char*)malloc(64 + nw * 256);
+        char* body = (char*)malloc(64 + nw * 512);
         int pos = sprintf(body, "[");
         for (int i = 1; i <= nw; i++) {
             if (i > 1) pos += sprintf(body + pos, ",");
@@ -1969,6 +1969,14 @@ static void handle_request_inner(AeuiReply* out,
                 i, aether_ui_window_title_impl(i),
                 aether_ui_window_is_open_impl(i) ? "true" : "false",
                 mapped < 0 ? "null" : mapped ? "true" : "false");
+            pos--;   // into the object again: how it is, and its content's size
+            static const char* const states[] = { "normal", "minimized", "maximized", "fullscreen" };
+            pos += snprintf(body + pos, 200,
+                ",\"state\":\"%s\",\"on_top\":%s,\"w\":%d,\"h\":%d,\"min_w\":%d,\"min_h\":%d}",
+                states[aether_ui_window_state_impl(i) & 3],
+                aether_ui_window_on_top_impl(i) ? "true" : "false",
+                aether_ui_window_wants(i, 4), aether_ui_window_wants(i, 5),
+                aether_ui_window_wants(i, 0), aether_ui_window_wants(i, 1));
         }
         sprintf(body + pos, "]");
         send_http(out, 200, "OK", "application/json", body);
@@ -2189,6 +2197,38 @@ static void handle_request_inner(AeuiReply* out,
             send_http(out, 200, "OK", "text/plain", "set");
         }
 
+    // --- /system ---
+    // GET /system → what the app has asked of the device, and the battery it
+    // is told of: {"screen_on":bool,"battery":0..100|-1,"plugged_in":bool,
+    // "haptics":["tap",…]} (the last 16). POST /system?battery=N[&plugged_in=0|1]
+    // → from now on the app is told of that battery (-1: of none), whatever
+    // the machine has; battery=real undoes it.
+    } else if (strcmp(path, "/system") == 0 || strncmp(path, "/system?", 8) == 0) {
+        if (method == 0) {
+            char body[512];
+            char* felt = aether_ui_haptics_log();
+            int n = snprintf(body, sizeof(body), "{\"screen_on\":%s,\"battery\":%d,\"plugged_in\":%s,\"haptics\":[",
+                             aether_ui_screen_kept_on() ? "true" : "false", aether_ui_battery_level(),
+                             aether_ui_plugged_in() ? "true" : "false");
+            int first = 1;
+            for (char* k = felt ? strtok(felt, ",") : NULL; k; k = strtok(NULL, ",")) {
+                n += snprintf(body + n, sizeof(body) - (size_t)n, "%s\"%s\"", first ? "" : ",", k);
+                first = 0;
+            }
+            free(felt);
+            snprintf(body + n, sizeof(body) - (size_t)n, "]}");
+            send_http(out, 200, "OK", "application/json", body);
+        } else {
+            char level[16] = "", plugged[8] = "1";
+            query_param_decoded(path, "battery", level, sizeof(level), 1);
+            query_param_decoded(path, "plugged_in", plugged, sizeof(plugged), 1);
+            if (!level[0]) send_http(out, 400, "Bad Request", "text/plain", "battery=0..100, -1 or real");
+            else {
+                aether_ui_battery_pretend(strcmp(level, "real") == 0 ? -2 : atoi(level), plugged[0] != '0');
+                send_http(out, 200, "OK", "text/plain", "set");
+            }
+        }
+
     // --- /opened_urls ---
     // GET /opened_urls → every URL the app passed to open_url while headless,
     // in order. Headless open_url records instead of launching a browser
@@ -2240,7 +2280,7 @@ static void handle_request_inner(AeuiReply* out,
                && (path[15] == '\0' || path[15] == '?')) {
         char kind[32] = "";
         query_param_decoded(path, "kind", kind, sizeof(kind), 1);
-        char value[1024] = "";
+        char value[1024] = "";   // several files: %0A between their paths
         query_param_decoded(path, "value", value, sizeof(value), 1);
         int r = aether_ui_prompt_queue_answer(kind, value);
         if (r == 0) {
@@ -2259,7 +2299,8 @@ static void handle_request_inner(AeuiReply* out,
 
     // GET /prompts → every dialog the app asked for while headless, in
     // order: [{"kind","title", start_dir|default_name|message, "answer",
-    // "scripted"}]. scripted is true when a queued answer was used and false
+    // "scripted"}], with "types" and "several":true before "answer" when the
+    // app asked for them. scripted is true when a queued answer was used and false
     // when the dialog fell back to cancel ("").
     } else if (method == 0 && strcmp(path, "/prompts") == 0) {
         int n = aether_ui_prompt_count();
@@ -2267,6 +2308,7 @@ static void handle_request_inner(AeuiReply* out,
         for (int i = 0; i < n; i++)
             cap += (strlen(aether_ui_prompt_title_at(i))
                     + strlen(aether_ui_prompt_detail_at(i))
+                    + strlen(aether_ui_prompt_types_at(i))
                     + strlen(aether_ui_prompt_answer_at(i))) * 6 + 128;
         char* body = (char*)malloc(cap);
         size_t pos = 0;
@@ -2282,6 +2324,12 @@ static void handle_request_inner(AeuiReply* out,
             pos = json_put_str(body, pos, aether_ui_prompt_title_at(i));
             pos += (size_t)sprintf(body + pos, ",\"%s\":", detail_key);
             pos = json_put_str(body, pos, aether_ui_prompt_detail_at(i));
+            if (*aether_ui_prompt_types_at(i)) {
+                pos += (size_t)sprintf(body + pos, ",\"types\":");
+                pos = json_put_str(body, pos, aether_ui_prompt_types_at(i));
+            }
+            if (aether_ui_prompt_several_at(i))
+                pos += (size_t)sprintf(body + pos, ",\"several\":true");
             pos += (size_t)sprintf(body + pos, ",\"answer\":");
             pos = json_put_str(body, pos, aether_ui_prompt_answer_at(i));
             pos += (size_t)sprintf(body + pos, ",\"scripted\":%s}",

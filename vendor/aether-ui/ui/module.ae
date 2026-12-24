@@ -107,12 +107,17 @@ exports (
     a11y_role, a11y_next_role, a11y_grid, a11y_grid_row, a11y_grid_cell, a11y_grid_header, a11y_label, a11y_description, a11y_announce,
     edge_insets, content_inset, width, height, style_width, style_height, distribution, alignment,
     fill_width, fill_height, margin, margin_of,
+    keep_screen_on, screen_kept_on, battery_level, plugged_in, haptic,
     alert, clipboard_write, clipboard_read, open_url, print_pdf, open_file, save_file,
+    open_file_types, open_files, save_file_types,
     pick_folder,
     is_dark_mode, reduced_motion, os_reduced_motion,
     timer, timer_cancel, backend_name,
     timer_once, on_frame, frame_cancel, frame_source, frame_count,
     window_create, window_set_body, window_show, window_close, app_quit,
+    window_on_close, window_on_resize, window_is_open, window_min_size,
+    window_minimize, window_maximize, window_restore, window_fullscreen,
+    window_state, window_keep_on_top, window_is_on_top,
     set_width, set_height, set_min_width, set_min_height, min_width, min_height, detach,
     get_width, get_height, get_min_width, get_min_height,
     widget_rect, widget_shown_rect,
@@ -561,10 +566,17 @@ const DIST_FILL_EQUALLY = 1
 
 // Group 5: System integration
 extern aether_ui_alert_impl(title: string, msg: string)
-extern aether_ui_clipboard_write_impl(text: string)
+extern aether_ui_clipboard_write_impl(text: string) -> int
+extern aether_ui_keep_screen_on(on: int) -> int
+extern aether_ui_screen_kept_on() -> int
+extern aether_ui_battery_level() -> int
+extern aether_ui_plugged_in() -> int
+extern aether_ui_haptic(kind: string) -> int
 extern aether_ui_clipboard_read_impl() -> string @heap
 extern aether_ui_file_open(title: string, start_dir: string) -> string @heap
 extern aether_ui_file_save(title: string, default_name: string) -> string @heap
+extern aether_ui_file_open_types(title: string, start_dir: string, types: string, several: int) -> string @heap
+extern aether_ui_file_save_types(title: string, default_name: string, types: string) -> string @heap
 extern aether_ui_file_pick_folder(title: string, start_dir: string) -> string @heap
 extern aether_ui_open_url_impl(url: string)
 extern aether_ui_print_pdf_impl(path: string, title: string) -> int
@@ -590,6 +602,14 @@ extern aether_ui_window_create_impl(title: string, width: int, height: int) -> i
 extern aether_ui_window_set_body_impl(win_handle: int, root_handle: Widget)
 extern aether_ui_window_show_impl(win_handle: int)
 extern aether_ui_window_close_impl(win_handle: int)
+extern aether_ui_window_ref_impl(win: int) -> int
+extern aether_ui_window_on_close_impl(win_handle: int, closure: ptr)
+extern aether_ui_window_on_resize_impl(win_handle: int, closure: ptr)
+extern aether_ui_window_set_min_size_impl(win_handle: int, w: int, h: int)
+extern aether_ui_window_set_state_impl(win_handle: int, want: int)
+extern aether_ui_window_state_impl(win_handle: int) -> int
+extern aether_ui_window_set_on_top_impl(win_handle: int, on: int)
+extern aether_ui_window_on_top_impl(win_handle: int) -> int
 extern aether_ui_app_quit_impl()
 extern aether_ui_set_width_impl(handle: Widget, px: int)
 extern aether_ui_set_height_impl(handle: Widget, px: int)
@@ -5849,9 +5869,31 @@ alert(title: string, msg: string) {
     aether_ui_alert_impl(title, msg)
 }
 
-clipboard_write(text: string) {
-    aether_ui_clipboard_write_impl(text)
+// Put text on the clipboard: 1 when it is there, 0 when the system would not
+// take it (another program holding the clipboard on Windows), so a "Copied"
+// can be told from a copy that was not.
+clipboard_write(text: string) -> int {
+    return aether_ui_clipboard_write_impl(text)
 }
+
+// Keep the display from going dark by itself while something is shown or
+// played, and let it again: for a video, a recipe, a presentation. Answers
+// whether it is held now, as screen_kept_on does later: on Linux the desktop
+// is asked, once the window is on the screen, and may refuse.
+keep_screen_on(on: int) -> int { return aether_ui_keep_screen_on(on) }
+screen_kept_on() -> int { return aether_ui_screen_kept_on() }
+
+// The battery's charge, 0 to 100, or -1 on a machine without one; and
+// whether the machine is on mains power (1 on a desktop). Ask when it
+// matters, as before a long job: nothing calls back when they change.
+battery_level() -> int { return aether_ui_battery_level() }
+plugged_in() -> int { return aether_ui_plugged_in() }
+
+// A tap the hand feels, by a phone or a Mac's trackpad: "tap" for a press,
+// "selection" for passing a step, "success", "warning" and "error" for how
+// something ended. 1 when the platform was asked, 0 where nothing can be
+// felt (Linux, Windows, an iPad), so say it on the screen as well.
+haptic(kind: string) -> int { return aether_ui_haptic(kind) }
 
 // Read the clipboard's text, "" when it holds none. Pairs with
 // clipboard_write.
@@ -5897,6 +5939,42 @@ save_file(title: string, default_name: string) -> string {
 }
 pick_folder(title: string, start_dir: string) -> string {
     return aether_ui_file_pick_folder(title, start_dir)
+}
+
+// The same dialogs, told which files to offer. `types` is one group or
+// several between "|": a name, ":", and extensions, in either case. "*" is
+// any file, and "" offers every file, as open_file does.
+//
+//   path  = open_file_types("Open", "", "Documents: txt md | All files: *")
+//   files = open_files("Add pictures", "", "Pictures: png jpg jpeg")
+//   for (i = 0; i < files.len; i++) { add_picture(files[i]) }
+//   path  = save_file_types("Export as", "untitled", "Text: txt")
+//
+// open_files lets several be chosen, and is empty (len 0) when cancelled. A
+// file with a newline in its name is left out, as on_file_drop's are.
+// save_file_types gives a name typed without an extension the chosen group's
+// first one. GTK and Windows list the groups, the first one shown; macOS and
+// Android have no such list and offer them all at once. A person can still
+// type the name of another kind of file, so check what you open.
+//
+// In a spec, queue open_files's answer with "\n" between the paths:
+// uidriver.answer_prompt("open", "/a.png\n/b.png"). GET /prompts says which
+// "types" were asked for, and "several".
+open_file_types(title: string, start_dir: string, types: string) -> string {
+    return aether_ui_file_open_types(title, start_dir, types, 0)
+}
+open_files(title: string, start_dir: string, types: string) -> string[] {
+    joined = aether_ui_file_open_types(title, start_dir, types, 1)
+    if string.length(joined) == 0 { return make([]string, 0) }
+    paths = string.string_split(joined, "\n")
+    n = string.string_array_size(paths)
+    out = make([]string, n)
+    for (i = 0; i < n; i++) { out[i] = string.copy(string.string_array_get(paths, i)) }
+    string.string_array_free(paths)
+    return out
+}
+save_file_types(title: string, default_name: string, types: string) -> string {
+    return aether_ui_file_save_types(title, default_name, types)
 }
 
 is_dark_mode() {
@@ -5988,10 +6066,92 @@ window_show(win_handle: int) {
     aether_ui_window_show_impl(win_handle)
 }
 
-// window_close(h) — close a window. Handle 1 is the PRIMARY window, matching
-// window_count / window_title / window_is_open; 2.. are the extras (#93).
+// window_close(win) closes a window that window_create made. One that is
+// closed already is left alone. (app_quit ends the app, main window and all.)
 window_close(win_handle: int) {
     aether_ui_window_close_impl(win_handle)
+}
+
+// A window's events, size and state. `win` is 0 for the main window, else
+// what window_create returned. Any of these may be called inside the
+// window(...) block, before the main window is on screen: what they ask for is
+// done when it appears. On a closed window they do nothing.
+//
+//   window("Notes", 640, 480) {
+//       window_min_size(0, 320, 240)
+//       window_on_resize(0, |w: int, h: int| { ui_set_i(narrow, w < 500) })
+//       ...
+//   }
+//   preview = window_create("Preview", 400, 300)
+//   window_on_close(preview, || { ui_set_s(label, "Show preview") })
+
+// cb() once, when the window has closed: by its own close button, by
+// window_close, or by the driver. Its widgets are gone by then. The app ends
+// when the last window closes, after this has run; app_quit closes nothing.
+window_on_close(win: int, cb: fn) {
+    id = aether_ui_window_ref_impl(win)
+    if id > 0 { aether_ui_window_on_close_impl(id, box_closure(cb)) }
+}
+
+// cb(w, h), the size of the window's content in points, when it opens and
+// each time it changes: dragged, maximised, turned on a phone.
+window_on_resize(win: int, cb: fn) {
+    id = aether_ui_window_ref_impl(win)
+    if id > 0 { aether_ui_window_on_resize_impl(id, box_closure(cb)) }
+}
+
+// 1 from window_create until the window closes, whoever closes it.
+window_is_open(win: int) -> int {
+    if aether_ui_window_ref_impl(win) > 0 { return 1 }
+    return 0
+}
+
+// The least size its content can be made, in points; 0 for no limit of the
+// app's own. A window smaller than that grows to it.
+window_min_size(win: int, w: int, h: int) {
+    id = aether_ui_window_ref_impl(win)
+    if id > 0 { aether_ui_window_set_min_size_impl(id, w, h) }
+}
+
+// Ask for the window to be minimised, maximised, given the whole screen, or
+// put back as it was. The system does it, sometimes a moment later or not at
+// all (a phone, a tiling desktop): window_state says how the window is.
+window_minimize(win: int) { _window_state_ask(win, 1) }
+window_maximize(win: int) { _window_state_ask(win, 2) }
+window_restore(win: int) { _window_state_ask(win, 0) }
+window_fullscreen(win: int, on: int) {
+    if on != 0 { _window_state_ask(win, 3) }
+    else if window_state(win) == "fullscreen" { _window_state_ask(win, 0) }
+}
+_window_state_ask(win: int, want: int) {
+    id = aether_ui_window_ref_impl(win)
+    if id > 0 { aether_ui_window_set_state_impl(id, want) }
+}
+
+// "normal", "minimized", "maximized" or "fullscreen", however it came to be
+// so. Wayland does not tell a program that it is minimised. With no window on
+// screen (AETHER_UI_HEADLESS, or before it opens) it is what was asked for.
+window_state(win: int) -> string {
+    id = aether_ui_window_ref_impl(win)
+    if id == 0 { return "normal" }
+    now = aether_ui_window_state_impl(id)
+    if now == 1 { return "minimized" }
+    if now == 2 { return "maximized" }
+    if now == 3 { return "fullscreen" }
+    return "normal"
+}
+
+// Keep the window above other programs' windows, or stop. window_is_on_top
+// says whether it is: always 0 on Linux, where GTK 4 has no way to ask, and
+// on phones.
+window_keep_on_top(win: int, on: int) {
+    id = aether_ui_window_ref_impl(win)
+    if id > 0 { aether_ui_window_set_on_top_impl(id, on) }
+}
+window_is_on_top(win: int) -> int {
+    id = aether_ui_window_ref_impl(win)
+    if id == 0 { return 0 }
+    return aether_ui_window_on_top_impl(id)
 }
 
 // app_quit() — stop the run loop and return from app_run / app_start, so an
@@ -6292,40 +6452,14 @@ toast(win_handle: int, text: string, ms: int) -> int {
 }
 
 // ---------------------------------------------------------------------------
-// canvas_on_hover — robust enter/leave detection for a canvas-shaped sensor.
-//
-// Fires cb(1) when the pointer enters `canvas_id`'s bounds, cb(0) when it
-// leaves. That's the same contract as plain `on_hover`, but built on
-// `canvas_on_move` instead: `on_hover`'s AppKit backing (AetherHoverMonitor)
-// captures its NSTrackingArea ONCE at registration and never refreshes it —
-// fine for a widget whose geometry never changes again, but silently stale
-// (and prone to reading spurious enter/exit pairs) for anything shown/
-// hidden/resized/reattached afterward, which is exactly the shape of bug a
-// bundled hover-to-reveal panel widget hit here originally (see git history
-// / TODO.md). `canvas_on_move`'s tracking area IS kept in sync
-// (`updateTrackingAreas` runs on layout, confirmed in aether_ui_macos.m), so
-// building on it sidesteps the whole staleness class rather than working
-// around one instance of it.
-//
-// This is deliberately a bare PRIMITIVE, not a widget: no built-in
-// "hint"/"panel" pairing, no owned show/hide policy, no overlay of its own.
-// You build whatever shape of sensor you want (an edge strip, a corner
-// square, a handle) with a plain `canvas_create`, position it however you
-// like (overlay(), or as a normal child), and decide entirely for yourself
-// what "entered"/"left" means — reveal a hover panel, arm a click-to-open
-// affordance, whatever. See examples/auto_hide_demo for two different
-// compositions on top of this same primitive: a hover-reveal edge zone, and
-// a click-to-open sidebar whose handle follows it.
-//
-// canvas_on_move has no matching "the pointer left" event of its own, so
-// "left" is inferred from a short watchdog timer that every move event
-// resets: if it ever actually fires, no move arrived in time, so the
-// pointer must have gone. 80ms is comfortably above the gap between
-// consecutive move events on a real trackpad/mouse (which fire far more
-// often than that) while still reading as instant to a person.
-struct CanvasHoverState {
-    inside: int
-    watchdog: int
+// canvas_on_hover(canvas_id, cb): cb(1) when the pointer comes over the
+// canvas, cb(0) when it has gone; a pointer that rests there is still over
+// it. It is on_hover of the canvas's widget, so it goes with canvas_on_move
+// on the same canvas. For a sensor of any shape (an edge strip, a corner, a
+// handle): make a canvas, put it where you like, and decide what entering and
+// leaving mean.
+canvas_on_hover(canvas_id: int, cb: fn) {
+    on_hover(canvas_widget(canvas_id), cb)
 }
 
 // canvas_on_scroll(canvas, cb) — cb(|dx: float, dy: float|) on wheel or
@@ -6373,32 +6507,6 @@ scroll_natural() -> bool {
 
 canvas_on_scroll(canvas_id: int, cb: fn) {
     aether_ui_canvas_on_scroll_impl(canvas_id, box_closure(cb))
-}
-
-canvas_on_hover(canvas_id: int, cb: fn) {
-    s = malloc(sizeof(CanvasHoverState)) as *CanvasHoverState
-    s.inside = 0
-    s.watchdog = 0
-
-    canvas_on_move(canvas_id) callback |x: float, y: float| {
-        if s.inside == 0 {
-            s.inside = 1
-            call(cb, 1)
-        }
-        if s.watchdog > 0 {
-            timer_cancel(s.watchdog)
-        }
-        s.watchdog = timer(80) callback {
-            // timer() is a REPEATING interval, not one-shot (confirmed the
-            // hard way elsewhere in this file) — self-cancel so a single
-            // "no move arrived" tick doesn't keep firing cb(0) every 80ms
-            // after the pointer has already left.
-            timer_cancel(s.watchdog)
-            s.inside = 0
-            s.watchdog = 0
-            call(cb, 0)
-        }
-    }
 }
 
 // vg drawn tooltip — the vg live loop calls these on hover. show near the
@@ -12437,10 +12545,8 @@ canvas_cmd_count(cid: int) -> int {
 // does not support it; callers must treat 0 as "cannot cache" and fall back to
 // drawing inline.
 //
-// Real on GTK4 (a cairo image surface) and on macOS (a CGBitmapContext, which
-// un-premultiplies on the way out since this contract is non-premultiplied).
-// WIN32 IS THE ONLY ONE THAT RETURNS 0: this comment used to name macOS as
-// unsupported too, long after the CoreGraphics path landed.
+// Real on every backend, but on Windows not with the plain GDI renderer
+// (AETHER_UI_WIN32_RENDERER=legacy), which keeps no alpha.
 canvas_render_range_rgba(cid: int, start: int, end: int, ox: float, oy: float,
                          width: int, height: int, out: ptr, out_len: int) -> int {
     return aether_ui_canvas_render_range_rgba_impl(cid, start, end, ox, oy, width, height, out, out_len)
@@ -12448,6 +12554,9 @@ canvas_render_range_rgba(cid: int, start: int, end: int, ox: float, oy: float,
 
 // --- Event handlers ---
 
+// on_hover(widget) callback |inside: int|: 1 when the pointer comes over the
+// widget or anything in it, 0 when it has gone. A finger never hovers, so on
+// a phone nothing must depend on it.
 on_hover(handle: Widget, handler: fn) -> Widget {
     boxed = box_closure(handler)
     aether_ui_on_hover_impl(handle, boxed)

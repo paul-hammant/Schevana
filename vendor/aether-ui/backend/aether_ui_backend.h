@@ -548,7 +548,19 @@ void aether_ui_alert_impl(const char* title, const char* message);
 char* aether_ui_file_open(const char* title, const char* start_dir);
 char* aether_ui_file_save(const char* title, const char* default_name);
 char* aether_ui_file_pick_folder(const char* title, const char* start_dir);
-void aether_ui_clipboard_write_impl(const char* text);
+// The same two, told which files to offer. types: "Pictures: png jpg | Text:
+// txt md" -- groups between '|', an optional name before ':', extensions
+// between spaces or commas, "*" for any file; "" offers every file
+// (aether_ui_file_type_at reads it for every backend). several: more than one
+// file may be chosen, and the answer is their paths with '\n' between; a path
+// with a newline in it is left out. A file saved under a name with no
+// extension gets the first one of the chosen group.
+char* aether_ui_file_open_types(const char* title, const char* start_dir,
+                                const char* types, int several);
+char* aether_ui_file_save_types(const char* title, const char* default_name,
+                                const char* types);
+// 1 when the clipboard has the text now, 0 when it could not be written.
+int aether_ui_clipboard_write_impl(const char* text);
 /* Read the clipboard's text. Returns a malloc'd string the caller owns,
  * empty when the clipboard holds no text. Never returns NULL. */
 char* aether_ui_clipboard_read_impl(void);
@@ -652,6 +664,39 @@ void aether_ui_worker_poster_install_impl(void);
  * spec prove the contract from the outside: `work` reports 0, `done` 1. */
 int  aether_ui_on_ui_thread_impl(void);
 void aether_ui_open_url_impl(const char* url);
+
+// ---------------------------------------------------------------------------
+// The device: the display kept on, the battery, a tap felt by the hand.
+//
+// Each backend has the four _impl; the app and the driver call the shared
+// four (aether_ui_system_extras.c), which under AETHER_UI_HEADLESS touch
+// nothing and only remember, and which let the driver say what the battery
+// is (POST /system).
+// ---------------------------------------------------------------------------
+
+// Ask for the display to stay on, or no longer; the second says whether it
+// is held on now (0 where the platform refused, or has no way).
+void aether_ui_keep_screen_on_impl(int on);
+int  aether_ui_screen_kept_on_impl(void);
+// The battery's charge, 0..100, or -1 for a machine without one; *plugged_in
+// is 1 on mains power, charging or full.
+int  aether_ui_battery_impl(int* plugged_in);
+#define AEUI_HAPTIC_TAP       0
+#define AEUI_HAPTIC_SELECTION 1
+#define AEUI_HAPTIC_SUCCESS   2
+#define AEUI_HAPTIC_WARNING   3
+#define AEUI_HAPTIC_ERROR     4
+// 1 when it was handed to the platform's haptics, 0 where there are none.
+int  aether_ui_haptic_impl(int kind);
+
+int  aether_ui_keep_screen_on(int on);
+int  aether_ui_screen_kept_on(void);
+int  aether_ui_battery_level(void);
+int  aether_ui_plugged_in(void);
+void aether_ui_battery_pretend(int level, int plugged_in);   // level -2: the real one again
+int  aether_ui_haptic(const char* kind);                      // 0 too for a kind not known
+// The last haptics asked for, oldest first, "tap,success"; a malloc'd string.
+char* aether_ui_haptics_log(void);
 /* The system's print dialog for a PDF file (its job named `title`): 1 when
  * it was asked for, 0 when it could not be. Under a test (headless, or with
  * the driver armed) it is recorded instead (GET /printed), never shown. */
@@ -716,6 +761,46 @@ int  aether_ui_window_is_open_impl(int win_handle);
  * window is not hidden and its scene is in the foreground. Android: the
  * window is mounted (the activity's body is in its host, a dialog is shown). */
 int  aether_ui_window_mapped_impl(int win_handle);
+
+/* --- A window's events and state ---------------------------------------
+ * All of these take the driver's handle (1 primary, 2.. extras). window_ref
+ * makes one from what an app holds: 0 for the main window, else what
+ * window_create returned, which is numbered differently on each backend. It
+ * answers 0 for a window that is closed or was never there.
+ *
+ * What the app asked for is kept in aether_ui_system_extras.c, since the main
+ * window is made only when the app runs. A backend is told to carry it out
+ * (window_apply) when it is asked for and again when it makes the window, and
+ * says how the window really is (window_state_now, window_on_top_now), or -1
+ * when there is no window on screen to ask: then the asked-for state stands. */
+#define AEUI_WINDOW_NORMAL     0
+#define AEUI_WINDOW_MINIMIZED  1
+#define AEUI_WINDOW_MAXIMIZED  2
+#define AEUI_WINDOW_FULLSCREEN 3
+#define AEUI_WINDOW_WANT_MIN_SIZE 1
+#define AEUI_WINDOW_WANT_STATE    2
+#define AEUI_WINDOW_WANT_ON_TOP   4
+#define AEUI_WINDOW_WANT_ALL      7
+/* each backend */
+int  aether_ui_window_ref_impl(int win);
+void aether_ui_window_apply_impl(int win_handle, int what);
+int  aether_ui_window_state_now_impl(int win_handle);
+int  aether_ui_window_on_top_now_impl(int win_handle);
+/* shared (aether_ui_system_extras.c) */
+void aether_ui_window_on_close_impl(int win_handle, void* boxed_closure);
+void aether_ui_window_on_resize_impl(int win_handle, void* boxed_closure);
+void aether_ui_window_set_min_size_impl(int win_handle, int w, int h);
+void aether_ui_window_set_state_impl(int win_handle, int state);
+int  aether_ui_window_state_impl(int win_handle);
+void aether_ui_window_set_on_top_impl(int win_handle, int on);
+int  aether_ui_window_on_top_impl(int win_handle);
+/* What a backend calls: the size of a window's content (points), told to the
+ * app when it differs from the last; and that a window has closed, once. */
+void aether_ui_window_resized(int win_handle, int w, int h);
+void aether_ui_window_closed(int win_handle);
+/* What was asked for (what: 0 min width, 1 min height, 2 state, 3 on top) and
+ * the size last told (4 width, 5 height; 0 before the first). */
+int  aether_ui_window_wants(int win_handle, int what);
 int  aether_ui_widget_window_impl(int widget_handle);   /* widget's window, 0=none */
 void aether_ui_close_window_by_handle_impl(int win_handle);
 
@@ -1132,11 +1217,9 @@ void aether_ui_canvas_redraw_impl(int canvas_id);
    RGBA8 -- the form canvas_draw_image takes, so a rendered frame can be
    blitted back.
 
-   Implemented on GTK4 only for now. win32 and macOS return 0/-1, and
-   ui.frames treats that as "this backend cannot cache" and draws inline, so
-   they are gated OFF rather than left enabled-and-wrong (see the four-OS
-   parity rule in docs/design/retained-compositor.md). Both already have an
-   offscreen replay for write_png to build on when they are ported. */
+   A range that stops inside a group shows what the group has so far. On every
+   backend; 0/-1 where it cannot (Windows with the plain GDI renderer), and
+   callers then draw inline. */
 void aether_ui_canvas_draw_image_impl_ptr(int canvas_id, double x, double y,
                                           int iw, int ih,
                                           const unsigned char* rgba, int byte_len);
@@ -1154,7 +1237,14 @@ int aether_ui_canvas_write_png_impl(int canvas_id, const char* path,
                                      int width, int height);
 
 // Events
+// The closure takes 1 when the pointer comes over the widget (or anything in
+// it) and 0 when it has gone.
 void aether_ui_on_hover_impl(int handle, void* boxed_closure);
+// Call the widget's on_hover, if it has one: what the driver's pointer does.
+void aether_ui_hover_tell_impl(int handle, int inside);
+// The driver's pointer goes over `handle` (0: over nothing). What it leaves
+// hears 0 and what it enters hears 1, the containers around it included.
+void aether_ui_driver_hover_to(int handle);
 // A press-drag-release on any widget. The closure is
 // (void*, intptr_t phase, double x, double y): phase 0 the press at (x, y)
 // widget-local, 1 a move and 2 the release at offset (x, y) from the press.

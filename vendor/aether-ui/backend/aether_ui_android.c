@@ -1054,6 +1054,21 @@ void aether_ui_app_run_raw(int app_handle) {
 
 void aether_ui_app_run_headless_impl(void) { /* no UI loop under headless */ }
 
+// window_on_resize: the body and the margin aeui_mount_body puts round it,
+// once the platform has laid it out.
+static void aeui_report_size(void* env) {
+    (void)env;
+    int w = aether_ui_get_width_impl(g_root_handle), h = aether_ui_get_height_impl(g_root_handle);
+    if (w > 0 && h > 0) aether_ui_window_resized(1, w + 32, h + 32);
+}
+static void aeui_report_size_soon(void) {
+    void** box = (void**)malloc(2 * sizeof(void*));
+    if (!box) return;
+    box[0] = (void*)aeui_report_size;
+    box[1] = NULL;
+    aether_ui_timer_once_impl(100, box);
+}
+
 #define AUI_SURFACE_WINDOW 0
 #define AUI_SURFACE_RENDER 1
 #define AUI_SURFACE_RECORD 2
@@ -4383,6 +4398,16 @@ void aether_ui_on_hover_impl(int handle, void* boxed_closure) {
     aeui_unframe(env);
 }
 
+void aether_ui_hover_tell_impl(int handle, int inside) {
+    AeuiWidget* w = live_widget(handle);
+    int n = w ? w->nhovers : 0;
+    for (int i = 0; i < n; i++) {
+        w = live_widget(handle);   // a handler may have taken it away
+        AeClosure* c = w && i < w->nhovers ? w->hovers[i] : NULL;
+        if (c && c->fn) ((void (*)(void*, intptr_t))c->fn)(c->env, (intptr_t)(inside != 0));
+    }
+}
+
 // cb(w, h) in dp after the widget's size settles and CHANGES, deferred off
 // the layout pass (the closure may build widgets), as GTK4 defers to idle.
 void aether_ui_on_layout_impl(int handle, void* boxed_closure) {
@@ -5514,7 +5539,19 @@ static void aeui_wrec_close(JNIEnv* env, AeuiWinRec* r) {
         r->root = 0;
     }
     if (was_live && r->dialog) JV(r->dialog, M_Dlg_dismiss);
+    for (int i = 0; was_live && r->kind == WREC_WINDOW && i < nwrecs; i++)
+        if (&wrecs[i] == r) { aether_ui_window_closed(i + 2); break; }
 }
+
+// A window's events and state (aether_ui_backend.h): the system sizes the
+// windows, and an app has no say in it.
+int  aether_ui_window_ref_impl(int win) {
+    if (win == 0) win = 1;
+    return win == 1 || aether_ui_window_is_open_impl(win) ? win : 0;
+}
+void aether_ui_window_apply_impl(int win_handle, int what) { (void)win_handle; (void)what; }
+int  aether_ui_window_state_now_impl(int win_handle) { (void)win_handle; return AEUI_WINDOW_NORMAL; }
+int  aether_ui_window_on_top_now_impl(int win_handle) { (void)win_handle; return 0; }
 
 int aether_ui_window_create_impl(const char* title, int width, int height) {
     AeuiWinRec* r = aeui_wrec_new(&wrecs, &nwrecs, WREC_WINDOW, title, width, height);
@@ -6162,7 +6199,7 @@ void aether_ui_alert_impl(const char* title, const char* message) {
 // Otherwise the Storage Access Framework picker as a modal
 // (AetherActivity.pick, the nested loop described there). Off the UI thread
 // the call waits for the UI thread to run it.
-typedef struct { int kind; const char* title; const char* detail; char* out; } AeuiPick;
+typedef struct { int kind; const char* title; const char* detail; const char* types; int several; char* out; } AeuiPick;
 static jmethodID g_activity_pick = NULL;
 
 static void aeui_pick_run(void* arg) {
@@ -6172,28 +6209,48 @@ static void aeui_pick_run(void* arg) {
     if (g_activity && g_activity_pick) {
         jstring t = aeui_jstring(env, p->title ? p->title : "");
         jstring d = aeui_jstring(env, p->detail ? p->detail : "");
-        jobject r = (*env)->CallObjectMethod(env, g_activity, g_activity_pick, (jint)p->kind, t, d);
+        // Every group's extensions together: a document picker has no list of
+        // groups. "" is any file.
+        char name[256], exts[1024], all[2048] = "";
+        for (int i = 0; aether_ui_file_type_at(p->types, i, name, sizeof name, exts, sizeof exts); i++) {
+            if (!exts[0]) { all[0] = '\0'; break; }
+            if (strlen(all) + strlen(exts) + 2 > sizeof all) break;
+            if (all[0]) strcat(all, " ");
+            strcat(all, exts);
+        }
+        jstring x = aeui_jstring(env, all);
+        jobject r = (*env)->CallObjectMethod(env, g_activity, g_activity_pick, (jint)p->kind, t, d,
+                                             x, (jboolean)(p->several ? 1 : 0));
         if (!aeui_check(env, "AetherActivity.pick") && r) p->out = aeui_charseq_dup(env, r);
     }
     aeui_unframe(env);
 }
 
-static char* aeui_pick(int prompt_kind, int kind, const char* title, const char* detail) {
+static char* aeui_pick(int prompt_kind, int kind, const char* title, const char* detail,
+                       const char* types, int several) {
     if (aether_ui_prompt_unattended(prompt_kind, aeui_is_headless()))
-        return aether_ui_prompt_headless(prompt_kind, title, detail);
-    AeuiPick p = { kind, title, detail, NULL };
+        return aether_ui_prompt_headless_files(prompt_kind, title, detail, types, several);
+    AeuiPick p = { kind, title, detail, types, several, NULL };
     aeui_android_run_sync(aeui_pick_run, &p);
     return p.out ? p.out : strdup("");
 }
 
 char* aether_ui_file_open(const char* title, const char* start_dir) {
-    return aeui_pick(AEUI_PROMPT_OPEN, 0, title, start_dir);
+    return aeui_pick(AEUI_PROMPT_OPEN, 0, title, start_dir, "", 0);
+}
+char* aether_ui_file_open_types(const char* title, const char* start_dir,
+                                const char* types, int several) {
+    return aeui_pick(AEUI_PROMPT_OPEN, 0, title, start_dir, types, several);
+}
+char* aether_ui_file_save_types(const char* title, const char* default_name,
+                                const char* types) {
+    return aeui_pick(AEUI_PROMPT_SAVE, 1, title, default_name, types, 0);
 }
 char* aether_ui_file_save(const char* title, const char* default_name) {
-    return aeui_pick(AEUI_PROMPT_SAVE, 1, title, default_name);
+    return aeui_pick(AEUI_PROMPT_SAVE, 1, title, default_name, "", 0);
 }
 char* aether_ui_file_pick_folder(const char* title, const char* start_dir) {
-    return aeui_pick(AEUI_PROMPT_FOLDER, 2, title, start_dir);
+    return aeui_pick(AEUI_PROMPT_FOLDER, 2, title, start_dir, "", 0);
 }
 
 // ===========================================================================
@@ -6221,14 +6278,14 @@ static jobject aeui_service(JNIEnv* env, const char* name) {
     return JO(g_activity, M_Ctx_getSystemService, aeui_jstring(env, name));
 }
 
-typedef struct { const char* text; char* out; } AeuiClip;
+typedef struct { const char* text; char* out; int done; } AeuiClip;
 static void aeui_clip_write_run(void* arg) {
     AeuiClip* c = (AeuiClip*)arg;
     JNIEnv* env = aeui_frame(16);
     if (!env) return;
     jobject cm = aeui_service(env, "clipboard");
     jobject cd = JSO(M_CD_newPlainText, aeui_jstring(env, "aether-ui"), aeui_jstring(env, c->text ? c->text : ""));
-    if (cm && cd) JV(cm, M_CM_setPrimaryClip, cd);
+    if (cm && cd) { JV(cm, M_CM_setPrimaryClip, cd); c->done = 1; }
     aeui_unframe(env);
 }
 static void aeui_clip_read_run(void* arg) {
@@ -6246,14 +6303,71 @@ static void aeui_clip_read_run(void* arg) {
 }
 
 // ClipboardManager, on the UI thread (the service is the app's own).
-void aether_ui_clipboard_write_impl(const char* text) {
-    if (aether_ui_clipboard_is_headless()) { aether_ui_clipboard_headless_write(text); return; }
-    AeuiClip c = { text, NULL };
+int aether_ui_clipboard_write_impl(const char* text) {
+    if (aether_ui_clipboard_is_headless()) { aether_ui_clipboard_headless_write(text); return 1; }
+    AeuiClip c = { text, NULL, 0 };
     aeui_android_run_sync(aeui_clip_write_run, &c);
+    return c.done;
+}
+
+// The device, by the FrameLayout the body is in (the display, haptics) and
+// the BatteryManager.
+JMETHOD(M_View_setKeepScreenOn, C_View, "setKeepScreenOn", "(Z)V");
+JMETHOD(M_View_performHapticFeedback, C_View, "performHapticFeedback", "(I)Z");
+JCLASS(C_BatteryManager, "android/os/BatteryManager");
+JMETHOD(M_BM_getIntProperty, C_BatteryManager, "getIntProperty", "(I)I");
+JMETHOD(M_BM_isCharging, C_BatteryManager, "isCharging", "()Z");
+
+static int g_keep_on = 0;
+static void aeui_keep_on_run(void* arg) {
+    int on = *(int*)arg;
+    JNIEnv* env = aeui_frame(8);
+    if (!env) return;
+    if (g_host) { JV(g_host, M_View_setKeepScreenOn, on ? JNI_TRUE : JNI_FALSE); g_keep_on = on; }
+    aeui_unframe(env);
+}
+void aether_ui_keep_screen_on_impl(int on) { aeui_android_run_sync(aeui_keep_on_run, &on); }
+int aether_ui_screen_kept_on_impl(void) { return g_keep_on; }
+
+typedef struct { int level; int plugged_in; } AeuiBattery;
+static void aeui_battery_run(void* arg) {
+    AeuiBattery* b = (AeuiBattery*)arg;
+    JNIEnv* env = aeui_frame(8);
+    if (!env) return;
+    jobject bm = aeui_service(env, "batterymanager");
+    if (bm) {
+        int level = JI(bm, M_BM_getIntProperty, (jint)4 /* BATTERY_PROPERTY_CAPACITY */);
+        if (level >= 0 && level <= 100) b->level = level;
+        b->plugged_in = JZ(bm, M_BM_isCharging);
+    }
+    aeui_unframe(env);
+}
+int aether_ui_battery_impl(int* plugged_in) {
+    AeuiBattery b = { -1, 1 };
+    aeui_android_run_sync(aeui_battery_run, &b);
+    *plugged_in = b.plugged_in;
+    return b.level;
+}
+
+typedef struct { int kind; int done; } AeuiHaptic;
+static void aeui_haptic_run(void* arg) {
+    AeuiHaptic* h = (AeuiHaptic*)arg;
+    // HapticFeedbackConstants: VIRTUAL_KEY, CLOCK_TICK, CONFIRM and REJECT
+    // (API 30), LONG_PRESS for a warning.
+    static const int codes[] = { 1, 4, 16, 0, 17 };
+    JNIEnv* env = aeui_frame(8);
+    if (!env) return;
+    if (g_host) h->done = JZ(g_host, M_View_performHapticFeedback, (jint)codes[h->kind]);
+    aeui_unframe(env);
+}
+int aether_ui_haptic_impl(int kind) {
+    AeuiHaptic h = { kind, 0 };
+    aeui_android_run_sync(aeui_haptic_run, &h);
+    return h.done;
 }
 char* aether_ui_clipboard_read_impl(void) {
     if (aether_ui_clipboard_is_headless()) return aether_ui_clipboard_headless_read();
-    AeuiClip c = { NULL, NULL };
+    AeuiClip c = { NULL, NULL, 0 };
     aeui_android_run_sync(aeui_clip_read_run, &c);
     return c.out ? c.out : strdup("");
 }
@@ -10449,6 +10563,7 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
         // hover(0) = "the pointer is over NOTHING": clear every hover.
         if (ctx->action == AETHER_DRV_HOVER && ctx->handle == 0) {
             aeui_driver_hover(env, 0);
+            aether_ui_driver_hover_to(0);
             ctx->retval = 1;
             ctx->result = 0;
         } else {
@@ -10536,6 +10651,7 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             break;
         case AETHER_DRV_HOVER:
             aeui_driver_hover(env, ctx->handle);
+            aether_ui_driver_hover_to(ctx->handle);
             ctx->retval = 1;
             break;
         case AETHER_DRV_PRESS:
@@ -10792,6 +10908,7 @@ static void JNICALL native_start(JNIEnv* env, jclass cls, jobject activity,
     aether_aeui_app_main();
     AEUI_LOGI("main() returned; %d widgets, body %s", widget_count,
               g_mounted ? "mounted" : "NOT mounted");
+    aeui_report_size_soon();
 }
 
 static void JNICALL native_lifecycle(JNIEnv* env, jclass cls, jint event, jboolean finishing) {
@@ -10801,6 +10918,7 @@ static void JNICALL native_lifecycle(JNIEnv* env, jclass cls, jint event, jboole
         case 2: AEUI_LOGI("lifecycle: resume"); break;
         case 3:
             AEUI_LOGI("lifecycle: configuration change");
+            aeui_report_size_soon();
             aeui_appearance_config_changed();
             break;
         case 4:
@@ -10966,15 +11084,9 @@ static void JNICALL native_event(JNIEnv* env, jclass cls, jint handle, jint kind
             w->selected = a;
             aeui_fire_picker(w, a);
             break;
-        case AEUI_EV_HOVER: {
-            int n = w->nhovers;
-            for (int i = 0; i < n; i++) {
-                AeuiWidget* hw = live_widget(handle);
-                AeClosure* c = hw ? hw->hovers[i] : NULL;
-                if (c && c->fn) ((void (*)(void*, intptr_t))c->fn)(c->env, (intptr_t)a);
-            }
+        case AEUI_EV_HOVER:
+            aether_ui_hover_tell_impl(handle, a);
             break;
-        }
         case AEUI_EV_LAYOUT: {
             if (w->face) aeui_place_face(env, handle);
             int wd = aeui_px_to_dp(a), ht = aeui_px_to_dp(b);
@@ -11114,7 +11226,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     J.Listener_initDouble      = M(J.Listener, "<init>", "(Landroid/content/Context;I)V");
     J.A11y_init                = M(J.A11y, "<init>", "()V");
     g_listener_init3           = M(J.Listener, "<init>", "(III)V");
-    g_activity_pick            = M(shim, "pick", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    g_activity_pick            = M(shim, "pick", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;");
     // The shim's other classes, while the app's class loader is in effect.
     g_vseek_class = aeui_find_class(env, "dev/aether/ui/AetherVSeekBar");
     if (g_vseek_class) g_vseek_init = M(g_vseek_class, "<init>", "(Landroid/content/Context;)V");

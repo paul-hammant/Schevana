@@ -358,6 +358,11 @@ static int aeui_program_started;
 @end
 @implementation AeuiRootVC
 - (BOOL)prefersPointerLocked { return self.aeuiLockPointer; }
+- (void)viewDidLayoutSubviews {   // window_on_resize: opened, turned, or split
+    [super viewDidLayoutSubviews];
+    CGSize s = self.view.bounds.size;
+    aether_ui_window_resized(1, (int)lround(s.width), (int)lround(s.height));
+}
 @end
 
 static UIViewController* aeui_build_root_vc(void) {
@@ -3461,6 +3466,7 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
     for (int j = start - 1; j >= 0; j--) {
         if (cs->cmds[j].type == CANVAS_IMAGE_SMOOTHING) { smooth = cs->cmds[j].x != 0.0; break; }
     }
+    int open = 0;   /* groups the range has begun and not ended */
     CGContextSaveGState(cg);
     for (int i = start; i < end; i++) {
         CanvasCmd* c = &cs->cmds[i];
@@ -3516,12 +3522,15 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
                 CGContextSetAlpha(cg, ga);
                 CGContextBeginTransparencyLayer(cg, NULL);
                 CGContextSaveGState(cg);
+                open++;
                 break;
             }
             case CANVAS_GROUP_END:
                 /* The alpha was applied at BEGIN; ending the layer composites
                    it once, which is the whole point -- painting each child at
                    the group alpha instead makes overlaps double-darken. */
+                if (open <= 0) break;
+                open--;
                 CGContextRestoreGState(cg);
                 CGContextEndTransparencyLayer(cg);
                 CGContextRestoreGState(cg);
@@ -3804,6 +3813,13 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
             case CANVAS_CLEAR:
                 break;
         }
+    }
+    /* A range that stops inside a group (a backdrop taken while one is being
+       drawn) shows what the group has so far. */
+    for (; open > 0; open--) {
+        CGContextRestoreGState(cg);
+        CGContextEndTransparencyLayer(cg);
+        CGContextRestoreGState(cg);
     }
     CGContextRestoreGState(cg);
     }
@@ -5695,10 +5711,37 @@ char* aether_ui_clipboard_read_impl(void) {
     NSString* s = UIPasteboard.generalPasteboard.string;
     return strdup(s ? s.UTF8String : "");
 }
-void aether_ui_clipboard_write_impl(const char* text) {
-    if (aether_ui_clipboard_is_headless()) { aether_ui_clipboard_headless_write(text); return; }
+int aether_ui_clipboard_write_impl(const char* text) {
+    if (aether_ui_clipboard_is_headless()) { aether_ui_clipboard_headless_write(text); return 1; }
+    NSInteger before = UIPasteboard.generalPasteboard.changeCount;
     UIPasteboard.generalPasteboard.string =
         [NSString stringWithUTF8String:text ? text : ""];
+    return UIPasteboard.generalPasteboard.changeCount != before;
+}
+
+void aether_ui_keep_screen_on_impl(int on) { UIApplication.sharedApplication.idleTimerDisabled = on != 0; }
+int aether_ui_screen_kept_on_impl(void) { return UIApplication.sharedApplication.idleTimerDisabled; }
+
+int aether_ui_battery_impl(int* plugged_in) {
+    UIDevice* d = UIDevice.currentDevice;
+    d.batteryMonitoringEnabled = YES;
+    *plugged_in = d.batteryState != UIDeviceBatteryStateUnplugged;
+    return d.batteryLevel < 0 ? -1 : (int)lround(d.batteryLevel * 100);   // -1 in the simulator
+}
+
+// An iPad has no Taptic Engine, and UIKit doesn't say.
+int aether_ui_haptic_impl(int kind) {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return 0;
+    if (kind == AEUI_HAPTIC_TAP) {
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    } else if (kind == AEUI_HAPTIC_SELECTION) {
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+    } else {
+        [[UINotificationFeedbackGenerator new] notificationOccurred:
+            kind == AEUI_HAPTIC_SUCCESS ? UINotificationFeedbackTypeSuccess
+            : kind == AEUI_HAPTIC_WARNING ? UINotificationFeedbackTypeWarning : UINotificationFeedbackTypeError];
+    }
+    return 1;
 }
 
 
@@ -5956,9 +5999,21 @@ static const char kSealed;
     if (self.closure && self.closure->fn)
         ((void(*)(void*))self.closure->fn)(self.closure->env);
 }
+@end
+
+// on_hover: an iPad's pointer over the view, 1, and gone again, 0.
+@interface AeuiHoverTarget : NSObject <AeuiClosureHolder>
+@property (nonatomic, assign) AeClosure* closure;
+- (void)tell:(int)inside;
+@end
+@implementation AeuiHoverTarget
+- (void)tell:(int)inside {
+    if (self.closure && self.closure->fn)
+        ((void(*)(void*, intptr_t))self.closure->fn)(self.closure->env, (intptr_t)inside);
+}
 - (void)hover:(UIHoverGestureRecognizer*)g {
-    if (g.state == UIGestureRecognizerStateBegan && self.closure && self.closure->fn)
-        ((void(*)(void*))self.closure->fn)(self.closure->env);
+    if (g.state == UIGestureRecognizerStateBegan) [self tell:1];
+    else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) [self tell:0];
 }
 @end
 
@@ -6128,13 +6183,20 @@ void aether_ui_on_hover_impl(int handle, void* boxed_closure) {
     UIView* v = (__bridge UIView*)aether_ui_get_widget(handle);
     if (!v || !boxed_closure) return;
     if (@available(iOS 13.0, *)) {
-        AeuiTapTarget* t = [[AeuiTapTarget alloc] init];
+        AeuiHoverTarget* t = [[AeuiHoverTarget alloc] init];
         t.closure = (AeClosure*)boxed_closure;
         UIHoverGestureRecognizer* h = [[UIHoverGestureRecognizer alloc]
             initWithTarget:t action:@selector(hover:)];
         [v addGestureRecognizer:h];
         aeui_own_helper(v, t);
     }
+}
+
+void aether_ui_hover_tell_impl(int handle, int inside) {
+    UIView* v = (__bridge UIView*)aether_ui_get_widget(handle);
+    NSArray* held = v ? [objc_getAssociatedObject(v, "aeui_helpers") copy] : nil;
+    for (id t in held)
+        if ([t isKindOfClass:[AeuiHoverTarget class]]) [(AeuiHoverTarget*)t tell:inside != 0];
 }
 
 // --- zstack — a plain UIView; children overlap-fill (pinned in add_child) ----
@@ -6389,6 +6451,13 @@ int aether_ui_window_mapped_impl(int win_handle) {
     return r;
 }
 void aether_ui_window_show_impl(int win_handle) { (void)win_handle; }
+
+// A window's events and state (aether_ui_backend.h): the system sizes the one
+// window and never closes it, so there is a size to tell and nothing to do.
+int  aether_ui_window_ref_impl(int win) { return win == 0 || win == 1 ? 1 : 0; }
+void aether_ui_window_apply_impl(int win_handle, int what) { (void)win_handle; (void)what; }
+int  aether_ui_window_state_now_impl(int win_handle) { (void)win_handle; return AEUI_WINDOW_NORMAL; }
+int  aether_ui_window_on_top_now_impl(int win_handle) { (void)win_handle; return 0; }
 void aether_ui_window_close_impl(int win_handle) { (void)win_handle; }
 void aether_ui_close_window_by_handle_impl(int win_handle) { (void)win_handle; }
 void aether_ui_window_set_title_impl(int win_handle, const char* title) {
@@ -7268,15 +7337,23 @@ void aether_ui_context_menu_item_accel_impl(int handle, const char* label,
 // tracked in asks/ios-ipados-libaether-and-appstore.md. Headless they answer
 // from the shared queue like every other backend (a POST /prompts/answer
 // script, else ""), so a spec reaches the same branches here as elsewhere.
-char* aether_ui_file_open(const char* title, const char* start_dir) {
+char* aether_ui_file_open_types(const char* title, const char* start_dir,
+                                const char* types, int several) {
     if (aether_ui_prompt_unattended(AEUI_PROMPT_OPEN, aeui_is_headless()))
-        return aether_ui_prompt_headless(AEUI_PROMPT_OPEN, title, start_dir);
+        return aether_ui_prompt_headless_files(AEUI_PROMPT_OPEN, title, start_dir, types, several);
     return strdup("");
 }
-char* aether_ui_file_save(const char* title, const char* default_name) {
+char* aether_ui_file_save_types(const char* title, const char* default_name,
+                                const char* types) {
     if (aether_ui_prompt_unattended(AEUI_PROMPT_SAVE, aeui_is_headless()))
-        return aether_ui_prompt_headless(AEUI_PROMPT_SAVE, title, default_name);
+        return aether_ui_prompt_headless_files(AEUI_PROMPT_SAVE, title, default_name, types, 0);
     return strdup("");
+}
+char* aether_ui_file_open(const char* title, const char* start_dir) {
+    return aether_ui_file_open_types(title, start_dir, "", 0);
+}
+char* aether_ui_file_save(const char* title, const char* default_name) {
+    return aether_ui_file_save_types(title, default_name, "");
 }
 char* aether_ui_file_pick_folder(const char* title, const char* start_dir) {
     if (aether_ui_prompt_unattended(AEUI_PROMPT_FOLDER, aeui_is_headless()))
@@ -8571,6 +8648,7 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
         // hover(0) = "the pointer is over NOTHING": clear every hover.
         if (ctx->action == AETHER_DRV_HOVER && ctx->handle == 0) {
             aeui_driver_clear_hover();
+            aether_ui_driver_hover_to(0);
             ctx->retval = 1; ctx->result = 0; return;
         }
         ctx->result = 3; return;
@@ -8590,6 +8668,7 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             aeui_driver_clear_hover();
             objc_setAssociatedObject(v, "aeui-hovered", @(1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             aeui_driver_apply_state_colour(v, "aeui-hover-style");
+            aether_ui_driver_hover_to(ctx->handle);
             ctx->retval = 1;
             break;
         case AETHER_DRV_PRESS:
