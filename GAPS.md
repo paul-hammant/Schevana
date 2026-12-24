@@ -98,3 +98,10 @@ what the GPU draws is what the same functions compute here, to one part in 255.
 - A paint that is translated has to be written in `ae3d.shaderlib`'s words, as a
   quote takes neither a cast (`x as float`) nor `math.sin`. Were those taken, a
   function that is there already could be `@quotable` as it stands.
+- **A kernel can't run beside a `gpuview`.** `gpu.kernel` is written out for
+  Vulkan only ("OpenGL 4.1 has no compute"), and aether-ui's view is OpenGL 4.1.
+  So Boids 3D's paint is on the GPU and its flock isn't. A view that asked for
+  OpenGL 4.3, and a kernel written for it, would do on Linux and Windows.
+- **A list of ints can't be read on OpenGL.** An `Ints` that a pixel shader
+  captures is written as `cells[i]` on a `sampler2D`, which is no GLSL, and no
+  error is given. `Floats` are right. `sch_shade` sends an int as two floats.
