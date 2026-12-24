@@ -54,6 +54,7 @@ import sch_theme
 import sch_wm
 import sch_clock
 import sch_frame (*)
+import sch_grid_view (*)
 import sch_look (look, look_text)
 import sch_style (*)
 import sch_menu (*)
@@ -84,6 +85,7 @@ struct Desktop {
     menu_held: bool
     menu_at: string     // the box that its canvas was last given
     menu_is: string     // launcher or window
+    grid: *GridView     // the launcher, in a style where it is a grid, or null
     begin: string[]
     begin_x: int[]
     begin_y: int[]
@@ -402,7 +404,8 @@ desktop_key(d: *Desktop, key: string, mods: int) {
     if k == "f1" {
         toggle_launcher(d)
     } else if launcher_open(d) {
-        if (held & CTRL) == 0 { menu_key(d, k) }
+        if (held & CTRL) != 0 { return }
+        if d.grid != null { grid_key(d.grid, k) } else { menu_key(d, k) }
     } else if d.over != NO_WIDGET {
         key_ = d.over_key
         call(key_, k)
@@ -1204,6 +1207,16 @@ bar_area(d: *Desktop, bar: string, x: float, y: float) -> string {
     return "bar"
 }
 
+// What a title does, by the style in use.
+title_deeds() -> string[] {
+    return match look_text("title-double-click") {
+        "maximize" -> strings(["L", "Move", "L2", "Maximize or restore"])
+        "shade" -> strings(["L", "Move", "L2", "Shade or unshade"])
+        "minimize" -> strings(["L", "Move", "L2", "Minimize"])
+        _ -> strings(["L", "Move"])
+    }
+}
+
 // What the mouse would do where it is: a button and its deed, in turn.
 mouse_deeds(d: *Desktop) -> string[] {
     if d.over_area == "launcher" { return strings(["L", "Apps"]) }
@@ -1218,7 +1231,7 @@ mouse_deeds(d: *Desktop) -> string[] {
             "close" -> { return strings(["L", "Close"]) }
             "minimize" -> { return strings(["L", "Minimize"]) }
             "maximize" -> { return strings(["L", "Maximize or restore"]) }
-            "title" -> { return strings(["L", "Move", "L2", "Maximize or restore"]) }
+            "title" -> { return title_deeds() }
             _ -> { }
         }
     }
@@ -1398,6 +1411,7 @@ close_launcher(d: *Desktop) {
     if d.launcher == NO_WIDGET { return }
     gone = d.launcher
     d.launcher = NO_WIDGET
+    d.grid = null
     // the press that chose from it is still its own
     _t = ui.timer_once(1) callback { ui.detach(gone) }
     take_keyboard(d)
@@ -1409,6 +1423,10 @@ open_launcher(d: *Desktop, x: int, y: int) {
     for a in d.apps {
         name = a.name
         items.push(entry(a.title, a.name, || { _p = launch(d, name) }))
+    }
+    if look_text("launcher-form") == "grid" {
+        show_grid(d, items)
+        return
     }
     show_menu(d, menu_of(x as float, y as float, items, true), "launcher")
 }
@@ -1459,6 +1477,18 @@ menu_at(under: Widget, dx: int, dy: int, items: Entry[], now: int) {
     // (the press that asks for it is the window's too, which closes a menu
     // that is open: this one opens when that is over)
     _t = ui.timer_once(1) callback { show_menu(d, m, "choices") }
+}
+
+show_grid(d: *Desktop, items: Entry[]) {
+    close_launcher(d)
+    d.menu_is = "launcher"
+    d.grid = open_grid(d.layer as int, items, d.desk.w, d.desk.h, d.top_h,
+                       d.desk.h + d.top_h + d.bar_h) callback { close_launcher(d) }
+    d.launcher = ui.canvas_widget(d.grid.cid)
+    keeps_keys(d, d.grid.cid)
+    raise_over(d)
+    ui.focus(d.launcher)
+    paint_bars(d)
 }
 
 show_menu(d: *Desktop, m: Menu, what: string) {

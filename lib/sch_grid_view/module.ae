@@ -1,0 +1,156 @@
+// sch_grid_view: the app grid over the whole desktop, under its bars: the
+// launcher of a style whose launcher-form is grid (GNOME's). sch_grid has its
+// pages and keys, and the style's own layout and drawing are grid_gnome's.
+
+exports (GridView, open_grid, grid_key)
+
+import std.heap
+import std.string
+import ui
+import ui (Widget)
+import grid_gnome (app_grid_areas, draw_app_grid)
+import sch_core (*)
+import sch_draw (*)
+import sch_frame (Region)
+import sch_grid (*)
+import sch_menu (*)
+
+struct GridView {
+    cid: int
+    grid: *Grid
+    all: Menu           // every entry, and what is typed to find some
+    top: float          // how high the bar over it is, and the desktop's sizes
+    w: float
+    h: float
+    whole: float        // with both bars
+    close: fn
+}
+
+// Opens it over a layer w by h, which lies `top` down a screen `whole` high.
+// close() is to take it away.
+open_grid(_ctx: ptr, items: Entry[], w: int, h: int, top: int, whole: int,
+          close: @keep fn) -> *GridView {
+    v = heap.new(GridView)
+    v.grid = new_grid()
+    v.all = menu_of(0.0, 0.0, items, true)
+    v.w = w as float
+    v.h = h as float
+    v.top = top as float
+    v.whole = whole as float
+    v.close = close
+    v.cid = ui.canvas_create(_ctx, w, h)
+    ui.canvas_size(v.cid, w, h)
+    face = ui.canvas_widget(v.cid)
+    ui.a11y_role(face, "menu")
+    ui.set_focusable(face, 1)
+    ui.canvas_on_move(v.cid) callback |x: float, y: float| {
+        what = at(v, x, y)
+        if !is_under_pointer(what) {
+            grid_pointer(what)
+            paint(v)
+        }
+    }
+    ui.canvas_on_click(v.cid) callback |x: float, y: float| { press(v, at(v, x, y)) }
+    ui.canvas_on_scroll(v.cid) callback |_dx: float, dy: float| { turn(v, if dy > 0.0 { 1 } else { -1 }) }
+    grid_pointer("")
+    paint(v)
+    return v
+}
+
+entries(v: *GridView) -> Entry[] {
+    m = v.all
+    m.typed = v.grid.typed
+    return menu_entries(m)
+}
+
+// The style lays it out on the whole screen; this canvas begins under the bar.
+laid(v: *GridView, page: int) -> Region[] {
+    menu_room(v.w, v.whole, v.top, v.h)
+    out = app_grid_areas(entries(v).len, page)
+    menu_room(v.w, v.h, 0.0, v.h)
+    return out
+}
+
+at(v: *GridView, x: float, y: float) -> string {
+    return area_at(laid(v, v.grid.page), x, y + v.top)
+}
+
+paint(v: *GridView) {
+    es = entries(v)
+    areas = laid(v, v.grid.page)
+    _p = painting(v.cid)
+    push_shift(0.0, 0.0 - v.top)
+    menu_room(v.w, v.whole, v.top, v.h)
+    draw_app_grid(es, areas, v.grid.typed, v.grid.focus, v.grid.page, v.grid.chosen)
+    menu_room(v.w, v.h, 0.0, v.h)
+    pop_frame()
+    ui.canvas_redraw(v.cid)
+    i = v.grid.chosen
+    ui.a11y_label(ui.canvas_widget(v.cid),
+                  if i >= 0 && i < es.len { "Apps: ${es[i].label}" } else { "Apps" })
+}
+
+run(v: *GridView, i: int) {
+    es = entries(v)
+    if i < 0 || i >= es.len { return }
+    act = es[i].act
+    close = v.close
+    call(close)
+    call(act)
+}
+
+press(v: *GridView, what: string) {
+    if tile_number(what) >= 0 {
+        run(v, tile_number(what))
+    } else if is_dot(what) {
+        turn(v, page_of(what) - v.grid.page)
+    } else if what == "search" {
+        v.grid.focus = true
+        paint(v)
+    } else {
+        close = v.close
+        call(close)
+    }
+}
+
+turn(v: *GridView, by: int) {
+    per, pages, _cols = paging(laid(v, 0), entries(v).len)
+    grid_turn(v.grid, v.grid.page + by, per, pages)
+    paint(v)
+}
+
+search(v: *GridView, typed: string) {
+    v.grid.typed = typed
+    grid_type(v.grid, typed, entries(v).len > 0)
+    paint(v)
+}
+
+grid_key(v: *GridView, k: string) {
+    n = entries(v).len
+    per, _pages, cols = paging(laid(v, 0), n)
+    match k {
+        "escape" -> {
+            close = v.close
+            call(close)
+        }
+        "return" -> { run(v, v.grid.chosen) }
+        "page-up" -> { turn(v, -1) }
+        "page-down" -> { turn(v, 1) }
+        "backspace" -> { if v.grid.typed != "" { search(v, first_letters(v.grid.typed, letters(v.grid.typed) - 1)) } }
+        _ -> {
+            by = match k {
+                "left" -> -1
+                "right" -> 1
+                "up" -> -cols
+                "down" -> cols
+                _ -> 0
+            }
+            if by != 0 {
+                grid_move(v.grid, by, n, per)
+                paint(v)
+            } else if letters(k) == 1 {
+                search(v, "${v.grid.typed}${k}")
+            }
+        }
+    }
+}

@@ -232,6 +232,33 @@ main() {
         }
     }
 
+    spec.describe(fw, "GNOME's app grid") {
+        spec.it("opens on F1, finds an app by what is typed, and opens it") callback {
+            run_form("(set-style! 'gnome)")
+            was = windows_open()
+            press("F1")
+            settle()
+            spec.assert_true(named("Apps") != 0, "it is open")
+            press("Right")
+            spec.assert_true(named("Apps: Clock") != 0, "the first is chosen")
+            for k in ["w", "i", "d", "g"] { press(k) }
+            settle()
+            spec.assert_true(named("Apps: Widgets") != 0, "it is found")
+            press("Return")
+            settle()
+            spec.assert_eq(windows_open(), was + 1, "it is opened")
+            spec.assert_eq(named("Apps: Widgets"), 0, "and the grid is gone")
+            press("F1")
+            settle()
+            press("Escape")
+            settle()
+            spec.assert_eq(named("Apps"), 0, "Escape closes it")
+            close_front()
+            run_form("(set-style! 'spine)")
+            settle()
+        }
+    }
+
     spec.describe(fw, "the keys") {
         spec.it("go round from where one types, one window for each press") callback {
             run_form("(+ 1 1)")
@@ -318,5 +345,11 @@ roll(face: int, by: int) {
     cid = f(face, "canvas")
     uidriver.post_ok("/canvas/${cid}/move?x=60&y=12", "over the title")
     uidriver.post_ok("/canvas/${cid}/scroll?x=60&y=12&dy=${by}", "the wheel")
+    settle()
+}
+
+// Closes the window that has the keys.
+close_front() {
+    press("ctrl%2Bshift%2BW")
     settle()
 }
