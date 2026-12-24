@@ -51,7 +51,13 @@ What has been fixed is taken out: the history of this file has it.
   ```
 - **`call(g) as *P`, of an untyped `fn`, cuts the pointer to an int and
   crashes**, with a warning of the C compiler's alone. `let q: *P = call(g)` is
-  right. The untyped result is refused in other places, not under a cast.
+  right. The untyped result is refused in other places, not under a cast. As a
+  branch of an `if` it is cut too: `let q: ptr = if one { call(f) } else {
+  call(g) }` compiles, and `q` is no pointer.
+- **A `for` variable that is bound again with another type fails in the C
+  compiler.** After `for n in those { ... }` over a `ptr[]`, `n = those[0] as *P`
+  and `n.a` give `request for member 'a' in something not a structure or union`.
+  With the two the other way round Aether's own checker says what is wrong.
 
 ## Aether: missing
 
