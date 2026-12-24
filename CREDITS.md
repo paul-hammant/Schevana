@@ -1,6 +1,11 @@
 # Credits
 
-This file lists what Schevana takes from others, and under which terms.
+The port is a translation of [Schevana](https://github.com/paveluv/Schevana),
+which is Pavel Uvarov's, under the MIT license ([LICENSE](LICENSE)). What
+Schevana takes from others the port takes with it, under the same terms. This is
+Schevana's own list of it; the paths under `demo/`, `docs/` and `schevana/` are
+on the
+[`upstream` branch](https://github.com/paul-hammant/Schevana/tree/upstream).
 
 ## Boids and Boids 3D
 
@@ -174,8 +179,8 @@ GNOME 48; the OKLab conversion is Björn Ottosson's published one.
 `vendor/aether` and `vendor/aether-ui` are the sources of
 [Aether](https://github.com/aether-lang-dev/aether) and
 [aether-ui](https://github.com/aether-lang-dev/aether-ui), both MIT, with
-the notices they carry; `vendor/README.md` says at which commits and what
-is changed. The ports in `ports/aether` that `tools/aether.ss` translates
-keep the credits of what they come from, above. The bitmap fonts there
-(`font_cadr`, `font_genera`, `font_interlisp`, `font_open_look`) carry the
-notices of the files they are made from.
+the notices they carry; [vendor/README.md](vendor/README.md) says at which
+commits. What `tools/aether.ss` translates keeps the credits of what it comes
+from, above. The bitmap fonts in `lib/` (`font_cadr`, `font_genera`,
+`font_interlisp`, `font_open_look`, `font_5x5`) carry the notices of the files
+they are made from.

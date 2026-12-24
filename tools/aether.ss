@@ -1,9 +1,11 @@
 ;;; tools/aether.ss — writes Schevana's libraries as Aether modules.
 ;;;
-;;;   scheme --script tools/aether.ss <port> ...   ports/aether/lib/<port>
+;;;   scheme --script tools/aether.ss <port> ...   a port, where it lives
 ;;;   scheme --script tools/aether.ss --all        every port
 ;;;   scheme --script tools/aether.ss --check      whether what is written is
 ;;;                                                what it would write now
+;;;
+;;; Schevana's tree is where tools/upstream.sh says, or $SCHEVANA.
 ;;;
 ;;; It reads the libraries as data, as `read` gives them, and says them
 ;;; again in Aether: a record is a struct, a list or a vector a slice, a
@@ -26,6 +28,19 @@
   (let ([r (path-parent (path-parent (car (command-line))))])
     (if (string=? r "") "." r)))
 (define (at-root path) (string-append root "/" path))
+;; Schevana's own files
+(define upstream
+  (or (getenv "SCHEVANA")
+      (let-values ([(in out err pid)
+                    (open-process-ports
+                     (format "exec '~a'" (at-root "tools/upstream.sh"))
+                     'line (native-transcoder))])
+        (let ([line (get-line out)])
+          (when (eof-object? line)
+            (display (get-string-all err) (current-error-port))
+            (exit 1))
+          line))))
+(define (at-upstream path) (string-append upstream "/" path))
 
 (define at-work '())   ; the procedures being gone into, for the message
 (define (fail fmt . xs)
@@ -38,7 +53,7 @@
 ;; Returns the top-level forms of the library in path, each as (comment
 ;; . form): the comment lines right above it, and the form.
 (define (read-library path)
-  (let* ([text (call-with-input-file (at-root path) get-string-all)]
+  (let* ([text (call-with-input-file (at-upstream path) get-string-all)]
          [p (open-input-string text)]
          [lib (let loop ()
                 (let ([x (read p)])
@@ -3181,7 +3196,14 @@
 
 ;;; ------------------------------------------------------------ the command
 
-(define (module-path name) (format "ports/aether/lib/~a/module.ae" name))
+;; An app's own is beside it; the rest is in lib.
+(define (module-path name)
+  (let ([app (assq name homes)])
+    (if app
+        (format "~a/~a.ae" (cdr app) name)
+        (format "lib/~a/module.ae" name))))
+(define homes '())
+(define (homes! . xs) (set! homes xs))
 
 (define (write-port description check?)
   (let* ([text (if (procedure? (cdr description))

@@ -1,0 +1,132 @@
+// app_boids: Boids' window and its rules, from (demo boids), whose flock,
+// step and drawing are the translated ones.
+
+exports (open)
+
+import std.heap
+import std.os
+import ui
+import ui (hstack, vstack, spacer)
+import sch_core (*)
+import sch_draw (*)
+import sch_desktop (*)
+import sch_kit (*)
+import flock_rules (*)
+import boids.boids
+
+struct Flock {
+    birds: float[]
+    book: *RuleBook
+    running: bool
+    last: long
+    step_ms: float
+    rules_pane: *Pane
+    pane: *Pane
+}
+
+const BAR: float = 26.0
+
+field(p: *Pane) -> (float, float) {
+    w, h = pane_size(p)
+    return (w, fmax(1.0, h - BAR))
+}
+
+step(f: *Flock) {
+    w, h = field(f.pane)
+    start = os.now_monotonic_ns()
+    next = make([]float, f.birds.len)
+    boids.steer(0, boids.size(f.birds), f.birds, next, boids.steering(f.book.rules))
+    boids.keep_on_screen(next, plist_ref(f.book.rules, "min-speed"),
+                         plist_ref(f.book.rules, "max-speed"), w, h)
+    f.birds = next
+    took = (os.now_monotonic_ns() - start) as float / 1000000.0
+    f.step_ms = 0.95 * f.step_ms + 0.05 * took
+}
+
+scatter(f: *Flock) {
+    w, h = field(f.pane)
+    f.birds = boids.scatter(boids.size(f.birds), w, h)
+}
+
+toggle_rules(f: *Flock) {
+    if f.rules_pane != null { close_pane(f.rules_pane) } else { open_rules(f) }
+}
+
+key(f: *Flock, k: string) {
+    match k {
+        "r" -> { book_shuffle(f.book) }
+        "d" -> { book_set(f.book, boids.default_rules()) }
+        "s" -> { scatter(f) }
+        "h" -> { toggle_rules(f) }
+        " " -> { f.running = !f.running }
+        _ -> { }
+    }
+    repaint(f.pane)
+}
+
+open(p: *Pane) {
+    f = heap.new(Flock)
+    f.pane = p
+    f.birds = boids.scatter(boids.count, 760.0, 494.0)
+    f.book = rule_book(boids.default_rules())
+    f.running = true
+    content(p) {
+        surface() callback |w: float, h: float| {
+            fill_box(0.0, 0.0, w, h - BAR, ink("bg-0"))
+            for (i = 0; i < boids.size(f.birds); i++) {
+                boids.draw_boid(f.birds, i)
+            }
+            fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
+            draw_text(10.0, h - BAR + 5.0,
+                      boids.status_text(boids.size(f.birds), f.step_ms,
+                                        f.running),
+                      ink("text-faint"), font("ui-small"))
+        }
+        each_frame() callback {
+            now = os.now_monotonic_ms()
+            if f.running && now - f.last >= boids.step_ms {
+                f.last = now
+                step(f)
+                repaint(p)
+            }
+        }
+        on_keys() callback |k: string| { key(f, k) }
+    }
+    open_rules(f)
+    focus_pane(p)
+}
+
+fill_rules(f: *Flock, q: *Pane) {
+    panel(body(q)) {
+        n = boids.size(f.birds)
+        count = slide("boids", 10.0, 1500.0, n as float) callback |v: float| {
+            w, h = field(f.pane)
+            f.birds = boids.resize(f.birds, v as int, w, h)
+        }
+        slide_shows(count, "to 1500")
+        hstack(8) {
+            press("Randomize (R)") callback { key(f, "r") }
+            press("Defaults (D)") callback { key(f, "d") }
+            press("Scatter (S)") callback { key(f, "s") }
+        }
+        rule_slides(f.book)
+        faintly("h hides this window · space pauses")
+    }
+}
+
+open_rules(f: *Flock) {
+    q = open_beside(f.pane, "Boids — Rules", 380, 620)
+    f.rules_pane = q
+    fill_rules(f, q)
+    content(q) {
+        on_keys() callback |k: string| { key(f, k) }
+        on_closed() callback {
+            f.rules_pane = null
+            book_shut(f.book)
+        }
+        on_look() callback {
+            ui.clear_children(body(q) as ui.Widget)
+            fill_rules(f, q)
+        }
+    }
+}

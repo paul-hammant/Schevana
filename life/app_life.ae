@@ -1,0 +1,285 @@
+// app_life: Conway's Game of Life, from (demo life). A generation, its
+// seeding and its paint are the translated worklets, on rows of the grid.
+
+exports (open)
+
+import std.heap
+import std.math
+import std.os
+import ui
+import ui (hstack)
+import sch_core (*)
+import sch_draw (*)
+import sch_theme
+import sch_desktop (*)
+import sch_kit (*)
+import sch_label (*)
+import life.life
+
+struct Grid {
+    pane: *Pane
+    panel: *Pane
+    cells: byte[]
+    next: byte[]
+    pix: byte[]
+    colors: int[]
+    dead: int
+    cols: int
+    rows: int
+    cell: int
+    looked: int
+    running: bool
+    generation: int
+    speed: int
+    last: long
+    paint_as: int
+    was: int
+    gens: int
+    step_ns: long
+    since: long
+    rate: float
+    ms: float
+    numbers: ui.Widget
+}
+
+const BAR: float = 26.0
+const FRESH: int = 2
+
+// How often a generation comes, in milliseconds: 0 for one a frame, and -1
+// for as many as fit in ten.
+const PACES[] = [1000, 500, 200, 80, 33, 0, -1]
+const PACE_NAMES[] = ["1 a second", "2 a second", "5 a second",
+    "12 a second", "30 a second", "every frame", "flat out"]
+
+pixel_of(key: string) -> int { return -16777216 | sch_theme.theme_color(key) }
+
+// Each row's color, from green at the top to cyan at the bottom.
+row_colors(g: *Grid) {
+    g.colors = make([]int, g.rows)
+    for (y = 0; y < g.rows; y++) {
+        c = blend(ink("green"), ink("cyan"), y as float / g.rows)
+        g.colors[y] = -16777216 | (level_of(c.r) << 16) | (level_of(c.g) << 8) |
+            level_of(c.b)
+    }
+    g.dead = pixel_of("bg-0")
+    g.looked = sch_theme.theme_version()
+    life.paint_rows(0, g.rows, g.pix, g.cells, g.colors, g.dead, g.cols)
+}
+
+level_of(v: float) -> int { return round_even(255.0 * v) as int }
+
+seed(cells: byte[], cols: int, rows: int) {
+    seeds = make([]long, rows)
+    for (y = 0; y < rows; y++) { seeds[y] = random_int(2147483647) as long }
+    life.seed_rows(0, rows, cells, seeds, cols)
+}
+
+// A grid of cols by rows, which keeps what fits of the old one; what is new
+// is sown at random.
+regrid(g: *Grid, cols: int, rows: int) {
+    cells = make([]byte, cols * rows)
+    seed(cells, cols, rows)
+    for (y = 0; y < imin(rows, g.rows); y++) {
+        for (x = 0; x < imin(cols, g.cols); x++) {
+            cells[y * cols + x] = g.cells[y * g.cols + x]
+        }
+    }
+    g.cells = cells
+    g.cols = cols
+    g.rows = rows
+    g.next = make([]byte, cols * rows)
+    g.pix = make([]byte, 4 * cols * rows)
+    row_colors(g)
+}
+
+step(g: *Grid) {
+    start = os.now_monotonic_ns()
+    life.step_rows(0, g.rows, g.pix, g.cells, g.next, g.colors, g.dead, g.cols,
+                   g.rows)
+    t = g.cells
+    g.cells = g.next
+    g.next = t
+    g.step_ns = g.step_ns + os.now_monotonic_ns() - start
+    g.gens = g.gens + 1
+    g.generation = g.generation + 1
+}
+
+// The generations its pace asks for in this frame.
+run(g: *Grid) {
+    pace = PACES[g.speed]
+    now = os.now_monotonic_ms()
+    if pace < 0 {
+        until = os.now_monotonic_ns() + 10000000
+        step(g)
+        while os.now_monotonic_ns() < until { step(g) }
+        repaint(g.pane)
+    } else if now - g.last >= pace {
+        g.last = now
+        step(g)
+        repaint(g.pane)
+    }
+}
+
+// Twice a second, so that the numbers can be read.
+meter(g: *Grid) {
+    now = os.now_monotonic_ns()
+    if now - g.since < 500000000 { return }
+    g.rate = 1.0e9 * g.gens / ((now - g.since) as float)
+    if g.gens > 0 { g.ms = (g.step_ns as float) / g.gens }
+    g.since = now
+    g.gens = 0
+    g.step_ns = 0
+    if g.panel != null { label_set(g.numbers, numbers(g)) }
+    repaint(g.pane)
+}
+
+numbers(g: *Grid) -> string {
+    each = if g.ms > 0.0 { 1.0e9 * g.cols * g.rows / g.ms } else { 0.0 }
+    return "a generation ${life.ms(g.ms)}  ·  ${life.amount(each)} cells a second"
+}
+
+draw(g: *Grid, w: float, h: float) {
+    room = fmax(1.0, h - BAR)
+    cols = imax(1, w as int / g.cell)
+    rows = imax(1, room as int / g.cell)
+    if cols != g.cols || rows != g.rows { regrid(g, cols, rows) }
+    if g.looked != sch_theme.theme_version() { row_colors(g) }
+    fill_box(0.0, 0.0, w, h, ink("bg-0"))
+    ox = left_of(g, w)
+    gw = (g.cell * g.cols) as float
+    gh = (g.cell * g.rows) as float
+    draw_picture(g.pix, g.cols, g.rows, ox, 0.0, gw, gh, false)
+    if g.cell >= 5 {
+        for (x = 0; x < g.cols; x++) {
+            fill_box(ox + x * g.cell, 0.0, 1.0, gh, ink("bg-0"))
+        }
+        for (y = 0; y < g.rows; y++) {
+            fill_box(ox, (y * g.cell) as float, gw, 1.0, ink("bg-0"))
+        }
+    }
+    fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
+    draw_text(10.0, h - BAR + 5.0,
+              life.status_text(g.generation, g.running, g.cols, g.rows, g.rate),
+              ink("text-faint"), font("ui-small"))
+}
+
+left_of(g: *Grid, w: float) -> float {
+    return math.floor((w - g.cell * g.cols) / 2.0)
+}
+
+cell_at(g: *Grid, x: float, y: float) -> int {
+    w, _h = pane_size(g.pane)
+    cx = math.floor((x - left_of(g, w)) / g.cell) as int
+    cy = math.floor(y / g.cell) as int
+    if cx < 0 || cx >= g.cols || cy < 0 || cy >= g.rows { return -1 }
+    return cy * g.cols + cx
+}
+
+// Draws or erases, by what was under the first press, every cell from the
+// last one to the one under the pointer: a fast drag leaves no holes.
+paint_to(g: *Grid, x: float, y: float) {
+    at = cell_at(g, x, y)
+    if at < 0 || g.paint_as < 0 { return }
+    if g.paint_as == FRESH {
+        g.paint_as = if g.cells[at] as int == 1 { 0 } else { 1 }
+        g.was = at
+    }
+    x0 = g.was % g.cols
+    y0_ = g.was / g.cols
+    dx = at % g.cols - x0
+    dy = at / g.cols - y0_
+    n = imax(1, imax(iabs_of(dx), iabs_of(dy)))
+    for (i = 0; i <= n; i++) {
+        k = (y0_ + dy * i / n) * g.cols + x0 + dx * i / n
+        g.cells[k] = g.paint_as
+    }
+    g.was = at
+    life.paint_rows(0, g.rows, g.pix, g.cells, g.colors, g.dead, g.cols)
+    repaint(g.pane)
+}
+
+fresh_start(g: *Grid, sown: bool) {
+    for (i = 0; i < g.cells.len; i++) { g.cells[i] = 0 }
+    if sown { seed(g.cells, g.cols, g.rows) }
+    g.generation = 0
+    life.paint_rows(0, g.rows, g.pix, g.cells, g.colors, g.dead, g.cols)
+}
+
+key(g: *Grid, k: string) {
+    match k {
+        " " -> { g.running = !g.running }
+        "r" -> { fresh_start(g, true) }
+        "c" -> { fresh_start(g, false) }
+        "n" -> { step(g) }
+        "h" -> {
+            if g.panel != null { close_pane(g.panel) } else { open_panel(g) }
+        }
+        _ -> { }
+    }
+    repaint(g.pane)
+}
+
+open(p: *Pane) {
+    g = heap.new(Grid)
+    g.pane = p
+    g.cell = 10
+    g.speed = 3
+    g.running = true
+    g.paint_as = -1
+    g.cells = make([]byte, 0)
+    g.since = os.now_monotonic_ns()
+    regrid(g, 72, 44)
+    content(p) {
+        surface() callback |w: float, h: float| { draw(g, w, h) }
+        each_frame() callback {
+            if g.running { run(g) }
+            meter(g)
+        }
+        on_press() callback |x: float, y: float| {
+            g.paint_as = FRESH
+            paint_to(g, x, y)
+        }
+        on_move() callback |x: float, y: float| { paint_to(g, x, y) }
+        on_release() callback |_x: float, _y: float| { g.paint_as = -1 }
+        on_keys() callback |k: string| { key(g, k) }
+    }
+    open_panel(g)
+    focus_pane(p)
+}
+
+open_panel(g: *Grid) {
+    q = open_beside(g.pane, "Life — Controls", 410, 220)
+    g.panel = q
+    fill_panel(g)
+    content(q) {
+        on_keys() callback |k: string| { key(g, k) }
+        on_closed() callback { g.panel = null }
+        on_look() callback {
+            ui.clear_children(body(q) as ui.Widget)
+            fill_panel(g)
+        }
+    }
+}
+
+fill_panel(g: *Grid) {
+    panel(body(g.panel)) {
+        hstack(8) {
+            press("Run or pause") callback { key(g, " ") }
+            press("Step") callback { key(g, "n") }
+            press("Random") callback { key(g, "r") }
+            press("Clear") callback { key(g, "c") }
+        }
+        stops = life.cell_stops()
+        size = slide("Cell size", 0.0, 13.0, life.nearest_stop(g.cell) as float) callback |v: float| {
+            g.cell = life.cell_stops()[round_even(v) as int]
+            repaint(g.pane)
+        }
+        slide_shows(size, "to ${stops[13]} px")
+        pace = slide("Speed", 0.0, 6.0, g.speed as float) callback |v: float| {
+            g.speed = round_even(v) as int
+        }
+        slide_shows(pace, "to ${PACE_NAMES[6]}")
+        g.numbers = says(numbers(g))
+        faintly("h hides this window · drag to draw or erase cells")
+    }
+}

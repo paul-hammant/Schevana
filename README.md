@@ -1,169 +1,147 @@
-# Schevana
+# Schevana in Aether
 
-![Schevana: a REPL defining a compute shader, and a Clock, in the Spine style](docs/screenshot.png)
+A desktop in one window, its seventeen apps and its seventeen looks, in
+[Aether](https://github.com/aether-lang-dev/aether) on
+[aether-ui](https://github.com/aether-lang-dev/aether-ui): windows that overlap,
+each with its title turned up its left side like a book's spine; two bars, a
+launcher, and a REPL that acts on it all. About half was written by a program
+that reads the original's Scheme, and what the two compute and draw is compared
+line by line.
 
-A Lisp Machine-style desktop that lives inside one window and is written
-entirely in Chez Scheme. Every window, color, key binding, status-bar segment,
-running process and GPU shader is a live Scheme value (shaders are written in
-Scheme too, and compiled for the GPU as they're defined). You can inspect it,
-redefine it and break it from a REPL that runs inside the world it changes.
+![Four apps on the desktop: Rings, Tasks, the REPL and Life](desktop.png)
 
-The only C code involved is SDL3 (the window, input and the GPU),
-FreeType and fontconfig (fonts), all called through Chez's FFI. There is no
-build step: the first start compiles Schevana's libraries into the tree's
-`.cache/`, and later starts load them from there. A `(reload!)` evaluates
-again only the libraries whose files changed, with those that import
-them, and loads the world's plain files (yours among them) again.
+What Schevana is, and what each app is for, is on the
+[`upstream` branch](https://github.com/paul-hammant/Schevana/tree/upstream):
+its [README](https://github.com/paul-hammant/Schevana/blob/upstream/README.md),
+its [guide](https://github.com/paul-hammant/Schevana/tree/upstream/docs) and its
+[demos](https://github.com/paul-hammant/Schevana/tree/upstream/demo). It is by
+Pavel Uvarov, in Chez Scheme.
 
-## Running
+## The apps
 
-Schevana needs Chez Scheme 10, SDL 3.2 or later, FreeType, fontconfig, and
-Vulkan on Linux or Metal on a Mac.
+<!-- the apps: tools/readme.py writes these rows -->
 
-On Debian 13 (it should work on Ubuntu 26.04 or later too, although I
-haven't tried):
+| Port | Screenshots | What of the port it uses | Checked | Original |
+|---|---|---|---|---|
+| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,356 lines, 29 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
+| [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 2,378 lines, 22 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
+| [Settings](settings/) | 2 | Every style in small, a color editor; the options translated | 6,268 lines, 7 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
+| [Monitor](monitor/) | 1 | Charts and a profiler of the desktop's own frames | 702 lines, 9 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
+| [Environments](environments/) | 1 | Sandboxes and namespaces of that Scheme, in a tree | 11 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls) |
+| [Pipeline](pipeline/) | 1 | The drawing's recorder, played back shape by shape | looked at | [pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls) |
+| [Debug REPL](debug_repl/) | 1 | What was running when a form failed | 17 specs | [debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls) |
+| [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/clock.sls) |
+| [Rings](rings/) | 1 | Six GPU paints, translated to run on a crew of CPU threads | 21,600 lines, 3 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
+| [Boids 3D](boids3d/) | 1 | Compute shaders and an evening sky, translated | 11,246 lines, 3 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls) |
+| [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids.sls) |
+| [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/life.sls) |
+| [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/springies.sls) |
+| [Sketch](sketch/) | 1 | The desktop's builder and nothing else, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/sketch.sls) |
+| [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,365 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls) |
+| [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/fireflies.sls) |
+| [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated | 5,921 lines | [prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls) |
 
-```bash
-sudo apt install chezscheme libsdl3-0 mesa-vulkan-drivers
+<!-- so far -->
+
+"Checked" says how many lines of what the app computes and draws are held to
+Schevana's own, how many unit specs its parts have, and whether a spec drives it
+on a screen ([CHECK.md](CHECK.md)).
+
+## What is distinctive
+
+**Scheme translates Scheme.** The parts where a slip would be hard to see
+(simulations, puzzles, shaders, and how seventeen styles draw every frame and
+button) aren't copied by hand. [`tools/aether.ss`](tools/aether.ss) reads
+Schevana's libraries as data, works out the types from how values are used, and
+writes Aether. This is a paint that Schevana compiles for the GPU:
+
+**`demo/rings.sls`**
+
+```scheme
+           [a (dist px py (fl* 0.5 fw) (fl* 0.5 fh))]
+           [b (dist px py mx my)]
+           [v (fl* 0.25 (fl+ 2.0
+                             (flsin (fl- (fl* k a) (fl* 4.0 t)))
+                             (flsin (fl- (fl* k b) (fl* 4.0 t)))))])
+      (rgb (fl* 0.6 v v) (fl+ 0.1 (fl* 0.7 v)) (fl+ 0.25 (fl* 0.75 v)))))
 ```
 
-On a Mac:
+**`rings/rings.ae`**, as it was written
 
-```bash
-brew install chezscheme sdl3 freetype fontconfig
+```aether
+    a = dist(px, py, 0.5 * fw, 0.5 * fh)
+    b = dist(px, py, mx, my)
+    v = 0.25 * (2.0 + math.sin(k * a - 4.0 * t) + math.sin(k * b - 4.0 * t))
+    return pixel_of(0.6 * v * v, 0.1 + 0.7 * v, 0.25 + 0.75 * v)
 ```
 
-Then, with no build step:
+**The rest is blocks.** What is written by hand is in the style of Aether's
+[closures and builder DSL](vendor/aether/docs/closures-and-builder-dsl.md): an
+app says what it does in its content's block, a line for each thing.
 
-```bash
-./desktop
+**`clock/app_clock.ae`**
+
+```aether
+    content(p) {
+        surface() callback |w: float, h: float| {
+            clock_face.draw(sch_clock.here().at, w, h)
+        }
 ```
 
-The options, the files it reads and writes, and the details for each
-platform are in [docs/INSTALL.md](docs/INSTALL.md).
-
-| Key | Action |
-| --- | --- |
-| F1 / click "λ Schevana" / right-click desktop | launcher (type to filter; in the GNOME style, F1 and the bars open the app grid); apps picked after a right-click open where you clicked |
-| Ctrl+Tab | cycle windows |
-| Ctrl+Shift+W / M / N / T / R | close / maximize / minimize / tile / new REPL |
-| F11 | full screen on and off (also in the launcher) |
-| F12 | screenshot to `~/schevana-N.png` |
-| drag title, edges, corner; double-click title | move, resize, maximize |
-| right-click title or taskbar button | window menu (incl. "Bind to `$w`") |
-
-## Two editions
-
-The same libraries run in one of two editions:
-
-- The **library edition**, the default, loads Schevana's libraries
-  compiled into `.cache/`, so the world loads quickly (about 0.26 s here),
-  and it keeps each library's internals to itself: an app sees what the
-  core's facade and the kits export. It is the edition for writing apps.
-- The **hacker edition** (`./desktop --hacker`) splices every library
-  into "/" from its source at each start, so it loads more slowly (about
-  1.7 s), but it exposes every name, internals included, to see and
-  redefine live: the full redefinability Schevana had before v2. Its heap
-  is slightly smaller too (94 MB live after a collection, against 96 MB).
-
-## The REPL
-
-Ctrl+Shift+R or `(repl)` opens one. Enter evaluates a complete form, and
-Shift+Enter adds a line; Up and Down move through the history, Tab
-completes, and Ctrl+C stops what's running. What you type runs as a
-Schevana process (backed by a Chez engine), so the desktop keeps running
-meanwhile.
-
-Every example in [docs/](docs/) works as written on a desktop started
-with the demos (`./desktop demo`). Copy it from your browser or editor
-and paste it into a REPL with Ctrl+V, which reads the system clipboard;
-take a page's examples in the order the page gives them. A test runs
-them all, each page in such a world (`tests/units/docs.ss`). A REPL's
-text is selected with the mouse, and Ctrl+Shift+C copies it (Ctrl+C
-stops what runs); a right click offers Copy and Paste. The kinds of REPL,
-and what a `define` does in each, are in [docs/REPL.md](docs/REPL.md).
-
-## The guide
-
-A programmer's guide, with examples to try at the REPL, in reading order:
-
-- [Installing and running](docs/INSTALL.md): what it needs, its options,
-  the files it keeps
-- [The REPL](docs/REPL.md): the world as data, redefining it, the kinds
-  of REPL, libraries
-- [Windows, apps and events](docs/WINDOWS.md): handlers, properties,
-  frames, keys, timers, processes
-- [Drawing](docs/DRAWING.md): shapes, text, clips, gradients, pixels
-- [Widgets](docs/UI.md): the kit every app here is built with
-- [The look](docs/LOOKS.md): settings, styles, parts, palettes,
-  wallpapers
-- [Your own apps](docs/APPS.md): keeping what you make, folders that
-  load with the world
-- [Shaders](docs/SHADERS.md): Scheme on the GPU
-- [Environments](docs/ENVIRONMENTS.md): the tree of namespaces, sandboxes
-- [Threads](docs/THREADS.md): worklets, the crew, vats
-- [Monitoring](docs/MONITORING.md): Monitor, the Pipeline, the profiler,
-  the Debug REPL
-- [Internals](docs/INTERNALS.md): the boot chain, frames, the pacer
-- [Testing](docs/TESTING.md): running the suites; writing tests is in
-  [tests/GUIDE.md](tests/GUIDE.md)
-- [Platforms](docs/PLATFORMS.md): what has run where;
-  [NVIDIA on Linux](docs/LINUX_NVIDIA_TUNING.md)
-
-## In Aether
-
-[ports/aether](ports/aether/README.md) is the desktop and its apps on
-aether-ui, much of it translated from these libraries by
-`tools/aether.ss` and held to what they compute and draw.
-
-## Tests
+## Running it
 
 ```bash
-mkdir -p out
-scheme --script tests/smoke.ss out
-scheme --script tests/units.ss out
-scheme --script tests/frame.ss out
-scheme --script tests/sources.ss
-SCHEVANA_HACKER=1 scheme --script tests/smoke.ss out
-SCHEVANA_HACKER=1 scheme --script tests/units.ss out
+./build.sh
 ```
 
-In the hacker edition the units' runner runs only the topics that tell
-the two editions apart. What each suite covers, how to run one check,
-how to write a test, and the bench are in [tests/GUIDE.md](tests/GUIDE.md).
+```bash
+build/schevana
+```
 
-## Conventions
+It needs:
 
-- Every line of every source file is at most 80 characters;
-  `tests/sources.ss` checks it.
-- American spelling: color, gray, center.
+- Aether 0.1025.0 or later, with its `ae` on the path. Its source is here:
+  `make -C vendor/aether -j4 install PREFIX=/usr/local`
+- GTK 4 on Linux, as [aether-ui's README](vendor/aether-ui/README.md) says.
+  Nothing else has been tried yet.
 
-## Credits
+F1 opens the launcher. `build/schevana Life "Boids 3D"` opens those apps, and
+`build/schevana --style mac` begins in another style; Settings, or
+`(set-style! 'genera)` at the REPL, changes it at any time. The look is kept in
+`~/.schevana-in-aether`; `SCHEVANA_LOOK` names another file, or `none`.
 
-What Schevana takes from others, and under which terms, is in
-[CREDITS.md](CREDITS.md).
+## What is here
 
-## Known gaps, and after v2
+| Path | What it is |
+|---|---|
+| [`schevana.ae`](schevana.ae) | the program: which apps there are, and what opens first |
+| `tasks/`, `repl/`, `rings/` and the rest | an app each: its window, what was translated for it, its page and its pictures |
+| [`lib/`](lib/) | what they stand on: the desktop, the window manager, the kit, the styles, a small Scheme ([what is in it](TRANSLATOR.md#what-is-written-by-hand)) |
+| [`tools/`](tools/) | the translator, Schevana's own tree, the pictures and these pages' checks |
+| [`tests/`](tests/) | the oracle, the unit specs and the desktop's |
+| [`vendor/`](vendor/README.md) | Aether and aether-ui, each at a commit of its upstream |
+| [TRANSLATOR.md](TRANSLATOR.md) | how the Scheme is translated, and how to add to it |
+| [CHECK.md](CHECK.md) | how it is checked, what that doesn't cover, and what differs from Schevana |
+| [GAPS.md](GAPS.md) | what is still open in Aether and aether-ui |
+| [AGENTS.md](AGENTS.md) | the rules that a change follows |
 
-- There's no text editor app yet.
-- Windows and their state are lost on exit: only the look is kept.
-- It runs on Linux and on a Mac; I haven't tried Windows yet.
-- Keys are written into each widget and app, so they can't be rebound,
-  and they differ here and there: a REPL copies with Ctrl+Shift+C (its
-  Ctrl+C stops what runs), and Ctrl+A selects all in a text field but
-  goes to the line's start in a REPL.
+## How a port is checked
 
-After v2, I plan to make the profiler profile memory properly. It now
-sees how long the collector ran and how much was allocated in all, but
-not what allocates, by window, process and procedure, or what each
-collection costs.
+`tests/run.sh` runs four parts. The *translator* writes everything again and
+finds it the same. The *oracle* runs Schevana's own libraries in Chez Scheme and
+the ports in Aether through the same scenarios, and compares what they compute
+and draw, line by line. *Unit* specs hold what was written by hand, with no
+window. The *desktop* specs drive the real program with presses, drags and keys.
+[CHECK.md](CHECK.md) has the details, and what none of it covers.
 
-I also plan keymaps. Everything a key does will be an action with a name
-and a short description, at every level (a widget, an app, a window, the
-desktop), and a keymap will say which keys reach which actions. Settings
-and a REPL will choose the keymap (Standard, the keys of Windows and
-GNOME, or Emacs, and later Vim) and rebind keys, and every key that a
-menu or a hint shows will come from it. A REPL's input will then move
-into a field of its own at the bottom of its window, growing with its
-lines, with the history above it scrolling on its own, and Ctrl+C will
-copy there as it does everywhere else.
+## Branches
+
+- `aether-port`: this. Nothing of Schevana's own tree is on it.
+- [`upstream`](https://github.com/paul-hammant/Schevana/tree/upstream):
+  Schevana as [its author](https://github.com/paveluv/Schevana) has it. Nothing
+  of this port is on it.
+
+## License
+
+MIT, as Schevana is: [LICENSE](LICENSE). The fonts, looks and sources that
+Schevana took from others keep their notices: [CREDITS.md](CREDITS.md).

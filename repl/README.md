@@ -1,0 +1,75 @@
+# REPL
+
+A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole, and Tab completes a name by its parts.
+
+The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/REPL.md)).
+
+![A procedure, a mix of two theme colors, and the windows as data](repl.png)
+
+*A procedure, a mix of two theme colors, and the windows as data*
+
+![In the Genera style, where the text is typed in that machine's own font](repl_genera.png)
+
+*In the Genera style, where the text is typed in that machine's own font*
+
+| | |
+|---|---|
+| Original | `schevana/apps/repl.sls` |
+| Port | [`app_repl.ae`](app_repl.ae), by hand; the Scheme is [`sch_lisp`](../lib/sch_lisp/module.ae), and what it can reach [`sch_world`](../lib/sch_world/module.ae) |
+| Stands on | `sch_lisp`, `sch_edit`, `sch_write`, `sch_complete` |
+| Checked by | oracle `edit`, `complete`; unit `spec_lisp`, `spec_undo`, `spec_env`; desktop |
+
+## In Scheme, and in Aether
+
+Schevana's REPL is Chez, which has the whole system in it. Aether is compiled, so the port brings a small Scheme of its own, and the program gives it procedures one by one: a name, how many arguments, and a block.
+
+Schevana's:
+
+**`schevana/core/theme.sls`**
+
+```scheme
+  (define (set-palette! name)
+    (unless (assq name *palettes*)
+      (errorf 'set-palette! "no theme ~s" name))
+    (set-theme! 'palette name))
+```
+
+The port's:
+
+**`lib/sch_world/module.ae`**
+
+```aether
+    give(e, "set-palette!", 1, 1) callback |args: ptr[]| {
+        name = at(args, 0).text
+        if !is_palette(name) { return fail("no palette ${name}") }
+        change("palette", name)
+        look_changed(shell())
+        return nothing()
+    }
+```
+
+## Running it
+
+```bash
+./build.sh
+```
+
+```bash
+build/schevana REPL
+```
+
+Building makes no checks, so this is the fast way too.
+
+## How it is checked
+
+1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_lisp` are Chez's. The desktop spec types, runs, completes and undoes, in Spine and in the bitmap fonts. What isn't there: macros, libraries, and redefining the running system.
+
+## The pictures
+
+```bash
+./build.sh --driver
+```
+
+```bash
+tools/shots.py repl
+```

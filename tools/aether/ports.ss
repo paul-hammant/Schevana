@@ -1,6 +1,6 @@
 ;;; tools/aether/ports.ss — what tools/aether.ss makes of Schevana's
 ;;; libraries: each port's name, which is its module's under
-;;; ports/aether/lib, and what it takes.
+;;; lib, and what it takes.
 ;;;
 ;;;   (from path ...)           the libraries read
 ;;;   (roots (name type ...))   the procedures to start from, with the types
@@ -17,7 +17,13 @@
 ;;;                             a name another module provides
 ;;;   (imports module ...)  (says line ...)
 
-;; The core's drawing, which ports/aether/lib/sch_draw provides.
+;; The apps that have ports of their own, and where.
+(homes! '(boids . "boids") '(boids3d . "boids3d") '(clock_face . "clock")
+        '(fireflies . "fireflies") '(life . "life")
+        '(prism_relay . "prism_relay") '(rings . "rings")
+        '(springies . "springies"))
+
+;; The core's drawing, which lib/sch_draw provides.
 (drawing!
  '(fill-box (float float float float ink float) plain void)
  '(stroke-box (float float float float ink float float) plain void)
@@ -234,7 +240,7 @@
 (define (files-in folder)
   (map (lambda (f) (string-append folder "/" f))
        (filter (lambda (f) (string-suffix? ".sls" f))
-               (sort string<? (directory-list (at-root folder))))))
+               (sort string<? (directory-list (at-upstream folder))))))
 
 (define (data-header from . says)
   (append
@@ -631,7 +637,7 @@
 ;; own terms, which are written with it. A font is text, a glyph to a line:
 ;; its character, how far it moves the pen, where its box is, and its rows.
 (define (font-terms path)
-  (call-with-input-file (at-root path)
+  (call-with-input-file (at-upstream path)
     (lambda (p)
       (let loop ([lines '()])
         (let ([l (get-line p)])
