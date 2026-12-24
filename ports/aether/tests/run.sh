@@ -50,9 +50,10 @@ desktop() {
   screen=
   [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
     screen="xvfb-run -a -s '-screen 0 1600x1000x24'"
+  rm -f $out/look $out/look.prev   # a look that a run before kept
   # the program's own process, not the screen's, is the one to end
   eval "$screen sh -c 'echo \$\$ >$out/pid; exec \"\$@\"' sh \
-    env AETHER_UI_TEST_PORT=$port $out/driven Clock REPL" \
+    env AETHER_UI_TEST_PORT=$port SCHEVANA_LOOK=$out/look $out/driven Clock REPL" \
     >$out/desktop.log 2>&1 &
   AETHER_UI_TEST_PORT=$port ae run $here/tests/spec_desktop.ae \
     --lib vendor/aether-ui/tests/lib >$out/spec_desktop.log 2>&1 ||
@@ -66,7 +67,8 @@ desktop() {
 if [ "$1" = --one ]; then
   case $2 in
     oracle)
-      scheme --script $here/tests/oracle.ss "$3" >$out/$3.schevana 2>&1
+      # a time is written as the clock here has it
+      TZ=UTC scheme --script $here/tests/oracle.ss "$3" >$out/$3.schevana 2>&1
       $out/trace "$3" >$out/$3.port 2>&1
       scheme --script $here/tests/compare.ss "$3" $out/$3.schevana \
         $out/$3.port ;;

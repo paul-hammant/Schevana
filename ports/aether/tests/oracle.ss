@@ -1466,7 +1466,8 @@
           (let* ([waiting
                   (lambda (id title status kind priority who due waits)
                     ((eval 'make-task) id title "" status kind priority who
-                                       '("ui" "core") due '() waits 0 0))]
+                                       '("ui" "core") due '() waits 0
+                                       (+ 1798103100 (* 100000 id))))]
                  [ts (list
                       (waiting 1 "Plan" 'todo 'chore 'low #f #f '(4 2))
                       (waiting 2 "build a house" 'todo 'bug 'high "Bo"
@@ -1491,14 +1492,14 @@
                          (map (eval 'task-id)
                               ((eval 'tasks-sorted) ts key dir))))
                 '(up down)))
-             '(id title status priority kind assignee due))
+             '(id title status priority kind assignee due updated))
             (for-each
              (lambda (t flags)
                (for-each
                 (lambda (key)
                   ((eval 'tasks-draw-cell) 10 20 160 29 flags t key
                                            '(2026 12 24)))
-                '(id title status priority kind assignee due)))
+                '(id title status priority kind assignee due updated)))
              ts '(() (blocked) (hover dim) (selected dim) ()))
             (eval '(define (tasks-id-width) 60))
             (for-each

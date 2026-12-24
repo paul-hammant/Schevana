@@ -11,7 +11,7 @@
 
 exports (
     Table, Column, Row, column, row, table, on_cell, on_row, on_open,
-    on_twist, on_sort, on_fit, show_rows, table_canvas, fit_columns, say_table
+    on_twist, on_sort, on_fit, on_row_menu, show_rows, table_canvas, fit_columns, say_table
 )
 
 import std.heap
@@ -58,6 +58,7 @@ struct Table {
     twist: fn
     sort: fn
     fit: fn
+    menu: fn
 }
 
 const LEAST: int = 120
@@ -81,6 +82,7 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
     t.twist = || { nothing_yet() }
     t.sort = || { nothing_yet() }
     t.fit = || { nothing_yet() }
+    t.menu = || { nothing_yet() }
     t.cid = ui.canvas_create(_ctx, LEAST, LEAST)
     ui.canvas_on_resize(t.cid) callback |w: float, h: float| {
         t.w = w
@@ -104,6 +106,10 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
         i = row_at(t, x, y)
         if i >= 0 { call(t.open, t.rows[i].id) }
     }
+    ui.canvas_on_right_click(t.cid) callback |x: float, y: float| {
+        i = row_at(t, x, y)
+        if i >= 0 { call(t.menu, t.rows[i].id, x, y) }
+    }
     ui.canvas_on_scroll(t.cid) callback |_dx: float, dy: float| {
         step = if ui.scroll_in_points() { 1.0 } else {
             3.0 * font_line_height(font("ui")) }
@@ -118,6 +124,8 @@ on_row(t: *Table, cb: @keep fn) { t.choose = cb }
 on_open(t: *Table, cb: @keep fn) { t.open = cb }
 on_twist(t: *Table, cb: @keep fn) { t.twist = cb }
 on_sort(t: *Table, cb: @keep fn) { t.sort = cb }
+// A right press on a row, at a place of the canvas.
+on_row_menu(t: *Table, cb: @keep fn) { t.menu = cb }
 // It has another size: other columns may fit.
 on_fit(t: *Table, cb: @keep fn) { t.fit = cb }
 table_canvas(t: *Table) -> Widget { return ui.canvas_widget(t.cid) }

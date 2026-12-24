@@ -5,7 +5,7 @@
 exports (
     theme_color, theme_palette, set_palette, set_color, clear_colors,
     color_changed, theme_font_size, set_font_size, theme_version, is_color,
-    is_dark, is_given
+    is_dark, is_given, own_colors
 )
 
 import std.map
@@ -54,6 +54,15 @@ clear_colors() {
     changed_keys = make([]string, 0)
     changed_colors = make([]int, 0)
     version = version + 1
+}
+
+// The colors changed by hand, and their keys.
+own_colors() -> (string[], int[]) {
+    keys = make([]string, 0)
+    colors = make([]int, 0)
+    for k in changed_keys { keys.push(k) }
+    for c in changed_colors { colors.push(c) }
+    return (keys, colors)
 }
 
 color_changed(key: string) -> bool {

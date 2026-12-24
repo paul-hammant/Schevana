@@ -91,6 +91,17 @@ main() {
         }
     }
 
+    spec.describe(fw, "a copy of a task") {
+        spec.it("is right after it, with all it has but its number") callback {
+            b = three()
+            c = duplicate(b, 1)
+            spec.assert_str_eq(c.title, "Plan (copy)", "its title")
+            spec.assert_str_eq(ids(column(b, "doing")), "1 4", "after it")
+            c.tags.push("x")
+            spec.assert_true(find_task(b, 1).tags.len != c.tags.len, "and its own tags")
+        }
+    }
+
     spec.describe(fw, "moving a task") {
         spec.it("puts it before another") callback {
             b = three()

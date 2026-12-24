@@ -26,6 +26,7 @@
 exports (
     works_by_key, takes_keys, key_name, open_choices, open_menu_over,
     open_over, close_over, rect_in_layer, tip_shows, tip_goes,
+    on_look_change,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
@@ -88,6 +89,8 @@ struct Desktop {
     status: string[]    // but the clock, which is shown with it
     clock: string
     short_clock: string
+    look_change: fn
+    looks_change: bool
     tip: Widget         // the hint that shows
     over: Widget        // what has every press and key until it is done
     over_key: fn
@@ -1003,6 +1006,14 @@ look_changed(d: *Desktop) {
     close_launcher(d)
     show_toasts(d)
     paint_all(d)
+    if d.looks_change { call(d.look_change) }
+}
+
+// Whoever keeps the look hears of each change of it.
+on_look_change(_ctx: ptr, cb: @keep fn) {
+    d = _ctx as *Desktop
+    d.look_change = cb
+    d.looks_change = true
 }
 
 // The wallpaper is one, behind the bars too: the part of it from `from` down,

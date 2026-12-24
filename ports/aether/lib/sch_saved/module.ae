@@ -1,0 +1,189 @@
+// sch_saved: the look that was chosen, kept from one run to the next: the
+// style, the palette, the colors and numbers changed by hand and the texts'
+// sizes. The file is plain lines, and std.recoverable keeps the one before
+// it, so that neither a crash nor a file that was cut short loses it.
+//
+//   schevana-look 1
+//   style mac
+//   palette nord
+//   color accent ff9e64
+//   size ui 15
+//
+// It is ~/.schevana-in-aether, or what SCHEVANA_LOOK names; SCHEVANA_LOOK=none
+// reads and keeps nothing.
+
+exports (look_as_text, take_look, look_check, saved_look, save_look, look_path)
+
+import std.os
+import std.recoverable
+import std.string
+import sch_core (*)
+import sch_look
+import sch_style (use_style, refresh_colors)
+import sch_theme
+
+const FIRST: string = "schevana-look "
+const VERSION: int = 1
+
+look_path() -> string {
+    named = os.getenv("SCHEVANA_LOOK")
+    if named != null && named != "" { return if named == "none" { "" } else { named } }
+    home = os.getenv("HOME")
+    return if home == null || home == "" { "" } else { "${home}/.schevana-in-aether" }
+}
+
+// The look in use, as the file has it.
+look_as_text() -> string {
+    out = "${FIRST}${VERSION}\nstyle ${sch_look.look()}\npalette ${sch_theme.theme_palette()}\n"
+    keys, colors = sch_theme.own_colors()
+    for (i = 0; i < keys.len; i++) {
+        out = "${out}color ${keys[i]} ${hex_text(colors[i])}\n"
+    }
+    names, values = sch_look.own_numbers()
+    for (i = 0; i < names.len; i++) { out = "${out}number ${names[i]} ${values[i]}\n" }
+    for face in ["ui", "mono"] {
+        out = "${out}size ${face} ${sch_theme.theme_font_size(face)}\n"
+    }
+    return out
+}
+
+// The words of a line.
+words(line: string) -> string[] {
+    out = make([]string, 0)
+    parts = string.split(line, " ")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        w = string.array_get(parts, i)
+        if w != "" { out.push(string.copy(w)) }
+    }
+    return out
+}
+lines_of(text: string) -> string[] {
+    out = make([]string, 0)
+    parts = string.split(text, "\n")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        out.push(string.copy(string.array_get(parts, i)))
+    }
+    return out
+}
+
+// Whether a line is one of a look's, with what it names there to be had. A
+// style that is gone is no damage, and is passed over.
+is_line(w: string[]) -> bool {
+    if w.len == 0 { return true }
+    match w[0] {
+        "style" -> { return w.len == 2 }
+        "palette" -> { return w.len == 2 }
+        "color" -> { return w.len == 3 && hex_of(w[2]) >= 0 }
+        "number" -> { return w.len == 3 && is_number(w[2]) }
+        "size" -> {
+            if w.len != 3 || !is_number(w[2]) { return false }
+            n, _e = string.to_float(w[2])
+            return n >= 6.0 && n <= 72.0
+        }
+        _ -> { }
+    }
+    return false
+}
+is_number(s: string) -> bool {
+    _n, err = string.to_float(s)
+    return err == ""
+}
+hex_text(c: int) -> string {
+    digits = "0123456789abcdef"
+    out = ""
+    for (by = 20; by >= 0; by -= 4) {
+        d = (c >> by) & 15
+        out = "${out}${string.substring(digits, d, d + 1)}"
+    }
+    return out
+}
+// Six hex digits as a color, or -1.
+hex_of(s: string) -> int {
+    if string.length(s) != 6 { return -1 }
+    out = 0
+    for c in letters_of(s) {
+        d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+        if d < 0 { return -1 }
+        out = 16 * out + d
+    }
+    return out
+}
+
+// What std.recoverable asks of a text: GOOD, DAMAGED, or NEWER for one that a
+// later version wrote. The last line ends, or the file was cut short.
+look_check(text: string) -> int {
+    if string.starts_with(text, FIRST) != 1 { return recoverable.DAMAGED }
+    ls = lines_of(text)
+    version, err = string.to_int(string.substring(ls[0], string.length(FIRST), string.length(ls[0])))
+    if err != "" { return recoverable.DAMAGED }
+    if version > VERSION { return recoverable.NEWER }
+    if string.ends_with(text, "\n") != 1 { return recoverable.DAMAGED }
+    for (i = 1; i < ls.len; i++) {
+        if !is_line(words(ls[i])) { return recoverable.DAMAGED }
+    }
+    return recoverable.GOOD
+}
+
+// Puts a look that was kept in use.
+take_look(text: string) {
+    sch_theme.clear_colors()
+    ls = lines_of(text)
+    // the style first: it brings a palette and sizes, and the rest is over it
+    for l in ls {
+        w = words(l)
+        if w.len == 2 && w[0] == "style" { _s = use_style(w[1]) }
+    }
+    for l in ls {
+        w = words(l)
+        if w.len == 0 { continue }
+        match w[0] {
+            "palette" -> { _p = sch_theme.set_palette(w[1]) }
+            "color" -> { sch_theme.set_color(w[1], hex_of(w[2])) }
+            "number" -> {
+                n, _e = string.to_float(w[2])
+                sch_look.set_look_number(w[1], n)
+            }
+            "size" -> {
+                n, _e = string.to_float(w[2])
+                sch_theme.set_font_size(w[1], n)
+            }
+            _ -> { }
+        }
+    }
+    refresh_colors()
+}
+
+var last: string = ""
+var may_save: bool = true
+
+// Reads the look that was kept and puts it in use. What is wrong with it, or
+// "": then nothing is saved over it in this run.
+saved_look() -> string {
+    path = look_path()
+    if path == "" {
+        may_save = false
+        return ""
+    }
+    text, origin, err = recoverable.read(path, |t: string| { return look_check(t) })
+    if err != "" {
+        may_save = false
+        return err
+    }
+    if origin != recoverable.MISSING {
+        take_look(text)
+        last = look_as_text()
+    }
+    return ""
+}
+
+// Keeps the look in use, if it is another than was kept last.
+save_look() -> string {
+    if !may_save { return "" }
+    now = look_as_text()
+    if now == last { return "" }
+    err = recoverable.write(look_path(), now, |t: string| { return look_check(t) })
+    if err == "" { last = now }
+    return err
+}

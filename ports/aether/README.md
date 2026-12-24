@@ -39,6 +39,9 @@ ae build ports/aether/schevana.ae --lib ports/aether/lib \
 ports/aether/build/schevana
 ```
 
+It begins in the look it had last, which it keeps in `~/.schevana-in-aether`;
+`SCHEVANA_LOOK` names another file, or `none`.
+
 With names after it, it opens those apps: `schevana Life "Boids 3D"`. With
 `--style mac` before them it begins in another style than Spine; Settings and
 the REPL's `(set-style! 'genera)` change it at any time.
@@ -85,6 +88,7 @@ scheme --script tools/aether.ss --all
 | `sch_write` | a text to type in: the toolkit's, or `sch_textbox`, a drawn one with any font | yes |
 | `sch_dialog`, `sch_month` | a question over a window, a calendar, and the month it shows | yes |
 | `sch_popups` | dialogs, calendars, tooltips, banners and radio buttons in the style in use | |
+| `sch_saved` | the look, kept from one run to the next with `std.recoverable` | |
 | `sch_text` | text wrapped in rows as Schevana's editor wraps it | yes |
 | `app_*` | an app each | |
 
@@ -101,7 +105,7 @@ ports/aether/tests/run.sh
   lines, over twenty-one scenarios.
 - **unit**: the window manager, the board, the Lisp, the crew, the clock, the
   notices, a board's lanes, scroll bars, undo,
-  a month.
+  a month, the look's file.
 - **desktop**: the real program, driven by presses, drags and keys.
 
 The oracle doesn't cover Springies' and Boids' own random kicks (Schevana
@@ -133,8 +137,6 @@ even compiled.
 - Paints and compute shaders run on the CPU, on four threads, at half the
   size. Boids 3D takes up to 2000 birds, not 4096.
 - Pipeline shows the drawing's records; there is no GPU tape to show.
-- The look isn't saved. A card of Tasks has no menu, and its List no
-  Updated column.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.
 

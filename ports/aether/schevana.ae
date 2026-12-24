@@ -3,10 +3,14 @@
 //   schevana              opens the Clock and the REPL
 //   schevana Life Rings   opens those apps instead
 //   schevana --style mac  begins in another style, and may name apps too
+//
+// It begins in the look it was last in (sch_saved).
 
 import std.os
 import sch_desktop (*)
 import sch_clock
+import sch_saved (saved_look, save_look)
+import ui (timer_once)
 import sch_core (seed_random)
 import app_clock
 import app_boids
@@ -28,7 +32,13 @@ import app_widgets
 
 main() {
     seed_random(sch_clock.ms_now())
+    wrong = saved_look()
+    if wrong != "" { println("schevana: the look that was kept: ${wrong}") }
     desktop("Schevana", 1200, 800) {
+        // soon, and once for a slider that is dragged
+        on_look_change() callback {
+            _t = timer_once(500) callback { _e = save_look() }
+        }
         app("Clock", 230, 260) callback |p: *Pane| { app_clock.open(p) }
         app("REPL", 660, 440) callback |p: *Pane| { app_repl.open(p) }
         app("Tasks", 1100, 640) callback |p: *Pane| { app_tasks.open(p) }

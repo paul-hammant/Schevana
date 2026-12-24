@@ -38,6 +38,7 @@ made(b: *Board, key: string) -> Column {
             column(key, "Assignee", fmin(9.0 * font_line_height(f), in2 + 24.0 + widest(names, f)))
         }
         "due" -> column(key, "Due", in2 + text_width("Nov 15, 2026", f))
+        "updated" -> column(key, "Updated", in2 + text_width("Oct 31, 14:02", font("ui-small")))
         _ -> column(key, if key == "task" { "Task" } else { "Title" }, 0.0)
     }
 }
@@ -71,8 +72,8 @@ fitted(b: *Board, w: float, keys: string[], drops: string[]) -> Column[] {
 
 list_columns(b: *Board, w: float) -> Column[] {
     return fitted(b, w, strings(["id", "title", "status", "priority", "kind",
-                                 "assignee", "due"]),
-                  strings(["kind", "due", "assignee", "priority", "status"]))
+                                 "assignee", "due", "updated"]),
+                  strings(["updated", "kind", "due", "assignee", "priority", "status"]))
 }
 tree_columns(b: *Board, w: float) -> Column[] {
     return fitted(b, w, strings(["task", "status", "priority", "assignee", "due"]),
@@ -122,6 +123,11 @@ draw_cell(x: float, y: float, w: float, h: float, flags: string[], t: *Task,
                 words(if aw > 0.0 { px + aw + 8.0 } else { px }, ty, px + cw,
                       t.assignee, ink("text-dim"))
             }
+        }
+        "updated" -> {
+            small = font("ui-small")
+            _e = draw_text(px, y + (h - font_line_height(small)) / 2.0,
+                           sch_tasks.time_label(t.updated), ink("text-faint"), small)
         }
         _ -> {
             if t.due != NO_DATE {

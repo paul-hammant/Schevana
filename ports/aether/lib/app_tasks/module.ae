@@ -17,6 +17,8 @@ import sch_kit (*)
 import sch_tasks
 import sch_tasks (Board, Task, Filter, Node, NO_DATE)
 import sch_dialog (ask, pick_date)
+import sch_menu
+import sch_menu (Entry)
 import sch_backlog
 import sch_task_board (*)
 import sch_table (*)
@@ -226,12 +228,40 @@ show_board(v: *View) {
         ui.style_weight(board_canvas(b), 1)
         on_choose(b) callback |id: int| { select(v, id) }
         on_edit(b) callback |id: int| { edit_title(v, id) }
+        on_menu(b) callback |id: int, x: float, y: float| {
+            task_menu(v, id, board_canvas(b), x, y)
+        }
         on_add(b) callback |status: string| { add(v, status) }
         on_drop(b) callback |id: int, status: string, before: int| {
             move_task(v, id, status, before)
         }
     }
     refresh(v.cards as *TaskBoard, v.filter, v.selected)
+}
+
+// What can be done to a task, at a place of the canvas that shows it.
+task_menu(v: *View, row_id: int, canvas: Widget, x: float, y: float) {
+    select(v, row_id)
+    id = v.selected
+    t = sch_tasks.find_task(v.board, id)
+    items = make([]Entry, 0)
+    items.push(sch_menu.entry("Open", "", || { edit_title(v, id) }))
+    items.push(sch_menu.separator())
+    for s in sch_tasks.statuses() {
+        to = s
+        if s != t.status {
+            items.push(sch_menu.entry("Move to ${sch_tasks.status_title(s)}", "", || {
+                move_task(v, id, to, 0)
+            }))
+        }
+    }
+    items.push(sch_menu.separator())
+    items.push(sch_menu.entry("Duplicate", "", || {
+        select(v, sch_tasks.duplicate(v.board, id).id)
+    }))
+    items.push(sch_menu.separator())
+    items.push(sch_menu.entry("Delete…", "", || { ask_delete(v, id) }))
+    open_menu_over(canvas, x as int, y as int, items)
 }
 
 edit_title(v: *View, id: int) {
@@ -273,6 +303,9 @@ show_table(v: *View) {
         on_twist(t) callback |id: int| {
             toggle_branch(v, id)
             v.stale = true
+        }
+        on_row_menu(t) callback |id: int, x: float, y: float| {
+            task_menu(v, id, table_canvas(t), x, y)
         }
         on_sort(t) callback |k: string| {
             if v.shows == "List" { sort_by(v, k) }
@@ -422,6 +455,7 @@ show_details(v: *View, t: *Task) {
     v.title = field(side, "Title", "plain") callback |s: string| {
         if s != t.title {
             t.title = s
+            sch_tasks.touch(t)
             // the card says so once the typing stops: a new side would take
             // the keyboard from this field
             sketch_title(v)
@@ -434,11 +468,13 @@ show_details(v: *View, t: *Task) {
     }
     pick_row(side, "Kind", sch_tasks.kinds(), sch_task_cells.named(sch_tasks.kinds()), t.kind) callback |s: string| {
         t.kind = s
+        sch_tasks.touch(t)
         v.stale = true
     }
     pick_row(side, "Priority", sch_tasks.priorities(),
              sch_task_cells.named(sch_tasks.priorities()), t.priority) callback |s: string| {
         t.priority = s
+        sch_tasks.touch(t)
         v.stale = true
     }
     hstack(side, 6) {
@@ -448,6 +484,7 @@ show_details(v: *View, t: *Task) {
         due = date_button("Due", if t.due == NO_DATE { "" } else { sch_tasks.due_label(t, now) }) callback |under: Widget| {
             pick_date(under, t.due) callback |day: int| {
                 t.due = day
+                sch_tasks.touch(t)
                 v.stale = true
             }
         }
@@ -456,7 +493,10 @@ show_details(v: *View, t: *Task) {
     hstack(side, 6) {
         name = faintly("Assignee")
         ui.style_width(name, 64)
-        who = field("Nobody", "plain") callback |s: string| { t.assignee = s }
+        who = field("Nobody", "plain") callback |s: string| {
+            t.assignee = s
+            sch_tasks.touch(t)
+        }
         field_grows(who)
         field_set(who, t.assignee)
     }
@@ -470,6 +510,7 @@ show_details(v: *View, t: *Task) {
         switch_row(side, t.checks[i].text, t.checks[i].done) callback |on: int| {
             if (on != 0) != t.checks[at].done {
                 sch_tasks.toggle_check(t, at)
+                sch_tasks.touch(t)
                 v.stale = true
             }
         }

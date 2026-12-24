@@ -19,7 +19,8 @@ exports (
     priorities, status_title, title_of, matches, any_filter, blockers, blocks,
     open_blockers, done_note, cycle_of, names, tags, tag_of, words_of, due_label,
     is_overdue, checks_done, label_of, set_status, toggle_check, board_order,
-    today, neighbor, rank, NO_DATE, Node, forest, sorted_by
+    today, neighbor, rank, NO_DATE, touch, time_label,
+    duplicate, Node, forest, sorted_by
 )
 
 import std.heap
@@ -42,6 +43,7 @@ struct Task {
     due: int
     checks: Check[]
     waits: int[]
+    updated: long       // when it was last changed, in seconds, by the clock here
 }
 
 // The tasks, in board order within each column. An id is never used again.
@@ -54,6 +56,45 @@ new_board() -> *Board {
     b.tasks = make([]ptr, 0)
     b.next_id = 1
     return b
+}
+
+// Seconds since 1970 as the clock on the wall counts them.
+seconds_here() -> long {
+    at = sch_clock.here()
+    let day: long = civildate.date_of(at.year, at.month, at.day)
+    return day * 86400 + at.at.hour * 3600 + at.at.minute * 60 + at.at.second
+}
+// Notes that a task was changed now.
+touch(t: *Task) { t.updated = seconds_here() }
+
+// "Dec 24, 09:05"
+time_label(seconds: long) -> string {
+    _y, m, d = civildate.date_ymd((seconds / 86400) as int)
+    minutes = ((seconds % 86400) / 60) as int
+    return "${MONTHS[m - 1]} ${d}, ${pad2(minutes / 60)}:${pad2(minutes % 60)}"
+}
+
+// A task like another, right after it.
+duplicate(b: *Board, id: int) -> *Task {
+    t = find_task(b, id)
+    c = new_task(b, "${t.title} (copy)")
+    c.about = t.about
+    c.status = t.status
+    c.kind = t.kind
+    c.priority = t.priority
+    c.assignee = t.assignee
+    c.due = t.due
+    for g in t.tags { c.tags.push(g) }
+    for k in t.checks { c.checks.push(k) }
+    for w in t.waits { c.waits.push(w) }
+    out = make([]ptr, 0)
+    for p in b.tasks {
+        if (p as *Task).id == c.id { continue }
+        out.push(p)
+        if (p as *Task).id == id { out.push(c as ptr) }
+    }
+    b.tasks = out
+    return c
 }
 
 // ---- a task, and what is said of it in its block
@@ -72,6 +113,7 @@ new_task(b: *Board, title: string) -> *Task {
     t.checks = make([]Check, 0)
     t.waits = make([]int, 0)
     t.due = NO_DATE
+    t.updated = seconds_here()
     b.tasks.push(t as ptr)
     return t
 }
@@ -191,6 +233,7 @@ place(b: *Board, id: int, s: string, before: int) {
     t = find_task(b, id)
     if t == null || id == before { return }
     t.status = one_of(statuses(), s, "status")
+    touch(t)
     rest = make([]ptr, 0)
     for p in b.tasks { if (p as *Task).id != id { rest.push(p) } }
     at = rest.len
@@ -447,6 +490,8 @@ number_in(t: *Task, key: string) -> int {
         "kind" -> rank(kinds(), t.kind)
         "priority" -> rank(priorities(), t.priority)
         "due" -> t.due
+        // (seconds since 2020 are an int's)
+        "updated" -> (t.updated - 1577836800) as int
         _ -> t.id
     }
 }

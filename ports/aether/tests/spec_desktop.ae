@@ -441,6 +441,26 @@ main() {
             settle()
             spec.assert_true(named_like("In progress") != 0, "it is there")
         }
+        spec.it("has a menu for each card, which moves it or makes another") callback {
+            at = f(named_like("Board: TASK"), "canvas")
+            n = tasks_shown()
+            uidriver.post_ok("/canvas/${at}/rightclick?x=60&y=70", "the first card")
+            settle()
+            spec.assert_true(named("Menu: Open") != 0, "its menu")
+            for _i in [1, 2, 3, 4] { press("Down") }
+            spec.assert_true(named("Menu: Duplicate") != 0, "over the lines between")
+            press("Return")
+            settle()
+            spec.assert_eq(tasks_shown(), n + 1, "one more")
+            press("Delete")
+            settle()
+            press("Right")
+            press("Return")
+            settle()
+            spec.assert_eq(tasks_shown(), n, "and it is gone again")
+            uidriver.post_ok("/canvas/${at}/click?x=300&y=170", "the one that was moved")
+            settle()
+        }
         spec.it("is a list too, sorted by the heading that is pressed") callback {
             press("v")
             settle()

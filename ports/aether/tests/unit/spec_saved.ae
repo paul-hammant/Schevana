@@ -1,0 +1,74 @@
+// spec_saved: the look is as it was after a run, whatever befell its file.
+import std.spec
+import std.fs
+import std.recoverable
+import std.string
+import sch_look
+import sch_saved (*)
+import sch_style (use_style)
+import sch_theme
+
+// Another look than the one a run begins with.
+mine() -> string {
+    _s = use_style("cadr")
+    _p = sch_theme.set_palette("nord")
+    sch_theme.set_color("accent", 0xff9e64)
+    sch_theme.set_font_size("mono", 17.0)
+    return look_as_text()
+}
+begins() {
+    sch_theme.clear_colors()
+    _s = use_style("spine")
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a look") {
+        spec.it("comes back from its text as it was") callback {
+            text = mine()
+            begins()
+            spec.assert_true(look_as_text() != text, "another in between")
+            take_look(text)
+            spec.assert_str_eq(look_as_text(), text, "the same again")
+            spec.assert_str_eq(sch_look.look(), "cadr", "its style")
+            begins()
+        }
+        spec.it("is taken without a style that there is none of") callback {
+            take_look("schevana-look 1\nstyle motif\npalette nord\n")
+            spec.assert_str_eq(sch_look.look(), "spine", "the one it had")
+            spec.assert_str_eq(sch_theme.theme_palette(), "nord", "and the rest")
+            begins()
+        }
+    }
+    spec.describe(fw, "a look's file") {
+        spec.it("is damaged when it was cut short, or holds something else") callback {
+            text = mine()
+            begins()
+            spec.assert_eq(look_check(text), recoverable.GOOD, "whole")
+            cut = string.substring(text, 0, string.length(text) - 4)
+            spec.assert_eq(look_check(cut), recoverable.DAMAGED, "cut short")
+            spec.assert_eq(look_check(""), recoverable.DAMAGED, "empty")
+            spec.assert_eq(look_check("schevana-look 1\ncolor accent red\n"), recoverable.DAMAGED, "no color")
+            spec.assert_eq(look_check("schevana-look 1\nsize ui 900\n"), recoverable.DAMAGED, "no size")
+        }
+        spec.it("of a later version is left alone") callback {
+            spec.assert_eq(look_check("schevana-look 2\nglow 7\n"), recoverable.NEWER, "newer")
+        }
+        spec.it("is behind the one that was damaged") callback {
+            check = |t: string| { return look_check(t) }
+            dir, _e = fs.make_temp_dir("", "look")
+            path = "${dir}/look"
+            text = mine()
+            begins()
+            _w = recoverable.write(path, text, check)
+            _x = recoverable.write(path, look_as_text(), check)
+            _y = fs.write(path, "schevana-lo")
+            back, origin, err = recoverable.read(path, check)
+            spec.assert_str_eq(err, "", "no error")
+            spec.assert_eq(origin, recoverable.PREVIOUS, "the copy before")
+            spec.assert_str_eq(back, text, "as it was")
+            _r = fs.remove_tree(dir)
+        }
+    }
+    return spec.run_summary(fw)
+}

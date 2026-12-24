@@ -9,7 +9,7 @@
 //   refresh(b, filter, selected)
 
 exports (
-    TaskBoard, task_board, on_choose, on_edit, on_add, on_drop, refresh,
+    TaskBoard, task_board, on_choose, on_edit, on_add, on_drop, on_menu, refresh,
     board_canvas
 )
 
@@ -52,6 +52,7 @@ struct TaskBoard {
     edit: fn
     add: fn
     drop: fn
+    menu: fn
 }
 
 nothing_yet() { }
@@ -72,6 +73,7 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
     b.edit = || { nothing_yet() }
     b.add = || { nothing_yet() }
     b.drop = || { nothing_yet() }
+    b.menu = || { nothing_yet() }
     b.cid = ui.canvas_create(_ctx, LEAST, LEAST)
     ui.canvas_on_resize(b.cid) callback |cw: float, ch: float| {
         b.w = cw
@@ -82,6 +84,10 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
     ui.canvas_on_double_click(b.cid) callback |x: float, y: float| {
         id = card_under(b, x, y)
         if id != 0 { call(b.edit, id) }
+    }
+    ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
+        id = card_under(b, x, y)
+        if id != 0 { call(b.menu, id, x, y) }
     }
     ui.canvas_on_move(b.cid) callback |x: float, y: float| { move(b, x, y) }
     ui.canvas_on_release(b.cid) callback |x: float, y: float| {
@@ -106,6 +112,8 @@ on_choose(b: *TaskBoard, cb: @keep fn) { b.choose = cb }
 on_edit(b: *TaskBoard, cb: @keep fn) { b.edit = cb }
 on_add(b: *TaskBoard, cb: @keep fn) { b.add = cb }
 on_drop(b: *TaskBoard, cb: @keep fn) { b.drop = cb }
+// A right press on a card, at a place of the canvas.
+on_menu(b: *TaskBoard, cb: @keep fn) { b.menu = cb }
 board_canvas(b: *TaskBoard) -> Widget { return ui.canvas_widget(b.cid) }
 
 // Shows the tasks as they are now, those the filter lets through, with one
