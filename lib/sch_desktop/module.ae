@@ -28,7 +28,7 @@ exports (
     open_over, close_over, rect_in_layer, tip_shows, tip_goes,
     on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
-    content, surface, each, each_frame, on_keys, on_press, on_move,
+    content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
     repaint, close_pane, set_title, focus_pane, launch, open_beside,
     look_changed, panes, pane_title, pane_app, pane_state, app_names,
@@ -879,10 +879,24 @@ surface_id(p: *Pane) -> int { return p.canvas }
 // to be painted again (repaint).
 surface(_ctx: ptr, paint: @keep fn) {
     p = _ctx as *Pane
+    surface_in(p, p.hold as int, paint)
+}
+
+// A drawing over a widget that fills the window, as a view that the GPU
+// draws: below makes it, in the context it is given.
+surface_over(_ctx: ptr, below: fn, paint: @keep fn) {
+    p = _ctx as *Pane
+    pile = ui.zstack(p.hold as int)
+    ui.style_weight(pile, 1)
+    call(below, pile as int)
+    surface_in(p, pile as int, paint)
+}
+
+surface_in(p: *Pane, _ctx: ptr, paint: @keep fn) {
     l, t, r, b = frame_insets(frame_of(p))
     w = p.win.w - (l + r) as int
     h = p.win.h - (t + b) as int
-    p.canvas = ui.canvas_create(p.hold as int, w, h)
+    p.canvas = ui.canvas_create(_ctx, w, h)
     p.cw = w as float
     p.ch = h as float
     p.paint = paint

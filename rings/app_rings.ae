@@ -1,6 +1,7 @@
 // app_rings: Rings, from (demo rings): six paints, each a function of a
-// pixel. Schevana gives them to the GPU; here the translated paints fill a
-// picture of half the size, which is drawn smoothed.
+// pixel, which the GPU runs, as Schevana's does. Where there is none, the same
+// functions fill a picture of half the size on the CPU's threads, which is
+// drawn smoothed.
 
 exports (open)
 
@@ -11,7 +12,10 @@ import sch_draw (*)
 import sch_desktop (*)
 import sch_clock
 import sch_crew (*)
+import ae3d.gpu
 import rings.rings
+import rings.rings_shader (rings_shader)
+import sch_gpu (*)
 
 struct Show {
     began: long
@@ -19,6 +23,7 @@ struct Show {
     mouse_x: float
     mouse_y: float
     pix: ptr[]
+    view: *GpuView      // or null, for the CPU
 }
 
 const FINE: int = 2
@@ -32,6 +37,35 @@ name_of(i: int) -> string {
         4 -> "Cells"
         _ -> "Fire"
     }
+}
+
+// The words over the paints and below them.
+const FOOT: float = 24.0
+const GAP: float = 4.0
+
+seconds(s: *Show) -> float { return (sch_clock.ms_now() - s.began) as float / 1000.0 }
+
+title_at(x: float, y: float, i: int) {
+    bold = font_of("sans-serif", 14, "bold")
+    draw_text(x + 11.0, y + 9.0, name_of(i), rgb(0), bold)
+    draw_text(x + 10.0, y + 8.0, name_of(i), rgb(0xffffff), bold)
+}
+
+// ---- on the GPU
+
+// Gives the shader what it is to show now, in the screen's own pixels.
+give(s: *Show, width: float) {
+    v = s.view
+    w, h = gpu_size(v)
+    k = w as float / fmax(width, 1.0)
+    _a = gpu.set_int(v.shader, "wide", w)
+    _b = gpu.set_int(v.shader, "high", h)
+    _c = gpu.set_int(v.shader, "foot", (k * FOOT) as int)
+    _d = gpu.set_int(v.shader, "gap", (k * GAP) as int)
+    _e = gpu.set_int(v.shader, "alone", s.alone)
+    _f = gpu.set_float(v.shader, "t", seconds(s))
+    _g = gpu.set_float(v.shader, "mx", k * s.mouse_x)
+    _h = gpu.set_float(v.shader, "my", k * s.mouse_y)
 }
 
 // The paint i over a box, t seconds in. The pointer moves the ripples'
@@ -58,9 +92,6 @@ tile(s: *Show, i: int, x: float, y: float, w: float, h: float, t: float) {
         }
     }
     draw_picture(p.bytes, pw, ph, x, y, w, h)
-    bold = font_of("sans-serif", 14, "bold")
-    draw_text(x + 11.0, y + 9.0, name_of(i), rgb(0), bold)
-    draw_text(x + 10.0, y + 8.0, name_of(i), rgb(0xffffff), bold)
 }
 
 open(p: *Pane) {
@@ -70,26 +101,40 @@ open(p: *Pane) {
     s.mouse_x = -1.0
     s.pix = make([]ptr, 0)
     for (i = 0; i < 6; i++) { s.pix.push(heap.new(Picture) as ptr) }
-    content(p) {
-        surface() callback |w: float, h: float| {
-            t = (sch_clock.ms_now() - s.began) as float / 1000.0
-            fill_box(0.0, 0.0, w, h, rgb(0x101018))
-            if s.alone >= 0 {
-                tile(s, s.alone, 0.0, 0.0, w, h - 24.0, t)
-            } else {
-                tw = (w - 8.0) / 3.0
-                th = (h - 28.0) / 2.0
-                for (i = 0; i < 6; i++) {
-                    tile(s, i, (i % 3) * (tw + 4.0), (i / 3) * (th + 4.0), tw,
-                         th, t)
-                }
+    paint = |w: float, h: float| {
+        painted_here = s.view == null || gpu_failed(s.view) != ""
+        if painted_here { fill_box(0.0, 0.0, w, h, rgb(0x101018)) }
+        if s.alone >= 0 {
+            if painted_here { tile(s, s.alone, 0.0, 0.0, w, h - FOOT, seconds(s)) }
+            title_at(0.0, 0.0, s.alone)
+        } else {
+            tw = (w - 2.0 * GAP) / 3.0
+            th = (h - FOOT - GAP) / 2.0
+            for (i = 0; i < 6; i++) {
+                x = (i % 3) * (tw + GAP)
+                y = (i / 3) * (th + GAP)
+                if painted_here { tile(s, i, x, y, tw, th, seconds(s)) }
+                title_at(x, y, i)
             }
-            says = if s.alone >= 0 { "0 or Escape: all six" } else {
-                "Six paints in the shader language.   1-6: one alone." }
-            draw_text(10.0, h - 20.0, says, rgb(0xb8b8c8),
-                      font_of("sans-serif", 14, "bold"))
         }
-        each(33) callback { repaint(p) }
+        says = if s.alone >= 0 { "0 or Escape: all six" } else {
+            "Six paints in the shader language.   1-6: one alone." }
+        draw_text(10.0, h - 20.0, says, rgb(0xb8b8c8), font_of("sans-serif", 14, "bold"))
+    }
+    content(p) {
+        if gpu_here() {
+            surface_over(|_ctx: ptr| {
+                s.view = gpu_view(_ctx, rings_shader(1, 1, 0, 0, -1, 0.0, -1.0, -1.0))
+                before_each(s.view) callback {
+                    width, _h = pane_size(p)
+                    give(s, width)
+                }
+            }) callback |w: float, h: float| { call(paint, w, h) }
+        } else {
+            surface() callback |w: float, h: float| { call(paint, w, h) }
+        }
+        if s.view != null { each(16) callback { if gpu_failed(s.view) == "" { gpu_draw(s.view) } } }
+        each(33) callback { if s.view == null || gpu_failed(s.view) != "" { repaint(p) } }
         on_move() callback |x: float, y: float| {
             s.mouse_x = x
             s.mouse_y = y
@@ -97,6 +142,7 @@ open(p: *Pane) {
         on_keys() callback |k: string| {
             for (i = 0; i < 6; i++) { if k == "${i + 1}" { s.alone = i } }
             if k == "0" || k == "escape" { s.alone = -1 }
+            repaint(p)
         }
     }
 }
