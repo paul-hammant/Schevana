@@ -1,9 +1,8 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
-2026-12-24, with Aether 0.1026.0 and aether-ui at `6ab7fbe`; what is said of
-Aether's `feat/schevana-grove-batch` is of `ba5d4f1`. What has been fixed is
-taken out: the history of this file has it.
+2026-12-24, with Aether 0.1027.0, aether-ui at `a9e3fc0` and ae3d at `1044cb5`.
+What has been fixed is taken out: the history of this file has it.
 
 ## Aether: bugs
 
@@ -37,8 +36,7 @@ taken out: the history of this file has it.
 - **Of two modules imported whole that export the same name, the one imported
   first is called**, with no word of it. With `import one (*)` and
   `import two (*)`, swapping the two lines changes what the program does.
-- **`int?[]` still fails in the C compiler on the batch branch**, in two ways.
-  (In 0.1026.0 it can't be written at all.) This gives `unknown type name
+- **`int?[]` still fails in the C compiler**, in two ways. This gives `unknown type name
   'ae_opt_int'`; with a function before it that returns an `int?`, it gives
   `incompatible types when assigning to type 'ae_opt_int' from type 'int'`, at
   the `push`.
@@ -53,17 +51,19 @@ taken out: the history of this file has it.
   ```
 - **`call(g) as *P`, of an untyped `fn`, cuts the pointer to an int and
   crashes**, with a warning of the C compiler's alone. `let q: *P = call(g)` is
-  right. The batch branch refuses the untyped result in other places, not
-  under a cast.
+  right. The untyped result is refused in other places, not under a cast.
+
+## Aether: missing
+
+- **A program can't have a variable for each thread.** A module's `var` is every
+  thread's. `std` has thread-locals of its own, but a program that runs one
+  interpreter on several threads must call `pthread_getspecific` by `extern`, as
+  `sch_lisp` does, which isn't Windows'. A `@thread_local var` would do.
 
 ## Aether: the guide
 
 - The guide to closures says that they capture by value. Closures share a
   local that one of them sets, which is what a program wants of them.
-- **A program can't have a variable for each thread.** A module's `var` is every
-  thread's. `std` has thread-locals of its own, but a program that runs one
-  interpreter on several threads must call `pthread_getspecific` by `extern`, as
-  `sch_lisp` does, which isn't Windows'. A `@thread_local var` would do.
 
 ## aether-ui: bugs
 
@@ -74,17 +74,10 @@ taken out: the history of this file has it.
 
 ## aether-ui: missing
 
-- Canvas text can't be turned. The titles up the windows' sides are drawn from
-  the glyphs' outlines.
 - A canvas has an accessible name but no text or caret to tell of, so a drawn
   field can't be read aloud or edited by a screen reader's keys.
-- A canvas can't be asked its size: whoever draws on it keeps what
-  `canvas_on_resize` said last.
-- A `scrollview` can't be asked or told how far it is scrolled, nor to hide its
-  bar, so a page can't have a scroll bar drawn in the style of the rest.
 - The pointer's real motion is ignored while the driver is on, so what follows
   it (hover, a drag) can be driven only through the canvas's own routes.
-
 - **`gpuview` hands over a view with depth testing on and a depth buffer that
   nobody has cleared (GTK).** A shader over the whole view then draws nothing,
   with no error. The guide could say so, or the view could begin with it off;
