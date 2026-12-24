@@ -118,6 +118,8 @@ SUITES=(
   "pixelated|examples/pixelated_demo|pixelated_demo/spec_pixelated_demo|"
   "submit|examples/submit_demo|submit_demo/spec_submit_demo|"
   "datagrid|examples/datagrid_demo|datagrid_demo/spec_datagrid_demo|"
+  "appearance|examples/appearance_demo|appearance_demo/spec_appearance_demo|"
+  "drawnbar|examples/drawnbar_demo|drawnbar_demo/spec_drawnbar_demo|"
   "sheet|examples/sheet_demo|sheet_demo/spec_sheet_demo|"
   "timer|examples/timer_demo|timer_demo/spec_timer_demo|"
   "settle|examples/settle_demo|settle_demo/spec_settle_demo|"

@@ -920,6 +920,9 @@ static void aeui_label_hook_snapshot(void) {
     k->snapshot = aeui_label_snapshot;
 }
 
+// Where a GtkLabel draws its text anyway.
+void aether_ui_text_set_middle_impl(int handle) { (void)handle; }
+
 int aether_ui_text_create(const char* text) {
     ensure_gtk_init();
     GtkAccessibleRole nr;
@@ -3710,7 +3713,103 @@ int aether_ui_scrollview_create(void) {
                                     GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_vexpand(scrolled, TRUE);
     gtk_widget_set_hexpand(scrolled, TRUE);
-    return aether_ui_register_widget(scrolled);
+    int h = aether_ui_register_widget(scrolled);
+    g_object_set_data(G_OBJECT(scrolled), "aeui-scrollview", GINT_TO_POINTER(1));
+    return h;
+}
+
+static GtkAdjustment* aeui_scrollview_adj(int handle) {
+    GtkWidget* w = aether_ui_get_widget(handle);
+    if (!w || !g_object_get_data(G_OBJECT(w), "aeui-scrollview")) return NULL;
+    return gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(w));
+}
+static int aeui_adj_range(GtkAdjustment* a) {
+    int r = (int)lround(gtk_adjustment_get_upper(a) - gtk_adjustment_get_page_size(a));
+    return r > 0 ? r : 0;
+}
+int aether_ui_scrollview_pos_impl(int handle) {
+    GtkAdjustment* a = aeui_scrollview_adj(handle);
+    return a ? (int)lround(gtk_adjustment_get_value(a)) : -1;
+}
+int aether_ui_scrollview_range_impl(int handle) {
+    GtkAdjustment* a = aeui_scrollview_adj(handle);
+    return a ? aeui_adj_range(a) : -1;
+}
+
+// Content added this turn is in the range only once it has been allocated:
+// the place asked for is asked for again over the next frames.
+typedef struct { int y, frames; } AeuiScrollWant;
+static gboolean aeui_scroll_want_tick(GtkWidget* w, GdkFrameClock* fc, gpointer data) {
+    (void)fc;
+    AeuiScrollWant* want = (AeuiScrollWant*)data;
+    GtkAdjustment* a = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(w));
+    gtk_adjustment_set_value(a, want->y);
+    if (++want->frames < 3) return G_SOURCE_CONTINUE;
+    g_object_set_data(G_OBJECT(w), "aeui-scroll-tick", NULL);
+    return G_SOURCE_REMOVE;
+}
+void aether_ui_scrollview_scroll_to_impl(int handle, int y) {
+    GtkAdjustment* a = aeui_scrollview_adj(handle);
+    if (!a) return;
+    if (y < 0) y = 0;
+    GtkWidget* w = aether_ui_get_widget(handle);
+    guint old = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "aeui-scroll-tick"));
+    if (old) gtk_widget_remove_tick_callback(w, old);
+    g_object_set_data(G_OBJECT(w), "aeui-scroll-tick", NULL);
+    int late = y > aeui_adj_range(a);
+    gtk_adjustment_set_value(a, y);
+    if (!late) return;
+    AeuiScrollWant* want = g_new0(AeuiScrollWant, 1);
+    want->y = y;
+    g_object_set_data(G_OBJECT(w), "aeui-scroll-tick",
+        GUINT_TO_POINTER(gtk_widget_add_tick_callback(w, aeui_scroll_want_tick, want, g_free)));
+}
+void aether_ui_scrollview_bar_impl(int handle, int shown) {
+    if (!aeui_scrollview_adj(handle)) return;
+    // EXTERNAL: scrolls as before, with no bar.
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(aether_ui_get_widget(handle)),
+                                   GTK_POLICY_AUTOMATIC, shown ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL);
+}
+
+// on_scroll, told from an idle: the adjustment changes inside an allocation.
+typedef struct { AeClosure* cb; int pos, range; guint idle; int handle; } AeuiScrollHook;
+static void aeui_scroll_hook_free(gpointer data) {
+    AeuiScrollHook* k = (AeuiScrollHook*)data;
+    if (k->idle) g_source_remove(k->idle);
+    aeui_release_boxed(k->cb, NULL);
+    g_free(k);
+}
+static gboolean aeui_scroll_hook_tell(gpointer data) {
+    AeuiScrollHook* k = (AeuiScrollHook*)data;
+    k->idle = 0;
+    int pos = aether_ui_scrollview_pos_impl(k->handle), range = aether_ui_scrollview_range_impl(k->handle);
+    if (pos < 0 || (pos == k->pos && range == k->range)) return G_SOURCE_REMOVE;
+    k->pos = pos;
+    k->range = range;
+    if (k->cb && k->cb->fn) ((void(*)(void*, intptr_t, intptr_t))k->cb->fn)(k->cb->env, pos, range);
+    return G_SOURCE_REMOVE;
+}
+static void aeui_scroll_hook_moved(GtkAdjustment* a, gpointer scrolled) {
+    (void)a;
+    AeuiScrollHook* k = (AeuiScrollHook*)g_object_get_data(G_OBJECT(scrolled), "aeui-scroll-hook");
+    // Ahead of the frame's own work, so what is drawn from it is not a frame behind.
+    if (k && !k->idle) k->idle = g_idle_add_full(G_PRIORITY_HIGH_IDLE, aeui_scroll_hook_tell, k, NULL);
+}
+void aether_ui_scrollview_on_scroll_impl(int handle, void* boxed) {
+    GtkAdjustment* a = aeui_scrollview_adj(handle);
+    if (!a) { aeui_release_boxed(boxed, NULL); return; }
+    GtkWidget* w = aether_ui_get_widget(handle);
+    int had = g_object_get_data(G_OBJECT(w), "aeui-scroll-hook") != NULL;
+    AeuiScrollHook* k = g_new0(AeuiScrollHook, 1);
+    k->cb = (AeClosure*)boxed;
+    k->handle = handle;
+    k->pos = k->range = -1;
+    g_object_set_data_full(G_OBJECT(w), "aeui-scroll-hook", k, aeui_scroll_hook_free);
+    if (!had) {
+        g_signal_connect_object(a, "value-changed", G_CALLBACK(aeui_scroll_hook_moved), w, 0);
+        g_signal_connect_object(a, "changed", G_CALLBACK(aeui_scroll_hook_moved), w, 0);
+    }
+    aeui_scroll_hook_moved(a, w);
 }
 
 // Progressbar
@@ -5722,6 +5821,11 @@ int aether_ui_print_pdf_impl(const char* path, const char* title) {
 }
 
 // Dark mode detection
+#define AEUI_COLOR_SCHEME "gtk-interface-color-scheme"
+static int aeui_has_color_scheme(GtkSettings* s) {
+    return g_object_class_find_property(G_OBJECT_GET_CLASS(s), AEUI_COLOR_SCHEME) != NULL;
+}
+
 int aether_ui_dark_mode_check(void) {
     // Driver override first (POST /appearance?dark=N) so headless specs can
     // steer styles_for_mode without a settings daemon.
@@ -5733,6 +5837,12 @@ int aether_ui_dark_mode_check(void) {
     gboolean dark = FALSE;
     g_object_get(settings, "gtk-application-prefer-dark-theme", &dark, NULL);
     if (dark) return 1;
+    // GTK 4.20's own setting, where the desktop's "dark" arrives.
+    if (aeui_has_color_scheme(settings)) {
+        int scheme = 0;
+        g_object_get(settings, AEUI_COLOR_SCHEME, &scheme, NULL);
+        if (scheme == 2) return 1;   // GTK_INTERFACE_COLOR_SCHEME_DARK
+    }
     // Also check theme name
     char* theme = NULL;
     g_object_get(settings, "gtk-theme-name", &theme, NULL);
@@ -6753,10 +6863,6 @@ void aether_ui_set_focusable_impl(int handle, int on) {
 void aether_ui_focus_impl(int handle) {
     GtkWidget* w = aether_ui_get_widget(handle);
     if (!w) return;
-    // A textarea's handle is its scrolled window's, which can hold the focus
-    // itself: the text is what is typed in.
-    GtkWidget* tv = aeui_textarea_view(handle);
-    if (tv) w = tv;
     // A viewport scrolls to show the widget given the focus. One bigger than
     // the viewport (a datagrid's whole body, focused on a click into it)
     // cannot be shown, and the page jumped to its far corner, the clicked
@@ -7932,8 +8038,12 @@ static void canvas_replay_range(cairo_t* cr, CanvasState* cs,
                 canvas_select_font_family(cr, c->iw, c->font_family);
                 cairo_set_source_rgba(cr, c->r, c->g, c->b, c->a);
                 cairo_set_font_size(cr, c->w);
-                cairo_move_to(cr, c->x, c->y);
+                cairo_save(cr);
+                cairo_translate(cr, c->x, c->y);
+                if (c->a0 != 0.0) cairo_rotate(cr, c->a0 * G_PI / 180.0);
+                cairo_move_to(cr, 0, 0);
                 if (c->text) cairo_show_text(cr, c->text);
+                cairo_restore(cr);
                 cairo_new_path(cr); // show_text leaves a path; clear it
                 break;
             case CANVAS_STROKE_TEXT: {
@@ -7951,9 +8061,13 @@ static void canvas_replay_range(cairo_t* cr, CanvasState* cs,
                 cairo_set_line_width(cr, c->h);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-                cairo_move_to(cr, c->x, c->y);
+                cairo_save(cr);
+                cairo_translate(cr, c->x, c->y);
+                if (c->a0 != 0.0) cairo_rotate(cr, c->a0 * G_PI / 180.0);
+                cairo_move_to(cr, 0, 0);
                 if (c->text) cairo_text_path(cr, c->text);
                 cairo_stroke(cr);   // consumes the path
+                cairo_restore(cr);
                 cairo_set_line_join(cr, pj);
                 cairo_set_line_cap(cr, pc);
                 break;
@@ -9667,6 +9781,14 @@ void aether_ui_canvas_stroke_text_impl(int canvas_id, const char* text,
     });
 }
 
+// Turns the text command just added: its angle rides in a0, unused by text.
+void aether_ui_canvas_turn_text_impl(int canvas_id, double degrees) {
+    CanvasState* cs = get_canvas_state(canvas_id);
+    if (!cs || cs->count < 1) return;
+    CanvasCmd* c = &cs->cmds[cs->count - 1];
+    if (c->type == CANVAS_FILL_TEXT || c->type == CANVAS_STROKE_TEXT) c->a0 = degrees;
+}
+
 // ─── Text metrics ────────────────────────────────────────────────
 //
 // Measurement must work HEADLESS (no window, no canvas) — the layout code
@@ -9831,7 +9953,7 @@ void aether_ui_canvas_clear_impl(int canvas_id) {
         for (int i = 0; i < cs->count; i++) {
             CanvasCmd* c = &cs->cmds[i];
             if (c->font_family) { free(c->font_family); c->font_family = NULL; }
-            if (c->type == CANVAS_FILL_TEXT && c->text) {
+            if ((c->type == CANVAS_FILL_TEXT || c->type == CANVAS_STROKE_TEXT) && c->text) {
                 free(c->text); c->text = NULL;
             }
             if (c->type == CANVAS_DRAW_IMAGE && c->pixels) {
@@ -10579,9 +10701,38 @@ int aether_ui_styled_opacity_impl(int handle) {
 // Real-OS path: GtkSettings' prefer-dark notify → invoke the registered
 // |dark| callback on the GTK thread. Driver path: fire_appearance sets the
 // override and marshals the invoke onto the GTK thread via idle.
+static int aeui_applying_appearance = 0;   // our own change, not the desktop's
 static void on_prefer_dark_notify(GObject* obj, GParamSpec* pspec, gpointer d) {
     (void)obj; (void)pspec; (void)d;
-    aether_ui_appearance_invoke(aether_ui_dark_mode_check());
+    if (!aeui_applying_appearance) aether_ui_appearance_os_changed();
+}
+
+// ui.set_appearance: GtkSettings is the whole display's, so every window and
+// sheet takes it. A theme that is itself a dark one (Adwaita-dark) has to give
+// way for light. reset_property puts the desktop's own values back.
+void aether_ui_appearance_apply_impl(int mode) {
+    ensure_gtk_init();
+    GtkSettings* s = gtk_settings_get_default();
+    if (!s) return;
+    aeui_applying_appearance = 1;
+    gtk_settings_reset_property(s, "gtk-theme-name");
+    if (mode < 0) {
+        gtk_settings_reset_property(s, "gtk-application-prefer-dark-theme");
+        if (aeui_has_color_scheme(s)) gtk_settings_reset_property(s, AEUI_COLOR_SCHEME);
+    } else {
+        if (mode == 0) {
+            char* theme = NULL;
+            g_object_get(s, "gtk-theme-name", &theme, NULL);
+            if (theme && (g_str_has_suffix(theme, "-dark") || g_str_has_suffix(theme, "-Dark"))) {
+                theme[strlen(theme) - 5] = 0;
+                g_object_set(s, "gtk-theme-name", theme, NULL);
+            }
+            g_free(theme);
+        }
+        g_object_set(s, "gtk-application-prefer-dark-theme", mode == 1, NULL);
+        if (aeui_has_color_scheme(s)) g_object_set(s, AEUI_COLOR_SCHEME, mode == 1 ? 2 : 3, NULL);
+    }
+    aeui_applying_appearance = 0;
 }
 
 void aether_ui_watch_appearance_impl(void) {
@@ -10590,8 +10741,11 @@ void aether_ui_watch_appearance_impl(void) {
     watched = 1;
     ensure_gtk_init();
     GtkSettings* settings = gtk_settings_get_default();
-    if (settings)
-        g_signal_connect(settings, "notify::gtk-application-prefer-dark-theme",
+    if (!settings) return;
+    g_signal_connect(settings, "notify::gtk-application-prefer-dark-theme",
+                     G_CALLBACK(on_prefer_dark_notify), NULL);
+    if (aeui_has_color_scheme(settings))
+        g_signal_connect(settings, "notify::" AEUI_COLOR_SCHEME,
                          G_CALLBACK(on_prefer_dark_notify), NULL);
 }
 
@@ -13023,9 +13177,18 @@ void aether_ui_widget_set_child_impl(int parent_handle, int child_handle) {
     /* A face made in some other container (a canvas declared in a stack,
        then given to a button) is moved: the old parent's reference is the
        one the widget lives on, so hold it across the unparent. */
-    g_object_ref(c);
     GtkWidget* cur = gtk_widget_get_parent(c);
-    if (cur) gtk_widget_unparent(c);
+    if (cur == p) return;   // the face it has already
+    g_object_ref(c);
+    /* A button keeps its own pointer to its child, so it is told: unparented
+       behind its back, it measured a widget that was gone, and crashed. */
+    if (cur && GTK_IS_BUTTON(cur) && gtk_button_get_child(GTK_BUTTON(cur)) == c)
+        gtk_button_set_child(GTK_BUTTON(cur), NULL);
+#if AEUI_HAVE_CHECK_BUTTON_CHILD
+    else if (cur && GTK_IS_CHECK_BUTTON(cur) && gtk_check_button_get_child(GTK_CHECK_BUTTON(cur)) == c)
+        gtk_check_button_set_child(GTK_CHECK_BUTTON(cur), NULL);
+#endif
+    else if (cur) gtk_widget_unparent(c);
     if (GTK_IS_CHECK_BUTTON(p)) {
         /* GTK4 CheckButton is NOT a GtkButton subclass — own branch, same
            stash-then-replace: the drawn toggle face covers the whole

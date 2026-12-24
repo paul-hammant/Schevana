@@ -242,6 +242,11 @@ typedef struct {
     int disclosure;            // button: 1 = a tree row's chevron, 2 = expanded
     int tab_active;            // a tab strip's selected button: bold, accent underline
     int scroll_y;              // scrollview: how far its document is scrolled up
+    int scroll_range;          //   ... how far it can be
+    int scroll_no_bar;         //   ... its bar taken away
+    AeClosure* on_scrolled;    //   ... on_scroll(pos, range)
+    int told_pos, told_range;  //   ... and what it was last told
+    int tell_due;              //   ... a WM_AEUI_SCROLLED on its way
     int hover_set;             // interaction states (0=hover, 1=active)
     COLORREF hover_bg;
     int active_set;
@@ -307,6 +312,7 @@ typedef struct {
     AeClosure* reorder;   // reorderable(): a stack's cb(from, gap, n)
     AeClosure* on_scroll; // vlist native scroll: on_scroll(dy rows)
     int text_wrap;        // WK_TEXT: multi-line wrapping label
+    int text_middle;      // WK_TEXT: half way down its box (text_set_middle)
     int text_anchor;      // WK_TEXT: 0=start 1=middle 2=end
     int text_truncate;    // WK_TEXT: EFFECTIVE ellipsis 0=none 2=middle 3=tail
     int image_fill;       // WK_IMAGE: EFFECTIVE fill 0=original 3=stretch
@@ -540,6 +546,9 @@ static COLORREF w32_system_ground(void);
 static void w32_field_frame(HWND hwnd);
 static void w32_draw_chevron(HDC hdc, const RECT* rc, COLORREF ink, int expanded);
 static void w32_retheme_tree(HWND top);
+static void apply_window_theme(HWND hwnd);
+static LRESULT CALLBACK w32_typo_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                      UINT_PTR id, DWORD_PTR ref);
 static void w32_apply_theme_family(HWND hwnd, int family, int dark);
 // The window property naming a native control's theme family (see
 // w32_apply_theme_family).
@@ -968,6 +977,14 @@ static int w32_text_spans_cross(const Widget* w) {
 // nested row spans its column's width, as on GTK) — only leaf widgets
 // shrink to their measured size for alignment.
 static void w32_note_layout(HWND hwnd, int w, int h);    // fwd (on_layout)
+// A scrollview's on_scroll is told from a message of its own: its place
+// changes inside a layout, and what hears it may ask for another.
+#define WM_AEUI_SCROLLED (WM_APP + 0x3A3)
+static void w32_scrolled_soon(Widget* sv) {
+    if (!sv->on_scrolled || sv->tell_due) return;
+    if (sv->scroll_y == sv->told_pos && sv->scroll_range == sv->told_range) return;
+    sv->tell_due = PostMessageW(sv->hwnd, WM_AEUI_SCROLLED, 0, 0) ? 1 : 0;
+}
 static void measure_widget_intrinsic(Widget* w, int* out_w, int* out_h);
 
 // A FLOOR, not a pin (#136): min_width/min_height raise what a widget
@@ -1658,6 +1675,8 @@ static void stack_do_layout(HWND stack_hwnd) {
             sw->scroll_y = 0;
         }
         if (sw->scroll_y < 0) sw->scroll_y = 0;
+        sw->scroll_range = doc_h > avail_h ? doc_h - avail_h : 0;
+        w32_scrolled_soon(sw);
         memset(&si, 0, sizeof(si));
         si.cbSize = sizeof(si);
         si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
@@ -1666,7 +1685,7 @@ static void stack_do_layout(HWND stack_hwnd) {
         si.nPage = (UINT)(avail_h > 0 ? avail_h : 0);
         si.nPos = sw->scroll_y;
         SetScrollInfo(stack_hwnd, SB_VERT, &si, TRUE);
-        ShowScrollBar(stack_hwnd, SB_VERT, doc_h > avail_h);
+        ShowScrollBar(stack_hwnd, SB_VERT, doc_h > avail_h && !sw->scroll_no_bar);
         // The bar takes its width from the client area once shown, so the
         // document is laid out against the client as it is now.
         GetClientRect(stack_hwnd, &client);
@@ -2336,8 +2355,47 @@ static Widget* w32_scrollview_under(POINT screen) {
     return NULL;
 }
 
+int aether_ui_scrollview_pos_impl(int handle) {
+    Widget* w = widget_at(handle);
+    return w && w->kind == WK_SCROLLVIEW ? w->scroll_y : -1;
+}
+int aether_ui_scrollview_range_impl(int handle) {
+    Widget* w = widget_at(handle);
+    return w && w->kind == WK_SCROLLVIEW ? w->scroll_range : -1;
+}
+void aether_ui_scrollview_scroll_to_impl(int handle, int y) {
+    // Clamped in the layout it asks for, which measures the content afresh.
+    w32_scrollview_to(widget_at(handle), y);
+}
+void aether_ui_scrollview_bar_impl(int handle, int shown) {
+    Widget* w = widget_at(handle);
+    if (!w || w->kind != WK_SCROLLVIEW || w->scroll_no_bar == !shown) return;
+    w->scroll_no_bar = !shown;
+    stack_do_layout(w->hwnd);
+}
+void aether_ui_scrollview_on_scroll_impl(int handle, void* boxed) {
+    Widget* w = widget_at(handle);
+    AeClosure* c = (AeClosure*)boxed;
+    if (!w || w->kind != WK_SCROLLVIEW) { w32_release_box(&c); return; }
+    w32_release_box(&w->on_scrolled);
+    w->on_scrolled = c;
+    w->told_pos = w->told_range = -1;
+    w32_scrolled_soon(w);
+}
+
 static LRESULT CALLBACK stack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_AEUI_SCROLLED: {
+            Widget* sv = widget_at(handle_for_hwnd(hwnd));
+            if (!sv) return 0;
+            sv->tell_due = 0;
+            AeClosure* c = sv->on_scrolled;
+            if (!c || !c->fn || (sv->scroll_y == sv->told_pos && sv->scroll_range == sv->told_range)) return 0;
+            sv->told_pos = sv->scroll_y;
+            sv->told_range = sv->scroll_range;
+            ((void (*)(void*, intptr_t, intptr_t))c->fn)(c->env, sv->told_pos, sv->told_range);
+            return 0;
+        }
         case WM_NCHITTEST:
             if (w32_click_through(hwnd)) return HTTRANSPARENT;
             break;
@@ -2629,6 +2687,10 @@ static LRESULT CALLBACK stack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     w32_ta_sync(cw, 1);
                 } else if ((cw->kind == WK_TEXTFIELD || cw->kind == WK_SECUREFIELD
                             || cw->kind == WK_TEXTAREA) && code == EN_CHANGE) {
+                    // The hint comes with the last letter gone and goes with
+                    // the first; the control repaints only that letter.
+                    if (cw->placeholder_u8 && GetWindowTextLengthW(cw->hwnd) <= 1)
+                        InvalidateRect(cw->hwnd, NULL, TRUE);
                     // Nothing the app wrote itself, only what was typed.
                     if (w32_text_set_depth > 0) return 0;
                     w32_cache_text_from_window(cw);
@@ -3067,7 +3129,8 @@ static LRESULT CALLBACK app_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             // appearance callback, already on the UI thread.
             if (lp && wcscmp((const wchar_t*)lp, L"ImmersiveColorSet") == 0) {
                 w32_forget_system_dark();
-                aether_ui_appearance_invoke(aether_ui_dark_mode_check());
+                aether_ui_appearance_os_changed();
+                apply_window_theme(hwnd);
                 // Every default ground in the tree just changed colour,
                 // every field's edge with it, and every native control's
                 // theme (w32_retheme_tree).
@@ -3619,25 +3682,14 @@ static COLORREF w32_accent_color(void) {
     return RGB(0x00, 0x78, 0xD4);
 }
 
-// Apply immersive dark mode to a window if the system is in dark mode.
+// The title bar, dark or light with the rest (the system's, or the app's own
+// choice).
 static void apply_window_theme(HWND hwnd) {
-    BOOL dark = FALSE;
-    HKEY key;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        0, KEY_READ, &key) == ERROR_SUCCESS) {
-        DWORD val = 0, sz = sizeof(val);
-        if (RegQueryValueExW(key, L"AppsUseLightTheme", NULL, NULL,
-            (LPBYTE)&val, &sz) == ERROR_SUCCESS) {
-            dark = (val == 0);
-        }
-        RegCloseKey(key);
-    }
-    if (dark) {
-        BOOL v = TRUE;
-        DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */,
-                              &v, sizeof(v));
-    }
+    BOOL v = aether_ui_dark_mode_check() ? TRUE : FALSE;
+    // A light window that never was dark needs nothing said.
+    if (!v && !GetPropW(hwnd, L"AeuiDarkTitle")) return;
+    SetPropW(hwnd, L"AeuiDarkTitle", (HANDLE)(intptr_t)1);
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &v, sizeof(v));
 }
 
 // Defined further down with the shortcut registry they belong to; the message
@@ -3988,6 +4040,25 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px) {
     return handle;
 }
 
+// Half way down: the STATIC's own style for one line; several lines it cannot
+// place, so then the label draws itself (w32_typo_proc).
+static void w32_text_middle_style(Widget* w) {
+    if (!w->text_middle) return;
+    LONG_PTR st = GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+    LONG_PTR want = w->text_wrap ? (st & ~SS_CENTERIMAGE) : (st | SS_CENTERIMAGE);
+    if (want != st) SetWindowLongPtrW(w->hwnd, GWL_STYLE, want);
+    if (w->text_wrap && !w->typo_subclassed && SetWindowSubclass(w->hwnd, w32_typo_proc, 9, 0))
+        w->typo_subclassed = 1;
+}
+
+void aether_ui_text_set_middle_impl(int handle) {
+    Widget* w = widget_at(handle);
+    if (!w || w->kind != WK_TEXT || !w->hwnd) return;
+    w->text_middle = 1;
+    w32_text_middle_style(w);
+    InvalidateRect(w->hwnd, NULL, TRUE);
+}
+
 void aether_ui_text_set_anchor(int handle, int anchor) {
     Widget* w = widget_at(handle);
     if (!w || w->kind != WK_TEXT || !w->hwnd) return;
@@ -4039,6 +4110,7 @@ void aether_ui_text_set_lines(int handle, int lines) {
         else if (w->text_truncate == 3) st |= SS_ENDELLIPSIS;
     }
     SetWindowLongPtrW(w->hwnd, GWL_STYLE, st);
+    w32_text_middle_style(w);
     InvalidateRect(w->hwnd, NULL, TRUE);
 }
 
@@ -5008,11 +5080,9 @@ int aether_ui_textfield_create(const char* placeholder, void* boxed_closure) {
     SendMessageW(h, WM_SETFONT, (WPARAM)w32_ui_font(h), TRUE);
     w32_system_dark_edit(h);
     w32_field_frame(h);
-    // Windows has no native placeholder on EDIT — use EM_SETCUEBANNER (comctl32 6+)
-    if (placeholder && *placeholder) {
-        SendMessageW(h, 0x1501 /* EM_SETCUEBANNER */, TRUE,
-                     (LPARAM)utf8_to_wide(placeholder));
-    }
+    // The hint is drawn over the empty field from placeholder_u8
+    // (w32_field_paint_hint). EM_SETCUEBANNER's is the system's one grey,
+    // which on a dark field was dark on dark.
     int handle = register_widget_typed(h, WK_TEXTFIELD);
     if (placeholder && *placeholder) {
         Widget* pw = widget_at(handle);
@@ -5035,9 +5105,6 @@ int aether_ui_securefield_create(const char* placeholder, void* boxed_closure) {
     // the client edge, which neither theme touches: w32_field_frame does.
     w32_system_dark_control(h);
     w32_field_frame(h);
-    if (placeholder && *placeholder) {
-        SendMessageW(h, 0x1501, TRUE, (LPARAM)utf8_to_wide(placeholder));
-    }
     int handle = register_widget_typed(h, WK_SECUREFIELD);
     if (placeholder && *placeholder) {
         Widget* pw = widget_at(handle);
@@ -6241,7 +6308,7 @@ int aether_ui_textarea_create(const char* placeholder, void* boxed_closure) {
     w32_field_frame(h);
     // No cue banner: EM_SETCUEBANNER is single-line only. The hint is
     // drawn by the field painter while the text is empty
-    // (w32_textarea_paint_hint), from placeholder_u8.
+    // (w32_field_paint_hint), from placeholder_u8.
     int handle = register_widget_typed(h, WK_TEXTAREA);
     if (placeholder && *placeholder) {
         Widget* pw = widget_at(handle);
@@ -7548,12 +7615,33 @@ static void w32_typo_paint(HWND hwnd, Widget* w, const AeuiTypo* t, HDC hdc) {
         // The line's box: the label's font's height; a STATIC puts it at the top.
         int lh = line_h > 0 ? (int)line_h : ts.cy;
         if (lh < ts.cy) lh = ts.cy;
-        int ly = t->valign == 2 ? (bh - lh) / 2 : t->valign == 3 ? bh - lh : 0;
+        // Wrapped, or cut with "…", as the STATIC would have (text_wrap,
+        // text_truncate): DrawText's work.
+        UINT fmt = DT_NOPREFIX | (w->text_anchor == 1 ? DT_CENTER : w->text_anchor == 2 ? DT_RIGHT : DT_LEFT);
+        int by_rect = w->text_wrap || (w->text_truncate && ts.cx > room);
+        RECT tr = { ind, 0, bw, bh };
+        if (w->text_wrap) {
+            fmt |= DT_WORDBREAK;
+            RECT cr = tr;
+            DrawTextW(hdc, text, n, &cr, fmt | DT_CALCRECT);
+            lh = cr.bottom - cr.top;
+        } else {
+            fmt |= DT_SINGLELINE | (w->text_truncate == 2 ? DT_PATH_ELLIPSIS : DT_END_ELLIPSIS);
+        }
+        int place = t->valign ? t->valign : w->text_middle ? 2 : 1;
+        int ly = place == 2 ? (bh - lh) / 2 : place == 3 ? bh - lh : 0;
+        if (ly < 0 && w->text_wrap) ly = 0;   // more lines than fit: the first ones
         // A superscript at the top of the line; a subscript at its foot, a
         // fifth of the line below it, as the other backends drop it.
         int y = t->script == 2 ? ly + lh - ts.cy + lh / 5 : t->script == 1 ? ly : ly + (lh - ts.cy) / 2;
-        TextOutW(hdc, x, y, text, n);
-        if (t->underline == 2 && n > 0) {
+        if (by_rect) {
+            tr.top = w->text_wrap ? ly : y;
+            if (tr.right > tr.left) DrawTextW(hdc, text, n, &tr, fmt);
+            if (!w->text_wrap) { x = ind; ts.cx = room; }   // what the lines below go under
+        } else {
+            TextOutW(hdc, x, y, text, n);
+        }
+        if (t->underline == 2 && n > 0 && !w->text_wrap) {
             TEXTMETRICW tm;
             GetTextMetricsW(hdc, &tm);
             int u = w32_px(hwnd, 1);
@@ -7582,8 +7670,11 @@ static LRESULT CALLBACK w32_typo_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     if (msg != WM_PAINT && msg != WM_PRINTCLIENT) return DefSubclassProc(hwnd, msg, wp, lp);
     int h = handle_for_hwnd(hwnd);
     Widget* w = widget_at(h);
-    AeuiTypo* t = aeui_typo_of(h);
-    if (!w || !t || (t->underline == 0 && t->script == 0 && t->valign == 0 && t->indent == 0 && t->rotation == 0.0))
+    static const AeuiTypo plain;
+    const AeuiTypo* t = aeui_typo_of(h);
+    if (!t) t = &plain;
+    if (!w || (!(w->text_middle && w->text_wrap) && t->underline == 0 && t->script == 0
+               && t->valign == 0 && t->indent == 0 && t->rotation == 0.0))
         return DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_PRINTCLIENT) { w32_typo_paint(hwnd, w, t, (HDC)wp); return 0; }
     PAINTSTRUCT ps;
@@ -7826,14 +7917,12 @@ static void w32_field_paint_edge(HWND hwnd, Widget* w, HDC hdc) {
     }
 }
 
-// A text area's hint, drawn while it holds no text: where the first line
+// A field's hint, drawn while it holds no text: where the first line
 // of typing will go (the control's formatting rectangle), in its font,
-// halfway between the ground and the ink -- the grey the cue banner on a
-// single-line field wears. EM_SETCUEBANNER is single-line only; on a
-// multi-line edit it is accepted and shows nothing, so the hint the other
-// backends draw themselves (GTK4 an overlay label, AppKit in drawRect:)
-// is drawn here too, after the control's own paint.
-static void w32_textarea_paint_hint(HWND hwnd, const Widget* w, HDC hdc) {
+// halfway between the ground and the ink, so it can be read on any ground a
+// sheet or a dark appearance gives. Not EM_SETCUEBANNER: that shows nothing on
+// a multi-line edit, and one grey whatever the ground on the others.
+static void w32_field_paint_hint(HWND hwnd, const Widget* w, HDC hdc) {
     if (!w->placeholder_u8 || !*w->placeholder_u8) return;
     if (GetWindowTextLengthW(hwnd) != 0) return;
     RECT fr;
@@ -7850,7 +7939,8 @@ static void w32_textarea_paint_hint(HWND hwnd, const Widget* w, HDC hdc) {
     HGDIOBJ old = SelectObject(hdc, font ? font : w32_ui_font(hwnd));
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, hint);
-    DrawTextW(hdc, text, -1, &fr, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+    DrawTextW(hdc, text, -1, &fr, DT_LEFT | DT_TOP | DT_NOPREFIX
+        | (w->kind == WK_TEXTAREA ? DT_WORDBREAK : DT_SINGLELINE | DT_END_ELLIPSIS));
     SelectObject(hdc, old);
 }
 
@@ -7860,14 +7950,13 @@ static LRESULT CALLBACK styled_field_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
         LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
         Widget* w = widget_at(handle_for_hwnd(hwnd));
-        if (w && w->kind == WK_TEXTAREA && w->placeholder_u8
-            && GetWindowTextLengthW(hwnd) == 0) {
+        if (w && w->placeholder_u8 && GetWindowTextLengthW(hwnd) == 0) {
             int printing = (msg == WM_PRINTCLIENT);
             HDC hdc = printing ? (HDC)wp : GetDC(hwnd);
             // The caret sits where the hint starts; drawn over, it would
             // leave its inverse behind on its next blink.
             if (!printing) HideCaret(hwnd);
-            w32_textarea_paint_hint(hwnd, w, hdc);
+            w32_field_paint_hint(hwnd, w, hdc);
             if (!printing) { ShowCaret(hwnd); ReleaseDC(hwnd, hdc); }
         }
         return r;
@@ -10945,6 +11034,19 @@ int aether_ui_styled_opacity_impl(int handle) {
 // app_wnd_proc; nothing extra to hook up.
 void aether_ui_watch_appearance_impl(void) { }
 
+// ui.set_appearance: every window's title bar and controls. The holder has the
+// widgets built before there was a window for them.
+void aether_ui_appearance_apply_impl(int mode) {
+    (void)mode;   // dark_mode_check answers it already
+    ensure_win_init();
+    w32_retheme_tree(widget_holder);
+    for (int i = 0; i < w32_window_count; i++) {
+        if (!w32_windows[i].live || !IsWindow(w32_windows[i].hwnd)) continue;
+        apply_window_theme(w32_windows[i].hwnd);
+        w32_retheme_tree(w32_windows[i].hwnd);
+    }
+}
+
 // Undo/redo driver fire — direct from the HTTP thread (the /drop
 // precedent: cross-thread SendMessages tolerate it on win32).
 int aether_ui_fire_undo(void) { return aether_ui_undo_step_impl(); }
@@ -12841,6 +12943,15 @@ void aether_ui_canvas_stroke_text_impl(int canvas_id, const char* text,
     canvas_add_cmd(canvas_id, c);
 }
 
+// Turns the text command just added: its angle rides in a0, unused by text.
+void aether_ui_canvas_turn_text_impl(int canvas_id, double degrees) {
+    if (canvas_id < 1 || canvas_id > canvas_count) return;
+    Canvas* cv = &canvases[canvas_id - 1];
+    if (cv->cmd_count < 1) return;
+    CanvasCmd* c = &cv->cmds[cv->cmd_count - 1];
+    if (c->k == CV_FILL_TEXT || c->k == CV_STROKE_TEXT) c->a0 = (float)degrees;
+}
+
 // Text metrics — REAL via GDI (2026-07-20). A screen-DC scratch font at the
 // requested pixel size (negative lfHeight = character height, matching the
 // px semantics GTK4's cairo path uses); width via GetTextExtentPoint32W,
@@ -13431,7 +13542,8 @@ static void canvas_replay_to_dc_gdi(Canvas* cv, HDC mem, int width, int height, 
                 if (cmd->text) {
                     int ri = (int)(cmd->cr * 255), gi = (int)(cmd->cg * 255),
                         bi = (int)(cmd->cb * 255);
-                    HFONT font = CreateFontA((int)cmd->p2, 0, 0, 0, FW_NORMAL,
+                    int tenths = (int)lround(-cmd->a0 * 10.0);   // GDI turns the other way
+                    HFONT font = CreateFontA((int)cmd->p2, 0, tenths, tenths, FW_NORMAL,
                         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                         CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, NULL);
                     HFONT oldfont = (HFONT)SelectObject(mem, font);
@@ -13439,7 +13551,8 @@ static void canvas_replay_to_dc_gdi(Canvas* cv, HDC mem, int width, int height, 
                     SetBkMode(mem, TRANSPARENT);
                     // cairo origin is baseline; GDI TextOut is top-left.
                     // Offset up by ~font ascent (≈0.8 of size) for parity.
-                    TextOutA(mem, (int)cmd->p0, (int)(cmd->p1 - cmd->p2 * 0.8f),
+                    double turn = cmd->a0 * 3.14159265358979 / 180.0, up = cmd->p2 * 0.8;
+                    TextOutA(mem, (int)(cmd->p0 + up * sin(turn)), (int)(cmd->p1 - up * cos(turn)),
                              cmd->text, (int)strlen(cmd->text));
                     SelectObject(mem, oldfont);
                     DeleteObject(font);
@@ -13982,6 +14095,27 @@ __declspec(dllimport) int __stdcall GdipGetWorldTransform(GpGraphics* g,
 __declspec(dllimport) int __stdcall GdipSetWorldTransform(GpGraphics* g,
     GpMatrix* matrix);
 #define GDIP_MATRIX_PREPEND 0
+// The graphics turned clockwise about (x, y); what it was, for w32_turn_back
+// (NULL and nothing done for no turn).
+static GpMatrix* w32_turn_about(GpGraphics* g, float x, float y, float degrees) {
+    GpMatrix *was = NULL, *now = NULL;
+    if (degrees == 0.0f || GdipCreateMatrix(&was) != 0) return NULL;
+    GdipGetWorldTransform(g, was);
+    if (GdipCreateMatrix(&now) == 0) {
+        GdipGetWorldTransform(g, now);
+        GdipTranslateMatrix(now, x, y, GDIP_MATRIX_PREPEND);
+        GdipRotateMatrix(now, degrees, GDIP_MATRIX_PREPEND);
+        GdipTranslateMatrix(now, -x, -y, GDIP_MATRIX_PREPEND);
+        GdipSetWorldTransform(g, now);
+        GdipDeleteMatrix(now);
+    }
+    return was;
+}
+static void w32_turn_back(GpGraphics* g, GpMatrix* was) {
+    if (!was) return;
+    GdipSetWorldTransform(g, was);
+    GdipDeleteMatrix(was);
+}
 /* Stroke a path with a pen -- the gradient-stroke case. Declared here rather
    than with the other pen functions because GpPath is only typedef'd above. */
 __declspec(dllimport) int __stdcall GdipDrawPath(GpGraphics* g, GpPen* pen,
@@ -15346,8 +15480,10 @@ static void canvas_replay_gdiplus(Canvas* cv, GpGraphics* base, int start, int e
                            too far right. GenericTypographic has no padding. */
                         GpStringFormat* fmt = NULL;
                         GdipStringFormatGetGenericTypographic(&fmt);
+                        GpMatrix* level = w32_turn_about(g, cmd->p0, cmd->p1, cmd->a0);
                         GdipDrawString(g, (const unsigned short*)w, -1, font,
                                        &layout, fmt, br);
+                        w32_turn_back(g, level);
                         GdipDeleteBrush(br);
                     }
                     GdipDeleteFont(font);
@@ -15408,7 +15544,9 @@ static void canvas_replay_gdiplus(Canvas* cv, GpGraphics* base, int start, int e
                         if (GdipCreatePen1(gdip_argb(cmd), lw,
                                            GDIP_UNIT_PIXEL, &tpen) == 0 && tpen) {
                             GdipSetSmoothingMode(g, GDIP_SMOOTHING_AA);
+                            GpMatrix* level = w32_turn_about(g, cmd->p0, cmd->p1, cmd->a0);
                             GdipDrawPath(g, tpen, tp);
+                            w32_turn_back(g, level);
                             GdipDeletePen(tpen);
                         }
                     }
@@ -16115,6 +16253,7 @@ static void w32_release_handle_state(int h) {
         w32_release_box(&w->on_submit);
         w32_release_box(&w->on_drop);
         w32_release_box(&w->on_scroll);
+        w32_release_box(&w->on_scrolled);
         w32_release_box(&w->on_layout);
         // A context menu's items each carry a box, and a row that has one is
         // rebuilt with the rest of the list, so these accumulated per rebuild.

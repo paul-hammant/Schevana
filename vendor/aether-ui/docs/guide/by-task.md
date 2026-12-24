@@ -37,6 +37,7 @@ The in-block words and their handle forms are tabled in
 |---|---|
 | A list whose rows are built by a callback, and its selection | `examples/listbox_demo`; `apps/font_picker` for `listbox` with `on_select` |
 | A large virtualised grid configured in its own block | `examples/datagrid_demo`: `datagrid(…) { cells() callback …; headers() callback … }` |
+| A file list's icon beside each name, in a grid | `examples/datagrid_demo`, "Icons": `cell_icon(16) callback \|r: int, c: int\| { return png_base64 }`, "" for a cell with none |
 | A results grid that fills its region and takes a new result of any size | `examples/gridfill_demo`: `datagrid(0, 0, 0, 0, 0) { … }` (0 shown rows and columns: as many as fit), `datagrid_set_rows`, `datagrid_set_cols` |
 | A grid's row double-click | `examples/dblclick_demo` |
 | A multi-line editor with key handling | `examples/textarea_demo`: `text_editor(…) { onkey() callback … }`; `apps/maerkdown` for a whole editor |
@@ -63,6 +64,9 @@ The in-block words and their handle forms are tabled in
 | A context menu | `examples/context_menu` |
 | A command palette over every command | `examples/palette_demo`: `command_palette("Primary+Shift+P")` |
 | A popover beside its button: below it, above it near the bottom, kept in the window | `examples/popover_demo`: `overlay_beside(0, card, anchor, "bottom", "center")`; `overlay_beside_rect` beside a caret or a point |
+| A scroll bar of your own, or a log that stays at its end | `examples/drawnbar_demo`: `scrollview_on_scroll(h) callback \|pos, range\|`, `scrollview_scroll_to(h, y)`, `scrollview_bar(h, 0)` |
+| Text up the side of a drawing | `examples/drawnbar_demo`: `canvas_fill_text_turned(cv, -90.0, …)` |
+| An app that is light or dark by its own choice, whatever the system's | `examples/appearance_demo`: `set_appearance("light" \| "dark" \| "system")`, for every window and sheet; `is_dark_mode()` and `use_styles_pair` go by it |
 | Motion that stops when the person asked their OS for less | `reduced_motion()`; `transition` and overlay tweens already do |
 | A row of actions the keyboard reaches as one Tab stop, arrows across it | `examples/toolbar_demo`: `toolbar("Format") { btn(…); btn(…) }` (`toolbar_vertical` for a column); `toolbar_active(tb)` is the Tab stop |
 | A shortcut shown as keycaps ("press Ctrl+K") | `examples/toolbar_demo`: `kbd("Primary+K")`, spelt as `shortcut` takes it and shown as the platform's menus show it |

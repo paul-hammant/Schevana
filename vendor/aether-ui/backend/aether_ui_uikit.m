@@ -353,11 +353,19 @@ static int aeui_program_started;
 // The root view controller: a plain one that can ask for the pointer to be
 // locked (iPadOS 14: prefersPointerLocked; the scene grants it when it is
 // full-screen and in front, and says so through its pointerLockState).
+static void aeui_traits_changed(void);
 @interface AeuiRootVC : UIViewController
 @property (assign) BOOL aeuiLockPointer;
 @end
 @implementation AeuiRootVC
 - (BOOL)prefersPointerLocked { return self.aeuiLockPointer; }
+- (void)traitCollectionDidChange:(UITraitCollection*)was {   // on_appearance_change
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"   // iOS 17's successor is not in 13 to 16
+    [super traitCollectionDidChange:was];
+#pragma clang diagnostic pop
+    aeui_traits_changed();
+}
 - (void)viewDidLayoutSubviews {   // window_on_resize: opened, turned, or split
     [super viewDidLayoutSubviews];
     CGSize s = self.view.bounds.size;
@@ -403,12 +411,14 @@ API_AVAILABLE(ios(13.0))
 @interface AetherSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (strong, nonatomic) UIWindow* window;
 @end
+static void aeui_window_take_appearance(UIWindow* w);
 @implementation AetherSceneDelegate
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session
       options:(UISceneConnectionOptions*)connectionOptions {
     (void)session; (void)connectionOptions;
     if (![scene isKindOfClass:[UIWindowScene class]]) return;
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
+    aeui_window_take_appearance(self.window);
     self.window.rootViewController = aeui_build_root_vc();
     [self.window makeKeyAndVisible];
 }
@@ -1221,8 +1231,16 @@ static void aeui_uilabel_redecorate(UILabel* l) {
     if (!(v & 6) && !dbl && !script) {
         NSNumber* had = objc_getAssociatedObject(l, "aeui_decorated");
         if (had.boolValue) {
+            // UILabel gives text set later the attributes of what it held, and
+            // a nil attributedText does not end that: a grid's cell once
+            // underlined stayed so under every row that scrolled into it. So
+            // they are said to be off, and then the text is plain.
             NSString* plain = l.text ?: @"";
-            l.attributedText = nil;
+            l.attributedText = [[NSAttributedString alloc] initWithString:(plain.length ? plain : @" ")
+                attributes:@{NSUnderlineStyleAttributeName: @0, NSStrikethroughStyleAttributeName: @0,
+                             NSBaselineOffsetAttributeName: @0,
+                             NSFontAttributeName: l.font ?: [UIFont systemFontOfSize:[UIFont labelFontSize]],
+                             NSForegroundColorAttributeName: l.textColor ?: [UIColor labelColor]}];
             l.text = plain;
             objc_setAssociatedObject(l, "aeui_decorated", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -1265,6 +1283,9 @@ static void aeui_typo_apply(int handle, const AeuiTypo* t) {
     aeui_uilabel_redecorate(l);
     [l setNeedsDisplay];
 }
+
+// Where a UILabel draws its text anyway.
+void aether_ui_text_set_middle_impl(int handle) { (void)handle; }
 
 int aether_ui_text_create(const char* text) {
     UILabel* label = [[AetherUILabel alloc] init];
@@ -3121,10 +3142,77 @@ static int aeui_textarea_real_key(const char* key, int mods) {
 
 // --- Scroll view — UIScrollView ---------------------------------------------
 // Content is attached to the content/frame layout guides by aeui_scroll_attach.
+// It lays out again for a scroll, more content and a resize alike, which is
+// where on_scroll is told from.
+@interface AeuiScrollView : UIScrollView
+@property (nonatomic, assign) AeClosure* cb;
+@property (nonatomic, assign) int handle, pos, range;
+@property (nonatomic, assign) BOOL due;
+@end
+@implementation AeuiScrollView
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (!self.cb || self.due) return;
+    self.due = YES;
+    __weak AeuiScrollView* me = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [me tell]; });
+}
+- (void)tell {
+    self.due = NO;
+    int p = aether_ui_scrollview_pos_impl(self.handle), r = aether_ui_scrollview_range_impl(self.handle);
+    if (p < 0 || (p == self.pos && r == self.range)) return;
+    self.pos = p;
+    self.range = r;
+    AeClosure* c = self.cb;
+    if (c && c->fn) ((void(*)(void*, intptr_t, intptr_t))c->fn)(c->env, (intptr_t)p, (intptr_t)r);
+}
+- (void)dealloc { aeui_release_boxed_later(_cb); }
+@end
 int aether_ui_scrollview_create(void) {
-    UIScrollView* sv = [[UIScrollView alloc] init];
+    AeuiScrollView* sv = [[AeuiScrollView alloc] init];
     sv.translatesAutoresizingMaskIntoConstraints = NO;
-    return register_widget_typed((__bridge void*)sv, AUI_SCROLLVIEW);
+    sv.handle = register_widget_typed((__bridge void*)sv, AUI_SCROLLVIEW);
+    return sv.handle;
+}
+
+static AeuiScrollView* aeui_scrollview(int handle) {
+    if (get_widget_type(handle) != AUI_SCROLLVIEW) return nil;
+    return (__bridge AeuiScrollView*)aether_ui_get_widget(handle);
+}
+int aether_ui_scrollview_range_impl(int handle) {
+    AeuiScrollView* sv = aeui_scrollview(handle);
+    if (!sv) return -1;
+    UIEdgeInsets in = sv.adjustedContentInset;
+    int r = (int)lround(sv.contentSize.height + in.top + in.bottom - sv.bounds.size.height);
+    return r > 0 ? r : 0;
+}
+int aether_ui_scrollview_pos_impl(int handle) {
+    AeuiScrollView* sv = aeui_scrollview(handle);
+    if (!sv) return -1;
+    // Pulled past an end it springs back: the end, meanwhile.
+    int y = (int)lround(sv.contentOffset.y + sv.adjustedContentInset.top);
+    int r = aether_ui_scrollview_range_impl(handle);
+    return y < 0 ? 0 : y > r ? r : y;
+}
+void aether_ui_scrollview_scroll_to_impl(int handle, int y) {
+    AeuiScrollView* sv = aeui_scrollview(handle);
+    if (!sv) return;
+    [sv layoutIfNeeded];   // content added this turn counts
+    int range = aether_ui_scrollview_range_impl(handle);
+    if (y > range) y = range;
+    if (y < 0) y = 0;
+    [sv setContentOffset:CGPointMake(sv.contentOffset.x, y - sv.adjustedContentInset.top) animated:NO];
+}
+void aether_ui_scrollview_bar_impl(int handle, int shown) {
+    aeui_scrollview(handle).showsVerticalScrollIndicator = shown ? YES : NO;
+}
+void aether_ui_scrollview_on_scroll_impl(int handle, void* boxed) {
+    AeuiScrollView* sv = aeui_scrollview(handle);
+    if (!sv) { aeui_release_boxed_later((AeClosure*)boxed); return; }
+    aeui_release_boxed_later(sv.cb);
+    sv.cb = (AeClosure*)boxed;
+    sv.pos = sv.range = -1;
+    [sv setNeedsLayout];
 }
 
 // --- Picker — a UIButton driving a UIMenu (iPad-friendly; iOS 14+) ----------
@@ -3599,8 +3687,11 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
                         NSStrokeWidthAttributeName: @(pct)
                     };
                     CGFloat ascent = [font ascender];
-                    [s2 drawAtPoint:CGPointMake(c->x, c->y - ascent)
-                        withAttributes:attrs];
+                    CGContextSaveGState(cg);
+                    CGContextTranslateCTM(cg, c->x, c->y);
+                    if (c->a0 != 0.0) CGContextRotateCTM(cg, c->a0 * M_PI / 180.0);
+                    [s2 drawAtPoint:CGPointMake(0, -ascent) withAttributes:attrs];
+                    CGContextRestoreGState(cg);
                 }
                 break;
             }
@@ -3617,8 +3708,11 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
                     // cairo's text origin is the baseline; NSString draws
                     // from the top-left, so offset up by the ascender.
                     CGFloat ascent = [font ascender];
-                    [s drawAtPoint:CGPointMake(c->x, c->y - ascent)
-                        withAttributes:attrs];
+                    CGContextSaveGState(cg);
+                    CGContextTranslateCTM(cg, c->x, c->y);
+                    if (c->a0 != 0.0) CGContextRotateCTM(cg, c->a0 * M_PI / 180.0);
+                    [s drawAtPoint:CGPointMake(0, -ascent) withAttributes:attrs];
+                    CGContextRestoreGState(cg);
                 }
                 break;
             }
@@ -4649,6 +4743,14 @@ void aether_ui_canvas_stroke_text_impl(int canvas_id, const char* text,
     });
 }
 
+// Turns the text command just added: its angle rides in a0, unused by text.
+void aether_ui_canvas_turn_text_impl(int canvas_id, double degrees) {
+    CanvasState* cs = get_canvas_state(canvas_id);
+    if (!cs || cs->count < 1) return;
+    CanvasCmd* c = &cs->cmds[cs->count - 1];
+    if (c->type == CANVAS_FILL_TEXT || c->type == CANVAS_STROKE_TEXT) c->a0 = degrees;
+}
+
 double aether_ui_text_measure(double size, const char* text) {
     if (!text || !text[0]) return 0.0;
     NSString* s = [NSString stringWithUTF8String:text];
@@ -5392,7 +5494,16 @@ int aether_ui_styled_text_style_impl(int handle) {
     UIView* v = (__bridge UIView*)aether_ui_get_widget(handle);
     if (!v) return -1;
     NSNumber* ts = objc_getAssociatedObject(v, "aeui_text_style");
-    return ts ? ts.intValue : -1;
+    if (!ts) return -1;
+    int t = ts.intValue;
+    // The lines as the label has them, not as they were asked for.
+    if ([v isKindOfClass:[UILabel class]] && ((UILabel*)v).attributedText.length) {
+        NSDictionary* at = [((UILabel*)v).attributedText attributesAtIndex:0 effectiveRange:NULL];
+        t &= ~6;
+        if ([at[NSUnderlineStyleAttributeName] intValue]) t |= 2;
+        if ([at[NSStrikethroughStyleAttributeName] intValue]) t |= 4;
+    }
+    return t;
 }
 
 void aether_ui_text_set_decor(int handle, int top, int top_rgb, int right, int right_rgb,
@@ -5700,8 +5811,12 @@ int aether_ui_print_pdf_impl(const char* path, const char* title) {
 }
 
 int aether_ui_dark_mode_check(void) {
+    // The app's choice, then the driver's steer, then the device: the screen's
+    // traits, which a window's own style (below) does not change.
+    int ov = aether_ui_appearance_override_get();
+    if (ov >= 0) return ov;
     if (@available(iOS 13.0, *)) {
-        return UITraitCollection.currentTraitCollection.userInterfaceStyle
+        return UIScreen.mainScreen.traitCollection.userInterfaceStyle
                == UIUserInterfaceStyleDark ? 1 : 0;
     }
     return 0;
@@ -8088,19 +8203,48 @@ void aether_ui_tray_seal_impl(int tray_id) { (void)tray_id; }
 // shared aether_ui_appearance_invoke (system-extras); fire_appearance also
 // forces the window's style for a real visible switch.
 // ===========================================================================
+static int g_seen_dark = -1;
 void aether_ui_watch_appearance_impl(void) {
     static int watched = 0;
     if (watched) return;
     watched = 1;
-    // iOS has no global dark-mode notification (appearance is per-view, via the
-    // trait environment), so seed app code with the current value once. Ongoing
-    // OS changes are surfaced through fire_appearance (the driver path); a scene
-    // trait-change hook is a later refinement.
-    aether_ui_appearance_invoke(aether_ui_dark_mode_check());
+    // The OS's changes arrive as the root view controller's traits
+    // (aeui_traits_changed); what they are counted from is now.
+    g_seen_dark = aether_ui_dark_mode_check();
+}
+
+// The root's traits changed, which our own choice does to them too, and a size
+// class: only a flip of the device's is the app's to hear.
+static void aeui_traits_changed(void) {
+    int dark = aether_ui_dark_mode_check();
+    if (g_seen_dark < 0 || dark == g_seen_dark) return;
+    g_seen_dark = dark;
+    aether_ui_appearance_os_changed();
+}
+
+// ui.set_appearance: a style on the window reaches everything in it and all it
+// presents. A window that comes later asks for it (scene:willConnect…).
+static void aeui_window_take_appearance(UIWindow* w) {
+    if (@available(iOS 13.0, *)) {
+        int mode = aether_ui_appearance_override_get();   // the app's, or the driver's
+        w.overrideUserInterfaceStyle = mode < 0 ? UIUserInterfaceStyleUnspecified
+            : mode ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    }
+}
+void aether_ui_appearance_apply_impl(int mode) {
+    (void)mode;   // the choice, which is already set
+    if (@available(iOS 13.0, *)) {
+        for (UIScene* sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow* w in ((UIWindowScene*)sc).windows) aeui_window_take_appearance(w);
+        }
+    }
+    if (g_seen_dark >= 0) g_seen_dark = aether_ui_dark_mode_check();
 }
 
 int aether_ui_fire_appearance(int dark) {
     aether_ui_appearance_override_set(dark ? 1 : 0);
+    if (g_seen_dark >= 0) g_seen_dark = dark ? 1 : 0;   // told below, not by the traits as well
     UIWindow* w = aeui_key_window();
     if (w) {
         if (@available(iOS 13.0, *))

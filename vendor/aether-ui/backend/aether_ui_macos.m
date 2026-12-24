@@ -1224,20 +1224,24 @@ static NSColor* aeui_rgb_color(int rgb) {
 @interface AetherLabelCell : NSTextFieldCell
 @property (assign) int aeuiValign;    // 0 the cell's, 1 top, 2 middle, 3 bottom
 @property (assign) int aeuiIndent;    // px
+@property (assign) BOOL aeuiMiddle;   // where valign 0 puts it (text_set_middle)
 @end
 
 @implementation AetherLabelCell
 - (NSRect)drawingRectForBounds:(NSRect)b {
     NSRect r = [super drawingRectForBounds:b];
     if (self.aeuiIndent > 0) { r.origin.x += self.aeuiIndent; r.size.width -= self.aeuiIndent; if (r.size.width < 0) r.size.width = 0; }
-    if (self.aeuiValign > 0) {
+    int place = self.aeuiValign ? self.aeuiValign : self.aeuiMiddle ? 2 : 0;
+    if (place > 0) {
         CGFloat th = [self cellSizeForBounds:r].height;
         if (th < r.size.height) {
             BOOL flipped = [[self controlView] isFlipped];
             CGFloat room = r.size.height - th;
-            CGFloat down = self.aeuiValign == 1 ? 0 : self.aeuiValign == 2 ? room / 2 : room;   // from the top
-            r.origin.y += flipped ? down : room - down;
-            r.size.height = th;
+            CGFloat down = place == 1 ? 0 : place == 2 ? floor(room / 2) : room;   // from the top, whole: at half a point its lines blur
+            // From there to the foot of the box: an underline is drawn below
+            // the height the cell gives for its text, and was cut off.
+            if (flipped) r.origin.y += down;
+            r.size.height -= down;
         }
     }
     return r;
@@ -1412,6 +1416,14 @@ static void aeui_typo_apply(int handle, const AeuiTypo* t) {
     [l setNeedsDisplay:YES];
 }
 
+void aether_ui_text_set_middle_impl(int handle) {
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    if (![v isKindOfClass:[AetherLabel class]]) return;
+    NSCell* c = [(AetherLabel*)v cell];
+    if ([c isKindOfClass:[AetherLabelCell class]]) ((AetherLabelCell*)c).aeuiMiddle = YES;
+    [v setNeedsDisplay:YES];
+}
+
 int aether_ui_text_create(const char* text) {
     NSTextField* label = [AetherLabel labelWithString:
         [NSString stringWithUTF8String:text ? text : ""]];
@@ -1556,9 +1568,11 @@ void aether_ui_button_set_label(int handle, const char* label) {
         /* A faced button carries its title as a pinned accessible name
            (widget_set_child_impl). If that name is still the title, it
            follows the new one; a name the app set itself stays. */
-        BOOL follows = [b imagePosition] == NSImageOnly
+        BOOL only_image = [b imagePosition] == NSImageOnly;
+        BOOL follows = only_image
             && [[b accessibilityLabel] isEqualToString:[b title] ?: @""];
         [b setTitle:nw];
+        if (only_image) [b setImagePosition:NSImageOnly];
         if (follows) [b setAccessibilityLabel:nw];
         aeui_button_retitle(b);
     }
@@ -2092,8 +2106,12 @@ static void aeui_button_retitle(NSButton* btn) {
     if (btn.font) at[NSFontAttributeName] = btn.font;
     at[NSForegroundColorAttributeName] = c;
     at[NSParagraphStyleAttributeName] = ps;
+    // A title set anew is shown, beside or over the picture of a button that
+    // shows only that (a face, a disclosure).
+    BOOL only_image = [btn imagePosition] == NSImageOnly;
     [btn setAttributedTitle:[[NSAttributedString alloc]
         initWithString:[btn title] ?: @"" attributes:at]];
+    if (only_image) [btn setImagePosition:NSImageOnly];
 }
 
 static void configure_button(NSButton* btn) {
@@ -4858,6 +4876,90 @@ int aether_ui_scrollview_create(void) {
     return register_widget_typed((__bridge void*)sv, AUI_SCROLLVIEW);
 }
 
+static NSScrollView* aeui_scrollview(int handle) {
+    if (get_widget_type(handle) != AUI_SCROLLVIEW) return nil;
+    return (__bridge NSScrollView*)aether_ui_get_widget(handle);
+}
+int aether_ui_scrollview_pos_impl(int handle) {
+    NSScrollView* sv = aeui_scrollview(handle);
+    return sv ? (int)lround([[sv contentView] bounds].origin.y) : -1;
+}
+int aether_ui_scrollview_range_impl(int handle) {
+    NSScrollView* sv = aeui_scrollview(handle);
+    if (!sv) return -1;
+    int r = (int)lround(NSHeight([[sv documentView] frame]) - NSHeight([[sv contentView] bounds]));
+    return r > 0 ? r : 0;
+}
+void aether_ui_scrollview_scroll_to_impl(int handle, int y) {
+    NSScrollView* sv = aeui_scrollview(handle);
+    if (!sv) return;
+    [sv layoutSubtreeIfNeeded];   // content added this turn counts
+    int range = aether_ui_scrollview_range_impl(handle);
+    if (y > range) y = range;
+    if (y < 0) y = 0;
+    [[sv contentView] scrollToPoint:NSMakePoint([[sv contentView] bounds].origin.x, y)];
+    [sv reflectScrolledClipView:[sv contentView]];
+}
+void aether_ui_scrollview_bar_impl(int handle, int shown) {
+    [aeui_scrollview(handle) setHasVerticalScroller:shown ? YES : NO];
+}
+
+// on_scroll: the clip view's bounds move with a scroll, its frame with a
+// resize, the document's frame with its content. Told once a turn.
+@interface AeuiScrollHook : NSObject
+@property (nonatomic, assign) AeClosure* cb;
+@property (nonatomic, assign) int handle, pos, range;
+@property (nonatomic, assign) BOOL due;
+@property (nonatomic, weak) NSView* doc;
+@end
+@implementation AeuiScrollHook
+- (void)moved:(NSNotification*)n {
+    (void)n;
+    if (self.due) return;
+    self.due = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self tell]; });
+}
+- (void)watchDocument {
+    // The content arrives in the block, after on_scroll may have been said.
+    NSView* d = [aeui_scrollview(self.handle) documentView];
+    if (!d || d == self.doc) return;
+    self.doc = d;
+    [d setPostsFrameChangedNotifications:YES];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(moved:)
+                                                 name:NSViewFrameDidChangeNotification object:d];
+}
+- (void)tell {
+    self.due = NO;
+    [self watchDocument];
+    int p = aether_ui_scrollview_pos_impl(self.handle), r = aether_ui_scrollview_range_impl(self.handle);
+    if (p < 0 || (p == self.pos && r == self.range)) return;
+    self.pos = p;
+    self.range = r;
+    AeClosure* c = self.cb;
+    if (c && c->fn) ((void(*)(void*, intptr_t, intptr_t))c->fn)(c->env, (intptr_t)p, (intptr_t)r);
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    aeui_release_boxed(_cb);
+}
+@end
+void aether_ui_scrollview_on_scroll_impl(int handle, void* boxed) {
+    NSScrollView* sv = aeui_scrollview(handle);
+    if (!sv) { aeui_release_boxed((AeClosure*)boxed); return; }
+    AeuiScrollHook* k = [[AeuiScrollHook alloc] init];
+    k.cb = (AeClosure*)boxed;
+    k.handle = handle;
+    k.pos = k.range = -1;
+    NSClipView* clip = [sv contentView];
+    [clip setPostsBoundsChangedNotifications:YES];
+    [clip setPostsFrameChangedNotifications:YES];
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:k selector:@selector(moved:) name:NSViewBoundsDidChangeNotification object:clip];
+    [nc addObserver:k selector:@selector(moved:) name:NSViewFrameDidChangeNotification object:clip];
+    objc_setAssociatedObject(sv, "aeui_scroll_hook", k, OBJC_ASSOCIATION_RETAIN);
+    [k moved:nil];
+}
+
 int aether_ui_progressbar_create(double fraction) {
     NSProgressIndicator* bar = [[NSProgressIndicator alloc] init];
     [bar setStyle:NSProgressIndicatorStyleBar];
@@ -6468,8 +6570,18 @@ void aether_ui_watch_appearance_impl(void) {
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification* note) {
                     (void)note;
-                    aether_ui_appearance_invoke(aether_ui_dark_mode_check());
+                    aether_ui_appearance_os_changed();
                 }];
+}
+
+// ui.set_appearance: the application's appearance, which every window and
+// sheet without one of its own takes, now and when it opens. nil follows the
+// system.
+void aether_ui_appearance_apply_impl(int mode) {
+    if (@available(macOS 10.14, *)) {
+        [[NSApplication sharedApplication] setAppearance:mode < 0 ? nil
+            : [NSAppearance appearanceNamed:mode == 1 ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
+    }
 }
 
 // Undo/redo driver fire — marshalled to the main thread (edit closures
@@ -8359,8 +8471,11 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
                         NSStrokeWidthAttributeName: @(pct)
                     };
                     CGFloat ascent = [font ascender];
-                    [s2 drawAtPoint:NSMakePoint(c->x, c->y - ascent)
-                        withAttributes:attrs];
+                    CGContextSaveGState(cg);
+                    CGContextTranslateCTM(cg, c->x, c->y);
+                    if (c->a0 != 0.0) CGContextRotateCTM(cg, c->a0 * M_PI / 180.0);
+                    [s2 drawAtPoint:NSMakePoint(0, -ascent) withAttributes:attrs];
+                    CGContextRestoreGState(cg);
                 }
                 break;
             }
@@ -8377,8 +8492,11 @@ static void canvas_replay_range(CGContextRef cg, CanvasState* cs,
                     // cairo's text origin is the baseline; NSString draws
                     // from the top-left, so offset up by the ascender.
                     CGFloat ascent = [font ascender];
-                    [s drawAtPoint:NSMakePoint(c->x, c->y - ascent)
-                        withAttributes:attrs];
+                    CGContextSaveGState(cg);
+                    CGContextTranslateCTM(cg, c->x, c->y);
+                    if (c->a0 != 0.0) CGContextRotateCTM(cg, c->a0 * M_PI / 180.0);
+                    [s drawAtPoint:NSMakePoint(0, -ascent) withAttributes:attrs];
+                    CGContextRestoreGState(cg);
                 }
                 break;
             }
@@ -9923,6 +10041,14 @@ void aether_ui_canvas_stroke_text_impl(int canvas_id, const char* text,
     });
 }
 
+// Turns the text command just added: its angle rides in a0, unused by text.
+void aether_ui_canvas_turn_text_impl(int canvas_id, double degrees) {
+    CanvasState* cs = get_canvas_state(canvas_id);
+    if (!cs || cs->count < 1) return;
+    CanvasCmd* c = &cs->cmds[cs->count - 1];
+    if (c->type == CANVAS_FILL_TEXT || c->type == CANVAS_STROKE_TEXT) c->a0 = degrees;
+}
+
 // ---------------------------------------------------------------------------
 // Text metrics (CoreText).
 //
@@ -11393,6 +11519,12 @@ void aether_ui_widget_add_child_ctx(void* parent_ctx, int child_handle) {
         [child.leadingAnchor constraintEqualToAnchor:clip.leadingAnchor].active = YES;
         [child.topAnchor constraintEqualToAnchor:clip.topAnchor].active = YES;
         [child.widthAnchor constraintEqualToAnchor:clip.widthAnchor].active = YES;
+        // The view gives its content its width, not the other way about: at
+        // its default hugging the content held the view, through that
+        // equality, to its own width, and a scrollview in a row was as wide
+        // as its longest line with the rest of the row empty.
+        [child setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        if ([child isKindOfClass:[AetherStackView class]]) [(AetherStackView*)child aeuiRepriceTree];
     } else if ([parent isKindOfClass:[NSBox class]]) {
         // shouldn't happen — section exposes its inner stack via handle+1
         [(NSBox*)parent setContentView:child];
@@ -12787,6 +12919,14 @@ static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
             CGColorSpaceRelease(cs);
             if (cg) {
+                // The window's own ground, which is in no layer of its content:
+                // without it a dark window came out as light words on nothing.
+                if ([win isOpaque]) {
+                    [[win effectiveAppearance] performAsCurrentDrawingAppearance:^{
+                        CGContextSetFillColorWithColor(cg, [[win backgroundColor] CGColor]);
+                    }];
+                    CGContextFillRect(cg, CGRectMake(0, 0, w, h));
+                }
                 [pres renderInContext:cg];
                 aeui_composite_gpu_views(cg, v, h);
                 aeui_composite_native_views(cg, v, h);
