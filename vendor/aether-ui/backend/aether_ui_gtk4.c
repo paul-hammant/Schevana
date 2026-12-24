@@ -6863,6 +6863,10 @@ void aether_ui_set_focusable_impl(int handle, int on) {
 void aether_ui_focus_impl(int handle) {
     GtkWidget* w = aether_ui_get_widget(handle);
     if (!w) return;
+    // A textarea's handle is its scrolled window's, which can hold the focus
+    // itself: the text is what is typed in.
+    GtkWidget* tv = aeui_textarea_view(handle);
+    if (tv) w = tv;
     // A viewport scrolls to show the widget given the focus. One bigger than
     // the viewport (a datagrid's whole body, focused on a click into it)
     // cannot be shown, and the page jumped to its far corner, the clicked

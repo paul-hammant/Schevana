@@ -726,6 +726,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lines stayed on whatever text it was given next, so a grid's cells kept them
   for every row that scrolled through. The driver's `textDecoration` on iOS now
   says what the label shows, not what was asked of it.
+- **GTK4: `focus` on a textarea lets it be typed in.** The focus went to the
+  scrolled window around the text, and what was typed went nowhere until the
+  text was clicked. From Schevana. `textarea_demo` and its spec show it.
 - **GTK4: a shortcut and a `window_on_key` handler are heard in every window**,
   a sheet and a second window too; only the first window had them. Escape
   closes an overlay of the window it was pressed in. The driver's `/focus`,
