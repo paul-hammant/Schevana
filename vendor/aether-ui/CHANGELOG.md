@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A text field as low as it is asked to be, on GTK4.** `set_height` below
+  the theme's own minimum (34px in Adwaita) was a floor and not the height.
+  `pinsize_demo` and its spec have one 22px high.
+
 - **A text area's and a picker's colours, on GTK4.** `style_bg_color` and
   `style_text_color` coloured the scrolled window or the drop-down and not
   the text view or the button that the theme paints over it, so both stayed
