@@ -24,7 +24,7 @@
 // nothing of widgets; this module shows what it says.
 
 exports (
-    works_by_key, takes_keys, key_name, open_choices, open_menu_over,
+    works_by_key, works_by_arrows, takes_keys, key_name, open_choices, open_menu_over,
     open_over, close_over, rect_in_layer, tip_shows, tip_goes,
     on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
@@ -328,12 +328,15 @@ typing(w: Widget) -> Widget {
 }
 
 // A control that has keys of its own while it has the keyboard: they are the
-// first to be asked.
+// first to be asked about Space and Return. The arrows are the window's,
+// unless the control has a use for them, as a slider has.
 struct Worked { face: int, key: fn }
 var worked: Worked[] = []
+var by_arrows: int[] = []
 works_by_key(face: Widget, key: @keep fn) {
     worked.push(Worked { face: face as int, key: key })
 }
+works_by_arrows(face: Widget) { by_arrows.push(face as int) }
 
 // A text that is drawn: while it has the keyboard it is typed in, and asked
 // first about every key, with what is held. key returns 1 for one it takes.
@@ -356,8 +359,9 @@ text_takes(k: string, held: int) -> bool {
 
 // Gives k to the control that has the keyboard; false if none has.
 control_takes(k: string) -> bool {
-    if k != " " && k != "return" && k != "left" && k != "right" { return false }
     at = ui.focused_widget() as int
+    if (k == "left" || k == "right") && !has_int(at, by_arrows) { return false }
+    if k != " " && k != "return" && k != "left" && k != "right" { return false }
     for w in worked {
         if w.face == at {
             key = w.key

@@ -21,7 +21,7 @@ import ui
 import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
-import sch_desktop (typing, works_by_key, open_choices, tip_shows, tip_goes)
+import sch_desktop (typing, works_by_key, works_by_arrows, open_choices, tip_shows, tip_goes)
 import sch_popups
 import sch_write (*)
 import sch_label (*)
@@ -202,6 +202,7 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
     ui.a11y_label(c.face, label)
     ui.set_focusable(c.face, 1)
     works_by_key(c.face) callback |k: string| { control_key(c, k) }
+    if kind == SLIDER { works_by_arrows(c.face) }
     ui.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_control(c) }
     _h = ui.on_hover(ui.canvas_widget(c.cid)) callback |inside: int| {
         c.hover = inside != 0
