@@ -7,8 +7,9 @@
 //   }
 //   job_kill(j)
 //
-// A job is text, and so is its answer: a value is only ever on the thread it
-// was made on. A vat does its jobs one at a time, in the order they were sent,
+// A job is text, and so is its answer; or a form (vat_eval), of which the vat
+// gets a copy, as its sender does of what it gives (vat_result). So a value is
+// only ever on the thread it was made on. A vat does its jobs one at a time, in the order they were sent,
 // and each gets its answer on the window's own thread, which is also where all
 // of this is called. No thread waits for work: one is started for a job, and
 // ends with it. So while a vat isn't busy, its environment may be read here.
@@ -18,7 +19,8 @@
 
 exports (
     Vat, Job, vat_start, vat_start_by, vat_of, vat_send, jobs_of, is_busy,
-    job_kill, kill_jobs_from, vat_drop_env
+    job_kill, kill_jobs_from, vat_drop_env,
+    vat_eval, vat_result, vat_share, vat_send_in, vat_frames
 )
 
 import std.heap
@@ -26,7 +28,7 @@ import std.string
 import std.sync
 import std.worker
 import sch_lisp
-import sch_lisp (Env, Turn)
+import sch_lisp (Env, Turn, Val, Result)
 
 struct Vat {
     env: *Env
@@ -39,7 +41,9 @@ struct Vat {
 
 struct Job {
     vat: *Vat
-    text: string
+    text: string    // what it runs: this, or form when it isn't null
+    form: *Val      // the sender's, until it begins
+    env: *Env       // where: the vat's environment, or a frame's
     from: int       // the window that sent it
     answer: fn
     killed: bool
@@ -48,6 +52,7 @@ struct Job {
     printed: string
     value: string   // "" for a form with no value
     error: string
+    result: *Val    // the vat's own
 }
 
 var vats: ptr[] = []
@@ -85,11 +90,69 @@ vat_of(e: *Env) -> *Vat {
 
 // Null once the vat was dropped.
 vat_send(v: *Vat, text: string, from: int, answer: @keep fn) -> *Job {
+    return post(v, v.env, text, null, from, answer)
+}
+
+// In a frame of what went wrong there last (vat_frames).
+vat_send_in(v: *Vat, e: @keep *Env, text: string, from: int, answer: @keep fn) -> *Job {
+    return post(v, e, text, null, from, answer)
+}
+
+// A form of data, and "", or null and why it isn't sent.
+vat_eval(v: *Vat, form: @keep *Val, from: int, answer: @keep fn) -> (*Job, string) {
+    if v.dropped { return (null, "it was dropped") }
+    stray = stray_in(form)
+    if stray != null { return (null, "a job has no procedure in it: ${sch_lisp.show_val(stray)}") }
+    return (post(v, v.env, "", form, from, answer), "")
+}
+
+// The first that is no data, or null.
+stray_in(v: *Val) -> *Val {
+    at = v
+    while at.kind == sch_lisp.PAIR {
+        found = stray_in(at.head)
+        if found != null { return found }
+        at = at.tail
+    }
+    return if at.kind == sch_lisp.LAMBDA || at.kind == sch_lisp.PRIMITIVE || at.kind == sch_lisp.OBJECT {
+        at } else { null }
+}
+
+// What a job gave, as the sender's own: for its answer to ask. Null and why,
+// where that is no data.
+vat_result(j: *Job) -> (*Val, string) {
+    return sch_lisp.copy_to(sch_lisp.turn(), null, j.result, false)
+}
+
+// What target is above the vat is from now on `name` in it too: a copy of what
+// it is now. "", or why not.
+vat_share(v: *Vat, name: string, target: string) -> string {
+    if v.dropped { return "it was dropped" }
+    if is_busy(v) { return "its thread is at work" }
+    e = v.env
+    value = if e.parent == null { null } else { sch_lisp.lookup(e.parent, target) }
+    if value == null { return "there is no ${target} to share" }
+    c, err = sch_lisp.copy_to(v.turn, e, value, true)
+    if err != "" { return err }
+    sch_lisp.define(e, name, c)
+    return sch_lisp.share(e, name, target)
+}
+
+// The variables of the procedures that were running when a job went wrong last,
+// the innermost first: null for a built-in's, and none while it is busy.
+vat_frames(v: *Vat) -> ptr[] {
+    return if is_busy(v) { make([]ptr, 0) } else { sch_lisp.kept_frames(v.turn.heap) }
+}
+
+post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: @keep fn) -> *Job {
     if v.dropped { return null }
     j = heap.new(Job)
     j.vat = v
     // a copy, since the thread that reads it counts who else has it
     j.text = string.copy(text)
+    j.form = form
+    if form != null { sch_lisp.hold(form) }
+    j.env = e
     j.from = from
     j.answer = answer
     j.stop = sync.atomic_new(0)
@@ -107,6 +170,13 @@ next(v: *Vat) {
     j = v.waiting[0] as *Job
     v.waiting = without(v.waiting, j)
     v.running = j
+    // nobody is at work there, so it can have its own copy
+    if j.form != null {
+        mine = j.form
+        c, _none = sch_lisp.copy_to(v.turn, v.env, mine, false)
+        j.form = c
+        sch_lisp.let_go(mine)
+    }
     hand = v.hand
     call(hand, || { work(j) }, || { finished(j) })
 }
@@ -117,12 +187,22 @@ work(j: *Job) {
     t = j.vat.turn
     sch_lisp.take_turn(t)
     t.stop = j.stop
-    r = sch_lisp.eval_text(j.vat.env, j.text)
+    t.parked = false
+    r = if j.form != null { sch_lisp.eval_val(j.env, j.form) } else {
+        sch_lisp.eval_text(j.env, j.text) }
     j.printed = r.printed
     j.error = r.error
     if r.error == "" && r.value.kind != sch_lisp.NOTHING { j.value = sch_lisp.show_val(r.value) }
     t.stop = null
-    // the answer is text by now, so what the form made can go
+    j.result = r.value
+    // a look into the frames of what went wrong leaves them as they are
+    if r.error != "" && j.env as ptr == j.vat.env as ptr { sch_lisp.keep_frames(t) }
+    // all that is still wanted of what the form made is its value
+    t.at_form = r.value
+    t.at_env = null
+    t.at_running = null
+    t.at_inside = null
+    t.parked = true
     sch_lisp.sweep_all()
     sch_lisp.take_turn(before)
 }
@@ -153,6 +233,7 @@ is_busy(v: *Vat) -> bool { return v.running != null }
 job_kill(j: *Job) {
     if j.killed { return }
     j.killed = true
+    if j.form != null && j.vat.running as ptr != j as ptr { sch_lisp.let_go(j.form) }
     j.vat.waiting = without(j.vat.waiting, j)
     if j.stop != null { sync.atomic_store(j.stop, 1) }
 }

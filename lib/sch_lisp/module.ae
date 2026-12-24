@@ -27,7 +27,7 @@ exports (
     child_named, drop,
     children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn, turn_on, turn_apart,
     take_turn, sweep_all, made_count, eval_val, run_built_in,
-    pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
+    built_in, pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
 )
 
 import std.heap
@@ -743,12 +743,18 @@ forget(e: *Env, name: string) {
 // Gives the environment a procedure of the program's own, which takes from
 // least to most arguments (most -1 for any number).
 give(e: *Env, name: string, least: int, most: int, run: @keep fn) {
+    define(e, name, built_in(name, least, most, run))
+}
+
+// A procedure of the program's own, which takes from least to most arguments,
+// or any more when most is -1.
+built_in(name: string, least: int, most: int, run: @keep fn) -> *Val {
     v = new_val(PRIMITIVE)
     v.text = name
     v.run = run
     v.least = least
     v.most = most
-    define(e, name, v)
+    return v
 }
 
 // ---- from one heap to another

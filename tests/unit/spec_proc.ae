@@ -35,6 +35,10 @@ top(o: *Heard) -> *Env {
     return e
 }
 
+waits(e: *Env) {
+    sch_lisp.give(e, "proc-wait", 2, 2) callback |a: ptr[]| { return proc_wait(a[1] as *Val, "proc-wait") }
+}
+
 begin(e: *Env, text: string, o: *Heard) -> *Proc {
     return proc_text(e, "a form", text, 1) callback |p: *Proc| {
         o.says = "${o.says}[${p.printed}${p.value}${p.error}]"
@@ -156,6 +160,47 @@ main() {
         }
         spec.it("is only a process: anyone else may not") callback {
             spec.assert_true(!proc_sleep(10), "this thread")
+        }
+    }
+    spec.describe(fw, "a process that waits for something") {
+        spec.it("goes on with what done is given, and has no turns until then") callback {
+            o = heard()
+            e = top(o)
+            waits(e)
+            _d = eval_text(e, "(define kept #f)")
+            p = begin(e, "(+ 1 (proc-wait 'me (lambda (done) (set! kept done))))", o)
+            run_procs(5)
+            spec.assert_str_eq(proc_state(p), "waiting", "it waits")
+            spec.assert_true(!any_ready(), "and wants no turn")
+            sch_lisp.sweep_all()
+            _2 = begin(e, "(kept (car (list 41)))", o)
+            settle(5000)
+            spec.assert_contains(o.says, "[42]", "it had it")
+        }
+        spec.it("needn't wait when done is called at once, and can be killed") callback {
+            o = heard()
+            e = top(o)
+            waits(e)
+            _1 = begin(e, "(proc-wait 'me (lambda (done) (done 'now)))", o)
+            settle(5000)
+            spec.assert_str_eq(o.says, "[now]", "at once")
+            p = begin(e, "(proc-wait 'me (lambda (done) 0))", o)
+            run_procs(5)
+            proc_kill(p)
+            spec.assert_true(p.fiber.done, "it ended")
+        }
+    }
+    spec.describe(fw, "a procedure that is called with values") {
+        spec.it("has them as they are, not as forms") callback {
+            o = heard()
+            e = top(o)
+            f = eval_text(e, "(lambda (a b) (list b a))").value
+            args = make([]ptr, 0)
+            args.push(eval_text(e, "'(car x)").value as ptr)
+            args.push(eval_text(e, "'sym").value as ptr)
+            _p = proc_apply(e, "f", f, args, 0) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
+            settle(5000)
+            spec.assert_str_eq(o.says, "(sym (car x))", "both")
         }
     }
     spec.describe(fw, "two that run on and on") {

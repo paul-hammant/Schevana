@@ -15,7 +15,7 @@
 // process calls.
 
 exports (
-    Proc, proc_text, proc_call, procs, find_proc, proc_state, proc_steps, any_ready, run_procs,
+    Proc, proc_text, proc_call, proc_apply, proc_wait, procs, find_proc, proc_state, proc_steps, any_ready, run_procs,
     proc_turn, proc_kill, kill_procs_from, proc_sleep, on_turn_taken
 )
 
@@ -72,9 +72,21 @@ proc_text(e: @keep *Env, name: string, text: string, from: int, answer: @keep fn
 
 // Calls f, a procedure with no arguments.
 proc_call(e: @keep *Env, name: string, f: @keep *Val, from: int, answer: @keep fn) -> *Proc {
-    call_it = make([]ptr, 0)
-    call_it.push(f as ptr)
-    return proc_new(e, name, "", sch_lisp.list_of(call_it), from, answer)
+    return proc_apply(e, name, f, make([]ptr, 0), from, answer)
+}
+
+// Calls f with these values.
+proc_apply(e: @keep *Env, name: string, f: @keep *Val, args: ptr[], from: int,
+           answer: @keep fn) -> *Proc {
+    form = make([]ptr, 0)
+    form.push(f as ptr)
+    for a in args {
+        quoted = make([]ptr, 0)
+        quoted.push(sch_lisp.sym("quote") as ptr)
+        quoted.push(a)
+        form.push(sch_lisp.list_of(quoted) as ptr)
+    }
+    return proc_new(e, name, "", sch_lisp.list_of(form), from, answer)
 }
 
 proc_new(e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
@@ -154,6 +166,38 @@ proc_sleep(ms: long) -> bool {
     return true
 }
 
+// Has the process that calls this wait until somebody calls the procedure that
+// it hands to start, and gives what that is given: its value, null once it has
+// said what is wrong.
+proc_wait(start: *Val, who: string) -> *Val {
+    p = sch_lisp.turn().owner as *Proc
+    if p == null { return sch_lisp.fail("${who}: only a process waits") }
+    w = heap.new(Wait)
+    done = sch_lisp.built_in("done", 0, 1, |args: ptr[]| {
+        if !w.over && !p.killed {
+            w.over = true
+            w.got = if args.len > 0 { args[0] as *Val } else { sch_lisp.nothing() }
+            sch_lisp.hold(w.got)
+            p.wake = 0
+        }
+        return sch_lisp.nothing()
+    })
+    args = make([]ptr, 0)
+    args.push(done as ptr)
+    if sch_lisp.apply_val(start, args) == null { return null }
+    while !w.over && !p.killed {
+        p.wake = NEVER
+        rest(p)
+    }
+    p.wake = 0
+    if p.killed { return sch_lisp.fail("killed") }
+    sch_lisp.let_go(w.got)
+    return w.got
+}
+
+struct Wait { over: bool, got: *Val }
+const NEVER: long = 0x7fffffffffffffff
+
 // ---- here
 
 procs() -> ptr[] { return all }
@@ -163,7 +207,9 @@ find_proc(id: int) -> *Proc {
     return null
 }
 
-proc_state(p: *Proc) -> string { return if now() < p.wake { "sleeping" } else { "running" } }
+proc_state(p: *Proc) -> string {
+    return if p.wake == NEVER { "waiting" } else if now() < p.wake { "sleeping" } else { "running" }
+}
 
 // How much it has done: the evaluator's steps.
 proc_steps(p: *Proc) -> long { return 0 - p.turn.fuel }

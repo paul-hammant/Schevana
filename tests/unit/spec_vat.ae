@@ -5,7 +5,7 @@ import std.heap
 import std.os
 import std.spec
 import std.worker
-import sch_lisp (turn, sweep_all, Env, new_env, builtins, fork, eval_text, show_val, own_names)
+import sch_lisp (turn, sweep_all, Val, define, lookup, made_count, Env, new_env, builtins, fork, eval_text, show_val, own_names)
 import sch_vat (*)
 
 // The work that was handed over and isn't done yet.
@@ -145,6 +145,115 @@ main() {
             })
             vat_drop_env(above)
             spec.assert_true(vat_of(v.env) == null, "gone too")
+        }
+    }
+    spec.describe(fw, "a job that is a form") {
+        spec.it("goes as a copy, and its answer comes back as one") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            here = top()
+            o = heard()
+            form = eval_text(here, "'(map (lambda (x) (* x x)) '(1 2 3))").value
+            _j, err = vat_eval(v, form, 1) callback |j: *Job| {
+                got, wrong = vat_result(j)
+                o.says = "${show_val(got)}${wrong}"
+            }
+            spec.assert_str_eq(err, "", "it goes")
+            go(h)
+            spec.assert_str_eq(o.says, "(1 4 9)", "the value")
+        }
+        spec.it("has no procedure in it, and neither has what it gives") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            here = top()
+            o = heard()
+            with_one = eval_text(here, "(list 'quote (list 1 car))").value
+            j, err = vat_eval(v, with_one, 1) callback |_j: *Job| { o.says = "answered" }
+            spec.assert_true(j == null, "it is not sent")
+            spec.assert_contains(err, "no procedure", "and says why")
+            _k, _e = vat_eval(v, eval_text(here, "'(lambda (x) x)").value, 1) callback |k: *Job| {
+                got, wrong = vat_result(k)
+                o.says = "${got == null} ${wrong}"
+            }
+            go(h)
+            spec.assert_contains(o.says, "true", "no value")
+            spec.assert_contains(o.says, "no procedure", "but the reason")
+        }
+        spec.it("keeps what it is sent, and what it gives, however the two are swept") callback {
+            turn().heap.keeps = true
+            h = hand()
+            v = vat_by(h, "a")
+            here = top()
+            o = heard()
+            _1 = ask_for(v, "1", o)
+            _j, _e = vat_eval(v, eval_text(here, "'(cons 'a '(b c))").value, 1) callback |j: *Job| {
+                sweep_all()
+                got, _w = vat_result(j)
+                o.says = show_val(got)
+            }
+            sweep_all()
+            go(h)
+            go(h)
+            turn().heap.keeps = false
+            spec.assert_str_eq(o.says, "(a b c)", "both")
+        }
+    }
+    spec.describe(fw, "a name that is shared with a vat") {
+        spec.it("is a copy of what it is now, a procedure too") callback {
+            h = hand()
+            here = top()
+            _d = eval_text(here, "(define base 10) (define (up x) (+ base x))")
+            v = vat_start_by(fork(here, "thread", "t"), |work: @keep fn, done: @keep fn| {
+                h.work.push(work)
+                h.done.push(done)
+            })
+            o = heard()
+            spec.assert_str_eq(vat_share(v, "up", "up"), "", "the procedure")
+            spec.assert_str_eq(vat_share(v, "start", "base"), "", "and a number, as another name")
+            _1 = ask_for(v, "(up start)", o)
+            go(h)
+            spec.assert_contains(o.says, "base is not bound", "what it uses is looked for there")
+            o.says = ""
+            spec.assert_str_eq(vat_share(v, "base", "base"), "", "so that goes too")
+            _d2 = eval_text(here, "(set! base 99)")
+            _2 = ask_for(v, "(up start)", o)
+            go(h)
+            spec.assert_str_eq(o.says, "[20]", "as it was when it was shared")
+        }
+        spec.it("can't be shared while its thread is at work, nor be what isn't there") callback {
+            h = hand()
+            here = top()
+            _d = eval_text(here, "(define n 1)")
+            v = vat_start_by(fork(here, "thread", "t"), |work: @keep fn, done: @keep fn| {
+                h.work.push(work)
+                h.done.push(done)
+            })
+            spec.assert_contains(vat_share(v, "x", "x"), "no x", "none of that name")
+            o = heard()
+            _1 = ask_for(v, "1", o)
+            spec.assert_contains(vat_share(v, "n", "n"), "at work", "not now")
+            go(h)
+            spec.assert_str_eq(vat_share(v, "n", "n"), "", "but later")
+        }
+    }
+    spec.describe(fw, "what went wrong on a vat") {
+        spec.it("can be looked into, and leaves its frames to look further") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            o = heard()
+            _1 = ask_for(v, "(define (f x) (let ([y (* 2 x)]) (+ 0 (car y)))) (f 21)", o)
+            go(h)
+            frames = vat_frames(v)
+            spec.assert_true(frames.len > 1, "there are some")
+            o.says = ""
+            for (k = 0; k < 2; k++) {
+                for e in frames {
+                    if e == null { continue }
+                    _j = vat_send_in(v, e as *Env, "(* 1 y)", 1) callback |j: *Job| { o.says = "${o.says}${j.value}" }
+                    go(h)
+                }
+            }
+            spec.assert_contains(o.says, "4242", "y, twice over")
         }
     }
     spec.describe(fw, "a job that is killed") {
