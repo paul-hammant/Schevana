@@ -1,5 +1,5 @@
 // spec_host: one app alone, as a program of the host's desktop: schevana --app
-// Tasks. It has the toolkit's window to itself.
+// Tasks --size 1180x700. It has the toolkit's window to itself.
 
 import std.spec
 import std.json
@@ -16,13 +16,14 @@ main() {
             v, _e = json.parse(uidriver.get_body("/windows"))
             w = json.json_array_get_raw(v, 0)
             spec.assert_str_eq(uidriver.field_str(w, "title"), "Tasks", "the title")
-            spec.assert_eq(uidriver.field_int(w, "w"), 1100, "as wide as Tasks begins")
+            spec.assert_eq(uidriver.field_int(w, "w"), 1180, "as wide as --size says")
+            spec.assert_eq(uidriver.field_int(w, "h"), 700, "and as high")
         }
         spec.it("fills it, with no frame, no bars and no other window") callback {
             tasks = pane("Tasks")
             content = named("Content of Tasks")
             spec.assert_eq(f(tasks, "x"), 0, "from the left edge")
-            spec.assert_eq(f(tasks, "w"), 1100, "to the right one")
+            spec.assert_eq(f(tasks, "w"), 1180, "to the right one")
             spec.assert_str_eq("${f(content, "x")} ${f(content, "y")}", "${f(tasks, "x")} ${f(tasks, "y")}",
                                "what Tasks shows begins where the window does")
             spec.assert_true(f(content, "w") >= f(tasks, "w"), "and is as wide: no frame takes of it")

@@ -96,7 +96,7 @@ if [ "$1" = --one ]; then
       rm -f $out/look_$name $out/look_$name.prev   # what a run before kept
       # the desktop with two apps; or one app alone, as a program of the host's
       starts="Clock REPL"
-      [ $name = host ] && starts="--app Tasks"
+      [ $name = host ] && starts="--app Tasks --size 1180x700"
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
