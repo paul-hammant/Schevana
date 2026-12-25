@@ -90,7 +90,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_kit` | aether-ui's widgets in the theme's colors | yes |
 | `sch_draw` | shapes, inks and text, turned text too, and a recorder that turns drawing into lines a test can read | yes |
 | `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
-| `sch_complete` | the matcher that ranks `swt` as `set-window-title!` | yes |
+| `sch_complete` | the matcher that ranks `swt` as `set-window-title!`, and what is completed by where the caret is | yes |
 | `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
 | `sch_steps` | a segmented control's joins and a stepper's typing | yes |
 | `sch_checklist` | the checklist of Schevana's window-demo, as data | yes |

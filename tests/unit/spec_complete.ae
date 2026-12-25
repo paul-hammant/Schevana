@@ -1,0 +1,48 @@
+// spec_complete: what the REPL completes, by where the caret is.
+import std.spec
+import std.string
+import sch_complete (*)
+
+// The context at the bar in a text.
+at_bar(text: string) -> Context {
+    at = string.index_of(text, "|")
+    return context_at(string.replace_all(text, "|", ""), at)
+}
+told(c: Context) -> string { return "${c.kind} ${c.word} in ${c.head} from ${c.start}" }
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "what is completed") {
+        spec.it("is what can be called, right after a parenthesis") callback {
+            spec.assert_str_eq(told(at_bar("(fi|")), "head fi in  from 1", "the first word of a form")
+            spec.assert_str_eq(told(at_bar("(define x (li|")), "head li in  from 11", "the innermost form's")
+            spec.assert_str_eq(told(at_bar("(let ([sq|")), "head sq in  from 7", "a bracket is one too")
+        }
+        spec.it("is any name, elsewhere in a form or outside one") callback {
+            spec.assert_str_eq(told(at_bar("(map ca|")), "any ca in map from 5", "an argument")
+            spec.assert_str_eq(told(at_bar("wi|")), "any wi in  from 0", "at the top")
+            spec.assert_str_eq(told(at_bar("(map car |")), "any  in map from 9", "nothing written yet")
+            spec.assert_str_eq(told(at_bar("(a (b) c|")), "any c in a from 7", "after a form that closed")
+        }
+        spec.it("is a file's name, inside a string") callback {
+            spec.assert_str_eq(told(at_bar("(load \"te|")), "string te in load from 7", "what is written of it")
+            spec.assert_str_eq(told(at_bar("(load \"a b/c|")), "string a b/c in load from 7", "spaces and all")
+            spec.assert_str_eq(told(at_bar("\"done\" (ca|")), "head ca in  from 8", "but not after one that closed")
+            spec.assert_str_eq(told(at_bar("\"a\\\"b|")), "string a\\\"b in  from 1", "a quote that is escaped is in it")
+        }
+        spec.it("is one of what the form takes, after a quote") callback {
+            c = at_bar("(set-style! 'ge|")
+            spec.assert_str_eq(told(c), "quoted ge in set-style! from 13", "a style")
+            spec.assert_str_eq(what_fits(c.head), "styles", "by the form's word")
+            spec.assert_str_eq(what_fits(at_bar("(theme 'acc|").head), "colors", "a color")
+            spec.assert_str_eq(what_fits(at_bar("(set-palette! 'n|").head), "palettes", "a palette")
+            spec.assert_str_eq(what_fits(at_bar("(repl 'sa|").head), "kinds", "a kind of environment")
+            spec.assert_str_eq(what_fits(at_bar("(list 'a|").head), "", "or any symbol")
+        }
+        spec.it("passes by a comment") callback {
+            spec.assert_str_eq(told(at_bar("; (not \"this\n(ca|")), "head ca in  from 14", "what a comment opens is not open")
+        }
+    }
+    return spec.run_summary(fw)
+}

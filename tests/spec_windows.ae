@@ -82,6 +82,35 @@ main() {
             press("Tab")
             spec.assert_str_eq(typed(), "(set-window-title!", "the only one")
         }
+        spec.it("says how what it completed is called") callback {
+            spec.assert_true(shown("(set-window-title! …): takes 2"), "a built-in's count")
+        }
+        spec.it("completes by where the caret is: a style after its quote, a file in a string") callback {
+            id = text_area(0)
+            uidriver.post_ok("/widget/${id}/set_text?v=${url.encode("(set-style! 'gen")}", "type")
+            press("End")
+            press("Tab")
+            spec.assert_str_eq(typed(), "(set-style! 'genera", "the style, and no procedure of that name")
+            begun = "(load \"AGENT"
+            uidriver.post_ok("/widget/${id}/set_text?v=${url.encode(begun)}", "type")
+            press("End")
+            press("Tab")
+            spec.assert_str_eq(typed(), "(load \"AGENTS.md", "the file here that begins so")
+        }
+        spec.it("offers the ones that fit to choose from, by the arrows or by typing on") callback {
+            id = text_area(0)
+            uidriver.post_ok("/widget/${id}/set_text?v=${url.encode("(set-palette! '")}", "type")
+            press("End")
+            press("Tab")
+            settle()
+            spec.assert_true(menus_open() > 0, "a list of them opens")
+            for k in ["n", "o", "r", "d"] { press(k) }
+            press("Return")
+            settle()
+            spec.assert_str_eq(typed(), "(set-palette! 'nord", "the one that what was typed found")
+            spec.assert_eq(menus_open(), 0, "and the list is gone")
+            uidriver.post_ok("/widget/${id}/set_text?v=", "nothing")
+        }
         spec.it("moves and tiles the windows it is among") callback {
             run_form("(move-window! (find-window 'clock) 500 40)")
             spec.assert_eq(f(pane("Clock"), "x"), 500, "where it was told")

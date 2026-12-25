@@ -1,6 +1,6 @@
 # REPL
 
-A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole, and Tab completes a name by its parts. What was said can be copied, and whatever is typed or pasted goes to the form. A form is a process, which has a turn between the desktop's frames, so that an endless one holds nothing up; `(spawn 'x (lambda () ...))` begins one of its own, and `(sleep-ms 200)` waits in it. `(repl 'thread)` opens a REPL whose forms a thread evaluates.
+A place to type Scheme that acts on the desktop around it: its windows, colors and tasks are values there. Enter runs a form once it is whole. Tab completes by where the caret is: a name by its parts, what can be called after a parenthesis, a style, a palette or a color after its quote, a file inside a string; several that fit are a list to choose from, and what is completed says how it is called. What was said can be copied, and whatever is typed or pasted goes to the form. A form is a process, which has a turn between the desktop's frames, so that an endless one holds nothing up; `(spawn 'x (lambda () ...))` begins one of its own, and `(sleep-ms 200)` waits in it. `(repl 'thread)` opens a REPL whose forms a thread evaluates.
 
 The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/REPL.md)).
 

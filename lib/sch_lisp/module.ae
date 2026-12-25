@@ -28,7 +28,8 @@ exports (
     children_of, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
     sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
     begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
-    later, call_later, wait_until, then, float_text, fail_hard, text_later
+    later, call_later, wait_until, then, float_text, fail_hard, text_later, signature_of,
+    is_callable
 )
 
 import std.heap
@@ -164,6 +165,8 @@ is_pair(v: *Val) -> bool { return v.kind == PAIR }
 is_symbol(v: *Val) -> bool { return v.kind == SYMBOL }
 is_string(v: *Val) -> bool { return v.kind == STRING }
 is_number(v: *Val) -> bool { return v.kind == NUMBER }
+// Whether it can stand first in a form: a procedure, or a macro.
+is_callable(v: *Val) -> bool { return is_procedure(v) || v.kind == MACRO }
 is_procedure(v: *Val) -> bool { return v.kind == LAMBDA || v.kind == PRIMITIVE || v.kind == CONT }
 // All but #f is true.
 is_true(v: *Val) -> bool { return !(v.kind == BOOL && v.number == 0.0) }
@@ -269,6 +272,31 @@ trimmed_zeros(s: string) -> string {
     n = string.length(s)
     while n > 1 && s[n - 1] == 48 { n = n - 1 }
     return string.substring(s, 0, n)
+}
+
+// What a value is called with, for whoever completes its name: a procedure's
+// own list of what it takes, how many a built-in takes, or what else it is.
+signature_of(name: string, v: *Val) -> string {
+    if v == null { return "" }
+    if v.kind == LAMBDA {
+        at = v.head
+        out = "(${name}"
+        while at.kind == PAIR {
+            out = "${out} ${text_of_val(at.head, true)}"
+            at = at.tail
+        }
+        if at.kind == SYMBOL { out = "${out} . ${at.text}" }
+        return "${out})"
+    }
+    if v.kind == PRIMITIVE {
+        takes = if v.most < 0 { "${v.least} or more" } else if v.most == v.least { "${v.least}" } else {
+            "${v.least} to ${v.most}" }
+        return "(${name} …): takes ${takes}"
+    }
+    if v.kind == MACRO { return "(${name} …): syntax" }
+    if v.kind == CONT { return "(${name} value): a continuation" }
+    shown = text_of_val(v, true)
+    return "${name}: ${if letters(shown) > 50 { "${first_letters(shown, 50)}…" } else { shown }}"
 }
 
 // v as it is written (strings in quotes), or as it is displayed.

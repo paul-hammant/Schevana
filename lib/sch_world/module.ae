@@ -10,10 +10,11 @@
 
 exports (
     world, main_turn, last_error, last_trace, last_trace_with, last_place, went_wrong, went_wrong_on,
-    ask_frame, start, open_repl_in, take_env
+    ask_frame, start, open_repl_in, take_env, candidates, says_of
 )
 
 import std.string
+import std.fs
 import ui
 import sch_core (*)
 import sch_desktop (*)
@@ -26,6 +27,8 @@ import sch_tasks
 import sch_style (change, change_color, drop_colors, reset_style, override, save_style_as, remove_style, hex_color)
 import sch_theme
 import sch_envs
+import sch_complete
+import sch_options
 import sch_vat
 import sch_vat (Vat, Job)
 import tasks.app_tasks
@@ -114,6 +117,70 @@ ask_frame(i: int, text: string, from: int, answer: @keep fn) {
     }
     j = sch_vat.vat_send_in(v, e, text, from) callback |j: *Job| { call(answer, j.printed, j.value, j.error) }
     if j == null { call(answer, "", "", "This environment was dropped") }
+}
+
+// ---- what a word at a REPL may be completed to
+//
+// By where it is (sch_complete's context): the files of a folder, inside a
+// string; what the form takes, after a quote; what can be called, right after
+// a parenthesis; and else every name that is there.
+
+// The forms that are no procedures, which have no value to find them by.
+forms() -> string[] {
+    return strings(["define", "lambda", "let", "let*", "letrec", "if", "cond", "case", "and", "or",
+                    "when", "unless", "do", "begin", "set!", "quote", "quasiquote", "guard",
+                    "define-syntax"])
+}
+
+candidates(e: *Env, kind: string, head: string, word: string) -> string[] {
+    me = main_turn()
+    if kind == "string" { return files_like(word) }
+    if kind == "quoted" {
+        match sch_complete.what_fits(head) {
+            "colors" -> {
+                out = make([]string, 0)
+                for k in sch_options.color_groups() { if k != string.to_upper(k) { out.push(k) } }
+                return out
+            }
+            "palettes" -> { return sch_palettes.palette_names() }
+            "styles" -> { return look_names() }
+            "kinds" -> { return strings(["private", "world", "pure", "sandbox", "thread"]) }
+            "apps" -> { return app_names(shell()) }
+            _ -> { }
+        }
+    }
+    out = make([]string, 0)
+    for n in names_of(me, e) {
+        if kind != "head" || is_callable(lookup(me, e, n)) { out.push(n) }
+    }
+    for f in forms() { out.push(f) }
+    return out
+}
+
+// The files that a path as far as it is written may go on to: those of its
+// folder, a folder's own with a / after it.
+files_like(written: string) -> string[] {
+    out = make([]string, 0)
+    cut = -1
+    for (i = 0; i < string.length(written); i++) { if written[i] == 47 { cut = i } }
+    folder = if cut < 0 { "." } else if cut == 0 { "/" } else { string.substring(written, 0, cut) }
+    before = if cut < 0 { "" } else { string.substring(written, 0, cut + 1) }
+    list, why = fs.list_dir(folder)
+    if why != "" || list == null { return out }
+    for (i = 0; i < fs.dir_list_count(list); i++) {
+        name = string.copy(fs.dir_list_get(list, i))
+        if name == "." || name == ".." { continue }
+        full = "${before}${name}"
+        out.push(if fs.dir_list_kind(list, i) == fs.STAT_KIND_DIR { "${full}/" } else { full })
+    }
+    fs.dir_list_free(list)
+    return out
+}
+
+// What is said of a name once it is completed: how it is called.
+says_of(e: *Env, name: string) -> string {
+    me = main_turn()
+    return signature_of(name, lookup(me, e, name))
 }
 
 // ---- processes

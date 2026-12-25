@@ -175,6 +175,17 @@ main() {
             check("(call/cc (lambda (k) (list (procedure? k) k)))", "(#t #<continuation>)")
             check("(call-with-current-continuation (lambda (k) (k 1 2)))", "error: incorrect number of arguments 2 to #<continuation>")
         }
+        spec.it("says what a value is called with, for whoever completes its name") callback {
+            e = world()
+            _d = says(e, "(define (area w h) (* w h)) (define (all . xs) xs) (define-syntax m (syntax-rules () [(_ a) a])) (define n 42)")
+            spec.assert_str_eq(signature_of("area", lookup(cur(), e, "area")), "(area w h)", "a procedure's own list")
+            spec.assert_str_eq(signature_of("all", lookup(cur(), e, "all")), "(all . xs)", "with the rest")
+            spec.assert_str_eq(signature_of("car", lookup(cur(), e, "car")), "(car …): takes 1", "a built-in's count")
+            spec.assert_str_eq(signature_of("append", lookup(cur(), e, "append")), "(append …): takes 0 or more", "or its least")
+            spec.assert_str_eq(signature_of("m", lookup(cur(), e, "m")), "(m …): syntax", "a macro")
+            spec.assert_str_eq(signature_of("n", lookup(cur(), e, "n")), "n: 42", "and anything else, its value")
+            spec.assert_true(is_callable(lookup(cur(), e, "m")) && !is_callable(lookup(cur(), e, "n")), "what can stand first in a form")
+        }
         spec.it("has more of arithmetic and of texts") callback {
             check("(list (expt 2 10) (expt 2 0.5) (ceiling 1.2) (truncate -1.7) (ceiling 3) (exact (floor 2.0)))", "(1024 1.4142135623730951 2.0 -1.0 3 2)")
             check("(list (inexact 2) (atan 0) (log 1))", "(2.0 0.0 0.0)")
