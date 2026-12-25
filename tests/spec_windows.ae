@@ -227,6 +227,44 @@ main() {
         }
     }
 
+    spec.describe(fw, "a minimized window") {
+        spec.it("stands as an icon where the style says so, which opens it and remembers its place") callback {
+            run_form("(override! 'minimize-to 'icons)")
+            run_form("(minimize-window! (find-window 'clock))")
+            settle()
+            icon = named("Icon of Clock")
+            spec.assert_true(icon != 0, "its icon is there")
+            desk_bottom = f(icon, "y") + f(icon, "h") + 8
+            uidriver.post_ok("/widget/${icon}/drag?x=10&y=10&dx=300&dy=-200", "the icon, moved")
+            settle()
+            x = f(named("Icon of Clock"), "x")
+            y = f(named("Icon of Clock"), "y")
+            spec.assert_eq(y + f(icon, "h") + 8, desk_bottom - 200, "it went up")
+            uidriver.post_ok("/canvas/${f(icon, "canvas")}/dblclick?x=10&y=10", "twice on it")
+            settle()
+            spec.assert_eq(named("Icon of Clock"), 0, "the icon goes")
+            spec.assert_true(f(pane("Clock"), "w") > 0, "and the Clock is back")
+            run_form("(override! 'desk-icon-expand 'middle)")
+            run_form("(minimize-window! (find-window 'clock))")
+            settle()
+            icon = named("Icon of Clock")
+            spec.assert_str_eq("${f(icon, "x")} ${f(icon, "y")}", "${x} ${y}", "the icon comes back where it was put")
+            uidriver.post_ok("/canvas/${f(icon, "canvas")}/dblclick?x=10&y=10", "twice on it")
+            settle()
+            spec.assert_true(named("Icon of Clock") != 0, "which Medley's way doesn't open")
+            uidriver.post_ok("/widget/${icon}/middle_click?x=10&y=10", "the middle button")
+            settle()
+            spec.assert_eq(named("Icon of Clock"), 0, "but the middle button does")
+            run_form("(override! 'desk-icon-expand)")
+            run_form("(override! 'minimize-to)")
+            run_form("(minimize-window! (find-window 'clock))")
+            settle()
+            spec.assert_eq(named("Icon of Clock"), 0, "and none where the taskbar has them")
+            run_form("(focus-window! (find-window 'clock))")
+            settle()
+        }
+    }
+
     spec.describe(fw, "the bell") {
         spec.it("is silent in Spine, and a flash over the window where the style is told so") callback {
             ringing = "(let loop ([i 0]) (when (< i 25) (bell) (sleep-ms 60) (loop (+ i 1))))"

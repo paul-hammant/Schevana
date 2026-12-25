@@ -37,6 +37,54 @@ main() {
             spec.assert_eq(window_at_rank(d, 1).id, clock.id, "in front")
         }
     }
+    spec.describe(fw, "an icon for a minimized window") {
+        spec.it("is for one that is minimized and that no window owns") callback {
+            d, clock, repl = schevana_desk()
+            spec.assert_true(!wants_icon(clock), "not while it shows")
+            minimize(d, clock.id)
+            spec.assert_true(wants_icon(clock), "minimized")
+            repl.owner = clock.id
+            minimize(d, repl.id)
+            spec.assert_true(!wants_icon(repl), "but not one that another owns")
+        }
+        spec.it("goes along the bottom from the left, at the first place that is free") callback {
+            d, _clock, _repl = schevana_desk()
+            empty = make([]Box, 0)
+            x, y = icon_in_row(d, 88, 66, empty)
+            spec.assert_str_eq("${x} ${y}", "8 ${28 + 734 - 66 - 8}", "the first")
+            one = make([]Box, 0)
+            one.push(Box { x: 8, y: y, w: 88, h: 66 })
+            x, y = icon_in_row(d, 88, 66, one)
+            spec.assert_eq(x, 8 + 88 + 8, "the second, a gap of 8 on")
+            one.push(Box { x: 104, y: y, w: 88, h: 66 })
+            one.push(Box { x: 300, y: 100, w: 88, h: 66 })
+            x, y = icon_in_row(d, 88, 66, one)
+            spec.assert_eq(x, 200, "the third: one that was moved away takes no place there")
+        }
+        spec.it("stays on the desktop when the row is full") callback {
+            d, _clock, _repl = schevana_desk()
+            full = make([]Box, 0)
+            for (x = 8; x < 1200; x += 96) { full.push(Box { x: x, y: 688, w: 88, h: 66 }) }
+            x, _y = icon_in_row(d, 88, 66, full)
+            spec.assert_true(x + 88 <= 1200, "the last place: ${x}")
+        }
+        spec.it("goes to its window's nearer corner in Medley") callback {
+            d, clock, repl = schevana_desk()
+            x, y = icon_by_window(d, clock, 60, 16)
+            spec.assert_str_eq("${x} ${y}", "${930 + 230 - 60} 60", "the Clock, at the right and the top")
+            x, y = icon_by_window(d, repl, 60, 16)
+            spec.assert_str_eq("${x} ${y}", "94 82", "the REPL, at the left and the top")
+            move_win(d, repl, 94, 290)
+            x, y = icon_by_window(d, repl, 60, 16)
+            spec.assert_eq(y, 290 + 468 - 16, "and at its bottom when that is nearer the screen's")
+        }
+        spec.it("comes back where it was put") callback {
+            _d, clock, _repl = schevana_desk()
+            spec.assert_true(!clock.icon_put, "nowhere yet")
+            icon_put(clock, 40, 50)
+            spec.assert_str_eq("${clock.icon_put} ${clock.icon_x} ${clock.icon_y}", "true 40 50", "there")
+        }
+    }
     spec.describe(fw, "the bell") {
         spec.it("flashes the screen, the window with the keys, or nothing, as the style says") callback {
             d, clock, repl = schevana_desk()

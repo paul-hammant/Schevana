@@ -11,7 +11,8 @@ exports (
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
-    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at, bell_box, BELL_MS
+    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at, bell_box, BELL_MS,
+    Box, wants_icon, icon_in_row, icon_by_window, icon_put
 )
 
 import std.heap
@@ -44,6 +45,10 @@ struct Win {
     old_h: int
     owner: int
     whole_h: int        // its height while it is shaded, or 0
+    // where its icon was put, once somebody moved it
+    icon_put: bool
+    icon_x: int
+    icon_y: int
 }
 
 // The desktop's room, under the top bar and over the taskbar, and its
@@ -335,6 +340,50 @@ resize_win(d: *Desk, w: *Win, width: int, height: int) {
     if w.state == MAXIMIZED || is_shaded(w) { return }
     w.w = imax(w.min_w + d.left + d.right, width)
     w.h = imax(w.min_h, height)
+}
+
+// ---- icons for minimized windows, from (schevana desktop icons)
+
+struct Box { x: int, y: int, w: int, h: int }
+
+// Whether w stands as an icon where minimized windows do: it is minimized,
+// and no other window owns it.
+wants_icon(w: *Win) -> bool { return w.state == MINIMIZED && w.owner == 0 }
+
+// Where a new icon w by h goes: along the desktop's bottom, from the left, at
+// the first place that none of the icons there takes.
+icon_in_row(d: *Desk, w: int, h: int, taken: Box[]) -> (int, int) {
+    y = d.y + d.h - h - 8
+    x = d.x + 8
+    while x + w + w + 8 < d.x + d.w {
+        free = true
+        for i in taken {
+            if i.x < x + w + 8 && x < i.x + i.w + 8 && i.y < y + h && y < i.y + i.h { free = false }
+        }
+        if free { break }
+        x = x + w + 8
+    }
+    return x, y
+}
+
+// Where Medley puts one (ICONPOSITION.FROM.WINDOW): at the window's left edge
+// when the window is nearer the screen's left, else ending at its right edge;
+// at its bottom when it is nearer the screen's bottom, else at its top.
+icon_by_window(d: *Desk, win: *Win, w: int, h: int) -> (int, int) {
+    l = win.x
+    r = win.x + win.w
+    t = win.y
+    b = win.y + win.h
+    x = if l - d.x < d.x + d.w - r { imax(d.x, l) } else { imin(d.x + d.w, r) - w }
+    y = if d.y + d.h - b < t - d.y { imin(d.y + d.h, b) - h } else { imax(d.y, t) }
+    return x, y
+}
+
+// Its icon was moved there: it comes back there the next time.
+icon_put(w: *Win, x: int, y: int) {
+    w.icon_put = true
+    w.icon_x = x
+    w.icon_y = y
 }
 
 // What the bell flashes for so long, as the style says: the whole screen

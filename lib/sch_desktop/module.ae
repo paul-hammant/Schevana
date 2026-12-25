@@ -40,6 +40,7 @@ exports (
 )
 
 import std.heap
+import std.math
 import std.string
 import std.fs
 import std.os
@@ -101,6 +102,7 @@ struct Desktop {
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
     outline: Widget     // where a drag would put a window, over everything
+    icons: ptr[]        // the minimized windows' icons, where they stand as icons
     flash: Widget       // the bell's, over everything, until flash_ends (ms)
     flash_ends: long
     outline_cid: int
@@ -174,6 +176,7 @@ new_desktop() -> ptr {
     d.toasts = NO_WIDGET
     d.outline = NO_WIDGET
     d.flash = NO_WIDGET
+    d.icons = make([]ptr, 0)
     d.over = NO_WIDGET
     d.tip = NO_WIDGET
     d.second = -1
@@ -657,6 +660,146 @@ edge_strip(p: *Pane, cursor: string, dx: int, dy: int) -> Widget {
     return strip
 }
 
+// ---- icons for minimized windows, from (schevana desktop icons)
+//
+// Where the style has minimized windows stand as icons (Medley's), each that
+// no other window owns has a small canvas on the desktop, under the windows.
+// A left drag moves it, and it comes back where it was put; a double click
+// opens its window, or the middle button where the style says so; the right
+// button opens the window's menu.
+
+struct DeskIcon {
+    pane: *Pane
+    cid: int
+    face: Widget
+    x: int
+    y: int
+    w: int
+    h: int
+    from_x: int
+    from_y: int
+}
+
+has_desk_icons() -> bool { return look_text("minimize-to") == "icons" }
+
+// An icon's size: Medley's is a title bar and no more, as wide as the title
+// and 8 more, at least 26; the others' is the app's icon over the title.
+icon_size(title: string) -> (int, int) {
+    small = font("ui-small")
+    if look() == "interlisp" {
+        return imax(26, 8 + math.ceil(text_width(title, small)) as int),
+               round_even(font_line_height(small)) as int
+    }
+    return 88, 52 + math.ceil(font_line_height(small)) as int
+}
+
+paint_icon(i: *DeskIcon) {
+    _p = painting(i.cid)
+    small = font("ui-small")
+    title = i.pane.win.title
+    w = i.w as float
+    h = i.h as float
+    if look() == "interlisp" {
+        fill_box(0.0, 0.0, w, h, ink("text"))
+        _e = draw_text(4.0, 0.0, title, ink("window-bg"), small)
+    } else {
+        fill_box(0.0, 0.0, w, h, ink("window-bg"))
+        stroke_box(0.0, 0.0, w, h, ink("window-border"))
+        draw_icon(i.pane.win.app, (w - 32.0) / 2.0, 8.0, 32.0, false)
+        fitted = text_fit(title, w - 8.0, small)
+        _e = draw_text((w - text_width(fitted, small)) / 2.0, 46.0, fitted, ink("text"), small)
+    }
+    ui.canvas_redraw(i.cid)
+}
+
+icon_of(d: *Desktop, p: *Pane) -> *DeskIcon {
+    for q in d.icons { if (q as *DeskIcon).pane as ptr == p as ptr { return q as *DeskIcon } }
+    return null
+}
+
+// An icon for each minimized window that is to have one and has none; one
+// whose window is back or gone, or that the style has no more, goes.
+sync_icons(d: *Desktop) {
+    kept = make([]ptr, 0)
+    for q in d.icons {
+        i = q as *DeskIcon
+        if has_desk_icons() && still_open(d, i.pane) && sch_wm.wants_icon(i.pane.win) {
+            kept.push(q)
+            paint_icon(i)
+        } else {
+            ui.detach(i.face)
+        }
+    }
+    d.icons = kept
+    if !has_desk_icons() { return }
+    for q in d.panes {
+        p = q as *Pane
+        if sch_wm.wants_icon(p.win) && icon_of(d, p) == null { open_icon(d, p) }
+    }
+}
+
+open_icon(d: *Desktop, p: *Pane) {
+    i = heap.new(DeskIcon)
+    i.pane = p
+    w, h = icon_size(p.win.title)
+    i.w = w
+    i.h = h
+    if p.win.icon_put {
+        i.x = p.win.icon_x
+        i.y = p.win.icon_y
+    } else if look() == "interlisp" {
+        x, y = sch_wm.icon_by_window(d.desk, p.win, w, h)
+        i.x = x
+        i.y = y
+    } else {
+        taken = make([]sch_wm.Box, 0)
+        for q in d.icons {
+            o = q as *DeskIcon
+            taken.push(sch_wm.Box { x: o.x, y: o.y, w: o.w, h: o.h })
+        }
+        x, y = sch_wm.icon_in_row(d.desk, w, h, taken)
+        i.x = x
+        i.y = y
+    }
+    i.cid = ui.canvas_create(d.layer as int, w, h)
+    i.face = ui.canvas_widget(i.cid)
+    ui.a11y_role(i.face, "button")
+    ui.a11y_label(i.face, "Icon of ${p.win.title}")
+    _z = ui.zstack_place(i.face, i.x, i.y)
+    d.icons.push(i as ptr)
+    middle = look_text("desk-icon-expand") == "middle"
+    _d = ui.on_drag(i.face) callback |phase: int, x: float, y: float| {
+        if phase == 0 {
+            i.from_x = i.x
+            i.from_y = i.y
+            return
+        }
+        // it stays where some of it can be taken hold of
+        i.x = imax(d.desk.x - i.w + 16, imin(d.desk.x + d.desk.w - 16, i.from_x + x as int))
+        i.y = imax(d.desk.y, imin(d.desk.y + d.desk.h - 8, i.from_y + y as int))
+        _m = ui.zstack_place(i.face, i.x, i.y)
+        if phase == 2 && (i.x != i.from_x || i.y != i.from_y) { sch_wm.icon_put(p.win, i.x, i.y) }
+    }
+    ui.canvas_on_double_click(i.cid) callback |_x: float, _y: float| {
+        if !middle { expand_icon(d, i) }
+    }
+    ui.on_middle_click(i.face) callback |_x: float, _y: float| {
+        if middle { expand_icon(d, i) }
+    }
+    ui.canvas_on_right_click(i.cid) callback |x: float, y: float| {
+        open_window_menu(p, i.x + x as int, i.y + y as int)
+    }
+    paint_icon(i)
+}
+
+// Its window is back, in front, and the icon goes with that.
+expand_icon(d: *Desktop, i: *DeskIcon) {
+    if !still_open(d, i.pane) { return }
+    sch_wm.focus_win(d.desk, i.pane.win.id)
+    show(d)
+    take_keyboard(d)
+}
+
 // Rings the bell: a flash over the screen or over the window with the keys,
 // as the style has it, or nothing. Schevana inverts what is there; a canvas
 // here can only lay a color over it, so it is a veil of the text's.
@@ -845,6 +988,8 @@ place_edge(strip: Widget, x: int, y: int, w: int, h: int) {
 // Shows the windows as the desk has them: their order, which are away, and
 // who has the keyboard.
 show(d: *Desktop) {
+    // (first, so that the windows are over a new one)
+    sync_icons(d)
     for (k = 0; k < sch_wm.window_count(d.desk); k++) {
         p = find_pane(d, sch_wm.window_at_rank(d.desk, k).id)
         if p != null {

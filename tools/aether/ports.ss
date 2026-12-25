@@ -416,7 +416,8 @@
     (define behaviors
       (let ([has '(title-double-click title-wheel drag-feedback bell menu-blink
                    menu-hover mouse-doc raise-on-click scrollbar-show
-                   scrollbar-full scrollbar-input scrollbar-side)])
+                   scrollbar-full scrollbar-input scrollbar-side
+                   minimize-to desk-icon-expand)])
         (filter (lambda (o) (memq (car o) has))
                 (cadr (made-value settings-file 'settings-behaviors)))))
     (define (settings-of name)
