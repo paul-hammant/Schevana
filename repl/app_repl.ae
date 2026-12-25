@@ -101,6 +101,9 @@ build(s: *Session) {
     on_written_menu(s.said) callback |x: float, y: float| { text_menu(s, s.said, x, y) }
     on_written_menu(s.typed) callback |x: float, y: float| { text_menu(s, s.typed, x, y) }
     on_written_key(s.typed) callback |key: string, mods: int| {
+        // (the caret may move by this key, and the mark with it, once the text
+        // has taken it)
+        _m = ui.timer_once(1) callback { color_typed(s) }
         return press_key(s, key, mods)
     }
     on_written(s.typed) callback |_text: string| { color_typed(s) }
@@ -179,6 +182,15 @@ color_typed(s: *Session) {
             colors.push(sp.color)
         }
         start = start + string.length(line) + 1
+    }
+    // the parenthesis at the caret and the one that matches it stand out
+    a, b = sch_syntax.parens_at(text, written_caret(s.typed))
+    if a >= 0 {
+        for at in [a, b] {
+            from.push(at)
+            to.push(at + 1)
+            colors.push("yellow")
+        }
     }
     color_written(s.typed, from, to, colors)
 }

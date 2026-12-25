@@ -1890,6 +1890,12 @@
                             '(transcript-draw-scheme transcript-keywords)))
              (eval x)))
          (library-forms "schevana/kits/transcript.sls"))
+        (for-each
+         (lambda (x)
+           (when (and (pair? x) (eq? (car x) 'define) (pair? (cadr x))
+                      (memq (caadr x) '(scan-parens matching-paren line-end)))
+             (eval x)))
+         (library-forms "schevana/apps/repl.sls"))
         ;; each line's colors, a stretch at a time, from its start and from 3
         (for-each
          (lambda (s)
@@ -1908,7 +1914,19 @@
                           (loop (+ i 1) i))
                         (loop (+ i 1) start))))
                 (newline)))
-            '(0 3)))
+            '(0 3))
+           ;; and the pair of parentheses to mark, with the cursor at each place
+           (do ([p 0 (+ p 1)]) ((> p (string-length s)))
+             (let ([pair (or (and (> p 0)
+                                  (memv (string-ref s (- p 1)) '(#\) #\]))
+                                  (let ([m ((eval 'matching-paren) s (- p 1))])
+                                    (and m (list m (- p 1)))))
+                             (and (< p (string-length s))
+                                  (memv (string-ref s p) '(#\( #\[))
+                                  (let ([m ((eval 'matching-paren) s p)])
+                                    (and m (list p m)))))])
+               (if pair (printf "~a:~a-~a " p (car pair) (cadr pair)) (void))))
+           (newline))
          '("(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))"
            "(map (lambda (x) (* x 2.5)) '(1 -2 3e4 .5 1/2 #xff +)) ; doubled"
            "(display \"a \\\"quoted\\\" word\") (newline)"
