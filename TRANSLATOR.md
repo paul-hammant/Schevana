@@ -92,6 +92,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
 | `sch_complete` | the matcher that ranks `swt` as `set-window-title!`, and what is completed by where the caret is | yes |
 | `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
+| `sch_wire` | the datum that the Debug REPL answers a program outside with | yes |
 | `sch_syntax` | the colors of a line of Scheme, for the REPLs | yes |
 | `sch_steps` | a segmented control's joins and a stepper's typing | yes |
 | `sch_checklist` | the checklist of Schevana's window-demo, as data | yes |

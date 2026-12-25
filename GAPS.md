@@ -97,6 +97,31 @@ What has been fixed is taken out: the history of this file has it.
   main() { println("${Frame { w: 2 }.w} ${two.count()}") }
   ```
 
+- **A socket that has read the end of what its peer sent can't answer it.**
+  A peer that sends a request and stops writing, to wait for the answer
+  (`printf 'ping' | nc -UN path`), is read to its end by `tcp.read`; the
+  `tcp.write` after that gives "send failed", though only the peer's half is
+  closed, and the peer gets nothing. This prints "read 'ping', then sent 0:
+  send failed". So the Debug REPL takes a socket that is readable with nothing
+  `tcp.available` as its request's end, and never reads that far. There is no
+  `shutdown` either, for a client to stop writing by.
+
+  ```aether
+  import std.tcp
+  main() {
+      server, _why = tcp.listen_unix("/tmp/half.sock")
+      sock, _bad = tcp.accept(server)
+      text = ""
+      while true {
+          data, ended = tcp.read(sock, 4096)
+          if ended != "" { break }
+          text = "${text}${data}"
+      }
+      sent, err = tcp.write(sock, "pong\n")
+      println("read '${text}', then sent ${sent}: ${err}")
+  }
+  ```
+
 ## Aether: the build
 
 - **The build cache misses a change to a file that an `@source` file

@@ -70,9 +70,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   what it was given. What is shared with a thread's environment is a copy of
   what it is then, where another's is live. `vat-send!` calls a procedure of the
   vat's by its name: there are no worklets, and no pool of threads to set the
-  size of. The Debug REPL is another thing than Schevana's, which is a socket
-  for programs outside: it shows what went wrong last, and evaluates among the
-  variables of any procedure that was running.
+  size of. The Debug REPL has Schevana's socket for programs outside, and besides
+  it shows what went wrong last, and evaluates among the variables of any
+  procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
   between frames; but a window's own handlers are Aether's, with no watchdog to
   stop one that loops. `sch_lisp` evaluates with a machine that keeps its own

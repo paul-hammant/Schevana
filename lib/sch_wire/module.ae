@@ -1,0 +1,35 @@
+// sch_wire: what the Debug REPL answers a program outside with, from
+// (schevana apps debug-repl): one datum for each request.
+//
+//   (ok "what it printed" ("a value, as text" ...) ms)
+//   (error "what went wrong" "what it printed" ms)
+//   (killed "what it printed" ms)      past the time a request may run
+//
+// It opens no socket; the Debug REPL does.
+
+exports (written, reply_ok, reply_error, reply_killed, LIMIT_MS, READ_MS, MOST_BYTES)
+
+import std.string
+
+// How long a request may run, how long it may take to arrive, and the most
+// bytes of one.
+const LIMIT_MS: int = 10000
+const READ_MS: int = 5000
+const MOST_BYTES: int = 1048576
+
+// A text as Scheme reads it back.
+written(s: string) -> string {
+    a = string.replace_all(s, "\\", "\\\\")
+    b = string.replace_all(string.replace_all(a, "\"", "\\\""), "\n", "\\n")
+    return "\"${b}\""
+}
+
+// value is "" for a form that gave none.
+reply_ok(printed: string, value: string, ms: long) -> string {
+    values = if value == "" { "()" } else { "(${written(value)})" }
+    return "(ok ${written(printed)} ${values} ${ms})"
+}
+reply_error(why: string, printed: string, ms: long) -> string {
+    return "(error ${written(why)} ${written(printed)} ${ms})"
+}
+reply_killed(printed: string, ms: long) -> string { return "(killed ${written(printed)} ${ms})" }

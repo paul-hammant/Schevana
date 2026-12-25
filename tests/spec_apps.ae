@@ -1,6 +1,8 @@
 // spec_apps: the desktop's apps, and what they put over their windows.
 
 import std.spec
+import std.string
+import std.os
 import std.fs
 import std.url
 import uidriver
@@ -458,6 +460,27 @@ main() {
             run_form("(/ 9 3)")
             spec.assert_true(shown("3"), "and the world's too")
             on_spine("Debug REPL", CLOSE, 0, 0)
+        }
+    }
+
+    spec.describe(fw, "the Debug REPL's socket") {
+        spec.it("takes Scheme from a program outside while the window is open, and answers with one datum") callback {
+            at = os.getenv("SCHEVANA_DEBUG_SOCK")
+            run_form("(debug-repl)")
+            settle()
+            answer, _e = os.exec("printf '(define from-outside (* 6 7)) from-outside' | nc -UN -w 5 ${at}")
+            spec.assert_contains(answer, "(ok \"\" (\"42\") ", "a value, as text")
+            wrong, _f = os.exec("printf '(car 5)' | nc -UN -w 5 ${at}")
+            spec.assert_contains(wrong, "(error \"car: 5 is not a pair\" \"\" ", "or what went wrong")
+            run_form("from-outside")
+            spec.assert_contains(said(), "42", "it was the world that it changed")
+            at_control("From outside", 0, 0)
+            settle()
+            spec.assert_true(shown_like("> (car 5)"), "the window shows what was asked")
+            on_spine("Debug REPL", CLOSE, 0, 0)
+            settle()
+            gone, _g = os.exec("printf '1' | nc -UN -w 2 ${at} 2>&1; echo over")
+            spec.assert_true(string.contains(gone, "(ok") != 1, "and with the window the socket goes")
         }
     }
 

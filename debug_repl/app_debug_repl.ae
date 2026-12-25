@@ -3,12 +3,27 @@
 // or a built-in's arguments. A form is evaluated among the variables of the one
 // that is chosen, which are still there: it can read them, and set them.
 //
-// (Schevana's of this name is another thing: a socket for programs outside.)
+// And, as Schevana's of this name, a way to talk to the world from outside, in
+// plain sight: while the window is open a local socket takes Scheme to
+// evaluate in the world, from a debugger or an agent, and From outside shows
+// every request and every answer as they come. Each connection carries one
+// request: send the forms as text and stop writing; the answer comes back as
+// one datum (sch_wire), and the connection closes.
+//
+//   printf '(+ 1 2)' | nc -UN $XDG_RUNTIME_DIR/schevana-debug.sock
+//
+// A request runs as a process, so one that never ends holds nothing up, and is
+// killed past its time. It runs in the world, with all the power that gives,
+// so only the user who owns the socket can reach it. SCHEVANA_DEBUG_SOCK names
+// another place for it; with neither, there is none.
 
 exports (open)
 
 import std.heap
+import std.fs
+import std.os
 import std.string
+import std.tcp
 import ui
 import ui (Widget, vstack, hstack, scrollview, weight)
 import sch_draw (ink)
@@ -16,7 +31,9 @@ import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
 import sch_lisp (is_complete)
-import sch_proc (kill_procs_from)
+import sch_proc (kill_procs_from, Proc, proc_kill)
+import sch_wire (reply_ok, reply_error, reply_killed, LIMIT_MS, READ_MS, MOST_BYTES)
+import sch_core (strings)
 import sch_vat (kill_jobs_from)
 import sch_world
 import sch_write (*)
@@ -31,6 +48,24 @@ struct Look {
     said: Said[]        // what was asked, and what came of it
     list: Widget        // the answers, and what they scroll in
     page: Widget
+    outside: bool       // which of the two it shows: From outside, or what went wrong
+    server: ptr         // the socket it listens on, or null
+    path: string        // where, or why there is none
+    clients: ptr[]      // the connections being served
+    heard: Said[]       // the requests and the answers
+    heard_list: Widget
+    heard_page: Widget
+    ticks: int
+}
+
+// A connection: its request so far, and the process that runs it.
+struct Client {
+    sock: ptr
+    text: string
+    came: long          // when it connected, and when its request began to run, in ms
+    began: long
+    proc: *Proc
+    over: bool
 }
 struct Said { what: string, color: string }
 
@@ -40,12 +75,20 @@ const MOST: int = 40
 open(p: *Pane) {
     l = heap.new(Look)
     l.pane = p
+    l.clients = make([]ptr, 0)
+    l.heard = make([]Said, 0)
+    listen(l)
     begin(l)
     content(p) {
-        each(400) callback { if now_wrong() != l.seen { again(l) } }
+        each(50) callback {
+            serve(l)
+            l.ticks = l.ticks + 1
+            if l.ticks % 8 == 0 && !l.outside && now_wrong() != l.seen { again(l) }
+        }
         on_closed() callback {
             kill_procs_from(pane_id(p))
             kill_jobs_from(pane_id(p))
+            hang_up(l)
         }
         on_look() callback {
             ui.clear_children(body(p) as Widget)
@@ -80,8 +123,23 @@ again(l: *Look) {
 build(l: *Look) {
     l.rows = make([]Widget, 0)
     panel(body(l.pane)) {
+        segmented(strings(["What went wrong", "From outside"]), if l.outside { 1 } else { 0 }) callback |i: int| {
+            l.outside = i == 1
+            _t = ui.timer_once(1) callback {
+                ui.clear_children(body(l.pane) as Widget)
+                build(l)
+            }
+        }
         error = sch_world.last_error()
-        if error == "" {
+        if l.outside {
+            heading("From outside")
+            _p = paragraph(l.path, "ui", ink("text-dim"), 520)
+            l.heard_page = scrollview() {
+                weight(1)
+                l.heard_list = vstack(2) { }
+            }
+            show_heard(l)
+        } else if error == "" {
             heading("Nothing has gone wrong")
             faintly("An error at a REPL shows here, with what was running.")
             mono("(define (f x) (list (g x)))")
@@ -168,4 +226,142 @@ show_said(l: *Look) {
     ui.clear_children(l.list)
     for s in l.said { _w = label(l.list as int, s.what, "mono", ink(s.color)) }
     _e = ui.scrollview_scroll_to(l.page, 1000000)
+}
+
+// ---- the socket, for programs outside
+
+socket_path() -> string {
+    named = os.getenv("SCHEVANA_DEBUG_SOCK")
+    if named != null && named != "" { return named }
+    run = os.getenv("XDG_RUNTIME_DIR")
+    return if run != null && run != "" { "${run}/schevana-debug.sock" } else { "" }
+}
+
+listen(l: *Look) {
+    at = socket_path()
+    if at == "" {
+        l.path = "No socket: neither SCHEVANA_DEBUG_SOCK nor XDG_RUNTIME_DIR says where it would be."
+        return
+    }
+    // one that nobody answers at is left over from a desktop that is gone
+    if fs.exists(at) == 1 {
+        other, none_there = tcp.connect_unix(at)
+        if none_there == "" {
+            _c = tcp.tcp_close(other)
+            l.path = "No socket: another desktop listens at ${at}."
+            return
+        }
+        _d = fs.delete(at)
+    }
+    server, why = tcp.listen_unix(at)
+    if why != "" {
+        l.path = "No socket at ${at}: ${why}."
+        return
+    }
+    l.server = server
+    l.path = "Listening at ${at}. Send Scheme and stop writing; the answer is one datum.\nprintf '(+ 1 2)' | nc -UN ${at}"
+}
+
+// A request is read as it arrives, runs once its sender stops writing, and is
+// answered when it is over, or killed past its time.
+serve(l: *Look) {
+    if l.server == null { return }
+    while tcp.server_poll(l.server, 0) > 0 {
+        sock, bad = tcp.accept(l.server)
+        if bad != "" { break }
+        c = heap.new(Client)
+        c.sock = sock
+        c.text = ""
+        c.came = os.now_monotonic_ms()
+        l.clients.push(c as ptr)
+    }
+    kept = make([]ptr, 0)
+    for q in l.clients {
+        c = q as *Client
+        if c.proc == null { read_more(l, c) } else if !c.over &&
+                os.now_monotonic_ms() - c.began > LIMIT_MS {
+            printed = c.proc.turn.printed
+            proc_kill(c.proc)
+            answer(l, c, reply_killed(printed, os.now_monotonic_ms() - c.began), "yellow")
+        }
+        if !c.over { kept.push(q) }
+    }
+    l.clients = kept
+}
+
+read_more(l: *Look, c: *Client) {
+    while true {
+        ready, bad = tcp.poll(c.sock, 0)
+        if bad != "" || !ready { break }
+        // Readable with nothing to read: its sender has stopped writing. (A read
+        // that met the end would leave the socket closed to the answer too.)
+        if tcp.available(c.sock) <= 0 {
+            run(l, c)
+            return
+        }
+        data, ended = tcp.read(c.sock, 65536)
+        if ended != "" {
+            c.over = true
+            return
+        }
+        c.text = "${c.text}${data}"
+        if string.length(c.text) > MOST_BYTES {
+            answer(l, c, reply_error("the request is too long", "", 0), "red")
+            return
+        }
+    }
+    if os.now_monotonic_ms() - c.came > READ_MS {
+        answer(l, c, reply_error("the request took too long to arrive", "", 0), "red")
+    }
+}
+
+run(l: *Look, c: *Client) {
+    hear(l, "> ${string.trim(c.text)}", "text")
+    c.began = os.now_monotonic_ms()
+    c.proc = sch_world.start(sch_world.world(), c.text, pane_id(l.pane)) callback |p: *Proc| {
+        took = os.now_monotonic_ms() - c.began
+        if p.error != "" {
+            answer(l, c, reply_error(p.error, p.printed, took), "red")
+        } else {
+            answer(l, c, reply_ok(p.printed, p.value, took), "teal")
+        }
+    }
+}
+
+answer(l: *Look, c: *Client, datum: string, color: string) {
+    if c.over { return }
+    c.over = true
+    _w = tcp.write(c.sock, "${datum}\n")
+    _c = tcp.tcp_close(c.sock)
+    hear(l, datum, color)
+}
+
+hear(l: *Look, what: string, color: string) {
+    l.heard.push(Said { what: what, color: color })
+    if l.heard.len > MOST {
+        kept = make([]Said, 0)
+        for (i = l.heard.len - MOST; i < l.heard.len; i++) { kept.push(l.heard[i]) }
+        l.heard = kept
+    }
+    if l.outside { show_heard(l) }
+}
+
+show_heard(l: *Look) {
+    ui.clear_children(l.heard_list)
+    if l.heard.len == 0 { _n = label(l.heard_list as int, "Nothing has been asked yet.", "ui", ink("text-faint")) }
+    for s in l.heard { _w = label(l.heard_list as int, s.what, "mono", ink(s.color)) }
+    _e = ui.scrollview_scroll_to(l.heard_page, 1000000)
+}
+
+// The window closes: so do the socket, and whoever was on it.
+hang_up(l: *Look) {
+    for q in l.clients {
+        c = q as *Client
+        if !c.over { _c = tcp.tcp_close(c.sock) }
+    }
+    l.clients = make([]ptr, 0)
+    if l.server != null {
+        _s = tcp.tcp_server_close(l.server)
+        l.server = null
+    }
 }

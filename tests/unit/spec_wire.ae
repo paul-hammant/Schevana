@@ -1,0 +1,36 @@
+// spec_wire: what the Debug REPL answers a program outside with, and that
+// the REPL's own Scheme reads it back.
+import std.spec
+import turns (*)
+import sch_lisp
+import sch_wire (*)
+
+// The datum that an answer is, read and written again by the Scheme here.
+read_back(answer: string) -> string {
+    use(sch_lisp.new_turn())
+    e = sch_lisp.new_env(cur(), "/", null)
+    sch_lisp.builtins(cur(), e)
+    r = sch_lisp.eval_text(cur(), e, "'${answer}")
+    return if r.error != "" { "error: ${r.error}" } else { sch_lisp.show_val(r.value) }
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "an answer to a program outside") {
+        spec.it("is ok, with what was printed, the value as text, and how long it took") callback {
+            spec.assert_str_eq(reply_ok("", "3", 12), "(ok \"\" (\"3\") 12)", "a value")
+            spec.assert_str_eq(reply_ok("hi\n", "", 0), "(ok \"hi\\n\" () 0)", "none, but something printed")
+        }
+        spec.it("says what went wrong, or that it was killed") callback {
+            spec.assert_str_eq(reply_error("car: 5 is not a pair", "", 3), "(error \"car: 5 is not a pair\" \"\" 3)", "an error")
+            spec.assert_str_eq(reply_killed("so far", 10000), "(killed \"so far\" 10000)", "past its time")
+        }
+        spec.it("is one datum that Scheme reads back, whatever is in the texts") callback {
+            answer = reply_ok("a \"quoted\" line\nand a \\ slash", "(\"x\" . y)", 5)
+            back = read_back(answer)
+            spec.assert_str_eq(back, answer, "the same, written again")
+        }
+    }
+    return spec.run_summary(fw)
+}
