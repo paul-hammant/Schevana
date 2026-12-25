@@ -340,20 +340,6 @@ static size_t json_put_str(char* body, size_t pos, const char* s) {
     return pos;
 }
 
-// Ends `s` before a UTF-8 character that the buffer cut short, so that what
-// is written out is still UTF-8: half a character makes the whole of /widgets
-// invalid JSON, and every client-side lookup then finds nothing.
-static void utf8_drop_cut_tail(char* s) {
-    size_t n = strlen(s);
-    size_t i = n;
-    // back over the continuation bytes to the character's first
-    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
-    if (i == 0) return;
-    unsigned char lead = (unsigned char)s[i - 1];
-    size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
-    if (want > 1 && n - (i - 1) < want) s[i - 1] = '\0';
-}
-
 static int widget_to_json(const AetherDriverHooks* h, int handle,
                           char* buf, int bufsize) {
     const char* type = h->widget_type(handle);
@@ -365,7 +351,6 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
     // A number field's text is its buffer: what is typed, committed or not.
     if (strcmp(type, "numberfield") != 0 || !aether_ui_numberfield_text(handle, text, sizeof(text)))
         h->widget_text_into(handle, text, sizeof(text));
-    utf8_drop_cut_tail(text);
 
     // Escape for JSON. Beyond " \ \n \r \t, ANY control char (U+0000–U+001F)
     // must be emitted as \uXXXX — a raw control byte in a widget's text (e.g. a
@@ -650,6 +635,25 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
             if ((size_t)(bufsize - n) < strlen(title) * 6 + 512) break;
             if (i) buf[n++] = ',';
             n = (int)json_put_str(buf, (size_t)n, title);
+        }
+        n += snprintf(buf + n, bufsize - n, "]");
+    }
+    if (aether_ui_richtext_count(handle) >= 0) {
+        n += snprintf(buf + n, bufsize - n, ",\"spans\":[");
+        for (int i = 0; i < aether_ui_richtext_count(handle); i++) {
+            const char* t = aether_ui_richtext_text(handle, i);
+            const char* to = aether_ui_richtext_link(handle, i);
+            if ((size_t)(bufsize - n) < (strlen(t) + strlen(to)) * 6 + 640) break;
+            n += snprintf(buf + n, bufsize - n, "%s{\"text\":", i ? "," : "");
+            n = (int)json_put_str(buf, (size_t)n, t);
+            n += snprintf(buf + n, bufsize - n, ",\"style\":%d", aether_ui_richtext_style(handle, i));
+            if (aether_ui_richtext_rgb(handle, i) >= 0)
+                n += snprintf(buf + n, bufsize - n, ",\"color\":\"#%06x\"", aether_ui_richtext_rgb(handle, i) & 0xFFFFFF);
+            if (to[0]) {
+                n += snprintf(buf + n, bufsize - n, ",\"link\":");
+                n = (int)json_put_str(buf, (size_t)n, to);
+            }
+            buf[n++] = '}';
         }
         n += snprintf(buf + n, bufsize - n, "]");
     }
@@ -1425,7 +1429,10 @@ static void handle_request_inner(AeuiReply* out,
                      + (room > 0 ? d / room * (top - min) : 0.0);
         }
         // ?mods=N: the modifier keys the handler reads, as a click's.
+        // The driver's pointer is not a real one: files it drags are recorded.
+        aether_ui_driver_dragging = 1;
         dispatch_and_reply(out, h, &ctx, "dragged");
+        aether_ui_driver_dragging = 0;
     } else if (method == 1 && strncmp(path, "/widget/", 8) == 0
                && strstr(path, "/text_click")) {
         // POST /widget/{id}/text_click?at=N[&count=K][&button=B] -- a press
@@ -1461,6 +1468,7 @@ static void handle_request_inner(AeuiReply* out,
         // POST /widget/{id}/secondary_click[?x=&y=] -- a right click (a long
         // press on touch) at widget-local (x, y), the centre by default:
         // the widget's on_secondary_click. A menu it pops is recorded, not
+        // (&mods=1 with Shift held, as every POST takes it: modifiers() says so.)
         // shown: {"fired":true,"popup":<menu handle or 0>}, the menu then
         // listed by GET /menus and picked by /menu/{h}/activate?label=.
         AetherDriverActionCtx ctx = {0};
@@ -1635,6 +1643,27 @@ static void handle_request_inner(AeuiReply* out,
         char body[64];
         snprintf(body, sizeof(body), "{\"ok\":true,\"position\":%d}", ctx.retval);
         send_http(out, 200, "OK", "application/json", body);
+    } else if (method == 1 && strncmp(path, "/widget/", 8) == 0
+               && strstr(path, "/pinch")) {
+        // POST /widget/{id}/pinch?scale=1.5[&x=&y=] — two fingers spread to
+        // 1.5 times (or closed, under 1) at (x, y) in the widget: on_pinch.
+        const char* sc = extract_query_param(path, "scale");
+        double scale = sc ? atof(sc) : 1.0;
+        const char* xs = extract_query_param(path, "x");
+        double x = xs ? atof(xs) : 0.0;
+        const char* ys = extract_query_param(path, "y");
+        double y = ys ? atof(ys) : 0.0;
+        int ok = aether_ui_pinch_tell(extract_id_from_path(path, "/widget/"), scale, x, y);
+        send_http(out, ok ? 200 : 404, ok ? "OK" : "Not Found", "application/json",
+                  ok ? "{\"ok\":true}" : "{\"error\":\"nobody there hears a pinch\"}");
+    } else if (method == 1 && strncmp(path, "/widget/", 8) == 0
+               && strstr(path, "/follow")) {
+        // POST /widget/{id}/follow?i=N — follow the link of a richtext's span
+        // N, as a click on it does. Requests run on the UI thread.
+        const char* i = extract_query_param(path, "i");
+        int ok = aether_ui_richtext_follow(extract_id_from_path(path, "/widget/"), i ? atoi(i) : -1);
+        send_http(out, ok ? 200 : 404, ok ? "OK" : "Not Found", "application/json",
+                  ok ? "{\"ok\":true}" : "{\"error\":\"no link there\"}");
     } else if (method == 1 && strncmp(path, "/widget/", 8) == 0
                && strstr(path, "/tab_select")) {
         // POST /widget/{id}/tab_select?i=N — switch the active tab. Marshaled
@@ -1871,10 +1900,10 @@ static void handle_request_inner(AeuiReply* out,
         } else if (strstr(path, "/delta")) {
             ctx.action = AETHER_DRV_CANVAS_DELTA;
             what = "no canvas pointer-delta handler";
-        } else if (strstr(path, "/rightclick")) {
+        } else if (strstr(path, "/rightclick") || strstr(path, "/secondary_click")) {   // as a widget's is called
             ctx.action = AETHER_DRV_CANVAS_RIGHT_CLICK;
             what = "no canvas right-click handler";
-        } else if (strstr(path, "/dblclick")) {
+        } else if (strstr(path, "/dblclick") || strstr(path, "/double_click")) {
             ctx.action = AETHER_DRV_CANVAS_DOUBLE_CLICK;
             what = "no canvas double-click handler";
         } else if (strstr(path, "/click")) {
@@ -2296,7 +2325,12 @@ static void handle_request_inner(AeuiReply* out,
 
     // GET /clipboard/files → the paths of the files on it, one a line;
     // POST /clipboard/files?paths=P (%0A between them) → put files on it, as a
-    // file manager's Copy does. The same buffer's rules.
+    // file manager's Copy does (&cut=1: as its Cut). GET /clipboard/files/cut →
+    // 1 when they were cut. The same buffer's rules.
+    } else if (method == 0 && strcmp(path, "/clipboard/files/cut") == 0) {
+        if (!aether_ui_clipboard_is_headless())
+            send_http(out, 409, "Conflict", "text/plain", "the clipboard is the system's unless AETHER_UI_HEADLESS or AETHER_UI_TEST_CLIPBOARD is set");
+        else send_http(out, 200, "OK", "text/plain", aether_ui_clipboard_files_cut() ? "1" : "0");
     } else if (strcmp(path, "/clipboard/files") == 0 || strncmp(path, "/clipboard/files?", 17) == 0) {
         if (!aether_ui_clipboard_is_headless()) {
             send_http(out, 409, "Conflict", "text/plain", "the clipboard is the system's unless AETHER_UI_HEADLESS or AETHER_UI_TEST_CLIPBOARD is set");
@@ -2307,7 +2341,8 @@ static void handle_request_inner(AeuiReply* out,
         } else {
             char* paths = (char*)calloc(1, 65536);
             query_param_decoded(path, "paths", paths, 65536, 1);
-            int r = aether_ui_clipboard_write_files(paths);
+            const char* cut = extract_query_param(path, "cut");
+            int r = cut && atoi(cut) ? aether_ui_clipboard_cut_files(paths) : aether_ui_clipboard_write_files(paths);
             free(paths);
             send_http(out, r ? 200 : 400, r ? "OK" : "Bad Request", "text/plain", r ? "set" : "need paths");
         }

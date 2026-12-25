@@ -65,6 +65,45 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px);
 void aether_ui_text_set_middle_impl(int handle);
 // Where a label's or a button's words sit across it: 0 start, 1 middle, 2 end.
 // A label begins at the start, a button in the middle.
+/* A label of several kinds of words, wrapped at wrap_px, its text selectable:
+ * the backend makes it and draws it (render) from the shared list of spans,
+ * and says when a person follows a link (follow). Style bits: 1 bold, 2 italic,
+ * 4 monospace, 8 struck through, 16 underlined. rgb 0xRRGGBB, or -1 for the
+ * label's own; link "" for none. follow runs on_link's closure with the link,
+ * or opens it with none registered. */
+#define AETHER_UI_SPAN_BOLD   1
+#define AETHER_UI_SPAN_ITALIC 2
+#define AETHER_UI_SPAN_MONO   4
+#define AETHER_UI_SPAN_STRUCK 8
+#define AETHER_UI_SPAN_UNDER  16
+int  aether_ui_richtext_create(int wrap_px);
+void aether_ui_richtext_render_impl(int handle);
+void aether_ui_richtext_add(int handle, const char* text, int style, int rgb, const char* link);
+void aether_ui_richtext_clear(int handle);
+void aether_ui_richtext_on_link(int handle, void* boxed_closure);
+int  aether_ui_richtext_follow(int handle, int span);
+int  aether_ui_richtext_count(int handle);          /* -1: not one */
+const char* aether_ui_richtext_text(int handle, int span);
+const char* aether_ui_richtext_link(int handle, int span);
+int  aether_ui_richtext_style(int handle, int span);
+int  aether_ui_richtext_rgb(int handle, int span);
+void aether_ui_richtext_forget(int handle);         /* the widget is gone */
+/* Two fingers spread or closed over a widget: on_pinch keeps the closure and
+ * has the backend listen (arm); the backend says how much bigger since it last
+ * said, and where in the widget (tell: 1 if somebody heard, wants: 1 if
+ * somebody would). */
+void aether_ui_on_pinch(int handle, void* boxed_closure);
+void aether_ui_pinch_arm_impl(int handle);
+int  aether_ui_pinch_wants(int handle);
+int  aether_ui_pinch_tell(int handle, double scale, double x, double y);
+void aether_ui_pinch_forget(int handle);
+/* From inside an on_drag callback: the drag becomes one of these files (one a
+ * line), to any program that takes files. 1 when it did. Headless, and when
+ * the drag is the driver's, it is recorded ("drag:PATH\nPATH" in
+ * /opened_urls). */
+int  aether_ui_drag_files(const char* joined);
+int  aether_ui_drag_files_impl(const char* joined);
+extern int aether_ui_driver_dragging;
 void aether_ui_text_set_anchor(int handle, int anchor);
 int aether_ui_text_get_wrap(int handle);
 // A label's text wrapped at its width onto at most `lines` lines (the last
@@ -625,8 +664,13 @@ char* aether_ui_clipboard_read_impl(void);
    none; the write is 1 when the clipboard has them. */
 int   aether_ui_clipboard_write_files(const char* joined);
 char* aether_ui_clipboard_read_files(void);
-int   aether_ui_clipboard_write_files_impl(const char* joined);
+int   aether_ui_clipboard_write_files_impl(const char* joined, int cut);
 char* aether_ui_clipboard_read_files_impl(void);
+/* The same, marked as cut: whoever pastes them moves them. files_cut is 1
+   when the files on it are so marked, by this or by a file manager. */
+int   aether_ui_clipboard_cut_files(const char* joined);
+int   aether_ui_clipboard_files_cut(void);
+int   aether_ui_clipboard_files_cut_impl(void);
 /* Show a file, selected, in the system's file manager: 1 when that was asked
    for, 0 for no such file or no file manager (phones). Headless it is
    recorded ("reveal:PATH" in GET /opened_urls). */
@@ -1093,6 +1137,19 @@ void aether_ui_image_set_size(int handle, int width, int height);
 // exists and is simply empty, so the tree stays stable.
 int aether_ui_file_icon_create(const char* path);
 void aether_ui_file_icon_set(int handle, const char* path);
+/* The same icon as pixels, px wide and tall (or as near as it comes, keeping
+ * its shape): malloc'd straight RGBA8, top row first, the caller's to free.
+ * NULL and 0x0 when there is none (Android). On the UI thread. */
+unsigned char* aether_ui_file_icon_rgba_impl(const char* path, int px, int* out_w, int* out_h);
+/* A picture file made small, its longer side at most max_px, never enlarged,
+ * the right way up: as above. Read at that size where the format allows, so
+ * it is much quicker than decoding the whole of a camera's picture. NULL for a
+ * file that is no picture, and for one whose contents are only in the cloud,
+ * which is not fetched. From any thread. */
+unsigned char* aether_ui_image_thumbnail_impl(const char* path, int max_px, int* out_w, int* out_h);
+/* RGBA8 pixels as a PNG in base64, malloc'd; "" when there is nothing to
+ * write. What a datagrid's icons and pictures take. Shared. */
+char* aether_ui_png_base64(const void* rgba, int w, int h);
 // 1 if this image widget currently carries a picture. The driver reports it,
 // so a spec can tell a real icon from an empty box.
 int aether_ui_image_has_content(int handle);

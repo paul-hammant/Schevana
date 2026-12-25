@@ -13,6 +13,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreText/CoreText.h>     // text metrics (CTLine typographic bounds)
+#include <sys/stat.h>
 #import <ImageIO/ImageIO.h>       // headless canvas_write_png
 #define GL_SILENCE_DEPRECATION 1   // NSOpenGL is the only GL seam AppKit offers
 #import <OpenGL/gl3.h>            // gpuview (#92)
@@ -1455,6 +1456,68 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px) {
     int handle = register_widget_typed((__bridge void*)label, AUI_TEXT);
     label.tag = 0x57524150;  // 'WRAP' marker so get_wrap can report it
     return handle;
+}
+
+// A field's own editor, there while its text is selected or a link is
+// clicked, tells the field: it is the editor's delegate.
+@interface AeuiRichLabel : AetherLabel <NSTextViewDelegate>
+@property (strong) NSFont* baseFont;
+@property (strong) NSColor* baseInk;
+@end
+@implementation AeuiRichLabel
+- (BOOL)textView:(NSTextView*)tv clickedOnLink:(id)link atIndex:(NSUInteger)at {
+    (void)tv; (void)at;
+    if ([link isKindOfClass:[NSString class]]) aether_ui_richtext_follow(handle_for_view(self), [(NSString*)link intValue]);
+    return YES;
+}
+@end
+
+int aether_ui_richtext_create(int wrap_px) {
+    NSTextField* label = [AeuiRichLabel wrappingLabelWithString:@""];
+    [label setEditable:NO];
+    [label setSelectable:YES];
+    // Without this the runs lose their fonts once the text is clicked.
+    [label setAllowsEditingTextAttributes:YES];
+    [label setBackgroundColor:[NSColor clearColor]];
+    if (wrap_px > 0) {
+        [label setPreferredMaxLayoutWidth:(CGFloat)wrap_px];
+        [[label widthAnchor] constraintEqualToConstant:(CGFloat)wrap_px].active = YES;
+    }
+    label.tag = 0x57524150;   // wraps, as text_wrapped's
+    return register_widget_typed((__bridge void*)label, AUI_TEXT);
+}
+
+void aether_ui_richtext_render_impl(int handle) {
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    if (![v isKindOfClass:[AeuiRichLabel class]]) return;
+    AeuiRichLabel* l = (AeuiRichLabel*)v;
+    // What the label was given before its first words: once they are in, its
+    // font is that of the first of them.
+    if (!l.baseFont) l.baseFont = l.font ?: [NSFont systemFontOfSize:[NSFont systemFontSize]];
+    if (!l.baseInk) l.baseInk = l.textColor ?: [NSColor labelColor];
+    NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
+    ps.alignment = l.alignment;
+    ps.lineBreakMode = NSLineBreakByWordWrapping;
+    NSMutableAttributedString* all = [[NSMutableAttributedString alloc] init];
+    NSFontManager* fm = [NSFontManager sharedFontManager];
+    for (int i = 0; i < aether_ui_richtext_count(handle); i++) {
+        int st = aether_ui_richtext_style(handle, i), rgb = aether_ui_richtext_rgb(handle, i);
+        NSFont* f = l.baseFont;
+        if (st & AETHER_UI_SPAN_MONO) f = [NSFont monospacedSystemFontOfSize:f.pointSize weight:NSFontWeightRegular];
+        if (st & AETHER_UI_SPAN_BOLD) f = [fm convertFont:f toHaveTrait:NSBoldFontMask];
+        if (st & AETHER_UI_SPAN_ITALIC) f = [fm convertFont:f toHaveTrait:NSItalicFontMask];
+        NSMutableDictionary* at = [@{ NSFontAttributeName: f, NSForegroundColorAttributeName: l.baseInk,
+                                      NSParagraphStyleAttributeName: ps } mutableCopy];
+        if (rgb >= 0) at[NSForegroundColorAttributeName] =
+            [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
+        if (st & AETHER_UI_SPAN_UNDER) at[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+        if (st & AETHER_UI_SPAN_STRUCK) at[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
+        if (aether_ui_richtext_link(handle, i)[0]) at[NSLinkAttributeName] = [NSString stringWithFormat:@"%d", i];
+        NSString* t = [NSString stringWithUTF8String:aether_ui_richtext_text(handle, i)];
+        if (t) [all appendAttributedString:[[NSAttributedString alloc] initWithString:t attributes:at]];
+    }
+    [l setAttributedStringValue:all];
+    [l invalidateIntrinsicContentSize];
 }
 
 static void aeui_button_retitle(NSButton* btn);   // below, beside configure_button
@@ -6366,14 +6429,27 @@ char* aether_ui_clipboard_read_impl(void) {
     return strdup(u ? u : "");
 }
 
-int aether_ui_clipboard_write_files_impl(const char* joined) {
+// Finder has no Cut for files and no mark for one, so this is ours: another
+// aether-ui app sees it, and Finder pastes a copy (or moves, with Option).
+static NSString* const AeuiCutFilesType = @"dev.aether.ui.cut-files";
+
+int aether_ui_clipboard_write_files_impl(const char* joined, int cut) {
     NSMutableArray<NSURL*>* urls = [NSMutableArray array];
     for (NSString* p in [[NSString stringWithUTF8String:joined] componentsSeparatedByString:@"\n"])
         if (p.length) [urls addObject:[NSURL fileURLWithPath:p]];
     if (!urls.count) return 0;
     NSPasteboard* pb = [NSPasteboard generalPasteboard];
     [pb clearContents];
-    return [pb writeObjects:urls];
+    BOOL ok = [pb writeObjects:urls];
+    if (ok && cut) {
+        [pb addTypes:@[AeuiCutFilesType] owner:nil];
+        [pb setString:@"1" forType:AeuiCutFilesType];
+    }
+    return ok;
+}
+
+int aether_ui_clipboard_files_cut_impl(void) {
+    return [[NSPasteboard generalPasteboard] availableTypeFromArray:@[AeuiCutFilesType]] != nil;
 }
 
 char* aether_ui_clipboard_read_files_impl(void) {
@@ -8194,6 +8270,63 @@ void aether_ui_file_icon_set(int handle, const char* path) {
     }
     [iv setImage:img];
     [iv setNeedsDisplay:YES];
+}
+
+// A CGImage as straight RGBA8, drawn w by h.
+static unsigned char* aeui_cg_rgba(CGImageRef cg, size_t w, size_t h, int* out_w, int* out_h) {
+    if (!cg || w == 0 || h == 0 || w * h > (size_t)(INT_MAX / 4)) return NULL;
+    unsigned char* out = (unsigned char*)calloc(w * h, 4);
+    if (!out) return NULL;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(out, w, h, 8, w * 4, cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(out); return NULL; }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), cg);
+    CGContextRelease(ctx);
+    aether_ui_rgba_unpremultiply(out, w * h);
+    *out_w = (int)w;
+    *out_h = (int)h;
+    return out;
+}
+
+unsigned char* aether_ui_image_thumbnail_impl(const char* path, int max_px, int* out_w, int* out_h) {
+    *out_w = *out_h = 0;
+    struct stat st;
+    // A dataless file's contents are in the cloud: reading it would fetch it.
+    if (!path || max_px <= 0 || stat(path, &st) != 0 || (st.st_flags & 0x40000000 /* SF_DATALESS */)) return NULL;
+    unsigned char* out = NULL;
+    @autoreleasepool {
+        NSURL* url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        if (src) {
+            // The one a camera puts in the file is 160 px: enough up to that.
+            CFStringRef from = max_px <= 160 ? kCGImageSourceCreateThumbnailFromImageIfAbsent
+                                             : kCGImageSourceCreateThumbnailFromImageAlways;
+            NSDictionary* how = @{ (__bridge NSString*)from: @YES,
+                                   (__bridge NSString*)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                                   (__bridge NSString*)kCGImageSourceThumbnailMaxPixelSize: @(max_px) };
+            CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)how);
+            if (cg) out = aeui_cg_rgba(cg, CGImageGetWidth(cg), CGImageGetHeight(cg), out_w, out_h);
+            if (cg) CGImageRelease(cg);
+            CFRelease(src);
+        }
+    }
+    return out;
+}
+
+unsigned char* aether_ui_file_icon_rgba_impl(const char* path, int px, int* out_w, int* out_h) {
+    *out_w = *out_h = 0;
+    unsigned char* out = NULL;
+    @autoreleasepool {
+        NSImage* icon = px > 0 ? aeui_icon_for_path(path) : nil;
+        NSRect r = NSMakeRect(0, 0, px, px);
+        // Of the sizes an icon has, the one drawn for this many pixels.
+        CGImageRef cg = icon ? [icon CGImageForProposedRect:&r context:nil hints:nil] : NULL;
+        if (cg) out = aeui_cg_rgba(cg, (size_t)px, (size_t)px, out_w, out_h);
+    }
+    return out;
 }
 
 int aether_ui_image_has_content(int handle) {
@@ -10749,6 +10882,7 @@ static void aeui_drag_call(AeClosure* c, int phase, double x, double y) {
 }
 @end
 
+static __weak AeuiWidgetDrag* aeui_panning = nil;
 @interface AeuiWidgetDragTarget : NSObject
 + (void)pan:(AeuiWidgetDrag*)g;
 @end
@@ -10756,6 +10890,11 @@ static void aeui_drag_call(AeClosure* c, int phase, double x, double y) {
 + (void)pan:(AeuiWidgetDrag*)g {
     NSView* v = [g view];
     if (!v) return;
+    aeui_panning = g;   // aether_ui_drag_files, from the closure
+    [self tell:g in:v];
+    aeui_panning = nil;
+}
++ (void)tell:(AeuiWidgetDrag*)g in:(NSView*)v {
     NSPoint t = [g translationInView:v];
     double ty = [v isFlipped] ? t.y : -t.y;
     switch ([g state]) {
@@ -10779,6 +10918,49 @@ static void aeui_drag_call(AeClosure* c, int phase, double x, double y) {
     }
 }
 @end
+
+int aether_ui_drag_files_impl(const char* joined) {
+    AeuiWidgetDrag* g = aeui_panning;
+    NSView* v = [g view];
+    NSEvent* e = [NSApp currentEvent];
+    if (!v || !e || !([NSEvent pressedMouseButtons] & 1)) return 0;
+    NSMutableArray<NSDraggingItem*>* items = [NSMutableArray array];
+    NSPoint at = [v convertPoint:[e locationInWindow] fromView:nil];
+    for (NSString* p in [([NSString stringWithUTF8String:joined] ?: @"") componentsSeparatedByString:@"\n"]) {
+        if (!p.length) continue;
+        NSDraggingItem* it = [[NSDraggingItem alloc] initWithPasteboardWriter:[NSURL fileURLWithPath:p]];
+        [it setDraggingFrame:NSMakeRect(at.x - 16, at.y - 16, 32, 32) contents:[[NSWorkspace sharedWorkspace] iconForFile:p]];
+        [items addObject:it];
+    }
+    if (!items.count) return 0;
+    if (!aeui_drag_source) aeui_drag_source = [[AetherDragSource alloc] init];
+    NSDraggingSession* s = [v beginDraggingSessionWithItems:items event:e source:aeui_drag_source];
+    if (!s) return 0;
+    s.draggingFormation = NSDraggingFormationPile;
+    // The session has the mouse from here: the pan ends (phase 2), and is
+    // ready for the next press.
+    dispatch_async(dispatch_get_main_queue(), ^{ g.enabled = NO; g.enabled = YES; });
+    return 1;
+}
+
+@interface AeuiPinchTarget : NSObject
++ (void)pinch:(NSMagnificationGestureRecognizer*)g;
+@end
+@implementation AeuiPinchTarget
++ (void)pinch:(NSMagnificationGestureRecognizer*)g {
+    NSView* v = [g view];
+    if (!v || (g.state != NSGestureRecognizerStateBegan && g.state != NSGestureRecognizerStateChanged)) return;
+    double by = 1.0 + g.magnification;
+    g.magnification = 0;   // so the next is since this one
+    NSPoint at = [g locationInView:v];
+    aether_ui_pinch_tell(handle_for_view(v), by, at.x, [v isFlipped] ? at.y : [v bounds].size.height - at.y);
+}
+@end
+void aether_ui_pinch_arm_impl(int handle) {
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
+    [v addGestureRecognizer:[[NSMagnificationGestureRecognizer alloc]
+        initWithTarget:[AeuiPinchTarget class] action:@selector(pinch:)]];
+}
 
 // pointer_cursor: a tracking area per view whose owner answers
 // cursorUpdate: with the named NSCursor, the AppKit way for a cursor that
@@ -11312,6 +11494,7 @@ static void unregister_view_tree(NSView* v) {
     }
     int h = handle_for_view(v);
     if (h < 1) return;
+    aether_ui_richtext_forget(h); aether_ui_pinch_forget(h);
     widgets[h - 1] = nil;
     free(widget_classes[h - 1]);
     widget_classes[h - 1] = NULL;
@@ -12500,6 +12683,18 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             if (!claimed && primary_window && strcmp(canonical, "Escape") == 0) {
                 if (aeui_escape_overlays()) ctx->retval = 1;
             }
+            // Then on to a focused canvas, as a real key goes on to the first
+            // responder: the keys a canvas walks with, unclaimed.
+            if (!claimed && kmods == 0 && aeui_is_walk_key(kname)) {
+                int fh = hook_focused_widget();
+                for (int i = 0; fh > 0 && i < canvas_state_count; i++) {
+                    CanvasState* cs = &canvas_states[i];
+                    if (cs->widget_handle != fh || !cs->on_key || !cs->on_key->fn) continue;
+                    ((void(*)(void*, const char*))cs->on_key->fn)(cs->on_key->env, kname);
+                    ctx->retval = 1;
+                    break;
+                }
+            }
             if (!ctx->retval && primary_window) {
                 if (strcmp(canonical, "Tab") == 0) {
                     ctx->retval = aeui_tab_move(0);
@@ -12795,6 +12990,14 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
                 }
                 for (int k = 0; k < 2; k++) {
                     NSEvent* e = [NSEvent mouseEventWithType:(k ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown) location:c modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[w windowNumber] context:nil eventNumber:0 clickCount:1 pressure:(k ? 0.0f : 1.0f)];
+                    // Selectable text follows the mouse from inside the
+                    // press, so there the release is waiting when it looks.
+                    if ([v isKindOfClass:[NSTextField class]] && k == 0) {
+                        NSEvent* up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:c modifierFlags:0 timestamp:[e timestamp] + 0.05 windowNumber:[w windowNumber] context:nil eventNumber:0 clickCount:1 pressure:0.0f];
+                        [NSApp postEvent:up atStart:NO];
+                        [NSApp sendEvent:e];
+                        break;
+                    }
                     [NSApp sendEvent:e];
                 }
                 if (hidden) {

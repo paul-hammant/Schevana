@@ -467,6 +467,7 @@ static int app_capacity = 0;
 // resolves handle 0 to this — the driver's common "main window" case. It is
 // also window handle 1 in the multi-window registry (extra_windows below).
 static GtkWindow* primary_window = NULL;
+static void aeui_file_drop_attach(void);   // on_file_drop, below
 
 // ---------------------------------------------------------------------------
 // Surface table — "DSL with Scope" surfaces (window / render_to / record).
@@ -609,6 +610,7 @@ static void on_activate(GtkApplication* gtk_app, gpointer user_data) {
     gtk_window_set_title(GTK_WINDOW(window), entry->title);
     gtk_window_set_default_size(GTK_WINDOW(window), entry->width, entry->height);
     primary_window = GTK_WINDOW(window);   // overlay layer resolves handle 0 here
+    aeui_file_drop_attach();
     aeui_window_hears_keys(GTK_WINDOW(window));
     aeui_register_primary_window(GTK_WINDOW(window), entry->title);  // = handle 1
     aeui_attach_pending_shortcuts();       // item 9: queued ui.shortcut regs
@@ -956,6 +958,49 @@ int aether_ui_text_wrapped_create(const char* text, int wrap_width_px) {
         g_object_set_data(G_OBJECT(label), "aeui-wrap-label", GINT_TO_POINTER(1));
     }
     return aether_ui_register_widget(label);
+}
+
+static gboolean on_rich_link(GtkLabel* label, const char* uri, gpointer data) {
+    (void)data;
+    for (int i = 0; i < widget_count; i++)
+        if (widgets[i] == GTK_WIDGET(label)) { aether_ui_richtext_follow(i + 1, atoi(uri)); break; }
+    return TRUE;
+}
+
+int aether_ui_richtext_create(int wrap_px) {
+    int h = aether_ui_text_wrapped_create("", wrap_px);
+    GtkWidget* label = aether_ui_get_widget(h);
+    if (!label) return h;
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    // Else one that is given the focus, a window's first say, selects itself.
+    g_object_set(gtk_widget_get_settings(label), "gtk-label-select-on-focus", FALSE, NULL);
+    g_signal_connect(label, "activate-link", G_CALLBACK(on_rich_link), NULL);
+    return h;
+}
+
+void aether_ui_richtext_render_impl(int handle) {
+    GtkWidget* w = aether_ui_get_widget(handle);
+    if (!w || !GTK_IS_LABEL(w)) return;
+    GString* m = g_string_new("");
+    for (int i = 0; i < aether_ui_richtext_count(handle); i++) {
+        int st = aether_ui_richtext_style(handle, i), rgb = aether_ui_richtext_rgb(handle, i);
+        int link = aether_ui_richtext_link(handle, i)[0] != 0;
+        if (link) g_string_append_printf(m, "<a href=\"%d\">", i);
+        g_string_append(m, "<span");
+        if (st & AETHER_UI_SPAN_BOLD) g_string_append(m, " weight=\"bold\"");
+        if (st & AETHER_UI_SPAN_ITALIC) g_string_append(m, " style=\"italic\"");
+        if (st & AETHER_UI_SPAN_MONO) g_string_append(m, " font_family=\"monospace\"");
+        if (st & AETHER_UI_SPAN_STRUCK) g_string_append(m, " strikethrough=\"true\"");
+        if (st & AETHER_UI_SPAN_UNDER) g_string_append(m, " underline=\"single\"");
+        if (rgb >= 0) g_string_append_printf(m, " foreground=\"#%06x\"", rgb & 0xFFFFFF);
+        g_string_append(m, ">");
+        char* t = g_markup_escape_text(aether_ui_richtext_text(handle, i), -1);
+        g_string_append(m, t);
+        g_free(t);
+        g_string_append(m, link ? "</span></a>" : "</span>");
+    }
+    gtk_label_set_markup(GTK_LABEL(w), m->str);
+    g_string_free(m, TRUE);
 }
 
 // The label an anchor is about: the widget itself, or a button's caption.
@@ -5707,12 +5752,12 @@ char* aether_ui_clipboard_read_files_impl(void) { return aeui_clip_read(TRUE); }
 
 // Files, in the two forms Linux file managers paste: the standard list of
 // URIs, and the one the GNOME family reads, which says copy or cut.
-int aether_ui_clipboard_write_files_impl(const char* joined) {
+int aether_ui_clipboard_write_files_impl(const char* joined, int cut) {
     ensure_gtk_init();
     GdkDisplay* display = gdk_display_get_default();
     if (!display) return 0;
     GString* list = g_string_new(NULL);
-    GString* gnome = g_string_new("copy");
+    GString* gnome = g_string_new(cut ? "cut" : "copy");
     char** paths = g_strsplit(joined, "\n", -1);
     for (int i = 0; paths[i]; i++) {
         if (!paths[i][0]) continue;
@@ -5729,16 +5774,70 @@ int aether_ui_clipboard_write_files_impl(const char* joined) {
     GBytes* bg = g_string_free_to_bytes(gnome);
     int ok = 0;
     if (any) {
-        GdkContentProvider* two[2] = {
+        GBytes* kde = g_bytes_new_static(cut ? "1" : "0", 1);   // KDE's word for it
+        GdkContentProvider* each[3] = {
             gdk_content_provider_new_for_bytes("x-special/gnome-copied-files", bg),
-            gdk_content_provider_new_for_bytes("text/uri-list", bl) };
-        GdkContentProvider* both = gdk_content_provider_new_union(two, 2);   // takes the two
+            gdk_content_provider_new_for_bytes("text/uri-list", bl),
+            gdk_content_provider_new_for_bytes("application/x-kde-cutselection", kde) };
+        g_bytes_unref(kde);
+        GdkContentProvider* both = gdk_content_provider_new_union(each, 3);   // takes the three
         ok = gdk_clipboard_set_content(gdk_display_get_clipboard(display), both);
         g_object_unref(both);
     }
     g_bytes_unref(bl);
     g_bytes_unref(bg);
     return ok;
+}
+
+// Whether they were cut: the first bytes of whichever of the two marks is
+// there. Read without blocking the loop, since the owner may be this program,
+// and given up after half a second, as aeui_clip_read is.
+typedef struct { GMainLoop* loop; int cut; gboolean finished, abandoned; } AeuiCutRead;
+
+static void aeui_cut_read_end(AeuiCutRead* c) {
+    if (c->abandoned) { g_free(c); return; }
+    c->finished = TRUE;
+    g_main_loop_quit(c->loop);
+}
+static void aeui_cut_read_bytes(GObject* src, GAsyncResult* res, gpointer data) {
+    AeuiCutRead* c = (AeuiCutRead*)data;
+    GBytes* b = g_input_stream_read_bytes_finish(G_INPUT_STREAM(src), res, NULL);
+    gsize n = 0;
+    const char* p = b ? g_bytes_get_data(b, &n) : NULL;
+    c->cut = (n >= 3 && memcmp(p, "cut", 3) == 0) || (n >= 1 && p[0] == '1');
+    if (b) g_bytes_unref(b);
+    aeui_cut_read_end(c);
+}
+static void aeui_cut_read_open(GObject* src, GAsyncResult* res, gpointer data) {
+    GInputStream* in = gdk_clipboard_read_finish(GDK_CLIPBOARD(src), res, NULL, NULL);
+    if (!in) { aeui_cut_read_end((AeuiCutRead*)data); return; }
+    g_input_stream_read_bytes_async(in, 8, G_PRIORITY_DEFAULT, NULL, aeui_cut_read_bytes, data);
+    g_object_unref(in);   // the read holds it
+}
+static gboolean aeui_cut_read_timeout(gpointer data) {
+    g_main_loop_quit(((AeuiCutRead*)data)->loop);
+    return G_SOURCE_CONTINUE;   // removed by the caller
+}
+
+int aether_ui_clipboard_files_cut_impl(void) {
+    ensure_gtk_init();
+    GdkDisplay* display = gdk_display_get_default();
+    if (!display) return 0;
+    GdkClipboard* clip = gdk_display_get_clipboard(display);
+    const char* marks[3] = { "x-special/gnome-copied-files", "application/x-kde-cutselection", NULL };
+    GdkContentFormats* on = gdk_clipboard_get_formats(clip);
+    if (!gdk_content_formats_contain_mime_type(on, marks[0])
+        && !gdk_content_formats_contain_mime_type(on, marks[1])) return 0;
+    AeuiCutRead* c = g_new0(AeuiCutRead, 1);
+    GMainLoop* loop = c->loop = g_main_loop_new(NULL, FALSE);
+    guint timeout = g_timeout_add(500, aeui_cut_read_timeout, c);
+    gdk_clipboard_read_async(clip, marks, G_PRIORITY_DEFAULT, NULL, aeui_cut_read_open, c);
+    g_main_loop_run(loop);
+    g_source_remove(timeout);
+    g_main_loop_unref(loop);
+    int cut = c->finished && c->cut;
+    if (c->finished) g_free(c); else c->abandoned = TRUE;   // the callback frees it
+    return cut;
 }
 
 // The desktop's file manager, asked over D-Bus to show the file; without one
@@ -6777,11 +6876,18 @@ int aether_ui_window_key_deliver(const char* key_name, int mods) {
     return aeui_window_key_closure_fire(key_name, mods);
 }
 
+// A focused canvas asks the window about a key before it acts on it (see
+// on_canvas_key): 1 while it asks, then 2 for a key a handler claimed and 3
+// for one it may have.
+static int aeui_canvas_asks = 0;
+
 static gboolean on_window_any_key(GtkEventControllerKey* ctl, guint keyval,
                                   guint keycode, GdkModifierType state,
                                   gpointer data) {
     (void)ctl; (void)keycode; (void)data;
-    if (aeui_window_key_closure_count == 0) return FALSE;
+    int asked = aeui_canvas_asks == 1;
+    if (asked) aeui_canvas_asks = 3;
+    if (aeui_window_key_closure_count == 0) return asked;
     const char* name = gdk_keyval_name(keyval);
     int mods = 0;
     if (state & GDK_SHIFT_MASK)   mods |= 1;
@@ -6793,7 +6899,9 @@ static gboolean on_window_any_key(GtkEventControllerKey* ctl, guint keyval,
     // A handler that used the key claims it (key_claim): GTK then does not
     // also act on it (an arrow's move-focus, Tab's focus chain). Otherwise
     // the focused widget's own handling stands.
-    return aether_ui_key_claim_take() ? TRUE : FALSE;
+    int claimed = aether_ui_key_claim_take();
+    if (asked) { aeui_canvas_asks = claimed ? 2 : 3; return TRUE; }   // no further: the canvas is next
+    return claimed ? TRUE : FALSE;
 }
 
 // Files dropped on the window. A GtkDropTarget over GDK_TYPE_FILE_LIST on the
@@ -6821,9 +6929,9 @@ static gboolean on_window_file_drop(GtkDropTarget* target, const GValue* value,
     return ok ? TRUE : FALSE;
 }
 
-void aether_ui_window_on_file_drop_impl(void* boxed_closure) {
-    aeui_file_drop_closure = (AeClosure*)boxed_closure;
-    if (!primary_window) return;   // attaches when the window appears
+// Now, or, asked for while the window is being built, when it is there.
+static void aeui_file_drop_attach(void) {
+    if (!aeui_file_drop_closure || !primary_window) return;
     static int drop_attached = 0;
     if (drop_attached) return;
     GtkDropTarget* tgt = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
@@ -6831,6 +6939,11 @@ void aether_ui_window_on_file_drop_impl(void* boxed_closure) {
     gtk_widget_add_controller(GTK_WIDGET(primary_window),
                               GTK_EVENT_CONTROLLER(tgt));
     drop_attached = 1;
+}
+
+void aether_ui_window_on_file_drop_impl(void* boxed_closure) {
+    aeui_file_drop_closure = (AeClosure*)boxed_closure;
+    aeui_file_drop_attach();
 }
 
 int aether_ui_modifiers_impl(void) {
@@ -6881,7 +6994,45 @@ static void on_nav_released(GtkGestureClick* g, int n, double x, double y, gpoin
     if (aether_ui_window_nav(aeui_window_id(GTK_WINDOW(w)), GPOINTER_TO_INT(data)))
         gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
 }
+// Where the pointer last was in each window, and whether the motion now
+// coming in moved it (see on_canvas_move). Asked first, before any widget.
+typedef struct { double x, y; int known; } AeuiPointerAt;
+static int aeui_motion_is_gtks = 0;
+
+static AeuiPointerAt* aeui_pointer_at(GtkWidget* win) {
+    AeuiPointerAt* at = (AeuiPointerAt*)g_object_get_data(G_OBJECT(win), "aeui-pointer-at");
+    if (!at) {
+        at = g_new0(AeuiPointerAt, 1);
+        g_object_set_data_full(G_OBJECT(win), "aeui-pointer-at", at, g_free);
+    }
+    return at;
+}
+static void on_window_motion(GtkEventControllerMotion* c, double x, double y, gpointer data) {
+    (void)data;
+    AeuiPointerAt* at = aeui_pointer_at(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(c)));
+    aeui_motion_is_gtks = at->known && at->x == x && at->y == y;
+    at->x = x; at->y = y; at->known = 1;
+}
+// Where it is parked as the window comes up, so that the first motion GTK
+// makes of it is known for one.
+static void on_window_map_pointer(GtkWidget* win, gpointer data) {
+    (void)data;
+    GdkSurface* s = gtk_native_get_surface(GTK_NATIVE(win));
+    GdkSeat* seat = gdk_display_get_default_seat(gtk_widget_get_display(win));
+    GdkDevice* p = seat ? gdk_seat_get_pointer(seat) : NULL;
+    double x = 0, y = 0, nx = 0, ny = 0;
+    if (!s || !p || !gdk_surface_get_device_position(s, p, &x, &y, NULL)) return;
+    gtk_native_get_surface_transform(GTK_NATIVE(win), &nx, &ny);
+    AeuiPointerAt* at = aeui_pointer_at(win);
+    at->x = x - nx; at->y = y - ny; at->known = 1;
+}
+
 static void aeui_window_hears_nav(GtkWindow* w) {
+    GtkEventController* at = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(at, GTK_PHASE_CAPTURE);
+    g_signal_connect(at, "motion", G_CALLBACK(on_window_motion), NULL);
+    gtk_widget_add_controller(GTK_WIDGET(w), at);
+    g_signal_connect(w, "map", G_CALLBACK(on_window_map_pointer), NULL);
     for (int i = 0; i < 2; i++) {
         GtkGesture* g = gtk_gesture_click_new();
         gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 8 + i);
@@ -7082,6 +7233,9 @@ static void aeui_attach_pending_shortcuts(void) {
     aeui_shortcut_listed(gtk_shortcut_trigger_parse_string("Escape"), aeui_escape_overlays, NULL);
 }
 
+static int aeui_canvas_walk_key(int handle, const char* name);   // by the canvases
+int aether_ui_focused_widget(void);
+
 // The driver's /window/key: activate the registered shortcut whose
 // normalized trigger matches — the SAME closure the controller would run;
 // no fake input events, no seat/keymap dependency (works headless).
@@ -7131,7 +7285,12 @@ int aeui_window_key_fire(const char* combo) {
         // Nothing bound wanted it: the same fall-through a real key takes.
         char kname[64];
         int kmods = aeui_trigger_split(want, kname, sizeof(kname));
+        aether_ui_key_claim_take();
         fired = aether_ui_window_key_deliver(kname, kmods);
+        // Then on to a focused canvas, as a real key goes on to the widget
+        // with the focus: the keys a canvas walks with, unclaimed.
+        if (!aether_ui_key_claim_take() && kmods == 0 && aeui_is_walk_key(kname))
+            fired |= aeui_canvas_walk_key(aether_ui_focused_widget(), kname);
     }
     free(want);
     return fired;
@@ -7973,6 +8132,60 @@ void aether_ui_file_icon_set(int handle, const char* path) {
     } else {
         gtk_image_clear(GTK_IMAGE(w));
     }
+}
+
+static unsigned char* aeui_pixbuf_rgba(GdkPixbuf* pb, int* out_w, int* out_h) {
+    int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
+    int ch = gdk_pixbuf_get_n_channels(pb), stride = gdk_pixbuf_get_rowstride(pb);
+    const guchar* px = gdk_pixbuf_read_pixels(pb);
+    unsigned char* out = w > 0 && h > 0 ? (unsigned char*)malloc((size_t)w * (size_t)h * 4) : NULL;
+    if (!out) return NULL;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const guchar* s = px + (size_t)y * (size_t)stride + (size_t)x * (size_t)ch;
+            unsigned char* d = out + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+            d[3] = ch == 4 ? s[3] : 255;
+        }
+    *out_w = w;
+    *out_h = h;
+    return out;
+}
+
+unsigned char* aether_ui_file_icon_rgba_impl(const char* path, int px, int* out_w, int* out_h) {
+    *out_w = *out_h = 0;
+    ensure_gtk_init();
+    GdkDisplay* display = gdk_display_get_default();
+    GIcon* icon = px > 0 && display ? aeui_gicon_for_path(path) : NULL;
+    if (!icon) return NULL;
+    GtkIconPaintable* found = gtk_icon_theme_lookup_by_gicon(gtk_icon_theme_get_for_display(display),
+                                                             icon, px, 1, GTK_TEXT_DIR_NONE, 0);
+    g_object_unref(icon);
+    // The theme's own file, a picture or a drawing, read at the size asked for.
+    GFile* file = found ? gtk_icon_paintable_get_file(found) : NULL;
+    GInputStream* in = file ? G_INPUT_STREAM(g_file_read(file, NULL, NULL)) : NULL;
+    GdkPixbuf* pb = in ? gdk_pixbuf_new_from_stream_at_scale(in, px, px, TRUE, NULL, NULL) : NULL;
+    unsigned char* out = pb ? aeui_pixbuf_rgba(pb, out_w, out_h) : NULL;
+    g_clear_object(&pb);
+    g_clear_object(&in);
+    g_clear_object(&file);
+    g_clear_object(&found);
+    return out;
+}
+
+unsigned char* aether_ui_image_thumbnail_impl(const char* path, int max_px, int* out_w, int* out_h) {
+    *out_w = *out_h = 0;
+    int w = 0, h = 0;
+    if (!path || max_px <= 0 || !gdk_pixbuf_get_file_info(path, &w, &h) || w <= 0 || h <= 0) return NULL;
+    int side = w > h ? w : h;
+    if (side > max_px) side = max_px;
+    GdkPixbuf* pb = gdk_pixbuf_new_from_file_at_scale(path, side, side, TRUE, NULL);
+    if (!pb) return NULL;
+    GdkPixbuf* up = gdk_pixbuf_apply_embedded_orientation(pb);
+    unsigned char* out = aeui_pixbuf_rgba(up ? up : pb, out_w, out_h);
+    if (up) g_object_unref(up);
+    g_object_unref(pb);
+    return out;
 }
 
 int aether_ui_image_has_content(int handle) {
@@ -9666,16 +9879,18 @@ void aether_ui_canvas_on_double_click_impl(int canvas_id, void* boxed_closure) {
 // The GtkEventControllerMotion "motion" signal already reports widget-relative
 // coords (unlike the enter/leave handlers, which discard them).
 //
-// Suppressed while the AetherUIDriver is armed: GTK re-synthesizes a motion
-// at the parked pointer after every relayout, and under Xvfb that phantom
-// hover clobbers state (status text) between a test's action and its
-// assertion. Automation injects pointer-moves via POST /canvas/{id}/move,
-// which calls the closure directly and stays deterministic.
+// While the AetherUIDriver is armed, a motion that is GTK's own is dropped:
+// GTK re-synthesizes one at the parked pointer after a relayout, and under
+// Xvfb that phantom hover clobbers state (status text) between a test's
+// action and its assertion. Such a one is where the pointer already was
+// (aeui_motion_is_gtks, set by the window as each motion comes in). A motion
+// the pointer really made is heard, so a spec can move a real pointer (XTEST,
+// xdotool) as well as POST /canvas/{id}/move; all of them were dropped.
 static int aeui_remote_controlled(void);
 static void on_canvas_move(GtkEventControllerMotion* ctrl, double x, double y,
                             gpointer data) {
     (void)ctrl;
-    if (aeui_remote_controlled()) return;
+    if (aeui_remote_controlled() && aeui_motion_is_gtks) return;
     AeClosure* c = (AeClosure*)data;
     if (c && c->fn) {
         ((void(*)(void*, double, double))c->fn)(c->env, x, y);
@@ -9707,7 +9922,7 @@ static int aeui_x11_warp(GtkWidget* w, double x, double y);
 static void on_canvas_delta(GtkEventControllerMotion* ctrl, double x, double y, gpointer data) {
     (void)ctrl;
     CanvasState* cs = get_canvas_state(GPOINTER_TO_INT(data));
-    if (!cs || aeui_remote_controlled()) return;
+    if (!cs || (aeui_remote_controlled() && aeui_motion_is_gtks)) return;
     GtkWidget* w = aether_ui_get_widget(cs->widget_handle);
     double cx = w ? gtk_widget_get_width(w) / 2.0 : 0.0;
     double cy = w ? gtk_widget_get_height(w) / 2.0 : 0.0;
@@ -9828,7 +10043,20 @@ int aether_ui_canvas_pointer_captured_impl(int canvas_id) {
 // the canvas is set focusable at creation, and on_key registration grabs it.
 static gboolean on_canvas_key(GtkEventControllerKey* ctrl, guint keyval,
                                guint keycode, GdkModifierType state, gpointer data) {
-    (void)ctrl; (void)keycode; (void)state;
+    (void)keycode; (void)state;
+    // The app's shortcuts and its window_on_key first, as on macOS and Win32,
+    // and the canvas after unless one of them used the key. The canvas keeps
+    // it from there on (an arrow would move the focus, or scroll what it is
+    // in), so the window's controllers never saw it: no shortcut worked while
+    // a canvas had the focus.
+    GtkRoot* root = gtk_widget_get_root(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(ctrl)));
+    if (root && !aeui_canvas_asks) {
+        aeui_canvas_asks = 1;
+        gboolean taken = gtk_event_controller_key_forward(ctrl, GTK_WIDGET(root));
+        int answer = aeui_canvas_asks;
+        aeui_canvas_asks = 0;
+        if (answer == 2 || (answer == 1 && taken)) return TRUE;
+    }
     AeClosure* c = (AeClosure*)data;
     if (c && c->fn) {
         const char* name = gdk_keyval_name(keyval);
@@ -10343,14 +10571,122 @@ static void aeui_drag_call(AeClosure* c, int phase, double x, double y) {
     if (c && c->fn)
         ((void(*)(void*, intptr_t, double, double))c->fn)(c->env, (intptr_t)phase, x, y);
 }
-static void on_wdrag_begin(GtkGestureDrag* g, double x, double y, gpointer d) {
-    (void)g; aeui_drag_call((AeClosure*)d, 0, x, y);
+static GtkGestureDrag* aeui_wdragging = NULL;   // the one whose closure runs
+static void aeui_wdrag_tell(GtkGestureDrag* g, gpointer d, int phase, double x, double y) {
+    aeui_wdragging = g;
+    aeui_drag_call((AeClosure*)d, phase, x, y);
+    aeui_wdragging = NULL;
 }
-static void on_wdrag_update(GtkGestureDrag* g, double x, double y, gpointer d) {
-    (void)g; aeui_drag_call((AeClosure*)d, 1, x, y);
+static void on_wdrag_begin(GtkGestureDrag* g, double x, double y, gpointer d) { aeui_wdrag_tell(g, d, 0, x, y); }
+static void on_wdrag_update(GtkGestureDrag* g, double x, double y, gpointer d) { aeui_wdrag_tell(g, d, 1, x, y); }
+static void on_wdrag_end(GtkGestureDrag* g, double x, double y, gpointer d) { aeui_wdrag_tell(g, d, 2, x, y); }
+
+static void on_files_drag_over(GdkDrag* drag, gpointer data) {
+    (void)data;
+    g_signal_handlers_disconnect_by_func(drag, G_CALLBACK(on_files_drag_over), data);
+    g_object_unref(drag);
 }
-static void on_wdrag_end(GtkGestureDrag* g, double x, double y, gpointer d) {
-    (void)g; aeui_drag_call((AeClosure*)d, 2, x, y);
+static void on_files_drag_cancel(GdkDrag* drag, GdkDragCancelReason why, gpointer data) {
+    (void)why;
+    gdk_drag_drop_done(drag, FALSE);
+    g_signal_handlers_disconnect_by_func(drag, G_CALLBACK(on_files_drag_cancel), data);
+    on_files_drag_over(drag, data);
+}
+static gboolean wdrag_let_go(gpointer g) {
+    gtk_event_controller_reset(GTK_EVENT_CONTROLLER(g));
+    g_object_unref(g);
+    return G_SOURCE_REMOVE;
+}
+
+int aether_ui_drag_files_impl(const char* joined) {
+    GtkGestureDrag* g = aeui_wdragging;
+    GtkWidget* w = g ? gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g)) : NULL;
+    GtkNative* native = w ? gtk_widget_get_native(w) : NULL;
+    GdkDevice* device = g ? gtk_gesture_get_device(GTK_GESTURE(g)) : NULL;
+    if (!native || !device) return 0;
+    // GTK's own list of files, which a target in this program takes as it is
+    // and others are given as text/uri-list.
+    GSList* list = NULL;
+    char** paths = g_strsplit(joined, "\n", -1);
+    for (int i = 0; paths[i]; i++)
+        if (paths[i][0]) list = g_slist_append(list, g_file_new_for_path(paths[i]));
+    g_strfreev(paths);
+    if (!list) return 0;
+    GValue v = G_VALUE_INIT;
+    g_value_init(&v, GDK_TYPE_FILE_LIST);
+#if GTK_CHECK_VERSION(4, 8, 0)
+    g_value_take_boxed(&v, gdk_file_list_new_from_list(list));
+#else
+    g_value_set_boxed(&v, list);   // what a GdkFileList is
+#endif
+    g_slist_free_full(list, g_object_unref);
+    GdkContentProvider* files = gdk_content_provider_new_for_value(&v);
+    g_value_unset(&v);
+    GdkDrag* drag = gdk_drag_begin(gtk_native_get_surface(native), device, files, GDK_ACTION_COPY, 0, 0);
+    g_object_unref(files);
+    if (!drag) return 0;
+    char* first = g_strndup(joined, strcspn(joined, "\n"));
+    GFile* f = g_file_new_for_path(first);
+    GFileInfo* info = g_file_query_info(f, G_FILE_ATTRIBUTE_STANDARD_ICON, 0, NULL, NULL);
+    GIcon* icon = info ? g_file_info_get_icon(info) : NULL;
+    GtkWidget* img = icon ? gtk_image_new_from_gicon(icon) : gtk_image_new_from_icon_name("text-x-generic");
+    gtk_image_set_pixel_size(GTK_IMAGE(img), 32);
+    gtk_drag_icon_set_child(GTK_DRAG_ICON(gtk_drag_icon_get_for_drag(drag)), img);
+    if (info) g_object_unref(info);
+    g_object_unref(f);
+    g_free(first);
+    g_signal_connect(drag, "dnd-finished", G_CALLBACK(on_files_drag_over), NULL);
+    g_signal_connect(drag, "cancel", G_CALLBACK(on_files_drag_cancel), NULL);
+    // The pointer is the drag's from here: the gesture ends (phase 2) once the
+    // closure asking has returned.
+    g_idle_add(wdrag_let_go, g_object_ref(g));
+    return 1;
+}
+
+// on_pinch: a touchpad's or a screen's two fingers, and Ctrl with the wheel.
+static double g_pinch_last = 1.0;
+static int aeui_handle_of(GtkWidget* w) {
+    for (int i = 0; i < widget_count; i++) if (widgets[i] == w) return i + 1;
+    return 0;
+}
+static void on_pinch_begin(GtkGesture* g, GdkEventSequence* s, gpointer d) {
+    (void)g; (void)s; (void)d;
+    g_pinch_last = 1.0;
+}
+static void on_pinch_scale(GtkGestureZoom* g, double scale, gpointer d) {
+    (void)d;
+    double x = 0, y = 0, by = scale / g_pinch_last;
+    g_pinch_last = scale;
+    gtk_gesture_get_bounding_box_center(GTK_GESTURE(g), &x, &y);
+    aether_ui_pinch_tell(aeui_handle_of(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g))), by, x, y);
+}
+static gboolean on_pinch_wheel(GtkEventControllerScroll* c, double dx, double dy, gpointer d) {
+    (void)dx; (void)d;
+    GtkEventController* ec = GTK_EVENT_CONTROLLER(c);
+    if (!(gtk_event_controller_get_current_event_state(ec) & GDK_CONTROL_MASK)) return FALSE;
+#if GTK_CHECK_VERSION(4, 8, 0)
+    if (gtk_event_controller_scroll_get_unit(c) == GDK_SCROLL_UNIT_SURFACE) dy /= 50.0;
+#endif
+    GtkWidget* w = gtk_event_controller_get_widget(ec);
+    GtkNative* native = gtk_widget_get_native(w);
+    double x = 0, y = 0, nx = 0, ny = 0;
+    if (native && gdk_event_get_position(gtk_event_controller_get_current_event(ec), &x, &y)) {
+        gtk_native_get_surface_transform(native, &nx, &ny);
+        gtk_widget_translate_coordinates(GTK_WIDGET(native), w, x - nx, y - ny, &x, &y);
+    }
+    return aether_ui_pinch_tell(aeui_handle_of(w), pow(1.1, -dy), x, y);
+}
+void aether_ui_pinch_arm_impl(int handle) {
+    GtkWidget* w = aether_ui_get_widget(handle);
+    if (!w) return;
+    GtkGesture* z = gtk_gesture_zoom_new();
+    g_signal_connect(z, "begin", G_CALLBACK(on_pinch_begin), NULL);
+    g_signal_connect(z, "scale-changed", G_CALLBACK(on_pinch_scale), NULL);
+    gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(z));
+    GtkEventController* s = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    gtk_event_controller_set_propagation_phase(s, GTK_PHASE_CAPTURE);   // before what scrolls
+    g_signal_connect(s, "scroll", G_CALLBACK(on_pinch_wheel), NULL);
+    gtk_widget_add_controller(w, s);
 }
 
 // pointer_cursor: GTK names cursors as CSS does, so the vocabulary passes
@@ -11190,7 +11526,7 @@ static void unregister_widget_tree(GtkWidget* w) {
         c = next;
     }
     for (int i = 0; i < widget_count; i++) {
-        if (widgets[i] == w) { widgets[i] = NULL; break; }
+        if (widgets[i] == w) { widgets[i] = NULL; aether_ui_richtext_forget(i + 1); aether_ui_pinch_forget(i + 1); break; }
     }
 }
 
@@ -12290,6 +12626,16 @@ static gboolean canvas_key_idle(gpointer data) {
     }
     a->done = 1;
     return G_SOURCE_REMOVE;
+}
+
+static int aeui_canvas_walk_key(int handle, const char* name) {
+    for (int i = 0; handle > 0 && i < canvas_state_count; i++) {
+        CanvasState* cs = &canvas_states[i];
+        if (cs->widget_handle != handle || !cs->on_key || !cs->on_key->fn) continue;
+        ((void(*)(void*, const char*))cs->on_key->fn)(cs->on_key->env, name);
+        return 1;
+    }
+    return 0;
 }
 
 // Canvas key release — fires on_key_release, pairing canvas_key_idle so a

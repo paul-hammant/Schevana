@@ -9,6 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A live `vg()` scene can be drawn by vg's own rasteriser**: `AETHER_UI_VG=own`
+  in the environment, or `vg_renderer("own")` from `vg.live`, has
+  `vg.backend.pixels` draw it at the screen's pixel scale and gives the canvas
+  one picture, the same bytes on every platform. The toolkit's canvas stays
+  the default; `vg_renderer_effective(node)` says which draws a scene.
+  `pixels_set_scale` is the backend's part of it. `vgpaint_demo`'s spec runs
+  both ways in `ci.sh`. `docs/design/own-rasteriser.md` has what it does not
+  yet do as the canvas does (text in one face, above all).
+- **vg's own rasteriser is measured and pinned.** `vg/test/scenes.ae` has eight
+  reference scenes built from numbers alone. `benchmarks/vg_bench.sh` times
+  `vg.backend.pixels` on each at three sizes (`benchmarks/vg_bench_results.md`
+  has the Mac, Linux and Windows numbers, and what they say).
+  `vg/test/trace_pixels.sh` checks a checksum of each against
+  `trace_pixels.golden`: the same bytes on arm64 and x86-64, clang and gcc,
+  -O0 and -O2, with and without AVX2 and FMA. `test_pixels_invariants` checks
+  that a scene drawn twice is the same bytes and that one moved by whole
+  pixels moves. `ci.sh` runs the trace at -O2 and -O0, and the invariants.
+- **vg's own rasteriser is scored against librsvg**, apart from the toolkit's
+  canvas: `vg/test/svg-score-pixels.py` (`svg_pixels.ae` draws an SVG with no
+  toolkit). The vendored files are held to `svg-scores-pixels.csv` in `ci.sh`
+  where librsvg and Pillow are; the 208-file corpus scores 193 good, 8 ok and
+  7 diff, mean 5.21 (`svg-scores-pixels.md` has the files it draws worse).
+- **`clipboard_cut_files(paths)` and `clipboard_files_cut()`**: files cut, not
+  copied, in this app, in Explorer, or in a Linux file manager. A paste can then
+  move them. In a spec, `/clipboard/files?paths=…&cut=1` and `/clipboard/files/cut`.
+- **The driver's `?mods=` on `/widget/{id}/secondary_click`** (and on every
+  other POST) is now said where the route is described, and `secondary_demo`
+  checks it: Shift with a right click.
+- **The driver's arrows, Home and End reach a focused canvas** by
+  `/window/key` on every platform, as on Windows, unless a key handler claims them.
+- **The driver's `/canvas/{id}/double_click` and `/secondary_click`** are
+  `dblclick` and `rightclick`, by the names a widget's have.
+- **`drag_files(paths)`**: inside an `on_drag` callback, the drag becomes one
+  of files, to be let go in Finder, Explorer or Files. For what `draggable`,
+  one file a widget, cannot say: several at once, or whichever row of a grid
+  was pressed. Not on phones. `dragout_demo`.
+- **`on_pinch(widget) callback |scale, x, y|`**: two fingers spread or closed
+  over a widget, and on Linux and Windows Ctrl with the wheel. Not on Android
+  yet. The driver's `POST /widget/{id}/pinch`.
+- **`richtext(wrap) { … }`**: a label with several kinds of words in it, by
+  `span("12 files", "bold")`, `span_color` and `span_link`. It wraps, is
+  selected and is copied as one text. A link opens, or calls
+  `richtext_on_link` (on Android a tap always opens it). The driver reports
+  `spans`, and `POST /widget/{id}/follow?i=N` follows a link.
+  `richtext_demo`.
+- **`file_icon_rgba(path, px)`** and **`image_thumbnail(path, max_px)`**: the
+  system's icon for a file, and a picture file made small, as pixels to draw on
+  a canvas; **`png_base64(pixels, w, h)`** makes them what a grid's
+  `cell_icon` takes. A thumbnail is read small where the format allows, off the
+  UI thread if wanted, and never fetches a file that is only in the cloud.
+  Android has thumbnails only. `fileicon_demo`.
 - **Tabs that come and go**: `tab(tv as int, "Notes") { … }` adds a page to
   tabs already built, and `tab_remove`, `tab_move`, `tab_set_title`,
   `tab_title` and `tab_count` do the rest. The page showing stays the one
@@ -741,13 +792,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The driver's `/widgets` stays JSON when a long text is not ASCII.** A
-  widget's text is copied into 1023 bytes, and a copy that ended inside a
-  UTF-8 character went out as it was: the answer was no JSON, and every lookup
-  by a spec found nothing, from the moment a text grew past the cap. The cut
-  character is left out. From Schevana, whose REPL prompts with a λ.
-  `textarea_demo` and its spec show it.
-
+- **GTK4: a real pointer's motion reaches a canvas while the driver is on.**
+  Every motion was dropped there, to keep out the one GTK makes of a parked
+  pointer after a relayout; now only that one is, so a spec can move a real
+  pointer (XTEST, xdotool) over a canvas and see the hover.
+- **GTK4: the app's shortcuts and `window_on_key` hear a key while a canvas
+  that takes keys has the focus**, and the canvas after them unless one claims
+  it, as on macOS and Windows. The canvas kept every key to itself.
+- **iOS: a dismissed sheet's widgets leave the registry**, as on the other
+  backends; `/widgets` went on listing them.
+- **GTK4: files dropped on the window arrive.** `on_file_drop` called while the
+  window was being built, as apps do, was never attached to it: only the
+  driver's drops were heard. `dragout_demo` now drops files with a real pointer
+  in CI.
+- **Win32: a drag that begins soon after a click is heard.** Windows calls such a
+  press a double click, and `on_drag` did not begin from one.
+- **iOS: `file_icon("")` is empty**, as elsewhere, a tint is reported as its
+  colour, and a tinted icon keeps its tint when it is given another path.
 - **iOS and Android: `on_tab_change` runs only when the page changes**, as on
   the desktops; selecting the page already showing ran it again.
 - **GTK4: `focus` on a textarea lets it be typed in.** The focus went to the
