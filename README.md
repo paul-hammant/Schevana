@@ -24,7 +24,7 @@ Pavel Uvarov, in Chez Scheme.
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
 | [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,356 lines, 29 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
-| [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 2,378 lines, 86 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
+| [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 5,992 lines, 91 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 25 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
 | [Environments](environments/) | 1 | Sandboxes, namespaces and threads of that Scheme, in a tree | 40 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls) |

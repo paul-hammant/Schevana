@@ -1881,6 +1881,41 @@
              "n>s" "ab" "aab" "c" "cd" "vs"
              "mw!" "TW" "x" "zz" "-w" "a-b"
              "split" "tm" "rw")))))
+    (syntax .
+     ,(lambda ()
+        (for-each
+         (lambda (x)
+           (when (and (pair? x) (eq? (car x) 'define)
+                      (memq (if (pair? (cadr x)) (caadr x) (cadr x))
+                            '(transcript-draw-scheme transcript-keywords)))
+             (eval x)))
+         (library-forms "schevana/kits/transcript.sls"))
+        ;; each line's colors, a stretch at a time, from its start and from 3
+        (for-each
+         (lambda (s)
+           (for-each
+            (lambda (from)
+              (let ([v ((eval 'transcript-draw-scheme) s from)])
+                (let loop ([i 1] [start 0])
+                  (when (<= i (vector-length v))
+                    (if (or (= i (vector-length v))
+                            (not (eq? (vector-ref v i) (vector-ref v start))))
+                        (begin
+                          (printf "~a-~a ~a " start i
+                                  (if (eq? (vector-ref v start) 'repl-paren)
+                                      'text-faint
+                                      (vector-ref v start)))
+                          (loop (+ i 1) i))
+                        (loop (+ i 1) start))))
+                (newline)))
+            '(0 3)))
+         '("(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))"
+           "(map (lambda (x) (* x 2.5)) '(1 -2 3e4 .5 1/2 #xff +)) ; doubled"
+           "(display \"a \\\"quoted\\\" word\") (newline)"
+           "`(a ,b ,@c) #t #f #\\a #\\space [let* ([x 1]) x]"
+           "(set-theme! 'accent #xff9e64) \"open"
+           "plain words 12 abc-1 1+ - ... (cond [else 1e x1 1.2.3 #b101 #b102])"
+           "   (when (and #true (or)) (guard (e [#t e]) (raise 1)))"))))
     (floats .
      ,(lambda ()
         ;; numbers that only +, -, * and / make, which are the same bits

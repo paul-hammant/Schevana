@@ -20,6 +20,7 @@ import sch_menu
 import sch_menu (Entry)
 import sch_write (*)
 import sch_complete
+import sch_syntax
 import sch_lisp
 import sch_lisp (Env)
 import sch_proc (*)
@@ -102,6 +103,7 @@ build(s: *Session) {
     on_written_key(s.typed) callback |key: string, mods: int| {
         return press_key(s, key, mods)
     }
+    on_written(s.typed) callback |_text: string| { color_typed(s) }
     show(s)
     ui.focus(typed)
 }
@@ -147,6 +149,40 @@ say(s: *Session, what: string, color: string) {
     s.runs.push(Run { start: start, end: string.length(s.text), color: color })
 }
 
+// A form, in the colors of its syntax (sch_syntax), line by line.
+say_scheme(s: *Session, form: string) {
+    lines = string.split(form, "\n")
+    defer string.array_free(lines)
+    for (i = 0; i < string.array_size(lines); i++) {
+        line = string.copy(string.array_get(lines, i))
+        if i > 0 { say(s, "\n", "text") }
+        for sp in sch_syntax.spans_of(sch_syntax.scheme_colors(line, 0)) {
+            say(s, string.substring(line, sp.from, sp.to), sp.color)
+        }
+    }
+}
+
+// The form that is being typed has them too.
+color_typed(s: *Session) {
+    text = written(s.typed)
+    from = make([]int, 0)
+    to = make([]int, 0)
+    colors = make([]string, 0)
+    start = 0
+    lines = string.split(text, "\n")
+    defer string.array_free(lines)
+    for (i = 0; i < string.array_size(lines); i++) {
+        line = string.copy(string.array_get(lines, i))
+        for sp in sch_syntax.spans_of(sch_syntax.scheme_colors(line, 0)) {
+            from.push(start + sp.from)
+            to.push(start + sp.to)
+            colors.push(sp.color)
+        }
+        start = start + string.length(line) + 1
+    }
+    color_written(s.typed, from, to, colors)
+}
+
 show(s: *Session) {
     write(s.said, s.text)
     from = make([]int, 0)
@@ -166,7 +202,8 @@ evaluate(s: *Session, form: string) {
     s.history.push(form)
     s.at = s.history.len
     say(s, "\nλ> ", "accent")
-    say(s, "${form}\n", "text")
+    say_scheme(s, form)
+    say(s, "\n", "text")
     write(s.typed, "")
     v = vat_of(s.env)
     if v != null {
@@ -210,7 +247,7 @@ answer(s: *Session, printed: string, value: string, error: string) {
     if error != "" {
         say(s, "${error}\n", "red")
     } else if value != "" {
-        say(s, "${value}\n", "green")
+        say(s, "${value}\n", "teal")
     }
 }
 

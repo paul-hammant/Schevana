@@ -50,6 +50,7 @@ import clock.clock_face
 import sch_complete
 import sch_scrollbar
 import sch_lisp
+import sch_syntax
 
 n2(v: float) -> string { return fixed(v, 2) }
 
@@ -1069,6 +1070,24 @@ complete() {
     }
 }
 
+syntax() {
+    for s in ["(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))",
+              "(map (lambda (x) (* x 2.5)) '(1 -2 3e4 .5 1/2 #xff +)) ; doubled",
+              "(display \"a \\\"quoted\\\" word\") (newline)",
+              "`(a ,b ,@c) #t #f #\\a #\\space [let* ([x 1]) x]",
+              "(set-theme! 'accent #xff9e64) \"open",
+              "plain words 12 abc-1 1+ - ... (cond [else 1e x1 1.2.3 #b101 #b102])",
+              "   (when (and #true (or)) (guard (e [#t e]) (raise 1)))"] {
+        for from in [0, 3] {
+            line = ""
+            for sp in sch_syntax.spans_of(sch_syntax.scheme_colors(s, from)) {
+                line = "${line}${sp.from}-${sp.to} ${sp.color} "
+            }
+            println(line)
+        }
+    }
+}
+
 float_texts() {
     for (i = 1; i <= 400; i++) {
         x = i as float
@@ -1155,6 +1174,7 @@ main() {
         "complete" -> { complete() }
         "lispm" -> { lispm() }
         "floats" -> { float_texts() }
+        "syntax" -> { syntax() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")
                exit(2) }

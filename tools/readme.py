@@ -20,7 +20,7 @@ APPS = [
     ("tasks", "Tasks", "Board, table and tree on canvases, dialogs, a calendar; its backlog translated",
      ["boards", "cards", "tables"], ["tasks", "lanes", "month", "desktop"], "schevana/apps/tasks.sls"),
     ("repl", "REPL", "A small Scheme in Aether, a text editor drawn in bitmap fonts, completion",
-     ["edit", "complete"], ["lisp", "proc", "vat", "sweep", "undo", "desktop"], "schevana/apps/repl.sls"),
+     ["edit", "complete", "syntax", "floats"], ["lisp", "complete", "proc", "vat", "sweep", "undo", "desktop"], "schevana/apps/repl.sls"),
     ("settings", "Settings", "Every style in small, a color editor; the options translated",
      ["palettes", "hues", "controls"], ["looks", "saved", "desktop"], "schevana/apps/settings.sls"),
     ("monitor", "Monitor", "Charts and a profiler of the desktop's own frames",
