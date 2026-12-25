@@ -127,6 +127,9 @@ What has been fixed is taken out: the history of this file has it.
 - A press that began on one canvas can't be handed on to another that opens
   under the pointer, so a menu can't be chosen from by letting go of the press
   that opened it (Medley's way, Schevana's `menu-choose release`).
+- An app can't save a picture of its own window: every backend makes one for
+  the driver's `/screenshot`, and no call hands it to the app. Schevana's F12
+  saves the screen as a PNG.
 - An app can't be drawn bigger or smaller than the desktop's own scale, as
   Schevana's Settings lets one choose from 100% to 300%.
 

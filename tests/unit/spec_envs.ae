@@ -1,6 +1,7 @@
 // spec_envs: what a form can say of environments and their threads, said by
 // real processes to real threads.
 import std.heap
+import std.fs
 import std.os
 import std.spec
 import turns (*)
@@ -56,6 +57,23 @@ says(top: *Env, text: string) -> string {
 
 main() {
     fw = spec.init()
+    spec.describe(fw, "a file of Scheme") {
+        spec.it("is loaded here, or into another environment, form by form") callback {
+            w = world(told())
+            file = "/tmp/schevana_spec_load_${os.now_monotonic_ms()}.ss"
+            _w = fs.write(file, "(define loaded 41)\n(define (more x) (+ x loaded))\n(more 1)\n")
+            spec.assert_str_eq(says(w, "(list (load \"${file}\") loaded (more 2))"), "(42 41 43)",
+                               "its last form's value, and what it defined")
+            _l = says(w, "(define lab (env-fork (env-root) 'sandbox 'name 'lab))")
+            spec.assert_str_eq(says(w, "(env-load lab \"${file}\") (env-eval lab '(more 10))"), "51", "there")
+            _b = fs.write(file, "(define half 1)\n(car half)\n(define never 2)\n")
+            spec.assert_contains(says(w, "(load \"${file}\")"), "car: 1 is not a pair", "what goes wrong in it")
+            spec.assert_str_eq(says(w, "half"), "1", "after what it had done by then")
+            spec.assert_contains(says(w, "never"), "not bound", "and before the rest")
+            _d = fs.delete(file)
+            spec.assert_contains(says(w, "(load \"${file}\")"), "can't be read", "one that isn't there")
+        }
+    }
     spec.describe(fw, "the tree") {
         spec.it("is made, found and dropped by forms") callback {
             w = world(told())

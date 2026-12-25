@@ -1,6 +1,8 @@
 // spec_apps: the desktop's apps, and what they put over their windows.
 
 import std.spec
+import std.fs
+import std.url
 import uidriver
 import driving (*)
 
@@ -248,6 +250,21 @@ main() {
             inner = named_like("Environments: /")
             spec.assert_true(f(inner, "y") + f(inner, "h") <= f(hold, "y") + f(hold, "h"),
                              "and no higher")
+        }
+        spec.it("loads a file of Scheme into the one it shows") callback {
+            file = "/tmp/schevana_spec_apps_load.ss"
+            _w = fs.write(file, "(define from-file 'here)\n")
+            uidriver.post_ok("/prompts/answer?kind=open&value=${url.encode(file)}", "the file that is chosen")
+            uidriver.focus_widget(named("Load…"))
+            press("space")
+            settle()
+            spec.assert_true(named_like("Loaded ${file} into /sandbox-1") != 0, "a notice says so")
+            uidriver.post_ok("/prompts/answer?kind=open&value=${url.encode("/tmp/none.ss")}", "one that isn't there")
+            uidriver.focus_widget(named("Load…"))
+            press("space")
+            settle()
+            spec.assert_true(named_like("/tmp/none.ss can't be read") != 0, "or why not")
+            _d = fs.delete(file)
         }
         spec.it("drops one, once it has asked") callback {
             uidriver.focus_widget(named("Drop…"))

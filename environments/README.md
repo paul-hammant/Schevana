@@ -1,6 +1,6 @@
 # Environments
 
-The tree of the REPLs' environments: what each one is, the names it was given and its own. A child is forked here, shared more names, given a REPL or dropped. A thread's says how many jobs it has, and can be told to stop them.
+The tree of the REPLs' environments: what each one is, the names it was given and its own. A child is forked here, shared more names, given a REPL, loaded a file of Scheme or dropped. A thread's says how many jobs it has, and can be told to stop them.
 
 The original is [schevana/apps/envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/ENVIRONMENTS.md)).
 

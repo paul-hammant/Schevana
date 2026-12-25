@@ -97,6 +97,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   of a second on any screen.
 - Pipeline has a window's records, not the whole screen's, and no GPU to look
   into: no costs by drawer, no refreshes, no memory.
+- A file is picked in the toolkit's own dialog, not in Schevana's, which the
+  styles draw. F12 saves no picture of the screen, as nothing here hands an app
+  one. A window whose handler fails takes the program with it, where Schevana
+  shows what failed in the window's place.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.
 

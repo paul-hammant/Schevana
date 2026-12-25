@@ -11,9 +11,10 @@
 // A job and what it gives are copies, and hold no procedure. A name that is
 // shared with a thread is a copy too, of what it is then: another one's is live.
 
-exports (env_words, env_of, fork_named, allows, share_name, env_by_id)
+exports (env_words, env_of, fork_named, allows, share_name, env_by_id, file_text)
 
 import std.string
+import std.fs
 import sch_core (*)
 import sch_lisp (*)
 import sch_proc (*)
@@ -94,6 +95,13 @@ vat_named(me: *Turn, top: *Env, v: *Val, who: string) -> *Vat {
     return out
 }
 
+// A file's text, or why there is none.
+file_text(path: string) -> (string, string) {
+    text, err = fs.read(path)
+    if err != "" { return "", "${path} can't be read" }
+    return text, ""
+}
+
 // The window of the process that asks, or 0: its jobs go with it.
 asker(me: *Turn) -> int {
     p = me.owner as *Proc
@@ -145,6 +153,21 @@ env_words(me: *Turn, top: @keep *Env, begins: @keep fn, ended: @keep fn) {
         if e == null { return null as *Val }
         if vat_of(e) != null { return fail(me, "env-eval: ${env_path(e)} is its thread's: vat-eval! sends it a form") }
         return later(me, at(a, 1), e)
+    }
+    // (load "path"): the file's forms, evaluated here in turn
+    give(me, top, "load", 1, 1) callback |me: *Turn, a: ptr[]| {
+        text, why = file_text(display_val(at(a, 0)))
+        if why != "" { return fail(me, "load: ${why}") }
+        return text_later(me, text, top)
+    }
+    // (env-load e "path"): the file's forms, evaluated there in turn
+    give(me, top, "env-load", 2, 2) callback |me: *Turn, a: ptr[]| {
+        e = env_of(me, top, at(a, 0), "env-load")
+        if e == null { return null as *Val }
+        if vat_of(e) != null { return fail(me, "env-load: ${env_path(e)} is its thread's: vat-send! asks it") }
+        text, why = file_text(display_val(at(a, 1)))
+        if why != "" { return fail(me, "env-load: ${why}") }
+        return text_later(me, text, e)
     }
     give(me, top, "vat-of", 1, 1) callback |me: *Turn, a: ptr[]| {
         e = env_of(me, top, at(a, 0), "vat-of")

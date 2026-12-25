@@ -8,6 +8,7 @@ exports (open)
 
 import std.heap
 import std.string
+import std.path
 import ui
 import ui (Widget, vstack, hstack, weight, spacer)
 import sch_core (*)
@@ -26,6 +27,7 @@ import sch_tables
 import sch_vat (*)
 import sch_envs
 import sch_world
+import sch_proc (Proc)
 
 struct Look {
     pane: *Pane
@@ -33,6 +35,7 @@ struct Look {
     shows: string       // shared or own
     find: string
     name: string        // the next fork's
+    folder: string      // where the last file to load was picked
     chosen: string      // the name that is selected
     tree: ptr           // the tables
     table: ptr
@@ -64,6 +67,38 @@ open(p: *Pane) {
     }
 }
 
+// Asks for a file of Scheme, and has its forms evaluated in the environment:
+// by a process, or by the environment's thread if it has one. A notice says
+// how it went.
+load_into(l: *Look) {
+    e = l.env
+    where = sch_lisp.env_path(e)
+    file = ui.open_file_types("Load into ${where}", l.folder, "Scheme files: ss sls scm | All files: *")
+    if file == "" { return }
+    l.folder = path.dirname(file)
+    text, why = sch_envs.file_text(file)
+    if why != "" {
+        note(shell(), why, "red")
+        return
+    }
+    id = pane_id(l.pane)
+    heard = |_printed: string, _value: string, error: string| {
+        if error == "" { note(shell(), "Loaded ${file} into ${where}", "accent") } else {
+            note(shell(), "Loading ${file}: ${error}", "red") }
+        // (the window may be gone by then)
+        if find_pane(shell(), id) != null { refresh(l) }
+    }
+    v = vat_of(e)
+    if v != null {
+        j = vat_send(v, text, pane_id(l.pane)) callback |j: *Job| { call(heard, j.printed, j.value, j.error) }
+        if j == null { note(shell(), "${where} was dropped", "red") }
+        return
+    }
+    _p = sch_world.start(e, text, pane_id(l.pane)) callback |p: *Proc| {
+        call(heard, p.printed, p.value, p.error)
+    }
+}
+
 build(l: *Look) {
     l.tabs = make([]Widget, 0)
     root = l.env.parent == null
@@ -77,6 +112,7 @@ build(l: *Look) {
             press("REPL") callback { sch_world.open_repl_in(l.env) }
             shared = press("Share…") callback { share_menu(l) }
             turn_off(shared, root || !l.env.sealed)
+            press("Load…") callback { load_into(l) }
             gone = press("Drop…") callback { ask_drop(l) }
             turn_off(gone, root)
         }

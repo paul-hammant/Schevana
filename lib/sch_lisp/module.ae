@@ -28,7 +28,7 @@ exports (
     children_of, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
     sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
     begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
-    later, call_later, wait_until, then, float_text, fail_hard
+    later, call_later, wait_until, then, float_text, fail_hard, text_later
 )
 
 import std.heap
@@ -355,6 +355,7 @@ struct Turn {
     req_x: *Val
     req_e: *Env
     req_f: *Val
+    req_text: string
     raised: *Val            // what was raised, if a value was
     hard: bool              // what went wrong is nothing that a guard catches
 }
@@ -411,6 +412,7 @@ turn_on(h: @keep *Heap) -> *Turn {
     t.printed = ""
     t.limit = 2000000
     t.heap = h
+    t.req_text = ""
     t.stack = make([]ptr, 0)
     t.vs = make([]ptr, 0)
     t.mode = RETURN
@@ -1106,6 +1108,7 @@ const F_GUARD: int = 18     // lets it by; what goes wrong above it is its to ca
 const REQ_EVAL: int = 1
 const REQ_CALL: int = 2
 const REQ_WAIT: int = 3
+const REQ_TEXT: int = 4
 
 // The built-ins that the machine does itself, as they call a procedure.
 const OP_APPLY: int = 1
@@ -1606,7 +1609,14 @@ after_native(me: *Turn, v: *Val, f: *Val, args: ptr[]) {
     me.req_x = null
     me.req_e = null
     me.req_f = null
-    if asks == REQ_EVAL {
+    if asks == REQ_TEXT {
+        // its forms in turn, as a text's that is evaluated
+        fr = frame(me, F_TEXT, null, e)
+        fr.text = me.req_text
+        fr.n = 0
+        me.req_text = ""
+        give_back(me, nothing(me))
+    } else if asks == REQ_EVAL {
         tail(me, x, e)
     } else if asks == REQ_CALL {
         enter(me, f2, items(x))
@@ -1620,6 +1630,13 @@ after_native(me: *Turn, v: *Val, f: *Val, args: ptr[]) {
 later(me: *Turn, x: @keep *Val, e: @keep *Env) -> *Val {
     me.req = REQ_EVAL
     me.req_x = x
+    me.req_e = e
+    return me.heap.mark
+}
+// Or the value of a text's last form, its forms evaluated in e in turn.
+text_later(me: *Turn, text: string, e: @keep *Env) -> *Val {
+    me.req = REQ_TEXT
+    me.req_text = string.copy(text)
     me.req_e = e
     return me.heap.mark
 }
