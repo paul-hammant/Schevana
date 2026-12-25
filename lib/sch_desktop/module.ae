@@ -1322,8 +1322,10 @@ raise_over(d: *Desktop) {
 
 // While this has the keyboard no key goes further: an arrow would go on to the
 // toolkit, which takes it to the next widget that way, maybe another window's.
-keeps_keys(d: *Desktop, cid: int) {
-    ui.canvas_on_key(cid) callback |key: string| { desktop_key(d, key, ui.modifiers()) }
+// The window has heard the key by then (window_on_key), so there is no more
+// to do with it here.
+keeps_keys(cid: int) {
+    ui.canvas_on_key(cid) callback |_key: string| { }
 }
 
 // A canvas over them all, whose keys go to key, by Schevana's names.
@@ -1337,7 +1339,7 @@ open_over(label: string, key: @keep fn) -> int {
     ui.a11y_role(d.over, "dialog")
     ui.a11y_label(d.over, label)
     ui.set_focusable(d.over, 1)
-    keeps_keys(d, cid)
+    keeps_keys(cid)
     ui.focus(d.over)
     return cid
 }
@@ -1485,7 +1487,7 @@ show_grid(d: *Desktop, items: Entry[]) {
     d.grid = open_grid(d.layer as int, items, d.desk.w, d.desk.h, d.top_h,
                        d.desk.h + d.top_h + d.bar_h) callback { close_launcher(d) }
     d.launcher = ui.canvas_widget(d.grid.cid)
-    keeps_keys(d, d.grid.cid)
+    keeps_keys(d.grid.cid)
     raise_over(d)
     ui.focus(d.launcher)
     paint_bars(d)
@@ -1502,7 +1504,7 @@ show_menu(d: *Desktop, m: Menu, what: string) {
     d.launcher = ui.canvas_widget(cid)
     ui.a11y_role(d.launcher, "menu")
     ui.set_focusable(d.launcher, 1)
-    keeps_keys(d, cid)
+    keeps_keys(cid)
     ui.canvas_on_click(cid) callback |x: float, y: float| {
         d.menu_held = true
         _p = point_menu(d, x, y)

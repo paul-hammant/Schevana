@@ -212,6 +212,17 @@ main() {
             roll(face, 1)
             spec.assert_eq(f(named_like("Frame of Clock"), "h"), high, "down")
         }
+        spec.it("is by a double click on the title in Fold, and back by another") callback {
+            run_form("(set-style! 'fold)")
+            settle()
+            face = named_like("Frame of Clock")
+            high = f(face, "h")
+            for is_up in [true, false] {
+                uidriver.post_ok("/canvas/${f(face, "canvas")}/dblclick?x=60&y=12", "twice on its title")
+                settle()
+                spec.assert_eq(f(named_like("Frame of Clock"), "h") < high, is_up, "shaded: ${is_up}")
+            }
+        }
         spec.it("is offered by the window's menu in a style that shades") callback {
             run_form("(set-style! 'fold)")
             settle()
