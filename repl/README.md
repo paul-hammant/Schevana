@@ -17,7 +17,7 @@ The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevan
 | Original | `schevana/apps/repl.sls` |
 | Port | [`app_repl.ae`](app_repl.ae), by hand; the Scheme is [`sch_lisp`](../lib/sch_lisp/module.ae), and what it can reach [`sch_world`](../lib/sch_world/module.ae) |
 | Stands on | `sch_lisp`, `sch_proc`, `sch_vat`, `sch_edit`, `sch_write`, `sch_complete` |
-| Checked by | oracle `edit`, `complete`; unit `spec_lisp`, `spec_proc`, `spec_fiber`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
+| Checked by | oracle `edit`, `complete`; unit `spec_lisp`, `spec_proc`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
 
 ## In Scheme, and in Aether
 

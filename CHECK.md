@@ -74,7 +74,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   variables of any procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
   between frames; but a window's own handlers are Aether's, with no watchdog to
-  stop one that loops.
+  stop one that loops. `sch_lisp` evaluates with a machine that keeps its own
+  stack, so a process is no thread: it is stopped between any two steps. A
+  thread's environment has an actor, which does a slice of a form for each
+  message it sends itself.
 - The paints of Rings, Prism Relay and Boids 3D run on the GPU. The flock's own
   compute shaders, a step of it and each bird's place on the screen, still run
   on the CPU, on four threads.

@@ -17,7 +17,7 @@ The original is [schevana/apps/monitor.sls](https://github.com/paul-hammant/Sche
 | Original | `schevana/apps/monitor.sls` |
 | Port | [`app_monitor.ae`](app_monitor.ae), by hand; the history is [`sch_profile`](../lib/sch_profile/module.ae) |
 | Stands on | `sch_profile`, `sch_proc`, `sch_charts`, `sch_table` |
-| Checked by | oracle `charts`; unit `spec_profile`, `spec_proc`, `spec_fiber`; desktop |
+| Checked by | oracle `charts`; unit `spec_profile`, `spec_proc`; desktop |
 
 ## In Scheme, and in Aether
 

@@ -7,9 +7,8 @@ import sch_lisp
 import sch_lisp (Env, Val, eval_text, show_val)
 import sch_proc (*)
 
-extern pthread_self() -> long
 
-struct Heard { says: string, thread: long, calls: int }
+struct Heard { says: string, calls: int }
 
 heard() -> *Heard {
     o = heap.new(Heard)
@@ -17,21 +16,18 @@ heard() -> *Heard {
     return o
 }
 
-// A top with a built-in that is for the first thread, and one to sleep with.
+// A top with a built-in that counts its calls, and one to sleep with.
 top(o: *Heard) -> *Env {
     use(sch_lisp.new_turn())
     cur().heap.keeps = true
     e = sch_lisp.new_env(cur(), "/", null)
     sch_lisp.builtins(cur(), e)
     sch_lisp.give(cur(), e, "knock", 0, 0) callback |me: *Turn, _a: ptr[]| {
-        o.thread = pthread_self()
         o.calls = o.calls + 1
         return sch_lisp.whole(me, o.calls)
     }
-    sch_lisp.own_value(e, "knock").outside = true
     sch_lisp.give(cur(), e, "sleep-ms", 1, 1) callback |me: *Turn, a: ptr[]| {
-        _s = proc_sleep(me, sch_lisp.int_of(me, a[0] as *Val, "sleep-ms"))
-        return sch_lisp.nothing(me)
+        return proc_sleep(me, sch_lisp.int_of(me, a[0] as *Val, "sleep-ms"), "sleep-ms")
     }
     return e
 }
@@ -82,7 +78,7 @@ main() {
             proc_kill(a)
             proc_kill(b)
             spec.assert_eq(procs().len, 0, "both are gone")
-            spec.assert_true(a.fiber.done && b.fiber.done, "with their threads")
+            spec.assert_true(a.killed && b.killed, "for good")
             spec.assert_str_eq(o.says, "", "and never answer")
         }
         spec.it("goes on while another runs on and on") callback {
@@ -115,13 +111,13 @@ main() {
         }
     }
     spec.describe(fw, "what touches the desktop") {
-        spec.it("is run by the first thread, while the process waits") callback {
+        spec.it("is the process's to call: they are all on this thread") callback {
             o = heard()
             e = top(o)
             _1 = begin(e, "(+ (knock) (knock))", o)
             settle(5000)
             spec.assert_str_eq(o.says, "[3]", "its values come back")
-            spec.assert_true(o.thread == pthread_self(), "from this thread")
+            spec.assert_eq(o.calls, 2, "both calls")
         }
         spec.it("may kill the process that asked for it") callback {
             o = heard()
@@ -130,10 +126,9 @@ main() {
                 kill_procs_from(1)
                 return sch_lisp.nothing(me)
             }
-            sch_lisp.own_value(e, "suicide").outside = true
             p = begin(e, "(suicide) (knock)", o)
             settle(5000)
-            spec.assert_true(p.fiber.done, "it ended")
+            spec.assert_true(p.killed, "it ended")
             spec.assert_eq(o.calls, 0, "right there")
             spec.assert_str_eq(o.says, "", "with no answer")
         }
@@ -156,11 +151,12 @@ main() {
             p = begin(e, "(sleep-ms 100000) 'up", o)
             run_procs(5)
             proc_kill(p)
-            spec.assert_true(p.fiber.done, "it ended")
+            spec.assert_true(p.killed, "it ended")
             spec.assert_eq(procs().len, 0, "it is gone")
         }
         spec.it("is only a process: anyone else may not") callback {
-            spec.assert_true(!proc_sleep(cur(), 10), "this thread")
+            spec.assert_true(proc_sleep(cur(), 10, "sleep-ms") == null, "this thread")
+            spec.assert_contains(cur().error, "only a process sleeps", "and says so")
         }
     }
     spec.describe(fw, "a process that waits for something") {
@@ -188,7 +184,7 @@ main() {
             p = begin(e, "(proc-wait 'me (lambda (done) 0))", o)
             run_procs(5)
             proc_kill(p)
-            spec.assert_true(p.fiber.done, "it ended")
+            spec.assert_true(p.killed, "it ended")
         }
     }
     spec.describe(fw, "a procedure that is called with values") {

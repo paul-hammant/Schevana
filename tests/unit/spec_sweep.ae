@@ -73,8 +73,18 @@ main() {
             e = kept_env()
             cur().heap.most = 300000
             spec.assert_contains(says(e, "(let loop ([l '()]) (loop (cons 1 l)))"), "ran out of memory", "a list")
-            spec.assert_contains(says(e, "(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (define (g) (f 3000) (g)) (+ 1 (g))"), "ran out of memory", "where it can't be swept")
-            spec.assert_str_eq(says(e, "(f 100)"), "100", "and on it goes")
+            spec.assert_str_eq(says(e, "(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (f 100)"), "100", "and on it goes")
+        }
+        spec.it("is swept inside a form that waits for another, however long that runs") callback {
+            e = kept_env()
+            cur().heap.most = 300000
+            _d = says(e, "(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (define (g n) (f 3000) (if (= n 0) 'through (g (- n 1))))")
+            spec.assert_str_eq(says(e, "(car (list (g 100)))"), "through", "a hundred times three thousand deep")
+            spec.assert_true(made_count(cur()) < 1000, "and nothing is left of it: ${made_count(cur())}")
+        }
+        spec.it("says so when calls go deeper than there is room for") callback {
+            e = kept_env()
+            spec.assert_contains(says(e, "(define (f n) (+ 1 (f n))) (f 1)"), "too deep", "with no end")
         }
     }
     spec.describe(fw, "the program's first thread") {

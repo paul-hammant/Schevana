@@ -21,8 +21,73 @@ check(text: string, wants: string) {
     spec.assert_str_eq(says(world(), text), wants, text)
 }
 
+// What a form says when its machine is advanced so few steps at a time.
+by_steps(e: *Env, text: string, steps: int) -> string {
+    begin_text(cur(), e, text)
+    state = MORE
+    turns = 0
+    while state == MORE {
+        state = advance(cur(), steps)
+        turns = turns + 1
+    }
+    r = result_of(cur())
+    if r.error != "" { return "error: ${r.error}" }
+    return "${turns > 1}: ${r.printed}${show_val(r.value)}"
+}
+
+struct Late { asked: int, v: *Val }
+
 main() {
     fw = spec.init()
+
+    spec.describe(fw, "the machine") {
+        spec.it("stops after any step, and goes on to the same value") callback {
+            text = "(define (sq x) (* x x)) (let loop ([i 0] [acc '()]) (if (< i 5) (loop (+ i 1) (cons (sq i) acc)) (cond [(assq 'b '((a 1) (b 2))) => cadr] [else acc])))"
+            for steps in [1, 2, 3, 7, 1000000] {
+                spec.assert_str_eq(by_steps(world(), text, steps), "${steps < 1000}: 2", "${steps} at a time")
+            }
+        }
+        spec.it("stops inside the procedures that call one, too") callback {
+            text = "(list (map (lambda (x y) (+ x y)) '(1 2 3) '(10 20 30)) (filter (lambda (x) (> x 1)) '(1 2 3)) (fold-left (lambda (a x) (cons x a)) '() '(1 2)) (apply + 1 '(2 3)) (let ([n 0]) (for-each (lambda (x) (set! n (+ n x))) '(1 2 3)) n))"
+            for steps in [1, 5, 1000000] {
+                spec.assert_str_eq(by_steps(world(), text, steps), "${steps < 1000}: ((11 22 33) (2 3) (2 1) 6 6)", "${steps} at a time")
+            }
+        }
+        spec.it("goes as deep as it has room for, whatever stack the program has") callback {
+            check("(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (f 50000)", "50000")
+            check("(define (count l) (if (null? l) 0 (+ 1 (count (cdr l))))) (count (map (lambda (x) x) (let loop ([i 0] [l '()]) (if (< i 30000) (loop (+ i 1) (cons i l)) l))))", "30000")
+        }
+        spec.it("waits for a built-in that has no value yet, and hands on what that asks for") callback {
+            e = world()
+            l = Late { asked: 0, v: null }
+            give(cur(), e, "late", 0, 0) callback |me: *Turn, _a: ptr[]| {
+                return wait_until(me, |_me: *Turn| {
+                    l.asked = l.asked + 1
+                    return l.v
+                })
+            }
+            give(cur(), e, "twice", 2, 2) callback |me: *Turn, a: ptr[]| {
+                then(me, |me: *Turn, v: *Val| { return whole(me, 2 * int_of(me, v, "twice")) })
+                return call_later(me, a[0] as *Val, cons(me, a[1] as *Val, nil(me)))
+            }
+            begin_text(cur(), e, "(+ 1 (twice (lambda (x) (+ x (late))) 10))")
+            spec.assert_eq(advance(cur(), 1000), WAITING, "it waits")
+            spec.assert_eq(advance(cur(), 1000), WAITING, "and still does")
+            l.v = whole(cur(), 5)
+            spec.assert_eq(advance(cur(), 1000), DONE, "until the value is there")
+            spec.assert_str_eq(show_val(result_of(cur()).value), "31", "1 + 2 * (10 + 5)")
+            spec.assert_eq(l.asked, 2, "asked each time it was to go on")
+            spec.assert_contains(says(e, "(late)"), "only a process waits", "nobody waits for one evaluated at once")
+        }
+        spec.it("is let go of in the middle, and begins again") callback {
+            e = world()
+            begin_text(cur(), e, "(let loop () (loop))")
+            spec.assert_eq(advance(cur(), 100), MORE, "it never ends")
+            abandon(cur())
+            spec.assert_eq(advance(cur(), 100), DONE, "let go")
+            spec.assert_str_eq(says(e, "(+ 1 2)"), "3", "the next form")
+        }
+    }
 
     spec.describe(fw, "values") {
         spec.it("are written as they are read") callback {

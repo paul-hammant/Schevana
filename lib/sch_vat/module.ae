@@ -1,5 +1,5 @@
-// sch_vat: vats, from (schevana services vat): an environment whose forms a
-// thread of its own evaluates, so that a long one holds nothing up.
+// sch_vat: vats, from (schevana services vat): an environment whose forms an
+// actor of its own evaluates, so that a long one holds nothing up.
 //
 //   v = vat_start(me, fork(e, "thread", "tally"))
 //   j = vat_send(v, "(fib 30)", pane_id(p)) callback |j: *Job| {
@@ -9,13 +9,13 @@
 //
 // A job is text, and so is its answer; or a form (vat_eval), of which the vat
 // gets a copy, as its sender does of what it gives (vat_result). So a value is
-// only ever on the thread it was made on. A vat does its jobs one at a time, in the order they were sent,
+// only ever where it was made. A vat does its jobs one at a time, in the order
+// they were sent, a slice of one for each message that its actor sends itself,
 // and each gets its answer on the window's own thread, which is also where all
-// of this is called. No thread waits for work: one is started for a job, and
-// ends with it. So while a vat isn't busy, its environment may be read here.
+// of this is called. While a vat isn't busy, its environment may be read here.
 //
-// A job that is killed never answers. If it runs, it is stopped soon after, and
-// only then does the next begin.
+// A job that is killed never answers. If it runs, its actor hears of it between
+// two slices, and only then does the next begin.
 
 exports (
     Vat, Job, vat_start, vat_start_by, vat_of, vat_send, jobs_of, is_busy,
@@ -25,18 +25,20 @@ exports (
 
 import std.heap
 import std.string
-import std.sync
+import std.actors
 import std.worker
 import sch_lisp
 import sch_lisp (Env, Turn, Heap, Val, Result)
 
 struct Vat {
     env: *Env
-    turn: *Turn     // the evaluator's state, which goes from thread to thread
+    turn: *Turn     // its machine, which only its actor advances
     above: *Heap    // the heap of those who send it jobs
     waiting: ptr[]  // its jobs, the oldest first
-    running: *Job   // the one that a thread has, or null
+    running: *Job   // the one that its actor has, or null
     dropped: bool
+    who: actor_ref  // its actor; or, for a spec, a hand in its place
+    by_hand: bool
     hand: fn(@keep fn, @keep fn)
 }
 
@@ -49,7 +51,6 @@ struct Job {
     from: int       // the window that sent it
     answer: fn
     killed: bool
-    stop: ptr       // not 0 once its thread is to stop
     // what it gave: all there once it answers
     printed: string
     value: string   // "" for a form with no value
@@ -61,31 +62,64 @@ struct Job {
 var vats: ptr[] = []
 var next_job: int = 1
 
-// A vat with real threads.
-vat_start(me: *Turn, e: @keep *Env) -> *Vat { return vat_start_by(me, e, on_thread) }
+// The actor that a vat's forms are evaluated by: one job at a time, a slice
+// of it for each message, so that a Kill is heard between two slices and an
+// endless form keeps no core to itself.
+message Run { job: ptr }
+message Slice {}
+message Kill { job: ptr }
 
-// hand(work, done) has work done somewhere, and then done called here.
+actor VatActor {
+    state job: ptr = null
+    state kill: ptr = null
+
+    receive {
+        Run(job: j) -> {
+            job = j
+            begin_job(j)
+            self ! Slice {}
+        }
+        Slice() -> {
+            if job != null {
+                if slice_more(job, kill) {
+                    self ! Slice {}
+                } else {
+                    job = null
+                }
+            }
+        }
+        // (one for a job that is over by now finds another, or none)
+        Kill(job: k) -> { kill = k }
+    }
+}
+
+// How many steps of the machine a slice is: a few milliseconds.
+const SLICE: int = 20000
+
+// A vat with an actor of its own.
+vat_start(me: *Turn, e: @keep *Env) -> *Vat {
+    v = new_vat(me, e)
+    v.who = spawn(VatActor())
+    return v
+}
+
+// One for a spec: hand(work, done) has work done whenever it likes, and then
+// done called.
 vat_start_by(me: *Turn, e: @keep *Env, hand: @keep fn(@keep fn, @keep fn)) -> *Vat {
+    v = new_vat(me, e)
+    v.by_hand = true
+    v.hand = hand
+    return v
+}
+
+new_vat(me: *Turn, e: @keep *Env) -> *Vat {
     v = heap.new(Vat)
     v.env = e
     v.above = me.heap
     v.turn = sch_lisp.turn_apart(me, e)
     v.waiting = make([]ptr, 0)
-    v.hand = hand
     vats.push(v as ptr)
     return v
-}
-
-on_thread(work: @keep fn, done: @keep fn) {
-    // not the workers that share out a paint: an endless job would keep one
-    started = worker.run_detached(|| {
-        call(work)
-        _told = worker.run(|| { return null }, |_r: @keep ptr| { call(done) })
-    })
-    if !started {
-        call(work)
-        call(done)
-    }
 }
 
 vat_of(e: *Env) -> *Vat {
@@ -163,7 +197,6 @@ post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: 
     j.env = e
     j.from = from
     j.answer = answer
-    j.stop = sync.atomic_new(0)
     j.printed = ""
     j.value = ""
     j.error = ""
@@ -185,45 +218,87 @@ next(v: *Vat) {
         j.form = c
         sch_lisp.let_go(v.above, mine)
     }
-    hand = v.hand
-    call(hand, || { work(j) }, || { finished(j) })
+    if v.by_hand {
+        hand = v.hand
+        call(hand, || { whole(j) }, || { finished(j) })
+    } else {
+        v.who ! Run { job: j as ptr }
+    }
 }
 
-// On the vat's thread.
-work(j: *Job) {
+// ---- on the vat's side: its actor, or the hand
+
+begin_job(job: ptr) {
+    j = job as *Job
     me = j.vat.turn
-    t = me
-    t.stop = j.stop
-    t.parked = false
-    r = if j.form != null { sch_lisp.eval_val(me, j.env, j.form) } else {
-        sch_lisp.eval_text(me, j.env, j.text) }
+    if j.form != null { sch_lisp.begin_form(me, j.env, j.form) } else {
+        sch_lisp.begin_text(me, j.env, j.text) }
+}
+
+// A slice of the job; whether there is more of it.
+slice_more(job: @keep ptr, kill: ptr) -> bool {
+    j = job as *Job
+    me = j.vat.turn
+    if kill == job {
+        sch_lisp.abandon(me)
+        _f = sch_lisp.fail(me, "stopped")
+    }
+    state = sch_lisp.advance(me, SLICE)
+    if state == sch_lisp.MORE { return true }
+    if state == sch_lisp.WAITING { give_up_waiting(me) }
+    end_job(j)
+    // the answer is the window's thread's to give
+    _told = worker.run(|| { return null }, |_r: @keep ptr| { finished(j) })
+    return false
+}
+
+give_up_waiting(me: *Turn) {
+    sch_lisp.abandon(me)
+    _f = sch_lisp.fail(me, "only a process waits")
+    _s = sch_lisp.advance(me, 1)
+}
+
+// All of a job at once.
+whole(j: *Job) {
+    me = j.vat.turn
+    begin_job(j as ptr)
+    state = sch_lisp.MORE
+    // (a hand is on the thread that kills)
+    while state == sch_lisp.MORE && !j.killed { state = sch_lisp.advance(me, SLICE) }
+    if state == sch_lisp.MORE { sch_lisp.abandon(me) }
+    if state == sch_lisp.WAITING { give_up_waiting(me) }
+    end_job(j)
+}
+
+end_job(j: *Job) {
+    me = j.vat.turn
+    r = sch_lisp.result_of(me)
     j.printed = r.printed
     j.error = r.error
     if r.error == "" && r.value.kind != sch_lisp.NOTHING { j.value = sch_lisp.show_val(r.value) }
-    t.stop = null
+    // (the machine keeps the value until its next form)
     j.result = r.value
     // a look into the frames of what went wrong leaves them as they are
-    if r.error != "" && j.env as ptr == j.vat.env as ptr { sch_lisp.keep_frames(t) }
-    // all that is still wanted of what the form made is its value
-    t.at_form = r.value
-    t.at_env = null
-    t.at_running = null
-    t.at_inside = null
-    t.parked = true
+    if r.error != "" && j.env as ptr == j.vat.env as ptr { sch_lisp.keep_frames(me) }
     sch_lisp.sweep_all(me)
 }
+
+// ---- on the window's side again
 
 finished(j: *Job) {
     v = j.vat
     v.running = null
-    sync.atomic_free(j.stop)
-    j.stop = null
     if !j.killed {
         answer = j.answer
         call(answer, j)
     }
     let_kept_go(j)
-    next(v)
+    if v.dropped { retire(v) } else { next(v) }
+}
+
+// Its actor ends, once it has no job.
+retire(v: *Vat) {
+    if !v.by_hand && v.running == null { actors.kill(v.who) }
 }
 
 // The jobs that will still answer, the oldest first.
@@ -263,7 +338,8 @@ job_kill(j: *Job) {
         let_kept_go(j)
     }
     j.vat.waiting = without(j.vat.waiting, j)
-    if j.stop != null { sync.atomic_store(j.stop, 1) }
+    v = j.vat
+    if v.running as ptr == j as ptr && !v.by_hand { v.who ! Kill { job: j as ptr } }
 }
 
 without(jobs: ptr[], j: *Job) -> ptr[] {
@@ -292,6 +368,7 @@ drop_under(e: *Env) {
         kept = make([]ptr, 0)
         for w in vats { if w != v as ptr { kept.push(w) } }
         vats = kept
+        retire(v)
     }
     for c in sch_lisp.children_of(e) { drop_under(c as *Env) }
 }

@@ -55,10 +55,8 @@ world() -> *Env {
         tasks(me, e)
         processes(me, e)
         sch_envs.env_words(me, e, || { keep_going() }, |p: *Proc| { told(p) })
-        // these touch the desktop, so a process has it run them
+        // these touch the desktop, so none goes to a thread's environment
         for (i = own; i < e.values.len; i++) { (e.values[i] as *Val).outside = true }
-        // but it sleeps, waits and evaluates by itself
-        for name in ["sleep-ms", "proc-wait", "env-eval"] { own_value(e, name).outside = false }
         the_world = e as ptr
     }
     return the_world as *Env
@@ -189,8 +187,7 @@ processes(me: *Turn, e: *Env) {
     give(me, e, "sleep-ms", 1, 1) callback |me: *Turn, args: ptr[]| {
         ms = int_of(me, at(args, 0), "sleep-ms")
         if failed(me) { return null as *Val }
-        if !proc_sleep(me, ms) { return fail(me, "sleep-ms: only a process sleeps") }
-        return nothing(me)
+        return proc_sleep(me, ms, "sleep-ms")
     }
 }
 

@@ -25,16 +25,16 @@ exports (
     STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
     fork, kinds_for, kind_title, kind_doc, share, shared_names, shared_from,
     child_named, drop,
-    children_of, apply_val, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
-    sweep_all, made_count, eval_val, run_built_in,
-    eval_here, built_in, pin, unpin, hold, let_go, keep_frames, kept_frames, copy_to
+    children_of, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
+    sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
+    begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
+    later, call_later, wait_until, then
 )
 
 import std.heap
 import std.math
 import std.string
 import std.map
-import std.sync
 import sch_core (*)
 
 const NIL: int = 0
@@ -48,9 +48,9 @@ const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
 
-// A value. A number is a float that knows whether it is whole. What the
-// program's first thread makes is never freed, as anyone may hold it; what a
-// Turn with a home makes is swept (see sweep).
+// A value. A number is a float that knows whether it is whole. A heap that
+// knows what was made on it (keeps) is swept (see sweep); on another, a value is
+// never freed.
 struct Val {
     kind: int
     number: float
@@ -62,7 +62,8 @@ struct Val {
     run: fn
     least: int
     most: int
-    outside: bool       // it is for the program's first thread to run
+    op: int             // not 0 for one that the machine does itself
+    outside: bool       // it touches the desktop, so no vat has it
     seen: int           // by the last sweep that reached it
     twin: *Val          // its copy, made by the copying of that number
     twin_of: int
@@ -255,31 +256,25 @@ struct Turn {
     printed: string
     fuel: long
     limit: long             // how many steps a form may take; 0 for no end
-    stop: ptr               // another thread's word that it is to stop, or null
-    depth: int
-    later_form: *Val
-    later_env: *Env
-    entered: *Val           // the procedure whose body was just left for later,
-    entered_env: *Env       // and its variables, for the trace
     heap: *Heap
-    // for one that takes turns with others: called now and then, to let them
-    pauses: bool
-    pause: fn
-    steps: int              // since it last was
-    // and for what only the program's first thread may do
-    asks: bool
-    ask: fn
-    owner: ptr
-    // where it stands, if all that it needs is these (see sweep)
-    parked: bool
-    at_form: *Val
-    at_env: *Env
-    at_running: *Val
-    at_inside: *Env
-    // or how much there was when it stopped in the middle of something: it may
-    // hold any of that, but nothing newer
-    pin_vals: int
-    pin_envs: int
+    owner: ptr              // a process, for the Turn that is its own
+    // the machine: what it does next, and what it is in the middle of
+    mode: int
+    x: *Val
+    e: *Env
+    val: *Val
+    running: *Val           // the procedure whose body it is in, and its variables
+    inside: *Env
+    stack: ptr[]            // its frames, sp of them
+    sp: int
+    vs: ptr[]               // the values that the frames gather, vn of them
+    vn: int
+    waiting: bool
+    resume: fn
+    req: int                // what a built-in asked for in place of a value
+    req_x: *Val
+    req_e: *Env
+    req_f: *Val
 }
 
 // What was made, for the Turns that work on the same values, one at a time.
@@ -334,6 +329,10 @@ turn_on(h: @keep *Heap) -> *Turn {
     t.printed = ""
     t.limit = 2000000
     t.heap = h
+    t.stack = make([]ptr, 0)
+    t.vs = make([]ptr, 0)
+    t.mode = RETURN
+    t.val = h.nothing_
     return t
 }
 
@@ -352,21 +351,9 @@ turn_apart(me: *Turn, e: @keep *Env) -> *Turn {
 
 // ---- freeing
 
-// t stops in the middle of something, until unpin.
-pin(t: *Turn) {
-    t.pin_vals = t.heap.vals.len
-    t.pin_envs = t.heap.envs.len
-}
-unpin(t: *Turn) {
-    // much of what it kept may be nobody's
-    if t.pin_vals + t.pin_envs > imax(SWEEP_AT, 2 * t.heap.live) { t.heap.sweep_at = 0 }
-    t.pin_vals = 0
-    t.pin_envs = 0
-}
-
 // Frees what can't be reached from the tree, from Scheme's own names, from
-// where a Turn is parked, or from what one has pinned. So it is for when nothing else is in anyone's hands:
-// after a form, or between the turns of a loop that no other form waits for.
+// what somebody holds, or from a machine: t's, and those of the Turns that are
+// in the middle of something on its heap. They are all between two steps.
 sweep(t: *Turn) {
     h = t.heap
     h.sweeps = h.sweeps + 1
@@ -375,30 +362,26 @@ sweep(t: *Turn) {
     for root in [h.nil_ as ptr, h.nothing_ as ptr, h.mark as ptr] { vals.push(root) }
     if h.scheme != null { envs.push(h.scheme as ptr) }
     for home in h.homes { envs.push(home) }
-    standing = make([]ptr, 0)
-    if t.parked { standing.push(t as ptr) }
-    for o in h.turns { standing.push(o) }
-    for o in standing {
-        w = o as *Turn
-        if w.at_form != null { vals.push(w.at_form as ptr) }
-        if w.at_running != null { vals.push(w.at_running as ptr) }
-        if w.at_env != null { envs.push(w.at_env as ptr) }
-        if w.at_inside != null { envs.push(w.at_inside as ptr) }
-    }
     for one in h.held { vals.push(one) }
     for one in h.frames { if one != null { envs.push(one) } }
-    // (what is pinned is the oldest, and as none of it goes, stays so)
-    pin_vals = 0
-    pin_envs = 0
-    for o in h.turns {
+    standing = make([]ptr, 0)
+    standing.push(t as ptr)
+    for o in h.turns { if o != t as ptr { standing.push(o) } }
+    for o in standing {
         w = o as *Turn
-        if !w.parked {
-            pin_vals = imax(pin_vals, w.pin_vals)
-            pin_envs = imax(pin_envs, w.pin_envs)
+        for root in [w.x as ptr, w.val as ptr, w.running as ptr, w.req_x as ptr, w.req_f as ptr] {
+            if root != null { vals.push(root) }
+        }
+        for root in [w.e as ptr, w.inside as ptr, w.req_e as ptr] { if root != null { envs.push(root) } }
+        for (m = 0; m < w.vn; m++) { vals.push(w.vs[m]) }
+        for (m = 0; m < w.sp; m++) {
+            fr = w.stack[m] as *Frame
+            for root in [fr.x as ptr, fr.at as ptr, fr.f as ptr, fr.running as ptr] {
+                if root != null { vals.push(root) }
+            }
+            for root in [fr.e as ptr, fr.inside as ptr] { if root != null { envs.push(root) } }
         }
     }
-    for (m = 0; m < pin_vals; m++) { vals.push(h.vals[m]) }
-    for (m = 0; m < pin_envs; m++) { envs.push(h.envs[m]) }
     // two lists of what is still to be looked into, as a list may be long
     i = 0
     k = 0
@@ -433,9 +416,8 @@ sweep(t: *Turn) {
         if (made as *Env).seen == h.sweeps { left.push(made) } else { heap.free(made as *Env) }
     }
     h.envs = left
-    count = h.vals.len + h.envs.len
-    if pin_vals == 0 && pin_envs == 0 { h.live = count }
-    h.sweep_at = count + imax(SWEEP_AT, h.live)
+    h.live = h.vals.len + h.envs.len
+    h.sweep_at = h.live + imax(SWEEP_AT, h.live)
 }
 
 // After a form, once its value isn't wanted any more.
@@ -974,223 +956,451 @@ is_complete(me: *Turn, text: string) -> bool {
 }
 
 // ---- running
+//
+// A form is evaluated by a machine that keeps its own stack. Between any two
+// of its steps, all that it is in the middle of is in its Turn and nowhere
+// else: so it can stop after any step and go on later, for others to have a
+// turn; what nobody reaches can be freed at any step; and how deep a form goes
+// is a matter of room, not of the program's own stack.
 
-begin_turn(me: *Turn) -> *Turn {
-    t = me
-    t.error = ""
-    t.depth = 0
-    t.entered = null
-    t.entered_env = null
-    t.trace = make([]string, 0)
-    t.trace_vars = make([]string, 0)
-    t.trace_envs = make([]ptr, 0)
-    t.printed = ""
-    t.fuel = t.limit
-    return t
+const EVAL: int = 0         // x is to be evaluated in e
+const RETURN: int = 1       // val goes to the frame on top
+
+// What advance says: the value is there, there is more to do, or it waits.
+const DONE: int = 0
+const MORE: int = 1
+const WAITING: int = 2
+
+// How deep a form may be inside others.
+const DEEPEST: int = 100000
+
+// What a frame does with the value it waits for.
+const F_TEXT: int = 1       // goes on to the text's next form
+const F_CALL: int = 2       // has it as the procedure, or its next argument
+const F_IF: int = 3
+const F_DEFINE: int = 4
+const F_SET: int = 5
+const F_BODY: int = 6       // lets it go, for the body's next form
+const F_LET: int = 7
+const F_STAR: int = 8       // let* and, with its flag, letrec
+const F_COND: int = 9
+const F_CONDCALL: int = 10  // a clause's =>
+const F_CASE: int = 11
+const F_UNTIL: int = 12     // and, and or
+const F_WHEN: int = 13      // when, and unless
+const F_MAP: int = 14       // map, and for-each
+const F_FILTER: int = 15
+const F_FOLD: int = 16
+const F_NATIVE: int = 17    // hands it to a procedure of the program's own
+
+// What a built-in asks of the machine in place of a value (later, call_later,
+// wait_until).
+const REQ_EVAL: int = 1
+const REQ_CALL: int = 2
+const REQ_WAIT: int = 3
+
+// The built-ins that the machine does itself, as they call a procedure.
+const OP_APPLY: int = 1
+const OP_MAP: int = 2
+const OP_FOR_EACH: int = 3
+const OP_FILTER: int = 4
+const OP_FOLD: int = 5
+
+struct Frame {
+    kind: int
+    x: *Val             // the form it is of
+    at: *Val            // where it is in a list of forms, or of values
+    f: *Val             // a procedure, or a value kept
+    e: *Env
+    base: int           // where its values begin on the Turn's stack of them
+    n: int
+    flag: bool
+    k: fn               // a native frame's
+    text: string        // a text's
+    running: *Val       // who pushed it: the procedure, and its variables
+    inside: *Env
 }
 
-// A form that is there already, as text is by eval_text.
-eval_val(me: *Turn, e: *Env, form: *Val) -> Result {
-    t = begin_turn(me)
-    v = eval_form(me, form, e)
-    return Result { value: if v == null { nothing(me) } else { v }, printed: t.printed, error: t.error }
+reset(me: *Turn) {
+    me.sp = 0
+    me.vn = 0
+    me.mode = RETURN
+    me.val = me.heap.nothing_
+    me.x = null
+    me.e = null
+    me.running = null
+    me.inside = null
+    me.waiting = false
+    me.req = 0
 }
 
-// Evaluates each form of the text in turn, and gives the last one's value.
-eval_text(me: *Turn, e: *Env, text: string) -> Result {
-    t = begin_turn(me)
-    r = Reader { text: text, at: 0, bad: "" }
-    value = nothing(me)
+begin_turn(me: *Turn) {
+    me.error = ""
+    me.trace = make([]string, 0)
+    me.trace_vars = make([]string, 0)
+    me.trace_envs = make([]ptr, 0)
+    me.printed = ""
+    me.fuel = me.limit
+    reset(me)
+}
+
+// Has me evaluate the forms of a text in turn, or one form that is there
+// already: advance does it.
+begin_text(me: *Turn, e: @keep *Env, text: string) {
+    begin_turn(me)
+    fr = frame(me, F_TEXT, null, e)
+    fr.text = string.copy(text)
+}
+begin_form(me: *Turn, e: @keep *Env, form: @keep *Val) {
+    begin_turn(me)
+    tail(me, form, e)
+}
+
+// What it came to: the last form's value.
+result_of(me: *Turn) -> Result {
+    wrong = me.error != ""
+    return Result { value: if wrong || me.val == null { me.heap.nothing_ } else { me.val },
+                    printed: me.printed, error: me.error }
+}
+
+// Lets go of all that it is in the middle of.
+abandon(me: *Turn) { reset(me) }
+
+// All of a text or a form at once, for whoever can wait for it.
+eval_text(me: *Turn, e: @keep *Env, text: string) -> Result {
+    begin_text(me, e, text)
+    return finished(me)
+}
+eval_val(me: *Turn, e: @keep *Env, form: @keep *Val) -> Result {
+    begin_form(me, e, form)
+    return finished(me)
+}
+finished(me: *Turn) -> Result {
     while true {
-        skip_space(&r)
-        if r.at >= string.length(text) { break }
-        form = read_one(me, &r)
-        if form == null {
-            says = if r.bad == "more" { "the text ends inside a form" } else {
-                r.bad }
-            _f = fail(me, says)
-            break
+        s = advance(me, 100000)
+        if s == DONE { break }
+        if s == WAITING {
+            me.waiting = false
+            _f = fail(me, "only a process waits")
         }
-        value = eval_form(me, form, e)
-        if failed(me) { break }
     }
-    if failed(me) { value = nothing(me) }
-    return Result { value: value, printed: t.printed, error: t.error }
+    return result_of(me)
 }
 
-// The last thing a form does is left to whoever asked for its value, so that
-// a loop takes no more room than one turn of it: `later` notes the form and
-// where it runs, and gives a mark in place of a value.
-later(me: *Turn, x: *Val, e: *Env) -> *Val {
-    t = me
-    t.later_form = x
-    t.later_env = e
-    return t.heap.mark
-}
-
-is_later(me: *Turn, v: *Val) -> bool { return v as ptr == me.heap.mark as ptr }
-
-// v, or the value of what was left for later; null for null.
-settled(me: *Turn, v: *Val) -> *Val {
-    if v == null { return null }
-    if is_later(me, v) {
-        t = me
-        return eval_form(me, t.later_form, t.later_env)
+// Takes up to so many steps.
+advance(me: *Turn, steps: int) -> int {
+    if me.waiting && !resumed(me) { return WAITING }
+    h = me.heap
+    for (n = 0; n < steps; n++) {
+        if me.error != "" {
+            unwind(me)
+            return DONE
+        }
+        me.fuel = me.fuel - 1
+        if me.fuel < 0 && me.limit > 0 {
+            _f = fail(me, "stopped: it ran for too long")
+            continue
+        }
+        if h.keeps {
+            count = h.vals.len + h.envs.len
+            if count > h.sweep_at || count > h.most {
+                sweep(me)
+                if h.vals.len + h.envs.len > h.most {
+                    _g = fail(me, "stopped: it ran out of memory")
+                    continue
+                }
+            }
+        }
+        if me.mode == EVAL {
+            eval_step(me)
+        } else {
+            if me.sp == 0 {
+                // all that is left of it is its value
+                me.x = null
+                me.e = null
+                me.running = null
+                me.inside = null
+                return DONE
+            }
+            return_step(me)
+        }
+        if me.waiting { return WAITING }
     }
-    return v
+    return MORE
 }
 
-// Evaluates the forms of a body in turn, and leaves the last for later.
-eval_body(me: *Turn, body: *Val, e: *Env) -> *Val {
-    if body.kind != PAIR { return nothing(me) }
-    at = body
-    while at.tail.kind == PAIR {
-        if eval_form(me, at.head, e) == null { return null }
-        at = at.tail
+// Whether what it waited for has come.
+resumed(me: *Turn) -> bool {
+    r = me.resume
+    let got: ptr = call(r, me)
+    v = got as *Val
+    if v == null && me.error == "" { return false }
+    me.waiting = false
+    after_native(me, v, null, make([]ptr, 0))
+    return true
+}
+
+// It went wrong: says who was running, the innermost first, and lets go.
+unwind(me: *Turn) {
+    if me.running != null { note_trace(me, me.running, vars_of(me.inside), me.inside) }
+    seen = me.inside
+    for (i = me.sp - 1; i >= 0; i--) {
+        fr = me.stack[i] as *Frame
+        if fr.running != null && fr.inside as ptr != seen as ptr {
+            note_trace(me, fr.running, vars_of(fr.inside), fr.inside)
+        }
+        seen = fr.inside
     }
-    return later(me, at.head, e)
+    reset(me)
 }
 
-// How many steps go by between looks at whether to stop.
-const STOP_EVERY: int = 1000
-// And between chances for others to have a turn.
-const PAUSE_EVERY: int = 500
+frame(me: *Turn, kind: int, x: @keep *Val, e: @keep *Env) -> *Frame {
+    if me.sp >= DEEPEST {
+        // (whoever asked writes on the one on top, which goes with the rest)
+        _f = fail(me, "the calls are too deep")
+        return me.stack[me.sp - 1] as *Frame
+    }
+    if me.sp == me.stack.len {
+        made = heap.new(Frame)
+        made.text = ""
+        me.stack.push(made as ptr)
+    }
+    fr = me.stack[me.sp] as *Frame
+    me.sp = me.sp + 1
+    fr.kind = kind
+    fr.x = x
+    fr.at = null
+    fr.f = null
+    fr.e = e
+    fr.base = me.vn
+    fr.n = 0
+    fr.flag = false
+    fr.running = me.running
+    fr.inside = me.inside
+    return fr
+}
 
-// How deep a form may be inside others: past this the C stack would end.
-const DEEPEST: int = 4000
+// The values that frames gather: a call's arguments, a map's results.
+vpush(me: *Turn, v: @keep *Val) {
+    if me.vn < me.vs.len { me.vs[me.vn] = v as ptr } else { me.vs.push(v as ptr) }
+    me.vn = me.vn + 1
+}
+taken(me: *Turn, base: int) -> ptr[] {
+    out = make([]ptr, 0)
+    for (i = base; i < me.vn; i++) { out.push(me.vs[i]) }
+    me.vn = base
+    return out
+}
+
+give_back(me: *Turn, v: @keep *Val) {
+    me.val = v
+    me.mode = RETURN
+}
+tail(me: *Turn, x: @keep *Val, e: @keep *Env) {
+    me.x = x
+    me.e = e
+    me.mode = EVAL
+}
 
 second(x: *Val) -> *Val { return x.tail.head }
 third(x: *Val) -> *Val { return x.tail.tail.head }
 size_of(x: *Val) -> int { return items(x).len }
 
-make_lambda(me: *Turn, name: string, params: *Val, body: *Val, e: *Env) -> *Val {
+make_lambda(me: *Turn, name: string, params: *Val, body_: *Val, e: *Env) -> *Val {
     v = new_val(me, LAMBDA)
     v.text = name
     v.head = params
-    v.tail = body
+    v.tail = body_
     v.env = e
     return v
 }
 
-eval_form(me: *Turn, x0: *Val, e0: *Env) -> *Val {
-    t = me
-    t.depth = t.depth + 1
-    out = if t.depth > DEEPEST { fail(me, "the calls are too deep") } else {
-        eval_loop(me, x0, e0) }
-    t.depth = t.depth - 1
-    return out
+// The value of a form that needs no step of its own, a name or a constant;
+// null for one that does, or once it has said what is wrong.
+quick(me: *Turn, a: *Val, e: *Env) -> *Val {
+    if a.kind == SYMBOL {
+        v = lookup(me, e, a.text)
+        return if v == null { fail(me, "variable ${a.text} is not bound") } else { v }
+    }
+    return if a.kind != PAIR { a } else { null }
 }
 
-// Says all that t needs to go on from here.
-park(t: *Turn, x: *Val, e: *Env, running: *Val, inside_: *Env) {
-    t.later_form = null
-    t.later_env = null
-    t.entered_env = null
-    t.at_form = x
-    t.at_env = e
-    t.at_running = running
-    t.at_inside = inside_
-    t.parked = true
-}
-
-pause_now(t: *Turn) {
-    t.steps = 0
-    f = t.pause
-    call(f)
-}
-
-eval_loop(me: *Turn, x0: *Val, e0: *Env) -> *Val {
-    x = x0
-    e = e0
-    let running: *Val = null
-    let inside_: *Env = null
-    t = me
-    while true {
-        v = eval_once(me, x, e)
-        if v == null {
-            if running != null { note_trace(me, running, vars_of(inside_), inside_) }
-            return null
+eval_step(me: *Turn) {
+    x = me.x
+    e = me.e
+    if x.kind != PAIR {
+        v = quick(me, x, e)
+        if v != null { give_back(me, v) }
+        return
+    }
+    let f: *Val = null
+    if x.head.kind == SYMBOL {
+        f = lookup(me, e, x.head.text)
+        if f == null {
+            if special(me, x.head.text, x, e) || failed(me) { return }
+            _f = fail(me, "variable ${x.head.text} is not bound")
+            return
         }
-        if !is_later(me, v) { return v }
-        x = t.later_form
-        e = t.later_env
-        if t.entered != null {
-            running = t.entered
-            inside_ = t.entered_env
-            t.entered = null
+    }
+    fr = frame(me, F_CALL, x, e)
+    fr.at = x.tail
+    fr.f = f
+    if f == null { tail(me, x.head, e) } else { next_arg(me, fr) }
+}
+
+// Goes on with a call's arguments, and with the call once it has them all.
+next_arg(me: *Turn, fr: *Frame) {
+    while fr.at.kind == PAIR {
+        a = fr.at.head
+        fr.at = fr.at.tail
+        v = quick(me, a, fr.e)
+        if v != null {
+            vpush(me, v)
+        } else {
+            if !failed(me) { tail(me, a, fr.e) }
+            return
         }
-        // no other form waits for this one's value, so all it needs is here
-        if t.depth == 1 {
-            wants = t.pauses && t.steps >= PAUSE_EVERY
-            full = t.heap.keeps && made_count(me) > t.heap.sweep_at
-            if wants || full {
-                park(t, x, e, running, inside_)
-                if full { sweep(t) }
-                if wants { pause_now(t) }
-                t.parked = false
+    }
+    f = fr.f
+    args = taken(me, fr.base)
+    me.sp = me.sp - 1
+    enter(me, f, args)
+}
+
+// The forms of a body in turn; the last one's value is the body's, and is
+// whoever waits for the body's to take, so that a loop takes no room.
+body(me: *Turn, forms: *Val, e: *Env) {
+    if forms.kind != PAIR {
+        give_back(me, nothing(me))
+        return
+    }
+    if forms.tail.kind == PAIR {
+        fr = frame(me, F_BODY, forms, e)
+        fr.at = forms.tail
+    }
+    tail(me, forms.head, e)
+}
+
+return_step(me: *Turn) {
+    fr = me.stack[me.sp - 1] as *Frame
+    me.running = fr.running
+    me.inside = fr.inside
+    v = me.val
+    x = fr.x
+    e = fr.e
+    at = fr.at
+    k = fr.kind
+    if k == F_CALL {
+        if fr.f == null { fr.f = v } else { vpush(me, v) }
+        next_arg(me, fr)
+    } else if k == F_BODY {
+        if at.tail.kind == PAIR { fr.at = at.tail } else { me.sp = me.sp - 1 }
+        tail(me, at.head, e)
+    } else if k == F_IF {
+        me.sp = me.sp - 1
+        if is_true(v) {
+            tail(me, third(x), e)
+        } else if x.tail.tail.tail.kind != PAIR {
+            give_back(me, nothing(me))
+        } else {
+            tail(me, x.tail.tail.tail.head, e)
+        }
+    } else if k == F_LET {
+        vpush(me, v)
+        let_next(me, fr)
+    } else if k == F_DEFINE {
+        me.sp = me.sp - 1
+        name = second(x).text
+        if v.kind == LAMBDA && v.text == "" { v.text = name }
+        define(e, name, v)
+        give_back(me, nothing(me))
+    } else if k == F_SET {
+        me.sp = me.sp - 1
+        why = assign(me, e, second(x).text, v)
+        if why != "" { _f = fail(me, why) } else { give_back(me, nothing(me)) }
+    } else if k == F_TEXT {
+        text_next(me, fr)
+    } else if k == F_STAR {
+        bind = at.head
+        if fr.flag {
+            define(e, bind.head.text, v)
+        } else {
+            inner = new_env(me, "", e)
+            define(inner, bind.head.text, v)
+            fr.e = inner
+        }
+        fr.at = at.tail
+        star_next(me, fr)
+    } else if k == F_COND {
+        cond_took(me, fr, v)
+    } else if k == F_CONDCALL {
+        me.sp = me.sp - 1
+        one = make([]ptr, 0)
+        one.push(fr.f as ptr)
+        enter(me, v, one)
+    } else if k == F_CASE {
+        me.sp = me.sp - 1
+        for c in items(x.tail.tail) {
+            clause = c as *Val
+            other = clause.head.kind == SYMBOL && clause.head.text == "else"
+            if other || has_same(clause.head, v) {
+                body(me, clause.tail, e)
+                return
             }
         }
-    }
-}
-
-eval_once(me: *Turn, x: *Val, e: *Env) -> *Val {
-    t = me
-    if t.error != "" { return null }
-    t.fuel = t.fuel - 1
-    if t.fuel < 0 && t.limit > 0 { return fail(me, "stopped: it ran for too long") }
-    if t.heap.keeps && t.heap.vals.len + t.heap.envs.len > t.heap.most {
-        return fail(me, "stopped: it ran out of memory")
-    }
-    if t.pauses {
-        // it waits a while for a place where all that it needs is known
-        t.steps = t.steps + 1
-        if t.steps > 8 * PAUSE_EVERY {
-            pause_now(t)
-            if t.error != "" { return null }
+        give_back(me, nothing(me))
+    } else if k == F_UNTIL {
+        if is_true(v) != fr.flag {
+            me.sp = me.sp - 1
+            give_back(me, v)
+        } else {
+            if at.tail.kind == PAIR { fr.at = at.tail } else { me.sp = me.sp - 1 }
+            tail(me, at.head, e)
         }
+    } else if k == F_WHEN {
+        me.sp = me.sp - 1
+        if is_true(v) == fr.flag { body(me, x.tail.tail, e) } else { give_back(me, nothing(me)) }
+    } else if k == F_MAP {
+        if fr.flag { vpush(me, v) }
+        map_next(me, fr)
+    } else if k == F_FILTER {
+        if is_true(v) { vpush(me, at.head) }
+        fr.at = at.tail
+        filter_next(me, fr)
+    } else if k == F_FOLD {
+        fold_next(me, fr, v)
+    } else {
+        me.sp = me.sp - 1
+        then_ = fr.k
+        let got: ptr = call(then_, me, v)
+        after_native(me, got as *Val, null, make([]ptr, 0))
     }
-    // another thread's word is looked for now and then, as looking costs
-    if t.stop != null && t.fuel % STOP_EVERY == 0 && sync.atomic_load(t.stop) != 0 {
-        return fail(me, "stopped")
-    }
-    if x.kind == SYMBOL {
-        v = lookup(me, e, x.text)
-        if v == null { return fail(me, "variable ${x.text} is not bound") }
-        return v
-    }
-    if x.kind != PAIR { return x }
-    if x.head.kind == SYMBOL && lookup(me, e, x.head.text) == null {
-        v = eval_special(me, x.head.text, x, e)
-        if v != null || failed(me) { return v }
-    }
-    f = eval_form(me, x.head, e)
-    if f == null { return null }
-    args = make([]ptr, 0)
-    at = x.tail
-    while at.kind == PAIR {
-        v = eval_form(me, at.head, e)
-        if v == null { return null }
-        args.push(v as ptr)
-        at = at.tail
-    }
-    return enter(me, f, args)
 }
 
-// The value of a form in e, for a procedure of the program's own.
-eval_here(me: *Turn, x: *Val, e: *Env) -> *Val { return eval_form(me, x, e) }
-
-// Calls f, for a procedure of the program's own.
-apply_val(me: *Turn, f: *Val, args: ptr[]) -> *Val {
-    v = enter(me, f, args)
-    if v != null && is_later(me, v) {
-        t = me
-        t.entered = null
-        inside_ = t.entered_env
-        v = settled(me, v)
-        if v == null { note_trace(me, f, vars_of(inside_), inside_) }
-    }
-    return v
+has_same(those: *Val, v: *Val) -> bool {
+    for d in items(those) { if same(d as *Val, v) { return true } }
+    return false
 }
+
+// Reads the text's next form, if it has one.
+text_next(me: *Turn, fr: *Frame) {
+    r = Reader { text: fr.text, at: fr.n, bad: "" }
+    skip_space(&r)
+    if r.at >= string.length(fr.text) {
+        // the last one's value is the text's
+        me.sp = me.sp - 1
+        return
+    }
+    form = read_one(me, &r)
+    if form == null {
+        _f = fail(me, if r.bad == "more" { "the text ends inside a form" } else { r.bad })
+        return
+    }
+    fr.n = r.at
+    tail(me, form, fr.e)
+}
+
+// ---- calling
 
 run_built_in(me: *Turn, f: *Val, args: ptr[]) -> *Val {
     run = f.run
@@ -1198,40 +1408,39 @@ run_built_in(me: *Turn, f: *Val, args: ptr[]) -> *Val {
     return got as *Val
 }
 
-// Has the program's first thread run it.
-asked(t: *Turn, f: *Val, args: ptr[]) -> *Val {
-    ask = t.ask
-    let got: ptr = call(ask, f, args)
-    return got as *Val
-}
-
-// Calls f: gives its value, or leaves the end of its body for later.
-enter(me: *Turn, f: *Val, args: ptr[]) -> *Val {
+// Calls f, in place of whoever asked: its value is theirs.
+enter(me: *Turn, f: *Val, args: ptr[]) {
     if f.kind == PRIMITIVE {
         if args.len < f.least || f.most >= 0 && args.len > f.most {
-            return fail(me, "incorrect number of arguments ${args.len} to ${f.text}")
+            _f = fail(me, "incorrect number of arguments ${args.len} to ${f.text}")
+            return
         }
-        t0 = me
-        v = if f.outside && t0.asks { asked(t0, f, args) } else { run_built_in(me, f, args) }
-        if v == null && !failed(me) { return nothing(me) }
-        if v == null { note_trace(me, f, args_text(args), null) }
-        return v
+        if f.op != 0 {
+            native_op(me, f, args)
+            return
+        }
+        me.req = 0
+        after_native(me, run_built_in(me, f, args), f, args)
+        return
     }
     if f.kind != LAMBDA {
-        return fail(me, "attempt to apply non-procedure ${show_val(f)}")
+        _g = fail(me, "attempt to apply non-procedure ${show_val(f)}")
+        return
     }
     e = new_env(me, "", f.env)
     at = f.head
     for (i = 0; i < args.len; i++) {
         if at.kind == SYMBOL { break }
         if at.kind != PAIR {
-            return fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+            _h = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+            return
         }
         define(e, at.head.text, args[i] as *Val)
         at = at.tail
     }
     if at.kind == PAIR {
-        return fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+        _i = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+        return
     }
     if at.kind == SYMBOL {
         // the rest of the arguments, as one list
@@ -1239,12 +1448,148 @@ enter(me: *Turn, f: *Val, args: ptr[]) -> *Val {
         for (i = size_of(f.head); i < args.len; i++) { rest.push(args[i]) }
         define(e, at.text, list_of(me, rest))
     }
-    out = eval_body(me, f.tail, e)
-    if out == null { note_trace(me, f, vars_of(e), e) }
-    t = me
-    t.entered = f
-    t.entered_env = e
-    return out
+    me.running = f
+    me.inside = e
+    body(me, f.tail, e)
+}
+
+// What a procedure of the program's own gave: a value, nothing at all, what
+// went wrong (null, once it has said so), or the mark, with what it asks.
+after_native(me: *Turn, v: *Val, f: *Val, args: ptr[]) {
+    if v == null {
+        if me.error == "" {
+            give_back(me, nothing(me))
+        } else if f != null {
+            note_trace(me, f, args_text(args), null)
+        }
+        return
+    }
+    if v as ptr != me.heap.mark as ptr {
+        give_back(me, v)
+        return
+    }
+    asks = me.req
+    x = me.req_x
+    e = me.req_e
+    f2 = me.req_f
+    me.req = 0
+    me.req_x = null
+    me.req_e = null
+    me.req_f = null
+    if asks == REQ_EVAL {
+        tail(me, x, e)
+    } else if asks == REQ_CALL {
+        enter(me, f2, items(x))
+    } else {
+        me.waiting = true
+    }
+}
+
+// For a built-in to return, in place of a value: the value of a form in e, or
+// of a call of f with a list of arguments, is its value.
+later(me: *Turn, x: @keep *Val, e: @keep *Env) -> *Val {
+    me.req = REQ_EVAL
+    me.req_x = x
+    me.req_e = e
+    return me.heap.mark
+}
+call_later(me: *Turn, f: @keep *Val, args: @keep *Val) -> *Val {
+    me.req = REQ_CALL
+    me.req_f = f
+    me.req_x = args
+    return me.heap.mark
+}
+
+// Or: it has no value yet. resume(me) is asked whenever me is advanced again,
+// and gives the value once there is one, null until then.
+wait_until(me: *Turn, resume: @keep fn) -> *Val {
+    me.req = REQ_WAIT
+    me.resume = resume
+    return me.heap.mark
+}
+
+// Before asking for a form or a call: k(me, value) is handed what that gives,
+// and what k gives is the built-in's value (or what it asks in turn).
+then(me: *Turn, k: @keep fn) {
+    fr = frame(me, F_NATIVE, null, null)
+    fr.k = k
+}
+
+native_op(me: *Turn, f: *Val, args: ptr[]) {
+    op = f.op
+    if op == OP_APPLY {
+        all = make([]ptr, 0)
+        for (i = 1; i < args.len - 1; i++) { all.push(args[i]) }
+        for x in items(args[args.len - 1] as *Val) { all.push(x) }
+        enter(me, args[0] as *Val, all)
+        return
+    }
+    fr = frame(me, if op == OP_FOLD { F_FOLD } else if op == OP_FILTER { F_FILTER } else { F_MAP },
+              null, null)
+    fr.f = args[0] as *Val
+    if op == OP_FOLD {
+        fr.at = args[2] as *Val
+        fold_next(me, fr, args[1] as *Val)
+    } else if op == OP_FILTER {
+        fr.at = args[1] as *Val
+        filter_next(me, fr)
+    } else {
+        fr.n = args.len - 1
+        fr.flag = op == OP_MAP
+        for (i = 1; i < args.len; i++) { vpush(me, args[i] as *Val) }
+        map_next(me, fr)
+    }
+}
+
+// The lists' next elements, or the results once the first list is at its end.
+map_next(me: *Turn, fr: *Frame) {
+    base = fr.base
+    first = me.vs[base] as *Val
+    if first.kind != PAIR {
+        keep = fr.flag
+        results = make([]ptr, 0)
+        for (i = base + fr.n; i < me.vn; i++) { results.push(me.vs[i]) }
+        me.vn = base
+        me.sp = me.sp - 1
+        give_back(me, if keep { list_of(me, results) } else { nothing(me) })
+        return
+    }
+    one = make([]ptr, 0)
+    for (i = 0; i < fr.n; i++) {
+        c = me.vs[base + i] as *Val
+        if c.kind != PAIR {
+            _f = fail(me, "the lists differ in length")
+            return
+        }
+        one.push(c.head as ptr)
+        me.vs[base + i] = c.tail as ptr
+    }
+    enter(me, fr.f, one)
+}
+
+filter_next(me: *Turn, fr: *Frame) {
+    if fr.at.kind == PAIR {
+        one = make([]ptr, 0)
+        one.push(fr.at.head as ptr)
+        enter(me, fr.f, one)
+        return
+    }
+    results = taken(me, fr.base)
+    me.sp = me.sp - 1
+    give_back(me, list_of(me, results))
+}
+
+fold_next(me: *Turn, fr: *Frame, so_far: *Val) {
+    if fr.at.kind != PAIR {
+        me.sp = me.sp - 1
+        give_back(me, so_far)
+        return
+    }
+    two = make([]ptr, 0)
+    two.push(so_far as ptr)
+    two.push(fr.at.head as ptr)
+    fr.at = fr.at.tail
+    enter(me, fr.f, two)
 }
 
 note_trace(me: *Turn, f: *Val, vars: string, e: @keep *Env) {
@@ -1276,6 +1621,8 @@ args_text(args: ptr[]) -> string {
     return out
 }
 
+// ---- the forms that are no calls
+
 need(me: *Turn, x: *Val, n: int) -> bool {
     if size_of(x) < n {
         _f = fail(me, "invalid syntax ${show_val(x)}")
@@ -1284,205 +1631,241 @@ need(me: *Turn, x: *Val, n: int) -> bool {
     return true
 }
 
-// A form that is no call, by its first word; null, with nothing failed, if
-// it is none.
-eval_special(me: *Turn, word: string, x: *Val, e: *Env) -> *Val {
+// Begins a form that is no call, by its first word; false if it is none.
+special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
     match word {
-        "quote" -> {
-            if !need(me, x, 2) { return null }
-            return second(x)
-        }
+        "quote" -> { if need(me, x, 2) { give_back(me, second(x)) } }
         "if" -> {
-            if !need(me, x, 3) { return null }
-            t = eval_form(me, second(x), e)
-            if t == null { return null }
-            if is_true(t) { return later(me, third(x), e) }
-            if size_of(x) < 4 { return nothing(me) }
-            return later(me, x.tail.tail.tail.head, e)
+            if need(me, x, 3) {
+                _p = frame(me, F_IF, x, e)
+                tail(me, second(x), e)
+            }
         }
-        "define" -> { return eval_define(me, x, e) }
+        "define" -> { define_form(me, x, e) }
         "set!" -> {
-            if !need(me, x, 3) { return null }
-            v = eval_form(me, third(x), e)
-            if v == null { return null }
-            name = second(x).text
-            why = assign(me, e, name, v)
-            if why != "" { return fail(me, why) }
-            return nothing(me)
+            if need(me, x, 3) {
+                _p = frame(me, F_SET, x, e)
+                tail(me, third(x), e)
+            }
         }
         "lambda" -> {
-            if !need(me, x, 3) { return null }
-            return make_lambda(me, "", second(x), x.tail.tail, e)
+            if need(me, x, 3) { give_back(me, make_lambda(me, "", second(x), x.tail.tail, e)) }
         }
-        "begin" -> { return eval_body(me, x.tail, e) }
-        "let" -> { return eval_let(me, x, e) }
+        "begin" -> { body(me, x.tail, e) }
+        "let" -> { let_form(me, x, e) }
         "let*" -> {
-            if !need(me, x, 3) { return null }
-            inner = e
-            for b in items(second(x)) {
-                v = eval_form(me, second(b as *Val), inner)
-                if v == null { return null }
-                inner = new_env(me, "", inner)
-                define(inner, (b as *Val).head.text, v)
+            if need(me, x, 3) {
+                fr = frame(me, F_STAR, x, e)
+                fr.at = second(x)
+                star_next(me, fr)
             }
-            return eval_body(me, x.tail.tail, new_env(me, "", inner))
         }
         "letrec" -> {
-            if !need(me, x, 3) { return null }
-            inner = new_env(me, "", e)
-            for b in items(second(x)) {
-                v = eval_form(me, second(b as *Val), inner)
-                if v == null { return null }
-                define(inner, (b as *Val).head.text, v)
+            if need(me, x, 3) {
+                fr = frame(me, F_STAR, x, new_env(me, "", e))
+                fr.at = second(x)
+                fr.flag = true
+                star_next(me, fr)
             }
-            return eval_body(me, x.tail.tail, inner)
         }
-        "cond" -> { return eval_cond(me, x, e) }
-        "case" -> { return eval_case(me, x, e) }
-        "and" -> { return eval_until(me, x.tail, e, true) }
-        "or" -> { return eval_until(me, x.tail, e, false) }
-        "when" -> { return eval_when(me, x, e, true) }
-        "unless" -> { return eval_when(me, x, e, false) }
-        "do" -> { return eval_do(me, x, e) }
-        _ -> { return null }
+        "cond" -> {
+            fr = frame(me, F_COND, x, e)
+            fr.at = x.tail
+            cond_next(me, fr)
+        }
+        "case" -> {
+            if need(me, x, 3) {
+                _p = frame(me, F_CASE, x, e)
+                tail(me, second(x), e)
+            }
+        }
+        "and" -> { until_form(me, x.tail, e, true) }
+        "or" -> { until_form(me, x.tail, e, false) }
+        "when" -> { when_form(me, x, e, true) }
+        "unless" -> { when_form(me, x, e, false) }
+        "do" -> { do_form(me, x, e) }
+        _ -> { return false }
     }
+    return true
+}
+
+define_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 2) { return }
+    head = second(x)
+    if head.kind == PAIR {
+        if head.head.kind != SYMBOL || !need(me, x, 3) {
+            _f = fail(me, "invalid syntax ${show_val(x)}")
+            return
+        }
+        define(e, head.head.text, make_lambda(me, head.head.text, head.tail, x.tail.tail, e))
+        give_back(me, nothing(me))
+        return
+    }
+    if head.kind != SYMBOL {
+        _g = fail(me, "invalid syntax ${show_val(x)}")
+        return
+    }
+    if size_of(x) > 2 {
+        _p = frame(me, F_DEFINE, x, e)
+        tail(me, third(x), e)
+    } else {
+        define(e, head.text, nothing(me))
+        give_back(me, nothing(me))
+    }
+}
+
+let_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 3) { return }
+    named = second(x).kind == SYMBOL
+    if named && !need(me, x, 4) { return }
+    fr = frame(me, F_LET, x, e)
+    fr.flag = named
+    fr.at = if named { third(x) } else { second(x) }
+    let_next(me, fr)
+}
+
+// Goes on with a let's values, and into its body once it has them all: a
+// procedure of its names, called with them.
+let_next(me: *Turn, fr: *Frame) {
+    while fr.at.kind == PAIR {
+        bind = fr.at.head
+        if bind.kind != PAIR || size_of(bind) < 2 {
+            _f = fail(me, "invalid syntax ${show_val(fr.x)}")
+            return
+        }
+        fr.at = fr.at.tail
+        a = second(bind)
+        v = quick(me, a, fr.e)
+        if v != null {
+            vpush(me, v)
+        } else {
+            if !failed(me) { tail(me, a, fr.e) }
+            return
+        }
+    }
+    x = fr.x
+    named = fr.flag
+    inner = new_env(me, "", fr.e)
+    args = taken(me, fr.base)
+    me.sp = me.sp - 1
+    names = make([]ptr, 0)
+    for b in items(if named { third(x) } else { second(x) }) { names.push((b as *Val).head as ptr) }
+    f = make_lambda(me, if named { second(x).text } else { "" }, list_of(me, names),
+                    if named { x.tail.tail.tail } else { x.tail.tail }, inner)
+    if named { define(inner, f.text, f) }
+    enter(me, f, args)
+}
+
+star_next(me: *Turn, fr: *Frame) {
+    if fr.at.kind == PAIR {
+        tail(me, second(fr.at.head), fr.e)
+        return
+    }
+    x = fr.x
+    e = fr.e
+    own = fr.flag
+    me.sp = me.sp - 1
+    body(me, x.tail.tail, if own { e } else { new_env(me, "", e) })
+}
+
+// Goes on to a cond's next clause.
+cond_next(me: *Turn, fr: *Frame) {
+    e = fr.e
+    if fr.at.kind != PAIR {
+        me.sp = me.sp - 1
+        give_back(me, nothing(me))
+        return
+    }
+    clause = fr.at.head
+    if clause.kind != PAIR {
+        _f = fail(me, "invalid syntax ${show_val(fr.x)}")
+        return
+    }
+    if clause.head.kind == SYMBOL && clause.head.text == "else" {
+        me.sp = me.sp - 1
+        body(me, clause.tail, e)
+        return
+    }
+    tail(me, clause.head, e)
+}
+
+// A clause's test gave v.
+cond_took(me: *Turn, fr: *Frame, v: *Val) {
+    e = fr.e
+    clause = fr.at.head
+    if !is_true(v) {
+        fr.at = fr.at.tail
+        cond_next(me, fr)
+        return
+    }
+    if clause.tail.kind != PAIR {
+        me.sp = me.sp - 1
+        give_back(me, v)
+        return
+    }
+    next = clause.tail.head
+    if next.kind == SYMBOL && next.text == "=>" {
+        fr.kind = F_CONDCALL
+        fr.f = v
+        tail(me, second(clause.tail), e)
+        return
+    }
+    me.sp = me.sp - 1
+    body(me, clause.tail, e)
 }
 
 // The first of the forms whose value isn't `going` (true or not), or the
 // last one: `and` goes on while they are true, `or` while they are not.
-eval_until(me: *Turn, forms: *Val, e: *Env, going: bool) -> *Val {
-    if forms.kind != PAIR { return boolean(me, going) }
-    at = forms
-    while at.tail.kind == PAIR {
-        v = eval_form(me, at.head, e)
-        if v == null || is_true(v) != going { return v }
-        at = at.tail
+until_form(me: *Turn, forms: *Val, e: *Env, going: bool) {
+    if forms.kind != PAIR {
+        give_back(me, boolean(me, going))
+        return
     }
-    return later(me, at.head, e)
-}
-
-eval_when(me: *Turn, x: *Val, e: *Env, wanted: bool) -> *Val {
-    if !need(me, x, 2) { return null }
-    t = eval_form(me, second(x), e)
-    if t == null { return null }
-    return if is_true(t) == wanted { eval_body(me, x.tail.tail, e) } else {
-        nothing(me) }
-}
-
-eval_define(me: *Turn, x: *Val, e: *Env) -> *Val {
-    if !need(me, x, 2) { return null }
-    head = second(x)
-    if head.kind == PAIR {
-        if head.head.kind != SYMBOL || !need(me, x, 3) {
-            return fail(me, "invalid syntax ${show_val(x)}")
-        }
-        define(e, head.head.text,
-               make_lambda(me, head.head.text, head.tail, x.tail.tail, e))
-        return nothing(me)
+    if forms.tail.kind == PAIR {
+        fr = frame(me, F_UNTIL, forms, e)
+        fr.at = forms.tail
+        fr.flag = going
     }
-    if head.kind != SYMBOL { return fail(me, "invalid syntax ${show_val(x)}") }
-    v = nothing(me)
-    if size_of(x) > 2 { v = eval_form(me, third(x), e) }
-    if v == null { return null }
-    if v.kind == LAMBDA && v.text == "" { v.text = head.text }
-    define(e, head.text, v)
-    return nothing(me)
+    tail(me, forms.head, e)
 }
 
-eval_let(me: *Turn, x: *Val, e: *Env) -> *Val {
-    if !need(me, x, 3) { return null }
-    named = second(x).kind == SYMBOL
-    if named && !need(me, x, 4) { return null }
-    binds = if named { items(third(x)) } else { items(second(x)) }
-    body = if named { x.tail.tail.tail } else { x.tail.tail }
-    names = make([]ptr, 0)
-    values = make([]ptr, 0)
-    for b in binds {
+when_form(me: *Turn, x: *Val, e: *Env, wanted: bool) {
+    if !need(me, x, 2) { return }
+    fr = frame(me, F_WHEN, x, e)
+    fr.flag = wanted
+    tail(me, second(x), e)
+}
+
+// A do is a let with a name that nobody can say, which calls itself:
+//   (let loop ((v init) ...) (if test (begin result ...) (begin body ... (loop step ...))))
+do_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 3) { return }
+    loop = sym(me, " do")
+    inits = make([]ptr, 0)
+    again = make([]ptr, 0)
+    again.push(loop as ptr)
+    for b in items(second(x)) {
         bind = b as *Val
         if bind.kind != PAIR || size_of(bind) < 2 {
-            return fail(me, "invalid syntax ${show_val(x)}")
+            _f = fail(me, "invalid syntax ${show_val(x)}")
+            return
         }
-        v = eval_form(me, second(bind), e)
-        if v == null { return null }
-        names.push(bind.head as ptr)
-        values.push(v as ptr)
+        inits.push(cons(me, bind.head, cons(me, second(bind), nil(me))) as ptr)
+        again.push((if size_of(bind) > 2 { third(bind) } else { bind.head }) as ptr)
     }
-    inner = new_env(me, "", e)
-    f = make_lambda(me, if named { second(x).text } else { "" }, list_of(me, names),
-                    body, inner)
-    if named { define(inner, f.text, f) }
-    return enter(me, f, values)
-}
-
-eval_cond(me: *Turn, x: *Val, e: *Env) -> *Val {
-    for c in items(x.tail) {
-        clause = c as *Val
-        if clause.kind != PAIR { return fail(me, "invalid syntax ${show_val(x)}") }
-        if clause.head.kind == SYMBOL && clause.head.text == "else" {
-            return eval_body(me, clause.tail, e)
-        }
-        t = eval_form(me, clause.head, e)
-        if t == null { return null }
-        if is_true(t) {
-            if clause.tail.kind != PAIR { return t }
-            next = clause.tail.head
-            if next.kind == SYMBOL && next.text == "=>" {
-                f = eval_form(me, second(clause.tail), e)
-                if f == null { return null }
-                args = make([]ptr, 0)
-                args.push(t as ptr)
-                return enter(me, f, args)
-            }
-            return eval_body(me, clause.tail, e)
-        }
-    }
-    return nothing(me)
-}
-
-eval_case(me: *Turn, x: *Val, e: *Env) -> *Val {
-    if !need(me, x, 3) { return null }
-    v = eval_form(me, second(x), e)
-    if v == null { return null }
-    for c in items(x.tail.tail) {
-        clause = c as *Val
-        if clause.head.kind == SYMBOL && clause.head.text == "else" {
-            return eval_body(me, clause.tail, e)
-        }
-        for d in items(clause.head) {
-            if same(d as *Val, v) { return eval_body(me, clause.tail, e) }
-        }
-    }
-    return nothing(me)
-}
-
-eval_do(me: *Turn, x: *Val, e: *Env) -> *Val {
-    if !need(me, x, 3) { return null }
-    binds = items(second(x))
-    inner = new_env(me, "", e)
-    for b in binds {
-        v = eval_form(me, second(b as *Val), e)
-        if v == null { return null }
-        define(inner, (b as *Val).head.text, v)
-    }
-    while true {
-        t = eval_form(me, third(x).head, inner)
-        if t == null { return null }
-        if is_true(t) { return eval_body(me, third(x).tail, inner) }
-        if x.tail.tail.tail.kind == PAIR &&
-            settled(me, eval_body(me, x.tail.tail.tail, inner)) == null { return null }
-        next = make([]ptr, 0)
-        for b in binds {
-            bind = b as *Val
-            v = if size_of(bind) > 2 { eval_form(me, third(bind), inner) } else {
-                lookup(me, inner, bind.head.text) }
-            if v == null { return null }
-            next.push(v as ptr)
-        }
-        inner = new_env(me, "", e)
-        for (i = 0; i < binds.len; i++) {
-            define(inner, (binds[i] as *Val).head.text, next[i] as *Val)
-        }
-    }
+    more = items(x.tail.tail.tail)
+    more.push(list_of(me, again) as ptr)
+    choice = make([]ptr, 0)
+    choice.push(sym(me, "if") as ptr)
+    choice.push(third(x).head as ptr)
+    choice.push(cons(me, sym(me, "begin"), third(x).tail) as ptr)
+    choice.push(cons(me, sym(me, "begin"), list_of(me, more)) as ptr)
+    form = make([]ptr, 0)
+    form.push(sym(me, "let") as ptr)
+    form.push(loop as ptr)
+    form.push(list_of(me, inits) as ptr)
+    form.push(list_of(me, choice) as ptr)
+    tail(me, list_of(me, form), e)
 }
 
 // ---- the built-in procedures
@@ -1705,59 +2088,18 @@ lists(me: *Turn, e: *Env) {
     }
 }
 
-// The procedures that call one they are given.
+// The procedures that call one they are given: the machine does them itself,
+// step by step, so that it can stop inside one.
 callers(me: *Turn, e: *Env) {
-    give(me, e, "map", 2, -1) callback |me: *Turn, args: ptr[]| {
-        return over_lists(me, args, true)
-    }
-    give(me, e, "for-each", 2, -1) callback |me: *Turn, args: ptr[]| {
-        return over_lists(me, args, false)
-    }
-    give(me, e, "filter", 2, 2) callback |me: *Turn, args: ptr[]| {
-        out = make([]ptr, 0)
-        for x in items(at(args, 1)) {
-            one = make([]ptr, 0)
-            one.push(x)
-            v = apply_val(me, at(args, 0), one)
-            if v == null { return v }
-            if is_true(v) { out.push(x) }
-        }
-        return list_of(me, out)
-    }
-    give(me, e, "apply", 2, -1) callback |me: *Turn, args: ptr[]| {
-        all = make([]ptr, 0)
-        for (i = 1; i < args.len - 1; i++) { all.push(args[i]) }
-        for x in items(at(args, args.len - 1)) { all.push(x) }
-        return apply_val(me, at(args, 0), all)
-    }
-    give(me, e, "fold-left", 3, 3) callback |me: *Turn, args: ptr[]| {
-        out = at(args, 1)
-        for x in items(at(args, 2)) {
-            two = make([]ptr, 0)
-            two.push(out as ptr)
-            two.push(x)
-            out = apply_val(me, at(args, 0), two)
-            if out == null { return out }
-        }
-        return out
-    }
+    machine_op(me, e, "apply", 2, -1, OP_APPLY)
+    machine_op(me, e, "map", 2, -1, OP_MAP)
+    machine_op(me, e, "for-each", 2, -1, OP_FOR_EACH)
+    machine_op(me, e, "filter", 2, 2, OP_FILTER)
+    machine_op(me, e, "fold-left", 3, 3, OP_FOLD)
 }
-
-over_lists(me: *Turn, args: ptr[], keep: bool) -> *Val {
-    out = make([]ptr, 0)
-    first = items(at(args, 1))
-    for (i = 0; i < first.len; i++) {
-        one = make([]ptr, 0)
-        for (k = 1; k < args.len; k++) {
-            xs = items(at(args, k))
-            if i >= xs.len { return fail(me, "the lists differ in length") }
-            one.push(xs[i])
-        }
-        v = apply_val(me, at(args, 0), one)
-        if v == null { return null }
-        out.push(v as ptr)
-    }
-    return if keep { list_of(me, out) } else { nothing(me) }
+machine_op(me: *Turn, e: *Env, name: string, least: int, most: int, op: int) {
+    give(me, e, name, least, most) callback |me: *Turn, _args: ptr[]| { return nothing(me) }
+    own_value(e, name).op = op
 }
 
 texts(me: *Turn, e: *Env) {

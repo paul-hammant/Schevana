@@ -59,6 +59,22 @@ What has been fixed is taken out: the history of this file has it.
   and `n.a` give `request for member 'a' in something not a structure or union`.
   With the two the other way round Aether's own checker says what is wrong.
 
+- **A module's function called `push` takes the place of every slice's
+  `.push(...)` in that module.** With `lib/stacks/module.ae` as below, a
+  program that imports it stops with "Argument 1 's' of 'stacks_push': expected
+  *stacks.Stack, got array" at `s.xs.push(1)`. In one file with no module the
+  same two lines are fine. So `sch_lisp`'s is called `frame`.
+
+  ```aether
+  exports (Stack, grow)
+  struct Stack { top: int, xs: int[] }
+  push(s: *Stack, n: int) { s.top = s.top + n }
+  grow(s: *Stack) {
+      s.xs.push(1)
+      push(s, 2)
+  }
+  ```
+
 ## Aether: the build
 
 - **The build cache misses a change to a file that an `@source` file
