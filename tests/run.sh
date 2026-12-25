@@ -17,7 +17,7 @@ root=$PWD
 out=build
 libs="--lib . --lib lib --lib tests/lib --lib vendor/ae3d/src --lib vendor/aether-ui"
 scenarios="prism glass frames bars controls menus boards cards tables edit
-           popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete lispm"
+           popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete lispm floats"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
 mkdir -p $out

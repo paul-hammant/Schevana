@@ -112,6 +112,32 @@ main() {
             check("(and 1 2 3)", "3")
             check("(or #f 5)", "5")
         }
+        spec.it("has the rest of the lists' procedures, written in Scheme itself") callback {
+            check("(list (caddr '(1 2 3)) (cddr '(1 2 3)) (list-tail '(1 2 3) 1) (last-pair '(1 2 3)))", "(3 (3) (2 3) (3))")
+            check("(list (zero? 0) (even? 7) (odd? 7) (positive? -1) (add1 4) (list? '(1 . 2)))", "(#t #f #t #f 5 #f)")
+            check("(fold-right cons '() '(1 2 3))", "(1 2 3)")
+            check("(list (find even? '(1 4 5)) (exists odd? '(2 4)) (for-all odd? '(1 3)) (remp even? '(1 2 3 4)))", "(4 #f #t (1 3))")
+            check("(list (remove 2 '(1 2 3 2)) (memp even? '(1 2 3)) (assp odd? '((2 a) (3 b))) (list-index even? '(1 3 4)))", "((1 3) (2 3) (3 b) 2)")
+            check("(sort < '(3 1 2 5 4 1))", "(1 1 2 3 4 5)")
+            check("(map car (sort (lambda (a b) (< (cdr a) (cdr b))) '((a . 2) (b . 1) (c . 2) (d . 1))))", "(b d a c)")
+            check("(sort < '())", "()")
+            check("find", "#<procedure find>")
+        }
+        spec.it("writes a number that isn't exact as Chez does: the fewest digits that read back the same") callback {
+            check("(list (sqrt 2) 0.5 0.001 0.0001 1e-7 123456.789 1e20 1e21 1.5e-10 -0.25 (/ 1.0 3) 100.0)", "(1.4142135623730951 0.5 0.001 1e-4 1e-7 123456.789 1e20 1e21 1.5e-10 -0.25 0.3333333333333333 100.0)")
+            check("(list 1234567890123456789.0 (exp 1) 0.1 (+ 0.1 0.2) 12345678.9 0.012 1e9 1e10 1.5e10 123e5 123e9)", "(1.2345678901234568e18 2.718281828459045 0.1 0.30000000000000004 12345678.9 0.012 1000000000.0 1e10 1.5e10 12300000.0 1.23e11)")
+            check("(list 0.00015 0.0015 0.012345678 1234567.0 4e9 (expt 2. 62) 0.0 (- 0.0 2.5) 9.5 99.99)", "(1.5e-4 0.0015 0.012345678 1234567.0 4000000000.0 4.611686018427388e18 0.0 -2.5 9.5 99.99)")
+        }
+        spec.it("has more of arithmetic and of texts") callback {
+            check("(list (expt 2 10) (expt 2 0.5) (ceiling 1.2) (truncate -1.7) (ceiling 3) (exact (floor 2.0)))", "(1024 1.4142135623730951 2.0 -1.0 3 2)")
+            check("(list (inexact 2) (atan 0) (log 1))", "(2.0 0.0 0.0)")
+            check("(exact 1.5)", "error: exact: 1.5 is no whole number")
+            check("(list (substring \"schevana\" 1 4) (string-downcase \"AbC\") (substring \"λ→x\" 1 3))", "(\"che\" \"abc\" \"→x\")")
+            check("(list (string=? \"a\" \"a\") (string<? \"a\" \"b\") (string>? \"a\" \"b\"))", "(#t #t #f)")
+            check("(list (string->number \"42\") (string->number \"2.5\") (string->number \"x\"))", "(42 2.5 #f)")
+            check("(substring \"abc\" 2 5)", "error: substring: 2 and 5 are not a range of \"abc\"")
+            check("(string=? 'a \"a\")", "error: string=?: a is not a string")
+        }
         spec.it("finds a member of a list and a pair by its key, texts too") callback {
             check("(memq 'c '(a b c d))", "(c d)")
             check("(member \"Tasks\" '(\"Clock\" \"Tasks\"))", "(\"Tasks\")")

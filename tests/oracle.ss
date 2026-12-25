@@ -1881,6 +1881,17 @@
              "n>s" "ab" "aab" "c" "cd" "vs"
              "mw!" "TW" "x" "zz" "-w" "a-b"
              "split" "tm" "rw")))))
+    (floats .
+     ,(lambda ()
+        ;; numbers that only +, -, * and / make, which are the same bits
+        ;; wherever they are done
+        (do ([i 1 (+ i 1)]) ((> i 400))
+          (let ([x (fixnum->flonum i)])
+            (for-each (lambda (v) (write v) (newline))
+                      (list (/ x 7.0) (* x 0.1) (/ 1.0 (+ (* x x) 1.0))
+                            (/ (* x 1e15) 3.0) (/ x 1e9) (* x x x 1234.5)
+                            (- 0.0 (/ x 3e-5)) (* x 1e19)
+                            (/ 1.0 (* x 1e21))))))))
     (lispm .
      ,(lambda ()
         (eval '(import (only (schevana base) clamp)))

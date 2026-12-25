@@ -49,6 +49,7 @@ import fireflies.fireflies
 import clock.clock_face
 import sch_complete
 import sch_scrollbar
+import sch_lisp
 
 n2(v: float) -> string { return fixed(v, 2) }
 
@@ -1068,6 +1069,16 @@ complete() {
     }
 }
 
+float_texts() {
+    for (i = 1; i <= 400; i++) {
+        x = i as float
+        for v in [x / 7.0, x * 0.1, 1.0 / (x * x + 1.0), x * 1.0e15 / 3.0, x / 1.0e9,
+                  x * x * x * 1234.5, 0.0 - x / 3.0e-5, x * 1.0e19, 1.0 / (x * 1.0e21)] {
+            println(sch_lisp.float_text(v))
+        }
+    }
+}
+
 lispm() {
     for which in [0, 1] {
         areas = make([]Region, 0)
@@ -1143,6 +1154,7 @@ main() {
         "clock" -> { clock() }
         "complete" -> { complete() }
         "lispm" -> { lispm() }
+        "floats" -> { float_texts() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")
                exit(2) }

@@ -1,0 +1,62 @@
+// sch_prelude: the part of the REPL's Scheme that is written in Scheme: what
+// is short there, and no faster here. sch_lisp evaluates it into each heap's
+// own Scheme, after the procedures that are the program's.
+
+exports (prelude)
+
+prelude() -> string {
+    return "
+(define (caar x) (car (car x)))
+(define (cdar x) (cdr (car x)))
+(define (cddr x) (cdr (cdr x)))
+(define (caddr x) (car (cddr x)))
+(define (cdddr x) (cdr (cddr x)))
+(define (cadddr x) (car (cdddr x)))
+(define (zero? x) (= x 0))
+(define (positive? x) (> x 0))
+(define (negative? x) (< x 0))
+(define (even? x) (= (modulo x 2) 0))
+(define (odd? x) (= (modulo x 2) 1))
+(define (add1 x) (+ x 1))
+(define (sub1 x) (- x 1))
+(define (void) (if #f #f))
+(define (list? x) (or (null? x) (and (pair? x) (list? (cdr x)))))
+(define (list-tail l k) (if (= k 0) l (list-tail (cdr l) (- k 1))))
+(define (list-head l k)
+  (if (= k 0) '() (cons (car l) (list-head (cdr l) (- k 1)))))
+(define (last-pair l) (if (pair? (cdr l)) (last-pair (cdr l)) l))
+(define (list-copy l) (map (lambda (x) x) l))
+(define (fold-right f init l)
+  (if (null? l) init (f (car l) (fold-right f init (cdr l)))))
+(define (find p l)
+  (cond [(null? l) #f] [(p (car l)) (car l)] [else (find p (cdr l))]))
+(define (memp p l)
+  (cond [(null? l) #f] [(p (car l)) l] [else (memp p (cdr l))]))
+(define (assp p l)
+  (cond [(null? l) #f] [(p (caar l)) (car l)] [else (assp p (cdr l))]))
+(define (exists p l) (and (pair? l) (or (p (car l)) (exists p (cdr l)))))
+(define (for-all p l)
+  (or (null? l) (and (p (car l)) (for-all p (cdr l)))))
+(define (remp p l) (filter (lambda (x) (not (p x))) l))
+(define (remove x l) (remp (lambda (y) (equal? x y)) l))
+(define (remq x l) (remove x l))
+(define (remv x l) (remove x l))
+(define (list-index p l)
+  (let loop ([l l] [i 0])
+    (cond [(null? l) #f] [(p (car l)) i] [else (loop (cdr l) (+ i 1))])))
+(define (sort less l)
+  (define (merge a b)
+    (cond [(null? a) b]
+          [(null? b) a]
+          [(less (car b) (car a)) (cons (car b) (merge a (cdr b)))]
+          [else (cons (car a) (merge (cdr a) b))]))
+  (define (pass ls)
+    (if (or (null? ls) (null? (cdr ls)))
+        ls
+        (cons (merge (car ls) (cadr ls)) (pass (cddr ls)))))
+  (let loop ([ls (map list l)])
+    (cond [(null? ls) '()]
+          [(null? (cdr ls)) (car ls)]
+          [else (loop (pass ls))])))
+"
+}

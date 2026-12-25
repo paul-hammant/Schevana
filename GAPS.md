@@ -75,6 +75,28 @@ What has been fixed is taken out: the history of this file has it.
   }
   ```
 
+- **A struct that a module keeps to itself clashes with another module's
+  of the same name.** `one` exports its `Frame` and is imported with `(*)`;
+  `two` has a `Frame` that it doesn't export, and is imported by its name
+  alone. `Frame { w: 2 }` in the importing file then stops with "struct
+  'Frame' is ambiguous here: the imported modules 'one' and 'two' each define
+  one", though `two`'s can't be named from there. So `sch_lisp`'s is called
+  `Pending`.
+
+  ```aether
+  // lib/one/module.ae
+  exports (Frame)
+  struct Frame { w: int }
+  // lib/two/module.ae
+  exports (count)
+  struct Frame { n: int }
+  count() -> int { return Frame { n: 3 }.n }
+  // main.ae
+  import one (*)
+  import two
+  main() { println("${Frame { w: 2 }.w} ${two.count()}") }
+  ```
+
 ## Aether: the build
 
 - **The build cache misses a change to a file that an `@source` file

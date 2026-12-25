@@ -28,7 +28,7 @@ exports (
     children_of, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
     sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
     begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
-    later, call_later, wait_until, then
+    later, call_later, wait_until, then, float_text
 )
 
 import std.heap
@@ -36,6 +36,7 @@ import std.math
 import std.string
 import std.map
 import sch_core (*)
+import sch_prelude
 
 const NIL: int = 0
 const BOOL: int = 1
@@ -194,10 +195,76 @@ number_text(v: *Val) -> string {
         n = v.number as long
         return "${n}"
     }
-    if v.number == math.floor(v.number) && fabs_of(v.number) < 1.0e15 {
-        return "${v.number as long}.0"
+    return float_text(v.number)
+}
+
+// A number that isn't exact, as Chez writes it: the fewest digits that read
+// back as the same number, and by a power of ten where there would be more
+// than nine before the point or more than two zeros after it.
+float_text(x: float) -> string {
+    if x != x { return "+nan.0" }
+    if x == 0.0 { return "0.0" }
+    a = fabs_of(x)
+    sign = if x < 0.0 { "-" } else { "" }
+    if a > 1.0e308 { return "${sign}${if x < 0.0 { "" } else { "+" }}inf.0" }
+    e = math.floor(math.log10(a)) as int
+    digits = ""
+    for (p = 1; p <= 17; p++) {
+        m = scaled(a, p - 1 - e)
+        at = e
+        text = "${m}"
+        if string.length(text) > p {
+            // it rounded up to the next power of ten
+            at = e + 1
+        }
+        text = trimmed_zeros(text)
+        back, bad = string.to_float("${text}e${at - string.length(text) + 1}")
+        digits = text
+        if bad == "" && back == a {
+            e = at
+            break
+        }
+        if p == 17 { e = at }
     }
-    return "${v.number}"
+    n = string.length(digits)
+    if e < -3 || e > 9 {
+        rest = if n > 1 { ".${string.substring(digits, 1, n)}" } else { "" }
+        return "${sign}${string.substring(digits, 0, 1)}${rest}e${e}"
+    }
+    if e < 0 { return "${sign}0.${zeros(0 - e - 1)}${digits}" }
+    if n <= e + 1 { return "${sign}${digits}${zeros(e + 1 - n)}.0" }
+    return "${sign}${string.substring(digits, 0, e + 1)}.${string.substring(digits, e + 1, n)}"
+}
+
+// a times ten to the k, to the nearest whole number: with what the product
+// or the quotient lost in its last bit, so that the last digit is right.
+scaled(a: float, k: int) -> long {
+    let much: float = 0.0
+    let lost: float = 0.0
+    if k >= 0 {
+        by = math.pow(10.0, k as float)
+        much = a * by
+        lost = math.math_fma(a, by, 0.0 - much)
+    } else {
+        by = math.pow(10.0, (0 - k) as float)
+        much = a / by
+        lost = (0.0 - math.math_fma(much, by, 0.0 - a)) / by
+    }
+    whole_ = math.floor(much)
+    return (whole_ as long) + (round_even((much - whole_) + lost) as long)
+}
+
+zeros(n: int) -> string {
+    out = ""
+    for (i = 0; i < n; i++) { out = "${out}0" }
+    return out
+}
+
+// Digits without the zeros at their end, but one of them at least.
+trimmed_zeros(s: string) -> string {
+    n = string.length(s)
+    while n > 1 && s[n - 1] == 48 { n = n - 1 }
+    return string.substring(s, 0, n)
 }
 
 // v as it is written (strings in quotes), or as it is displayed.
@@ -375,7 +442,7 @@ sweep(t: *Turn) {
         for root in [w.e as ptr, w.inside as ptr, w.req_e as ptr] { if root != null { envs.push(root) } }
         for (m = 0; m < w.vn; m++) { vals.push(w.vs[m]) }
         for (m = 0; m < w.sp; m++) {
-            fr = w.stack[m] as *Frame
+            fr = w.stack[m] as *Pending
             for root in [fr.x as ptr, fr.at as ptr, fr.f as ptr, fr.running as ptr] {
                 if root != null { vals.push(root) }
             }
@@ -1006,7 +1073,7 @@ const OP_FOR_EACH: int = 3
 const OP_FILTER: int = 4
 const OP_FOLD: int = 5
 
-struct Frame {
+struct Pending {
     kind: int
     x: *Val             // the form it is of
     at: *Val            // where it is in a list of forms, or of values
@@ -1145,7 +1212,7 @@ unwind(me: *Turn) {
     if me.running != null { note_trace(me, me.running, vars_of(me.inside), me.inside) }
     seen = me.inside
     for (i = me.sp - 1; i >= 0; i--) {
-        fr = me.stack[i] as *Frame
+        fr = me.stack[i] as *Pending
         if fr.running != null && fr.inside as ptr != seen as ptr {
             note_trace(me, fr.running, vars_of(fr.inside), fr.inside)
         }
@@ -1154,18 +1221,18 @@ unwind(me: *Turn) {
     reset(me)
 }
 
-frame(me: *Turn, kind: int, x: @keep *Val, e: @keep *Env) -> *Frame {
+frame(me: *Turn, kind: int, x: @keep *Val, e: @keep *Env) -> *Pending {
     if me.sp >= DEEPEST {
         // (whoever asked writes on the one on top, which goes with the rest)
         _f = fail(me, "the calls are too deep")
-        return me.stack[me.sp - 1] as *Frame
+        return me.stack[me.sp - 1] as *Pending
     }
     if me.sp == me.stack.len {
-        made = heap.new(Frame)
+        made = heap.new(Pending)
         made.text = ""
         me.stack.push(made as ptr)
     }
-    fr = me.stack[me.sp] as *Frame
+    fr = me.stack[me.sp] as *Pending
     me.sp = me.sp + 1
     fr.kind = kind
     fr.x = x
@@ -1249,7 +1316,7 @@ eval_step(me: *Turn) {
 }
 
 // Goes on with a call's arguments, and with the call once it has them all.
-next_arg(me: *Turn, fr: *Frame) {
+next_arg(me: *Turn, fr: *Pending) {
     while fr.at.kind == PAIR {
         a = fr.at.head
         fr.at = fr.at.tail
@@ -1282,7 +1349,7 @@ body(me: *Turn, forms: *Val, e: *Env) {
 }
 
 return_step(me: *Turn) {
-    fr = me.stack[me.sp - 1] as *Frame
+    fr = me.stack[me.sp - 1] as *Pending
     me.running = fr.running
     me.inside = fr.inside
     v = me.val
@@ -1383,7 +1450,7 @@ has_same(those: *Val, v: *Val) -> bool {
 }
 
 // Reads the text's next form, if it has one.
-text_next(me: *Turn, fr: *Frame) {
+text_next(me: *Turn, fr: *Pending) {
     r = Reader { text: fr.text, at: fr.n, bad: "" }
     skip_space(&r)
     if r.at >= string.length(fr.text) {
@@ -1542,7 +1609,7 @@ native_op(me: *Turn, f: *Val, args: ptr[]) {
 }
 
 // The lists' next elements, or the results once the first list is at its end.
-map_next(me: *Turn, fr: *Frame) {
+map_next(me: *Turn, fr: *Pending) {
     base = fr.base
     first = me.vs[base] as *Val
     if first.kind != PAIR {
@@ -1567,7 +1634,7 @@ map_next(me: *Turn, fr: *Frame) {
     enter(me, fr.f, one)
 }
 
-filter_next(me: *Turn, fr: *Frame) {
+filter_next(me: *Turn, fr: *Pending) {
     if fr.at.kind == PAIR {
         one = make([]ptr, 0)
         one.push(fr.at.head as ptr)
@@ -1579,7 +1646,7 @@ filter_next(me: *Turn, fr: *Frame) {
     give_back(me, list_of(me, results))
 }
 
-fold_next(me: *Turn, fr: *Frame, so_far: *Val) {
+fold_next(me: *Turn, fr: *Pending, so_far: *Val) {
     if fr.at.kind != PAIR {
         me.sp = me.sp - 1
         give_back(me, so_far)
@@ -1726,7 +1793,7 @@ let_form(me: *Turn, x: *Val, e: *Env) {
 
 // Goes on with a let's values, and into its body once it has them all: a
 // procedure of its names, called with them.
-let_next(me: *Turn, fr: *Frame) {
+let_next(me: *Turn, fr: *Pending) {
     while fr.at.kind == PAIR {
         bind = fr.at.head
         if bind.kind != PAIR || size_of(bind) < 2 {
@@ -1756,7 +1823,7 @@ let_next(me: *Turn, fr: *Frame) {
     enter(me, f, args)
 }
 
-star_next(me: *Turn, fr: *Frame) {
+star_next(me: *Turn, fr: *Pending) {
     if fr.at.kind == PAIR {
         tail(me, second(fr.at.head), fr.e)
         return
@@ -1769,7 +1836,7 @@ star_next(me: *Turn, fr: *Frame) {
 }
 
 // Goes on to a cond's next clause.
-cond_next(me: *Turn, fr: *Frame) {
+cond_next(me: *Turn, fr: *Pending) {
     e = fr.e
     if fr.at.kind != PAIR {
         me.sp = me.sp - 1
@@ -1790,7 +1857,7 @@ cond_next(me: *Turn, fr: *Frame) {
 }
 
 // A clause's test gave v.
-cond_took(me: *Turn, fr: *Frame, v: *Val) {
+cond_took(me: *Turn, fr: *Pending, v: *Val) {
     e = fr.e
     clause = fr.at.head
     if !is_true(v) {
@@ -1950,9 +2017,14 @@ math_call(me: *Turn, e: *Env, name: string, which: int) {
             3 -> math.floor(x)
             4 -> round_even(x)
             5 -> fabs_of(x)
-            _ -> math.exp(x)
+            6 -> math.exp(x)
+            7 -> math.ceil(x)
+            8 -> if x < 0.0 { math.ceil(x) } else { math.floor(x) }
+            9 -> math.log(x)
+            10 -> math.tan(x)
+            _ -> math.atan(x)
         }
-        keep = at(args, 0).exact && (which >= 2 && which <= 5) &&
+        keep = at(args, 0).exact && (which >= 2 && which <= 5 || which == 7 || which == 8) &&
             y == math.floor(y)
         return num(me, y, keep)
     }
@@ -1999,8 +2071,31 @@ arithmetic(me: *Turn, e: *Env) {
     whole_op(me, e, "remainder", 1)
     whole_op(me, e, "modulo", 2)
     whole_op(me, e, "mod", 2)
-    names = ["sin", "cos", "sqrt", "floor", "round", "abs", "exp"]
+    names = ["sin", "cos", "sqrt", "floor", "round", "abs", "exp", "ceiling", "truncate", "log",
+             "tan", "atan"]
     for (i = 0; i < names.len; i++) { math_call(me, e, names[i], i) }
+    give(me, e, "expt", 2, 2) callback |me: *Turn, args: ptr[]| {
+        x = number_of(me, at(args, 0), "expt")
+        n = number_of(me, at(args, 1), "expt")
+        if failed(me) { return null as *Val }
+        y = math.pow(x, n)
+        whole_ = at(args, 0).exact && at(args, 1).exact && n >= 0.0 && fabs_of(y) < 9.0e15
+        return num(me, y, whole_)
+    }
+    for name in ["exact->inexact", "inexact"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            x = number_of(me, at(args, 0), "inexact")
+            return if failed(me) { null as *Val } else { num(me, x, false) }
+        }
+    }
+    for name in ["inexact->exact", "exact"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            x = number_of(me, at(args, 0), "exact")
+            if failed(me) { return null as *Val }
+            if x != math.floor(x) { return fail(me, "exact: ${show_val(at(args, 0))} is no whole number") }
+            return num(me, x, true)
+        }
+    }
     give(me, e, "random", 1, 1) callback |me: *Turn, args: ptr[]| {
         x = number_of(me, at(args, 0), "random")
         if failed(me) { return null as *Val }
@@ -2107,6 +2202,16 @@ machine_op(me: *Turn, e: *Env, name: string, least: int, most: int, op: int) {
     own_value(e, name).op = op
 }
 
+// The text that is the i-th argument; "", once it has said that it is none.
+text_arg(me: *Turn, args: ptr[], i: int, who: string) -> string {
+    v = at(args, i)
+    if v.kind != STRING {
+        _f = fail(me, "${who}: ${show_val(v)} is not a string")
+        return ""
+    }
+    return v.text
+}
+
 texts(me: *Turn, e: *Env) {
     give(me, e, "display", 1, 1) callback |me: *Turn, args: ptr[]| {
         set_printer(me, display_val(at(args, 0)))
@@ -2130,6 +2235,38 @@ texts(me: *Turn, e: *Env) {
     }
     give(me, e, "string-upcase", 1, 1) callback |me: *Turn, args: ptr[]| {
         return str(me, string.to_upper(at(args, 0).text))
+    }
+    give(me, e, "string-downcase", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return str(me, string.to_lower(text_arg(me, args, 0, "string-downcase")))
+    }
+    // (substring s start end), by letters
+    give(me, e, "substring", 3, 3) callback |me: *Turn, args: ptr[]| {
+        s = text_arg(me, args, 0, "substring")
+        from = int_of(me, at(args, 1), "substring")
+        to = int_of(me, at(args, 2), "substring")
+        if failed(me) { return null as *Val }
+        if from < 0 || to < from || to > letters(s) {
+            return fail(me, "substring: ${from} and ${to} are not a range of ${quoted(s)}")
+        }
+        rest = string.substring(s, string.length(first_letters(s, from)), string.length(s))
+        return str(me, first_letters(rest, to - from))
+    }
+    for name in ["string=?", "string<?", "string>?"] {
+        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+            a = text_arg(me, args, 0, name)
+            b = text_arg(me, args, 1, name)
+            if failed(me) { return null as *Val }
+            order = string.compare(a, b)
+            return boolean(me, if name == "string=?" { order == 0 } else if name == "string<?" {
+                order < 0 } else { order > 0 })
+        }
+    }
+    // a number as it is read, or #f
+    give(me, e, "string->number", 1, 1) callback |me: *Turn, args: ptr[]| {
+        s = text_arg(me, args, 0, "string->number")
+        if failed(me) { return null as *Val }
+        v = if s == "" { sym(me, "") } else { word_value(me, s) }
+        return if v.kind == NUMBER { v } else { boolean(me, false) }
     }
     give(me, e, "symbol->string", 1, 1) callback |me: *Turn, args: ptr[]| {
         return str(me, at(args, 0).text)
@@ -2173,4 +2310,12 @@ builtins(me: *Turn, e: *Env) {
         }
     }
     define(e, "pi", num(me, PI, false))
+    // What is written in Scheme: with a Turn of its own, as me may be in the
+    // middle of a form, and kept whoever sweeps, as Scheme's own.
+    h = me.heap
+    keeps = h.keeps
+    h.keeps = false
+    r = eval_text(turn_on(h), e, sch_prelude.prelude())
+    h.keeps = keeps
+    if r.error != "" { println("sch_lisp: the prelude: ${r.error}") }
 }

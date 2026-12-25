@@ -19,7 +19,7 @@ From the bottom of the pyramid up:
 - **oracle**: [`tests/oracle.ss`](tests/oracle.ss) runs Schevana's own libraries
   in Chez and prints what they compute and draw; [`tests/trace.ae`](tests/trace.ae)
   does the same with the ports; [`tests/compare.ss`](tests/compare.ss) holds the
-  lists to each other, line by line. About 71,000 lines, over twenty-four
+  lists to each other, line by line. About 75,000 lines, over twenty-five
   scenarios.
 - **gpu**: the paints on this machine's GPU, read back and held to the same
   functions run here. A byte may be off by three, as a GPU counts in halves of
