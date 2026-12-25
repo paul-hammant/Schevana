@@ -19,7 +19,7 @@ From the bottom of the pyramid up:
 - **oracle**: [`tests/oracle.ss`](tests/oracle.ss) runs Schevana's own libraries
   in Chez and prints what they compute and draw; [`tests/trace.ae`](tests/trace.ae)
   does the same with the ports; [`tests/compare.ss`](tests/compare.ss) holds the
-  lists to each other, line by line. About 68,000 lines, over twenty-three
+  lists to each other, line by line. About 71,000 lines, over twenty-four
   scenarios.
 - **gpu**: the paints on this machine's GPU, read back and held to the same
   functions run here. A byte may be off by three, as a GPU counts in halves of
@@ -86,7 +86,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   own to set, and shows frames as it sees fit. There is no Paths tab, as a
   compiled program loads no libraries. A style that you save is kept with the
   rest of the look, not in a file of Scheme. Of the fifteen behaviors it has the
-  eleven that the port knows. The bell lays the text's color over what it flashes,
+  twelve that the port knows. The bell lays the text's color over what it flashes,
   where Schevana inverts it.
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band,

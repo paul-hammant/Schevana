@@ -236,6 +236,7 @@ lay_bar(b: *TextBox) {
     // as wide as the style's field has room for: ZWEI's is narrower than a
     // table's
     bar.w = w
+    bar.line = line_height(b)
     bar.top = held_top(bar, b.top)
     bar.held = b.bar.held
     bar.grip = b.bar.grip
@@ -345,15 +346,19 @@ take_key(b: *TextBox, k: string, mods: int) -> bool {
 
 // ---- the pointer
 
+// Whether a press of that button was on the bar, which then has it.
+bar_took(b: *TextBox, x: float, y: float, button: string) -> bool {
+    lay_bar(b)
+    if !has_lines(b) || !is_on_bar(b.bar, x, y) { return false }
+    b.bar = bar_button(b.bar, y, button, (ui.modifiers() & 1) != 0)
+    b.top = b.bar.top
+    paint(b)
+    return true
+}
+
 press(b: *TextBox, x: float, y: float) {
     ui.focus(b.face)
-    lay_bar(b)
-    if has_lines(b) && is_on_bar(b.bar, x, y) {
-        b.bar = bar_press(b.bar, y)
-        b.top = b.bar.top
-        paint(b)
-        return
-    }
+    if bar_took(b, x, y, "left") { return }
     now = os.now_monotonic_ns() / 1000000
     near = fabs_of(x - b.at_x) + fabs_of(y - b.at_y) < 6.0
     b.clicks = if near && now - b.clicked < DOUBLE_MS { b.clicks + 1 } else { 1 }
@@ -426,7 +431,11 @@ listen(b: *TextBox) {
         paint(b)
     }
     ui.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
+    ui.on_middle_click(b.face) callback |x: float, y: float| {
+        _t = bar_took(b, x, y, "middle")
+    }
     ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
+        if bar_took(b, x, y, "right") { return }
         if b.menus { call(b.menu, x, y) } else { open_text_menu(b, x, y) }
     }
     ui.canvas_on_move(b.cid) callback |x: float, y: float| { drag(b, x, y) }

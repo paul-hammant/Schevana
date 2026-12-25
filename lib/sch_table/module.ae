@@ -111,7 +111,11 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
         i = row_at(t, x, y)
         if i >= 0 { call(t.open, t.rows[i].id) }
     }
+    ui.on_middle_click(ui.canvas_widget(t.cid)) callback |x: float, y: float| {
+        _b = bar_took(t, x, y, "middle")
+    }
     ui.canvas_on_right_click(t.cid) callback |x: float, y: float| {
+        if bar_took(t, x, y, "right") { return }
         i = row_at(t, x, y)
         if i >= 0 { call(t.menu, t.rows[i].id, x, y) }
     }
@@ -234,12 +238,16 @@ move(t: *Table, x: float, y: float) {
     paint(t)
 }
 
+// Whether a press of that button was on the bar, which then has it.
+bar_took(t: *Table, x: float, y: float, button: string) -> bool {
+    if !is_on_bar(t.bar, x, y) || !bar_shows(t.bar, true) { return false }
+    t.bar = bar_button(t.bar, y, button, (ui.modifiers() & 1) != 0)
+    paint(t)
+    return true
+}
+
 press(t: *Table, x: float, y: float) {
-    if is_on_bar(t.bar, x, y) && bar_shows(t.bar, true) {
-        t.bar = bar_press(t.bar, y)
-        paint(t)
-        return
-    }
+    if bar_took(t, x, y, "left") { return }
     if y < header() {
         cx = left(t)
         for c in t.columns {

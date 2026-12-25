@@ -45,6 +45,14 @@ scroll_page(_ctx: ptr) -> Widget {
     return panel(g.all as int)
 }
 
+// A press of a button on the bar: the left one's, or any of them where the
+// bars are the Lisp machines'.
+press(g: *Page, x: float, y: float, button: string) {
+    if !is_on_bar(g.bar, x, y) { return }
+    g.bar = bar_button(g.bar, y, button, (ui.modifiers() & 1) != 0)
+    go(g)
+}
+
 add_bar(g: *Page, _ctx: ptr) {
     wide = bar_width() as int
     g.cid = ui.canvas_create(_ctx, wide, 40)
@@ -52,12 +60,9 @@ add_bar(g: *Page, _ctx: ptr) {
     ui.style_width(face, wide)
     ui.a11y_label(face, "Scroll bar")
     ui.canvas_on_resize(g.cid) callback |_w: float, _h: float| { look(g) }
-    ui.canvas_on_click(g.cid) callback |x: float, y: float| {
-        if is_on_bar(g.bar, x, y) {
-            g.bar = bar_press(g.bar, y)
-            go(g)
-        }
-    }
+    ui.canvas_on_click(g.cid) callback |x: float, y: float| { press(g, x, y, "left") }
+    ui.canvas_on_right_click(g.cid) callback |x: float, y: float| { press(g, x, y, "right") }
+    ui.on_middle_click(face) callback |x: float, y: float| { press(g, x, y, "middle") }
     ui.canvas_on_move(g.cid) callback |x: float, y: float| {
         g.x = x
         g.y = y

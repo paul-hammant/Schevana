@@ -48,6 +48,7 @@ import life.life
 import fireflies.fireflies
 import clock.clock_face
 import sch_complete
+import sch_scrollbar
 
 n2(v: float) -> string { return fixed(v, 2) }
 
@@ -1067,6 +1068,37 @@ complete() {
     }
 }
 
+lispm() {
+    for which in [0, 1] {
+        areas = make([]Region, 0)
+        if which == 0 {
+            areas.push(Region { kind: "thumb", x: 0.0, y: 40.0, w: 18.0, h: 50.0 })
+            areas.push(Region { kind: "track", x: 0.0, y: 22.0, w: 18.0, h: 176.0 })
+            areas.push(Region { kind: "up", x: 0.0, y: 10.0, w: 18.0, h: 12.0 })
+            areas.push(Region { kind: "down", x: 0.0, y: 198.0, w: 18.0, h: 12.0 })
+        } else {
+            areas.push(Region { kind: "thumb", x: 0.0, y: 40.0, w: 3.0, h: 50.0 })
+            areas.push(Region { kind: "track", x: 0.0, y: 10.0, w: 3.0, h: 200.0 })
+        }
+        k0 = if which == 0 { 22.0 } else { 10.0 }
+        kl = if which == 0 { 176.0 } else { 200.0 }
+        for view in [140, 147, 13] {
+            for off in [0, 14, 300, 700, 760] {
+                for p in [0, 10, 15, 21, 22, 60, 109, 110, 111, 197, 198, 209, 210, 400] {
+                    for press in ["left #f", "left #t", "middle #f", "right #f", "right #t", "other #f"] {
+                        button = string.substring(press, 0, string.length(press) - 3)
+                        twice = string.ends_with(press, "#t") == 1
+                        to = sch_scrollbar.lispm_offset(areas, 10.0, 200.0, k0, kl, p as float,
+                                                        off as float, 900.0, view as float, 14.0,
+                                                        button, twice)
+                        println("${areas.len} ${view} ${off} ${p} ${press}: ${to as int}")
+                    }
+                }
+            }
+        }
+    }
+}
+
 palettes() {
     for p in ["tokyo-night", "adwaita-dark", "adwaita", "catppuccin",
               "crayons", "forest", "genera", "gruvbox", "interlisp", "neon",
@@ -1110,6 +1142,7 @@ main() {
         "fireflies" -> { fireflies_game() }
         "clock" -> { clock() }
         "complete" -> { complete() }
+        "lispm" -> { lispm() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")
                exit(2) }

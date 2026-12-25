@@ -85,7 +85,11 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
         id = card_under(b, x, y)
         if id != 0 { call(b.edit, id) }
     }
+    ui.on_middle_click(ui.canvas_widget(b.cid)) callback |x: float, y: float| {
+        _b = bar_took(b, x, y, "middle")
+    }
     ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
+        if bar_took(b, x, y, "right") { return }
         id = card_under(b, x, y)
         if id != 0 { call(b.menu, id, x, y) }
     }
@@ -203,21 +207,26 @@ held_lane(b: *TaskBoard) -> int {
 
 // ---- the pointer
 
+// Whether a press of that button was on a lane's bar, which then has it.
+bar_took(b: *TaskBoard, x: float, y: float, button: string) -> bool {
+    at = lane_index(b, x)
+    bar = lane_bar(b, at, lane(b, at, 0))
+    if !is_on_bar(bar, x, y) || !bar_shows(bar, true) { return false }
+    bar = bar_button(bar, y, button, (ui.modifiers() & 1) != 0)
+    b.scrolls[at] = bar.top
+    if bar.held { b.grips[at] = bar.grip }
+    paint(b)
+    return true
+}
+
 press(b: *TaskBoard, x: float, y: float) {
     status = add_under(b, x, y)
     if status != "" {
         call(b.add, status)
         return
     }
+    if bar_took(b, x, y, "left") { return }
     at = lane_index(b, x)
-    bar = lane_bar(b, at, lane(b, at, 0))
-    if is_on_bar(bar, x, y) && bar_shows(bar, true) {
-        bar = bar_press(bar, y)
-        b.scrolls[at] = bar.top
-        if bar.held { b.grips[at] = bar.grip }
-        paint(b)
-        return
-    }
     id = card_under(b, x, y)
     if id == 0 { return }
     l = lane(b, at, 0)

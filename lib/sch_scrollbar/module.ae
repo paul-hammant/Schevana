@@ -1,9 +1,10 @@
 // sch_scrollbar: a view's scroll bar on a canvas: where it stands, its thumb,
 // and what a press or a drag of it scrolls to. The style draws it.
 
-exports (ScrollBar, scroll_bar, thumb, bar_width, bar_x, bar_shows, most_top, held_top,
+exports (ScrollBar, scroll_bar, thumb, lispm_offset, bar_click, is_lispm, bar_button, bar_width, bar_x, bar_shows, most_top, held_top,
          bar_press, bar_drag, bar_release, is_on_bar, draw_bar)
 
+import std.math
 import sch_core (*)
 import sch_draw (*)
 import sch_frame (theme, region_named)
@@ -20,6 +21,7 @@ struct ScrollBar {
     top: float          // how much of it is scrolled away
     held: bool
     grip: float         // where in the thumb it is held
+    line: float         // how high a line of what it scrolls is
 }
 
 bar_width() -> float { return theme("scrollbar-width") }
@@ -34,7 +36,8 @@ bar_x(x: float, w: float) -> float {
 scroll_bar(x: float, y: float, h: float, content: float, view: float,
            top: float) -> ScrollBar {
     return ScrollBar { x: x, y: y, w: bar_width(), h: h, content: content,
-                       view: view, top: top, held: false, grip: 0.0 }
+                       view: view, top: top, held: false, grip: 0.0,
+                       line: 16.0 }
 }
 
 most_top(b: ScrollBar) -> float { return fmax(0.0, b.content - b.view) }
@@ -63,9 +66,71 @@ thumb(b: ScrollBar) -> (float, float) {
     return (t.y, t.h)
 }
 
+// The Lisp machines' scrolling by the bar (TV's three buttons; Genera's end
+// boxes), from Schevana's ui-lispm-scroll-offset: the offset after a press of
+// button at p along a bar from b, l long, its track from k0, kl long, over a
+// view that shows content from off on, its lines lh high. The left button
+// brings the line pointed at to the top, the right the top line to the
+// pointer, and the middle that part of the content into view; twice (Shift
+// and the left button), the pointed line goes to the other end. In an end box
+// (Genera's up and down) the left and right buttons scroll a line (up) or a
+// page (down), and the middle goes to the start or the end.
+lispm_offset(areas: Region[], b: float, l: float, k0: float, kl: float, p: float, off: float,
+             content: float, view: float, lh: float, button: string, twice: bool) -> float {
+    line = lh * math.floor(fmax(0.0, fmin(l, p - b)) / lh)
+    page = lh * fmax(1.0, math.floor((view - (lh - 1.0)) / lh))
+    most = fmax(0.0, content - view)
+    end = ""
+    for a in areas {
+        if end == "" && (a.kind == "up" || a.kind == "down") && a.y <= p && p < a.y + a.h {
+            end = a.kind
+        }
+    }
+    let to: float = off
+    if end != "" {
+        step = if end == "up" { lh } else { page }
+        match button {
+            "middle" -> { to = if end == "up" { 0.0 } else { most } }
+            "left" -> { to = off + step }
+            "right" -> { to = off - step }
+            _ -> { }
+        }
+    } else {
+        part = fmax(0.0, fmin(kl, p - k0)) / fmax(1.0, kl)
+        match button {
+            "middle" -> { to = lh * round_even(content * part / lh) }
+            "left" -> { to = off + line - (if twice { page } else { 0.0 }) }
+            "right" -> { to = off - line + (if twice { page } else { 0.0 }) }
+            _ -> { }
+        }
+    }
+    return fmax(0.0, fmin(most, to))
+}
+
+// Whether the bars are worked that way, and not by dragging the thumb.
+is_lispm() -> bool { return look_text("scrollbar-input") == "lispm" }
+
+// The bar after such a press at y, its content's lines so high.
+bar_click(b: ScrollBar, y: float, line_h: float, button: string, twice: bool) -> ScrollBar {
+    all = fmax(b.content, fmax(b.view, 1.0))
+    areas = sch_tables.scrollbar_areas(b.x, b.y, b.w, b.h, b.top / all, fmin(1.0, b.view / all))
+    track = region_named(areas, "track")!
+    out = b
+    out.top = lispm_offset(areas, b.y, b.h, track.y, track.h, y, b.top, b.content, b.view,
+                           line_h, button, twice)
+    return out
+}
+
 // The bar after a press at y: the thumb is taken hold of, and elsewhere the
 // view goes a page towards the pointer.
-bar_press(b: ScrollBar, y: float) -> ScrollBar {
+bar_press(b: ScrollBar, y: float) -> ScrollBar { return bar_button(b, y, "left", false) }
+
+// The same for any button (left, middle or right; twice with Shift): they
+// all scroll where the bars are worked as the Lisp machines', and only the
+// left one does anything elsewhere.
+bar_button(b: ScrollBar, y: float, button: string, twice: bool) -> ScrollBar {
+    if is_lispm() { return bar_click(b, y, b.line, button, twice) }
+    if button != "left" { return b }
     out = b
     ty, th = thumb(b)
     if y >= ty && y < ty + th {

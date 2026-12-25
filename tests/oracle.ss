@@ -1881,6 +1881,42 @@
              "n>s" "ab" "aab" "c" "cd" "vs"
              "mw!" "TW" "x" "zz" "-w" "a-b"
              "split" "tm" "rw")))))
+    (lispm .
+     ,(lambda ()
+        (eval '(import (only (schevana base) clamp)))
+        (for-each
+         (lambda (x)
+           (when (and (pair? x) (eq? (car x) 'define) (pair? (cadr x))
+                      (memq (caadr x) '(ui-scrollbar-end ui-scrollbar-part
+                                        ui-lispm-scroll-offset)))
+             (eval x)))
+         (library-forms "schevana/kits/ui.sls"))
+        ;; a bar from 10 on, 200 long, with Genera's end boxes of 12 and a
+        ;; track between them; and one with no end boxes, as the CADR's
+        (for-each
+         (lambda (areas track)
+           (for-each
+            (lambda (view)
+              (for-each
+               (lambda (off)
+                 (for-each
+                  (lambda (p)
+                    (for-each
+                     (lambda (press)
+                       (printf "~a ~a ~a ~a ~a ~a: ~a\n" (length areas) view
+                               off p (car press) (cdr press)
+                               ((eval 'ui-lispm-scroll-offset)
+                                areas #f 10 200 (car track) (cdr track) p off
+                                900 view 14 (car press) (cdr press))))
+                     '((left . #f) (left . #t) (middle . #f) (right . #f)
+                       (right . #t) (other . #f))))
+                  '(0 10 15 21 22 60 109 110 111 197 198 209 210 400)))
+               '(0 14 300 700 760)))
+            '(140 147 13)))
+         '(((thumb 0 40 18 50) (track 0 22 18 176) (up 0 10 18 12)
+            (down 0 198 18 12))
+           ((thumb 0 40 3 50) (track 0 10 3 200)))
+         '((22 . 176) (10 . 200)))))
     (palettes .
      ,(lambda ()
         (for-each

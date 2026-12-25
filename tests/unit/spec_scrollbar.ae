@@ -61,6 +61,26 @@ main() {
         }
     }
 
+    spec.describe(fw, "a bar worked as the Lisp machines'") {
+        spec.it("scrolls a line or a page by its end boxes, and to an end by the middle button") callback {
+            _g = set_look("genera")
+            b = bar(320.0)
+            spec.assert_true(is_near(bar_button(b, 11.0, "left", false).top, 336.0), "a line on, by the box at the top")
+            spec.assert_true(is_near(bar_button(b, 11.0, "right", false).top, 304.0), "and a line back")
+            spec.assert_true(is_near(bar_button(b, 11.0, "middle", false).top, 0.0), "to the start")
+            spec.assert_true(is_near(bar_button(b, 208.0, "middle", false).top, 800.0), "to the end")
+            spec.assert_true(is_near(bar_button(b, 208.0, "left", false).top, 320.0 + 176.0), "a page of 11 lines on")
+            spec.assert_true(!bar_button(b, 100.0, "left", false).held, "and its thumb is never held")
+            _s = set_look("spine")
+        }
+        spec.it("is not what the other styles' bars do: only the left button is theirs") callback {
+            b = bar(320.0)
+            spec.assert_true(is_near(bar_button(b, 11.0, "right", false).top, 320.0), "the right one does nothing")
+            spec.assert_true(is_near(bar_button(b, 11.0, "middle", false).top, 320.0), "nor the middle")
+            spec.assert_true(is_near(bar_button(b, 11.0, "left", false).top, bar_press(b, 11.0).top), "the left is a press")
+        }
+    }
+
     spec.describe(fw, "a table's columns") {
         spec.it("give what is left to the one that takes it") callback {
             spec.assert_str_eq(shown(fit(300.0)), "id 50 title 130 kind 60 due 60 ", "all four")
