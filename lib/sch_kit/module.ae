@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button
 )
 
 import std.heap
@@ -25,7 +25,8 @@ import sch_desktop (typing, works_by_key, works_by_arrows, open_choices, tip_sho
 import sch_popups
 import sch_write (*)
 import sch_label (*)
-import sch_look (look_text)
+import sch_look (look_text, look)
+import sch_draw (text_width)
 import sch_menu (Entry, separator)
 import sch_menu
 import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height)
@@ -35,6 +36,7 @@ import sch_tables
 import sch_draw (font_css, Ink, ink, faint, blend, readable_on, font, painting, push_shift,
     pop_frame, text_fit)
 import sch_controls (*)
+import sch_steps (*)
 import sch_look (look_number)
 
 tint(w: Widget, c: Ink) -> Widget {
@@ -126,6 +128,8 @@ struct Control {
     at: int
     hint: string
     open: bool
+    more: string[]  // flags of its own: a segment's
+    glyph: string   // a button's, in place of words
 }
 
 var controls: ptr[] = []
@@ -146,6 +150,7 @@ flags_of(c: *Control) -> string[] {
     if c.hover { out.push("hover") }
     if c.pressed { out.push("pressed") }
     if c.focused { out.push("focused") }
+    for f in c.more { out.push(f) }
     return out
 }
 
@@ -156,7 +161,11 @@ paint_control(c: *Control) {
     _p = painting(c.cid)
     push_shift(RING as float, RING as float)
     match c.kind {
-        0 -> { draw_button(0.0, 0.0, w, h, flags_of(c), c.label, "") }
+        0 -> {
+            let words: string? = none
+            if c.glyph == "" { words = c.label }
+            draw_button(0.0, 0.0, w, h, flags_of(c), words, c.glyph)
+        }
         1 -> { draw_switch(0.0, 0.0, w, h, flags_of(c), c.label) }
         3 -> { sch_tables.draw_dropdown(0.0, 0.0, w, h, flags_of(c), choice_says(c)) }
         4 -> {
@@ -189,6 +198,8 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
     c.named = make([]string, 0)
     c.at = -1
     c.hint = ""
+    c.more = make([]string, 0)
+    c.glyph = ""
     wide = math.ceil(w) as int + 2 * RING
     high = math.ceil(h) as int + 2 * RING
     c.cid = ui.canvas_create(_ctx, wide, high)
@@ -609,6 +620,81 @@ slide_set(s: Slide, v: float) {
     if c.value == v { return }
     c.value = v
     paint_control(c)
+}
+
+// A choice of a few, side by side: cb(i) for the one that is pressed, which is
+// then the chosen one. The style joins them into one, or leaves a gap.
+struct Segments { all: ptr[] }
+
+segmented(_ctx: ptr, labels: string[], at: int, cb: @keep fn) -> Widget {
+    gap = theme("segmented-gap") as int
+    s = heap.new(Segments)
+    s.all = make([]ptr, 0)
+    row = hstack(_ctx, gap)
+    for (i = 0; i < labels.len; i++) {
+        which = i
+        one = press(row as int, labels[i]) callback {
+            for (k = 0; k < s.all.len; k++) { _c = chosen((s.all[k] as *Control).face, k == which) }
+            call(cb, which)
+        }
+        c = control_of(one)
+        c.more = segment_flags(i, labels.len, gap)
+        c.selected = i == at
+        paint_control(c)
+        s.all.push(c as ptr)
+    }
+    return row
+}
+
+// A whole number from lo to hi: a field with a button on either side, each a
+// step of 1. What is typed counts at once if it is in range; Enter brings it
+// into range. cb(n) hears each new value.
+struct Stepper { value: int, lo: int, hi: int, down: Widget, up: Widget, box: Widget }
+
+stepper(_ctx: ptr, value: int, lo: int, hi: int, label: string, cb: @keep fn) -> Widget {
+    t = heap.new(Stepper)
+    t.value = stepper_step(value, lo, hi)
+    t.lo = lo
+    t.hi = hi
+    minus = look() == "adwaita" || look() == "gnome"
+    row = hstack(_ctx, 0)
+    t.down = glyph_button(row as int, "Less of ${label}", if minus { "minus" } else { "chevron-left" }) callback {
+        step_to(t, t.value - 1, true, cb)
+    }
+    t.box = field(row as int, label, "plain") callback |s: string| {
+        n, counts = stepper_typed(s, t.lo, t.hi)
+        if counts { step_to(t, n, false, cb) }
+    }
+    wide = fmax(text_width("${lo}", font("ui")), text_width("${hi}", font("ui")))
+    field_width(t.box, wide as int + 28)
+    field_on_enter(t.box) callback {
+        step_to(t, stepper_entered(written(field_of(t.box).text), t.lo, t.hi, t.value), true, cb)
+    }
+    t.up = glyph_button(row as int, "More of ${label}", if minus { "plus" } else { "chevron-right" }) callback {
+        step_to(t, t.value + 1, true, cb)
+    }
+    step_to(t, t.value, true, || { })
+    return row
+}
+
+// Its value is n, brought into range; the field says so unless it is what is
+// being typed there.
+step_to(t: *Stepper, n: int, rewrite: bool, cb: fn) {
+    was = t.value
+    t.value = stepper_step(n, t.lo, t.hi)
+    if rewrite { field_set(t.box, "${t.value}") }
+    turn_off(t.down, t.value <= t.lo)
+    turn_off(t.up, t.value >= t.hi)
+    if t.value != was { call(cb, t.value) }
+}
+
+// A square button that shows a glyph, and is called what it does.
+glyph_button(_ctx: ptr, does: string, glyph: string, cb: @keep fn) -> Widget {
+    side = ui_control_height()
+    c = new_control(_ctx, BUTTON, does, side, side, cb)
+    c.glyph = glyph
+    paint_control(c)
+    return c.face
 }
 
 // A check box and what it is of: cb(1) once it is checked, cb(0) when not.

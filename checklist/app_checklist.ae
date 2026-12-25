@@ -9,6 +9,7 @@ exports (open)
 import std.heap
 import ui
 import ui (Widget, vstack, hstack, weight, spacer)
+import sch_core (strings)
 import sch_checklist (*)
 import sch_desktop (*)
 import sch_kit (*)
@@ -50,13 +51,10 @@ build(v: *View) {
             turn_off(v.adds, is_blank(v.draft))
         }
         hstack(0) {
-            for which in ["all", "active", "done"] {
-                word = if which == "all" { "All" } else if which == "active" { "To do" } else { "Done" }
-                one = press(word) callback {
-                    show(l, which)
-                    build(v)
-                }
-                _c = chosen(one, l.shows == which)
+            at = if l.shows == "all" { 0 } else if l.shows == "active" { 1 } else { 2 }
+            segmented(strings(["All", "To do", "Done"]), at) callback |i: int| {
+                show(l, ["all", "active", "done"][i])
+                build(v)
             }
             spacer()
         }

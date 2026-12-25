@@ -1,0 +1,48 @@
+// sch_steps: the rules of two of the kit's controls, from (schevana kits ui):
+// which sides a segmented control's choices join by, and what a stepper makes
+// of what is typed into it. They draw nothing; sch_kit has the controls.
+
+exports (segment_flags, stepper_takes, stepper_typed, stepper_entered, stepper_step)
+
+import std.string
+
+// The flags of the i-th of n choices: each is a segment, and where the style
+// leaves no gap between them they are one group, joined at their inner edges.
+segment_flags(i: int, n: int, gap: int) -> string[] {
+    out = make([]string, 0)
+    out.push("segment")
+    if gap == 0 && i > 0 { out.push("join-left") }
+    if gap == 0 && i < n - 1 { out.push("join-right") }
+    return out
+}
+
+// Whether text, as it is typed, can become a number here: digits, after a
+// minus sign when the range goes below 0.
+stepper_takes(text: string, lo: int) -> bool {
+    from = if lo < 0 && string.length(text) > 0 && text[0] == 45 { 1 } else { 0 }
+    for (i = from; i < string.length(text); i++) {
+        if text[i] < 48 || text[i] > 57 { return false }
+    }
+    return true
+}
+
+// What is typed counts at once if it is a number in range: that number, and
+// whether it does.
+stepper_typed(text: string, lo: int, hi: int) -> (int, bool) {
+    if !stepper_takes(text, lo) { return 0, false }
+    n, bad = string.to_int(text)
+    if bad != "" || n < lo || n > hi { return 0, false }
+    return n, true
+}
+
+stepper_step(n: int, lo: int, hi: int) -> int {
+    return if n < lo { lo } else if n > hi { hi } else { n }
+}
+
+// Return brings what was typed into range; what is no number leaves the
+// value as it was.
+stepper_entered(text: string, lo: int, hi: int, value: int) -> int {
+    if !stepper_takes(text, lo) { return value }
+    n, bad = string.to_int(text)
+    return if bad != "" { value } else { stepper_step(n, lo, hi) }
+}
