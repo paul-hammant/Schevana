@@ -1,0 +1,78 @@
+// sch_checklist: the checklist of Schevana's window-demo, as data: items to
+// do, which of them show, and what Add and Clear done make of them. It opens
+// nothing; the Checklist app shows one.
+//
+//   l = checklist()
+//   add(l, "Water the plants")
+//   set_done(l, 0, true)
+//   show(l, "active")          // all, active or done
+//   for i in shown(l) { ... l.items[i] ... }
+
+exports (Item, Checklist, checklist, is_blank, add, shown, left, set_done, remove_at, clear_done,
+         show, count_line)
+
+import std.heap
+import std.string
+
+struct Item { text: string, done: bool }
+struct Checklist { items: Item[], shows: string }
+
+// The one that the demo begins with.
+checklist() -> *Checklist {
+    l = heap.new(Checklist)
+    l.items = make([]Item, 0)
+    l.shows = "all"
+    l.items.push(Item { text: "Water the plants", done: false })
+    l.items.push(Item { text: "Return the library books", done: true })
+    l.items.push(Item { text: "Call the plumber", done: false })
+    return l
+}
+
+// Whether a text holds nothing but spaces.
+is_blank(text: string) -> bool { return string.length(string.trim(text)) == 0 }
+
+// A new item at the end, still to do; a blank one is none.
+add(l: *Checklist, text: string) -> bool {
+    if is_blank(text) { return false }
+    l.items.push(Item { text: text, done: false })
+    return true
+}
+
+show(l: *Checklist, which: string) { l.shows = which }
+
+// Which of the items show, by their places among them all.
+shown(l: *Checklist) -> int[] {
+    out = make([]int, 0)
+    for (i = 0; i < l.items.len; i++) {
+        done = l.items[i].done
+        if l.shows == "all" || (l.shows == "done") == done { out.push(i) }
+    }
+    return out
+}
+
+// How many are still to do.
+left(l: *Checklist) -> int {
+    n = 0
+    for i in l.items { if !i.done { n = n + 1 } }
+    return n
+}
+
+count_line(l: *Checklist) -> string { return "${left(l)} of ${l.items.len} left" }
+
+set_done(l: *Checklist, at: int, done: bool) {
+    if at < 0 || at >= l.items.len { return }
+    was = l.items[at]
+    l.items[at] = Item { text: was.text, done: done }
+}
+
+remove_at(l: *Checklist, at: int) {
+    kept = make([]Item, 0)
+    for (i = 0; i < l.items.len; i++) { if i != at { kept.push(l.items[i]) } }
+    l.items = kept
+}
+
+clear_done(l: *Checklist) {
+    kept = make([]Item, 0)
+    for i in l.items { if !i.done { kept.push(i) } }
+    l.items = kept
+}

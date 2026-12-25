@@ -47,6 +47,8 @@ APPS = [
      [], [], "demo/sketch.sls"),
     ("widgets", "Widgets", "The whole widget kit on a page, by hand",
      ["controls", "popups", "menus"], ["desktop"], "demo/widgets.sls"),
+    ("checklist", "Checklist", "A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's",
+     [], ["checklist", "desktop"], "window-demo.ss"),
     ("fireflies", "Fireflies", "A game's rules and its drawing, translated",
      ["fireflies"], [], "games/fireflies.sls"),
     ("prism_relay", "Prism Relay", "A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it",

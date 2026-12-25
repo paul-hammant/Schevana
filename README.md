@@ -1,6 +1,6 @@
 # Schevana in Aether
 
-A desktop in one window, its seventeen apps and its seventeen looks, in
+A desktop in one window, its eighteen apps and its seventeen looks, in
 [Aether](https://github.com/aether-lang-dev/aether) on
 [aether-ui](https://github.com/aether-lang-dev/aether-ui): windows that overlap,
 each with its title turned up its left side like a book's spine; two bars, a
@@ -38,6 +38,7 @@ Pavel Uvarov, in Chez Scheme.
 | [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/springies.sls) |
 | [Sketch](sketch/) | 1 | The desktop's builder and nothing else, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/sketch.sls) |
 | [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,730 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls) |
+| [Checklist](checklist/) | 1 | A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's | 4 specs, driven | [window-demo.ss](https://github.com/paul-hammant/Schevana/blob/upstream/window-demo.ss) |
 | [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/fireflies.sls) |
 | [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it | 5,921 lines, 8 specs | [prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls) |
 
@@ -116,7 +117,7 @@ F1 opens the launcher. `build/schevana Life "Boids 3D"` opens those apps, and
 An app runs by itself too, as a program of the host's desktop, with no Schevana
 desktop around it: it fills the window, which has the app's title, in Adwaita's
 look, light or dark as the desktop is, or in the style that `--style` names.
-Ctrl+Q ends it. Schevana's three starters are here:
+Ctrl+Q ends it. Schevana's four starters are here:
 
 ```bash
 build/schevana --app Tasks
@@ -132,6 +133,10 @@ build/schevana --app Tasks
 
 ```bash
 ./rings-demo
+```
+
+```bash
+./window-demo.sh
 ```
 
 ## What is here

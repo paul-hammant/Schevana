@@ -12,7 +12,7 @@
 exports (
     Writing, writing, draws_text, selected_in, put_in, select_all_in,
     on_written_menu, on_passed, on_written, on_written_key, written, write,
-    written_caret, place_caret, rewrite, color_written, writing_widget,
+    on_entered, written_caret, place_caret, rewrite, color_written, writing_widget,
     writing_label, to_the_end
 )
 
@@ -71,6 +71,19 @@ writing(_ctx: ptr, how: string, hint: string, role: string) -> *Writing {
 }
 
 on_written(t: *Writing, cb: @keep fn) { t.text = cb }
+
+// Enter in a field of one line: cb().
+on_entered(t: *Writing, cb: @keep fn) {
+    if t.box != null {
+        on_box_key(t.box) callback |key: string, _mods: int| {
+            if key != "return" { return 0 }
+            call(cb)
+            return 1
+        }
+        return
+    }
+    _s = ui.on_submit(t.native) callback |_text: string| { call(cb) }
+}
 
 // The keys of lines, by Schevana's names, before the text has them: 1 for
 // one that is taken.

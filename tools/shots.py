@@ -114,6 +114,7 @@ SHOTS = [
     ("boids/boids.png", "spine", ["Boids"], "Boids", lambda d: (d.press_in("Boids", "h"), d.wait(4))),
     ("boids3d/boids3d.png", "spine", ["Boids 3D"], "Boids 3D",
      lambda d: (d.press_in("Boids 3D", "h"), d.wait(6))),
+    ("checklist/checklist.png", "adwaita", ["Checklist"], "Checklist", lambda d: d.wait(1)),
     ("clock/clock.png", "spine", ["Clock"], "Clock", lambda d: None),
     ("debug_repl/debug_repl.png", "spine", ["REPL"], "Debug REPL",
      lambda d: (d.run("(define (total xs) (if (null? xs) 0 (+ (car xs) (total (cdr xs)))))",

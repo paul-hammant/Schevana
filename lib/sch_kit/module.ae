@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set
+    field_set, check_row, field_on_enter
 )
 
 import std.heap
@@ -98,6 +98,7 @@ const SLIDER: int = 2
 const CHOICE: int = 3
 const DATE: int = 4
 const RADIO: int = 5
+const CHECK: int = 6
 
 // Room around a control for its focus ring, and beside a slider's track for
 // its knob.
@@ -168,6 +169,7 @@ paint_control(c: *Control) {
             if c.hint != "" { hint = c.hint }
             sch_popups.draw_radio(0.0, 0.0, w, h, flags_of(c), c.label, hint)
         }
+        6 -> { draw_checkbox(0.0, 0.0, w, h, flags_of(c), c.label) }
         _ -> {
             frac = clamp01((c.value - c.lo) / (c.hi - c.lo))
             draw_slider((KNOB - RING) as float, 0.0, w - 2 * (KNOB - RING), h,
@@ -198,6 +200,7 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
                                       3 -> "combobox"
                                       4 -> "button"
                                       5 -> "radio"
+                                      6 -> "checkbox"
                                       _ -> "slider" })
     ui.a11y_label(c.face, label)
     ui.set_focusable(c.face, 1)
@@ -239,7 +242,7 @@ drag_control(c: *Control, phase: int, x: float, y: float) {
 act_on(c: *Control) {
     if c.off { return }
     act = c.act
-    if c.kind == SWITCH {
+    if c.kind == SWITCH || c.kind == CHECK {
         c.on = !c.on
         paint_control(c)
         call(act, if c.on { 1 } else { 0 })
@@ -606,6 +609,20 @@ slide_set(s: Slide, v: float) {
     if c.value == v { return }
     c.value = v
     paint_control(c)
+}
+
+// A check box and what it is of: cb(1) once it is checked, cb(0) when not.
+check_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {
+    w, h = checkbox_size(label)
+    c = new_control(_ctx, CHECK, label, w, h, cb)
+    c.on = on
+    paint_control(c)
+    return c.face
+}
+
+// Enter in a field: cb(), after which the text is whatever cb left there.
+field_on_enter(e: Widget, cb: @keep fn) {
+    on_entered(field_of(e).text, cb)
 }
 
 switch_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {

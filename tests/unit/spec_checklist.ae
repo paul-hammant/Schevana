@@ -1,0 +1,53 @@
+// spec_checklist: the checklist's rules, as Schevana's window-demo has them.
+import std.spec
+import sch_checklist (*)
+
+texts(l: *Checklist) -> string {
+    out = ""
+    for i in shown(l) { out = "${out}[${if l.items[i].done { "x" } else { " " }} ${l.items[i].text}]" }
+    return out
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "a checklist") {
+        spec.it("begins with the demo's three items, one of them done") callback {
+            l = checklist()
+            spec.assert_str_eq(texts(l), "[  Water the plants][x Return the library books][  Call the plumber]", "all three")
+            spec.assert_str_eq(count_line(l), "2 of 3 left", "and how many are left")
+        }
+        spec.it("adds an item to do at the end, but not a blank one") callback {
+            l = checklist()
+            spec.assert_true(add(l, "Buy stamps"), "one with words")
+            spec.assert_true(!add(l, "   "), "not one of spaces")
+            spec.assert_true(!add(l, ""), "nor of nothing")
+            spec.assert_eq(l.items.len, 4, "four now")
+            spec.assert_true(!l.items[3].done && l.items[3].text == "Buy stamps", "the new one, to do")
+        }
+        spec.it("shows all, what is to do, or what is done") callback {
+            l = checklist()
+            show(l, "active")
+            spec.assert_str_eq(texts(l), "[  Water the plants][  Call the plumber]", "to do")
+            show(l, "done")
+            spec.assert_str_eq(texts(l), "[x Return the library books]", "done")
+            set_done(l, 1, false)
+            spec.assert_str_eq(texts(l), "", "nothing done, once that one isn't")
+            show(l, "all")
+            spec.assert_eq(shown(l).len, 3, "but all are still there")
+        }
+        spec.it("checks an item off, removes one, and clears the done ones") callback {
+            l = checklist()
+            set_done(l, 0, true)
+            spec.assert_eq(left(l), 1, "one left")
+            remove_at(l, 2)
+            spec.assert_str_eq(texts(l), "[x Water the plants][x Return the library books]", "the plumber is gone")
+            clear_done(l)
+            spec.assert_str_eq(count_line(l), "0 of 0 left", "and so are the done ones")
+            set_done(l, 5, true)
+            remove_at(l, 5)
+            spec.assert_eq(l.items.len, 0, "and one that isn't there is nobody's")
+        }
+    }
+    return spec.run_summary(fw)
+}

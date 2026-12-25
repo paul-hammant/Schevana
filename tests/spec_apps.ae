@@ -225,6 +225,36 @@ main() {
         }
     }
 
+    spec.describe(fw, "Checklist") {
+        spec.it("adds an item by Enter, checks one off, shows a part, and clears the done ones") callback {
+            launch(["c", "h", "e", "c", "k"])
+            spec.assert_true(shown("2 of 3 left"), "as the demo begins")
+            typed_in = named("New item")
+            uidriver.focus_widget(typed_in)
+            uidriver.post_ok("/widget/${typed_in}/set_text?v=${url.encode("Buy stamps")}", "a new item")
+            press("Return")
+            settle()
+            spec.assert_true(shown("3 of 4 left"), "one more to do")
+            spec.assert_true(named("Buy stamps") != 0, "and it is in the list")
+            uidriver.post_ok("/widget/${named("Water the plants")}/drag?x=8&y=8&dx=0&dy=0", "checked off")
+            settle()
+            spec.assert_true(shown("2 of 4 left"), "one less")
+            uidriver.post_ok("/widget/${named("Done")}/drag?x=8&y=8&dx=0&dy=0", "only the done ones")
+            settle()
+            spec.assert_true(named("Water the plants") != 0 && named("Buy stamps") == 0, "the two that are")
+            uidriver.post_ok("/widget/${named("Clear done")}/drag?x=8&y=8&dx=0&dy=0", "cleared")
+            settle()
+            spec.assert_true(shown("2 of 2 left"), "they are gone")
+            spec.assert_true(shown("Nothing Done Yet"), "and the page says so")
+            uidriver.post_ok("/widget/${named("All")}/drag?x=8&y=8&dx=0&dy=0", "all again")
+            settle()
+            uidriver.post_ok("/widget/${named("Remove Buy stamps")}/drag?x=8&y=8&dx=0&dy=0", "one removed")
+            settle()
+            spec.assert_true(shown("1 of 1 left"), "by its own button")
+            on_spine("Checklist", CLOSE, 0, 0)
+        }
+    }
+
     spec.describe(fw, "Environments") {
         spec.it("forks a sandbox, which has nothing until it is shared") callback {
             launch(["e", "n", "v", "i"])

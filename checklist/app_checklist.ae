@@ -1,0 +1,107 @@
+// app_checklist: Checklist, after Schevana's window-demo.ss: a list of things
+// to do, built with the kit alone. Items are added, checked off, shown all or
+// in part, removed one by one, and the done ones cleared. Schevana runs it as
+// a program of the host's desktop, and so does ./window-demo.sh here; on the
+// desktop it is a window like any other.
+
+exports (open)
+
+import std.heap
+import ui
+import ui (Widget, vstack, hstack, weight, spacer)
+import sch_checklist (*)
+import sch_desktop (*)
+import sch_kit (*)
+import sch_label (*)
+import sch_page (scroll_page)
+
+struct View {
+    pane: *Pane
+    list: *Checklist
+    draft: string
+    adds: Widget        // Add, which is there once there is something to add
+}
+
+open(p: *Pane) {
+    v = heap.new(View)
+    v.pane = p
+    v.list = checklist()
+    v.draft = ""
+    build(v)
+    content(p) {
+        on_look() callback { build(v) }
+    }
+}
+
+// The whole window again, as the list is now: it is short.
+build(v: *View) {
+    ui.clear_children(body(v.pane) as Widget)
+    l = v.list
+    panel(body(v.pane)) {
+        hstack(8) {
+            draft = field("New item", "plain") callback |s: string| {
+                v.draft = s
+                turn_off(v.adds, is_blank(s))
+            }
+            field_grows(draft)
+            if v.draft != "" { field_set(draft, v.draft) }
+            field_on_enter(draft) callback { add_draft(v) }
+            v.adds = primary("Add") callback { add_draft(v) }
+            turn_off(v.adds, is_blank(v.draft))
+        }
+        hstack(0) {
+            for which in ["all", "active", "done"] {
+                word = if which == "all" { "All" } else if which == "active" { "To do" } else { "Done" }
+                one = press(word) callback {
+                    show(l, which)
+                    build(v)
+                }
+                _c = chosen(one, l.shows == which)
+            }
+            spacer()
+        }
+        if shown(l).len == 0 {
+            vstack(6) {
+                weight(1)
+                spacer()
+                heading(if l.shows == "done" { "Nothing Done Yet" } else { "Nothing to Do" })
+                faintly(if l.shows == "done" { "Checked items show here" } else { "Add an item above" })
+                spacer()
+            }
+        } else {
+            vstack(scroll_page() as int, 2) {
+                for i in shown(l) {
+                    at = i
+                    hstack(8) {
+                        check_row(l.items[at].text, l.items[at].done) callback |on: int| {
+                            set_done(l, at, on != 0)
+                            build(v)
+                        }
+                        spacer()
+                        gone = press("×") callback {
+                            remove_at(l, at)
+                            build(v)
+                        }
+                        ui.a11y_label(gone, "Remove ${l.items[at].text}")
+                        _t = tip(gone, "Remove")
+                    }
+                }
+            }
+        }
+        hstack(8) {
+            faintly(count_line(l))
+            spacer()
+            clears = press("Clear done") callback {
+                clear_done(l)
+                build(v)
+            }
+            turn_off(clears, left(l) == l.items.len)
+        }
+    }
+}
+
+add_draft(v: *View) {
+    if !add(v.list, v.draft) { return }
+    v.draft = ""
+    build(v)
+}
