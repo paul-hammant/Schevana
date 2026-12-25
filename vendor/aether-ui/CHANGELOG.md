@@ -792,6 +792,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The driver's `/widgets` stays JSON when a long text is not ASCII.** A
+  widget's text is copied into 1023 bytes, and a copy that ended inside a
+  UTF-8 character went out as it was: the answer was no JSON, and every lookup
+  by a spec found nothing, from the moment a text grew past the cap. The cut
+  character is left out. From Schevana, whose REPL prompts with a λ.
+  `textarea_demo` and its spec show it.
+
 - **GTK4: a real pointer's motion reaches a canvas while the driver is on.**
   Every motion was dropped there, to keep out the one GTK makes of a parked
   pointer after a relayout; now only that one is, so a spec can move a real
