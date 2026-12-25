@@ -11,7 +11,7 @@ exports (
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
-    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end
+    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at
 )
 
 import std.heap
@@ -242,15 +242,23 @@ raise(d: *Desk, id: int) {
 // Brings a window to the front with the keyboard, back on the screen if it
 // was minimized; those that belong to it stay above it. 0 gives the
 // keyboard to none.
-focus_win(d: *Desk, id: int) {
+focus_win(d: *Desk, id: int) { focus_win_at(d, id, true) }
+
+// The window has the keys, and comes to the front with those it owns, unless
+// it is to stay where it is: a press inside one, where the style doesn't raise
+// on a click. One that was minimized comes to the front whatever.
+focus_win_at(d: *Desk, id: int, raises: bool) {
     d.focus = 0
     w = find_win(d, id)
     if w == null { return }
-    if w.state == MINIMIZED { w.state = w.was }
-    raise(d, id)
-    for (i = 1; i < d.next_id; i++) {
-        o = find_win(d, i)
-        if o != null && o.owner == id && is_visible(o) { raise(d, i) }
+    hidden = w.state == MINIMIZED
+    if hidden { w.state = w.was }
+    if raises || hidden {
+        raise(d, id)
+        for (i = 1; i < d.next_id; i++) {
+            o = find_win(d, i)
+            if o != null && o.owner == id && is_visible(o) { raise(d, i) }
+        }
     }
     d.focus = id
 }

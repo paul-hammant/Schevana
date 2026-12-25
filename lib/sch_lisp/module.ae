@@ -2071,20 +2071,25 @@ lists(me: *Turn, e: *Env) {
         }
         return list_of(me, out)
     }
-    give(me, e, "memq", 2, 2) callback |me: *Turn, args: ptr[]| {
-        rest = at(args, 1)
-        while rest.kind == PAIR {
-            if same(rest.head, at(args, 0)) { return rest }
-            rest = rest.tail
+    // (the three kinds of same are one here, as eq?, eqv? and equal? are)
+    for name in ["memq", "memv", "member"] {
+        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+            rest = at(args, 1)
+            while rest.kind == PAIR {
+                if same(rest.head, at(args, 0)) { return rest }
+                rest = rest.tail
+            }
+            return boolean(me, false)
         }
-        return boolean(me, false)
     }
-    give(me, e, "assq", 2, 2) callback |me: *Turn, args: ptr[]| {
-        for p in items(at(args, 1)) {
-            pair = p as *Val
-            if pair.kind == PAIR && same(pair.head, at(args, 0)) { return pair }
+    for name in ["assq", "assv", "assoc"] {
+        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+            for p in items(at(args, 1)) {
+                pair = p as *Val
+                if pair.kind == PAIR && same(pair.head, at(args, 0)) { return pair }
+            }
+            return boolean(me, false)
         }
-        return boolean(me, false)
     }
 }
 

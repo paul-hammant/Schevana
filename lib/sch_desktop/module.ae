@@ -31,7 +31,7 @@ exports (
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
     repaint, close_pane, set_title, focus_pane, launch, open_beside,
-    look_changed, panes, pane_title, pane_app, pane_state, app_names,
+    look_changed, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
@@ -55,7 +55,7 @@ import sch_wm
 import sch_clock
 import sch_frame (*)
 import sch_grid_view (*)
-import sch_look (look, look_text)
+import sch_look (look, look_text, look_number)
 import sch_style (*)
 import sch_menu (*)
 import sch_menus (*)
@@ -83,6 +83,7 @@ struct Desktop {
     menu: Menu          // what is open, on the launcher's canvas
     menu_cid: int
     menu_held: bool
+    blink_from: long    // when the entry that blinks was chosen, in ms; or 0
     menu_at: string     // the box that its canvas was last given
     menu_is: string     // launcher or window
     grid: *GridView     // the launcher, in a style where it is a grid, or null
@@ -504,6 +505,16 @@ find_pane(d: *Desktop, id: int) -> *Pane {
 focused_pane(d: *Desktop) -> *Pane { return find_pane(d, d.desk.focus) }
 
 panes(d: *Desktop) -> ptr[] { return copy_of(d.panes) }
+
+// The same, the one in front first, as Schevana's (windows) has them.
+panes_stacked(d: *Desktop) -> ptr[] {
+    out = make([]ptr, 0)
+    for (k = sch_wm.window_count(d.desk) - 1; k >= 0; k--) {
+        p = find_pane(d, sch_wm.window_at_rank(d.desk, k).id)
+        if p != null { out.push(p as ptr) }
+    }
+    return out
+}
 pane_title(p: *Pane) -> string { return p.win.title }
 pane_app(p: *Pane) -> string { return p.win.app }
 pane_state(p: *Pane) -> string {
@@ -598,11 +609,11 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     p.corner = edge_strip(p, "nwse-resize", 1, 1)
     wire_frame(p)
     name_pane(p)
-    _r = ui.on_click(p.root) callback { focus_pane(p) }
+    _r = ui.on_click(p.root) callback { focus_inside(p) }
     // typing in a window, or a press that a widget of its own takes, brings
     // it forward as a press on it does
     _k = ui.on_focus_change(p.root) callback |inside: int| {
-        if inside != 0 && still_open(d, p) { focus_pane(p) }
+        if inside != 0 && still_open(d, p) { focus_inside(p) }
     }
     d.panes.push(p as ptr)
     settle(p)
@@ -813,10 +824,16 @@ show(d: *Desktop) {
     paint_all(d)
 }
 
-focus_pane(p: *Pane) {
+focus_pane(p: *Pane) { focus_pane_at(p, true) }
+
+// A press on what the window holds, or typing in it: it has the keys, and
+// comes forward where the style raises on a click.
+focus_inside(p: *Pane) { focus_pane_at(p, look_text("raise-on-click") != "no") }
+
+focus_pane_at(p: *Pane, raises: bool) {
     if p.shell.desk.focus == p.win.id && !launcher_open(p.shell) { return }
     close_launcher(p.shell)
-    sch_wm.focus_win(p.shell.desk, p.win.id)
+    sch_wm.focus_win_at(p.shell.desk, p.win.id, raises)
     show(p.shell)
     take_keyboard(p.shell)
 }
@@ -1450,6 +1467,7 @@ close_launcher(d: *Desktop) {
     gone = d.launcher
     d.launcher = NO_WIDGET
     d.grid = null
+    d.blink_from = 0
     // the press that chose from it is still its own
     _t = ui.timer_once(1) callback { ui.detach(gone) }
     take_keyboard(d)
@@ -1534,6 +1552,7 @@ show_menu(d: *Desktop, m: Menu, what: string) {
     d.menu = m
     d.menu_is = what
     d.menu_held = false
+    d.blink_from = 0
     d.menu_at = ""
     d.menu_cid = ui.canvas_create(d.layer as int, 10, 10)
     cid = d.menu_cid
@@ -1582,7 +1601,9 @@ paint_menu(d: *Desktop) {
     push_shift(REACH - box.x, REACH - box.y)
     es = menu_entries(d.menu)
     some_ = d.menu.chosen >= 0 && d.menu.chosen < es.len
-    draw_menu(d.menu, areas, if some_ { "#${d.menu.chosen}" } else { "" },
+    // (one that blinks shows as chosen in every other phase)
+    lit = some_ && (d.blink_from == 0 || blink_shows(now_ms() - d.blink_from))
+    draw_menu(d.menu, areas, if lit { "#${d.menu.chosen}" } else { "" },
               menu_flags(d.menu_held))
     pop_frame()
     ui.canvas_redraw(d.menu_cid)
@@ -1593,7 +1614,7 @@ paint_menu(d: *Desktop) {
 // Chooses the entry at (x, y) of the menu's canvas, if one that can be is
 // there; else none is, and it says so.
 point_menu(d: *Desktop, x: float, y: float) -> bool {
-    if !launcher_open(d) { return false }
+    if !launcher_open(d) || d.blink_from != 0 { return false }
     areas = menu_laid(d)
     px = x - REACH + areas[0].x
     py = y - REACH + areas[0].y
@@ -1620,15 +1641,38 @@ point_menu(d: *Desktop, x: float, y: float) -> bool {
 choose(d: *Desktop) {
     es = menu_entries(d.menu)
     i = d.menu.chosen
-    if i < 0 || i >= es.len || !es[i].ready { return }
+    if i < 0 || i >= es.len || !es[i].ready || d.blink_from != 0 { return }
     act = es[i].act
+    if look_number("menu-blink") as int > 0 {
+        d.blink_from = now_ms()
+        blink(d, d.launcher, act)
+        return
+    }
     close_launcher(d)
     call(act)
+}
+
+// Shows the blink's phase, and comes back for the next, until it has blinked
+// as often as the style says: then the menu closes and act runs. A menu that
+// was closed meanwhile does nothing more.
+blink(d: *Desktop, menu: Widget, act: @keep fn) {
+    if d.launcher != menu || d.blink_from == 0 { return }
+    ms = now_ms() - d.blink_from
+    if blink_is_over(ms, look_number("menu-blink") as int) {
+        d.blink_from = 0
+        close_launcher(d)
+        call(act)
+        return
+    }
+    paint_menu(d)
+    _t = ui.timer_once(blink_wait(ms)) callback { blink(d, menu, act) }
 }
 
 // The keys while a menu is open are all the menu's.
 menu_key(d: *Desktop, k: string) {
     m = d.menu
+    // (nothing more is chosen while one blinks)
+    if d.blink_from != 0 && k != "escape" { return }
     match k {
         "escape" -> {
             close_launcher(d)

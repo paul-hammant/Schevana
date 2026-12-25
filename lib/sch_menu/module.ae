@@ -9,6 +9,7 @@ exports (
     draw_entry_icon, is_ready, menu_label_text, menu_label_key,
     menu_label_width, menu_key_font, menu_snap, menu_ink, menu_hint,
     ends_with, screen_w, screen_h, desktop_rect, clamped, menu_move, menu_type,
+    blink_shows, blink_is_over, blink_wait, BLINK_MS,
     menu_flags
 )
 
@@ -189,6 +190,15 @@ menu_move(m: Menu, step: int) -> int {
     }
     return -1
 }
+
+// A chosen entry blinks before its action runs, where the style has it blink:
+// phases of 60 ms each, off, on, off, on, twice as many as it blinks. These
+// say, so long after it was chosen, whether it shows as chosen, whether the
+// blinking is over, and how long until the next phase.
+const BLINK_MS: int = 60
+blink_shows(ms: long) -> bool { return (ms / BLINK_MS) % 2 == 1 }
+blink_is_over(ms: long, times: int) -> bool { return ms / BLINK_MS >= 2 * times }
+blink_wait(ms: long) -> int { return (BLINK_MS - ms % BLINK_MS) as int }
 
 // The menu with s typed after what it has, or the last letter gone for "",
 // and its first entry chosen.

@@ -1,0 +1,49 @@
+// spec_menu: a menu as data: which entry is chosen next, and how a chosen one
+// blinks.
+import std.spec
+import sch_menu (*)
+
+three() -> Menu {
+    items = make([]Entry, 0)
+    items.push(entry("Open", "", || { }))
+    items.push(separator())
+    items.push(entry("Close", "", || { }))
+    return menu_of(0.0, 0.0, items, false)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "the entry chosen next") {
+        spec.it("passes by a line, and goes round") callback {
+            m = three()
+            m.chosen = menu_move(m, 1)
+            spec.assert_eq(m.chosen, 2, "over the line")
+            m.chosen = menu_move(m, 1)
+            spec.assert_eq(m.chosen, 0, "round to the first")
+            spec.assert_eq(menu_move(m, -1), 2, "and back")
+        }
+    }
+    spec.describe(fw, "a chosen entry that blinks") {
+        spec.it("is off, then on, a phase of 60 ms each") callback {
+            shown = ""
+            for ms in [0, 59, 60, 119, 120, 180, 239] {
+                shown = "${shown}${if blink_shows(ms as long) { "#" } else { "." }}"
+            }
+            spec.assert_str_eq(shown, "..##.##", "at 0, 59, 60, 119, 120, 180 and 239 ms")
+        }
+        spec.it("is over after two phases for each time it blinks") callback {
+            spec.assert_true(!blink_is_over(119, 1), "once: not at 119 ms")
+            spec.assert_true(blink_is_over(120, 1), "but at 120")
+            spec.assert_true(!blink_is_over(359, 3), "3 times: not at 359 ms")
+            spec.assert_true(blink_is_over(360, 3), "but at 360")
+            spec.assert_true(blink_is_over(0, 0), "and at once where it doesn't blink")
+        }
+        spec.it("says how long its phase still lasts") callback {
+            spec.assert_eq(blink_wait(0), 60, "all of it")
+            spec.assert_eq(blink_wait(45), 15, "the rest")
+            spec.assert_eq(blink_wait(60), 60, "the next one's all")
+        }
+    }
+    return spec.run_summary(fw)
+}

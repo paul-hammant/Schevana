@@ -19,6 +19,24 @@ schevana_desk() -> (*Desk, *Win, *Win) {
 main() {
     fw = spec.init()
 
+    spec.describe(fw, "a press inside a window") {
+        spec.it("gives it the keys, and brings it forward only where the style raises") callback {
+            d, clock, repl = schevana_desk()
+            spec.assert_eq(window_at_rank(d, 1).id, repl.id, "the REPL is in front")
+            focus_win_at(d, clock.id, false)
+            spec.assert_eq(d.focus, clock.id, "the keys are the Clock's")
+            spec.assert_eq(window_at_rank(d, 1).id, repl.id, "behind the REPL still")
+            focus_win_at(d, clock.id, true)
+            spec.assert_eq(window_at_rank(d, 1).id, clock.id, "in front where it raises")
+        }
+        spec.it("brings one that was minimized forward whatever") callback {
+            d, clock, repl = schevana_desk()
+            minimize(d, clock.id)
+            focus_win_at(d, clock.id, false)
+            spec.assert_true(is_visible(clock), "it shows")
+            spec.assert_eq(window_at_rank(d, 1).id, clock.id, "in front")
+        }
+    }
     spec.describe(fw, "a drag") {
         spec.it("takes the window along where the style drags it live") callback {
             d, clock, _repl = schevana_desk()

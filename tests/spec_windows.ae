@@ -199,6 +199,34 @@ main() {
         }
     }
 
+    spec.describe(fw, "a press inside a window") {
+        spec.it("brings it forward, but only gives it the keys where the style doesn't raise") callback {
+            // a third window, so that the REPL's coming forward for a form
+            // leaves the order of the other two to tell: the Clock before Tasks
+            run_form("(tasks)")
+            settle()
+            on_spine("Clock", TITLE, 0, 0)
+            // (the driver gives a text's first thousand bytes, so it begins anew)
+            run_form("'ready")
+            press("ctrl%2BL")
+            run_form("(define (two l) (filter (lambda (t) (member t '(\"Clock\" \"Tasks\"))) l))")
+            run_form("(override! 'raise-on-click #f)")
+            uidriver.post_ok("/widget/${pane("Tasks")}/click", "a press inside Tasks")
+            settle()
+            on_spine("REPL — /", TITLE, 0, 0)
+            run_form("(cons 'stays (two (map window-title (windows))))")
+            spec.assert_contains(said(), "(stays \"Clock\" \"Tasks\")", "Tasks stays behind the Clock")
+            run_form("(override! 'raise-on-click)")
+            uidriver.post_ok("/widget/${pane("Tasks")}/click", "a press inside Tasks")
+            settle()
+            on_spine("REPL — /", TITLE, 0, 0)
+            run_form("(cons 'comes (two (map window-title (windows))))")
+            spec.assert_contains(said(), "(comes \"Tasks\" \"Clock\")", "now it came before it")
+            run_form("(close-window! (find-window 'tasks))")
+            settle()
+        }
+    }
+
     spec.describe(fw, "a style that drags an outline") {
         spec.it("puts the window where the drag ended, by its title or its corner") callback {
             run_form("(set-style! 'draft)")
@@ -366,6 +394,27 @@ main() {
             press("Return")
             settle()
             spec.assert_str_eq(box(pane("Rings")), was, "restored")
+        }
+        spec.it("blinks what was chosen before doing it, where the style is told to") callback {
+            run_form("(override! 'menu-blink 8)")
+            at = 8 + 216 * (windows_open() - 1) + 20
+            was = box(pane("Rings"))
+            uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "right click")
+            settle()
+            // eight times is 960 ms, of which a key takes 120
+            press("Return")
+            spec.assert_true(named_like("Menu") != 0, "the menu is still there")
+            spec.assert_str_eq(box(pane("Rings")), was, "and nothing is done yet")
+            sleep(1200)
+            settle()
+            spec.assert_eq(named_like("Menu"), 0, "then it closes")
+            spec.assert_eq(f(pane("Rings"), "w"), 1200, "and does it")
+            run_form("(override! 'menu-blink)")
+            uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "again")
+            settle()
+            press("Return")
+            settle()
+            spec.assert_str_eq(box(pane("Rings")), was, "at once, without")
         }
     }
     return spec.run_summary(fw)
