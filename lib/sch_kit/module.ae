@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page
 )
 
 import std.heap
@@ -29,7 +29,8 @@ import sch_look (look_text, look)
 import sch_draw (text_width)
 import sch_menu (Entry, separator)
 import sch_menu
-import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height)
+import sch_frame (region_named, flag_glyph, ui_glyph_size, ui_control_height, ui_draw_glyph,
+                  mark_ink)
 import sch_frame (theme)
 import sch_boards
 import sch_tables
@@ -695,6 +696,38 @@ glyph_button(_ctx: ptr, does: string, glyph: string, cb: @keep fn) -> Widget {
     c.glyph = glyph
     paint_control(c)
     return c.face
+}
+
+// What a view shows when it has nothing to show: a glyph, faint, over a title
+// and a line about it, in the middle of the room it is given. A compact one's
+// glyph is smaller.
+status_page(_ctx: ptr, glyph: string, title: string, about: string, compact: bool) -> Widget {
+    side = if compact { 48 } else { 64 }
+    page = vstack(_ctx, 6)
+    ui.style_weight(page, 1)
+    _a = spacer(page as int)
+    row = hstack(page as int, 0)
+    _l = spacer(row as int)
+    cid = ui.canvas_create(row as int, side, side)
+    _r = spacer(row as int)
+    ui.a11y_label(ui.canvas_widget(cid), title)
+    ui.canvas_on_resize(cid) callback |_w: float, _h: float| { paint_glyph(cid, side, glyph) }
+    paint_glyph(cid, side, glyph)
+    for words in [title, about] {
+        if words == "" { continue }
+        line = hstack(page as int, 0)
+        _b = spacer(line as int)
+        if words == title { _t = heading(line as int, words) } else { _d = faintly(line as int, words) }
+        _e = spacer(line as int)
+    }
+    _z = spacer(page as int)
+    return page
+}
+
+paint_glyph(cid: int, side: int, glyph: string) {
+    _p = painting(cid)
+    ui_draw_glyph(0.0, 0.0, side as float, side as float, [mark_ink(ink("text-faint"))], glyph)
+    ui.canvas_redraw(cid)
 }
 
 // A check box and what it is of: cb(1) once it is checked, cb(0) when not.

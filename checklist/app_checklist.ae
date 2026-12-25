@@ -59,13 +59,10 @@ build(v: *View) {
             spacer()
         }
         if shown(l).len == 0 {
-            vstack(6) {
-                weight(1)
-                spacer()
-                heading(if l.shows == "done" { "Nothing Done Yet" } else { "Nothing to Do" })
-                faintly(if l.shows == "done" { "Checked items show here" } else { "Add an item above" })
-                spacer()
-            }
+            none_done = l.shows == "done"
+            status_page(if none_done { "check" } else { "edit" },
+                        if none_done { "Nothing Done Yet" } else { "Nothing to Do" },
+                        if none_done { "Checked items show here" } else { "Add an item above" }, true)
         } else {
             vstack(scroll_page() as int, 2) {
                 for i in shown(l) {

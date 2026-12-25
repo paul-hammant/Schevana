@@ -55,7 +55,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_checklist` has the rules. The desktop spec adds an item by Enter, checks one off, shows the done ones, clears them and removes one; another drives an app alone. Schevana's has an icon on the empty page and a round button to remove an item; here the page is words and the button a plain one.
+`spec_checklist` has the rules. The desktop spec adds an item by Enter, checks one off, shows the done ones, clears them and removes one; another drives an app alone. Schevana's removes an item by a round button with a cross; here it is a plain one.
 
 ## The picture
 
