@@ -66,7 +66,7 @@ gpu() {
 desktop() {
   ./build.sh --driver >/dev/null || { fail "building schevana"; return; }
   # each drives a desktop of its own
-  each desktop windows:$port apps:$((port + 1)) || fail desktop
+  each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -94,10 +94,13 @@ if [ "$1" = --one ]; then
       [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
         screen="xvfb-run -a -s '-screen 0 1600x1000x24'"
       rm -f $out/look_$name $out/look_$name.prev   # what a run before kept
+      # the desktop with two apps; or one app alone, as a program of the host's
+      starts="Clock REPL"
+      [ $name = host ] && starts="--app Tasks"
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
-        $out/driven Clock REPL" >$out/desktop_$name.log 2>&1 &
+        $out/driven $starts" >$out/desktop_$name.log 2>&1 &
       log=$out/spec_$name.log
       AETHER_UI_TEST_PORT=$port ae run tests/spec_$name.ae \
         --lib vendor/aether-ui/tests/lib --lib tests/lib >"$log" 2>&1

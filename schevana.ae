@@ -3,14 +3,18 @@
 //   schevana              opens the Clock and the REPL
 //   schevana Life Rings   opens those apps instead
 //   schevana --style mac  begins in another style, and may name apps too
+//   schevana --app Rings  is that app alone, as a program of the host's desktop:
+//                         it fills the window, in the host's look (Adwaita's,
+//                         light or dark as the desktop is) or in --style's
 //
-// It begins in the look it was last in (sch_saved).
+// The desktop begins in the look it was last in (sch_saved).
 
 import std.os
+import std.string
 import sch_desktop (*)
 import sch_clock
 import sch_saved (saved_look, save_look)
-import ui (timer_once)
+import ui (timer_once, is_dark_mode)
 import sch_core (seed_random)
 import clock.app_clock
 import boids.app_boids
@@ -30,44 +34,115 @@ import debug_repl.app_debug_repl
 import pipeline.app_pipeline
 import widgets.app_widgets
 
+struct Known { title: string, w: int, h: int }
+
+// The apps, and how big each one's window begins.
+known() -> Known[] {
+    out = make([]Known, 0)
+    out.push(Known { title: "Clock", w: 230, h: 260 })
+    out.push(Known { title: "REPL", w: 660, h: 440 })
+    out.push(Known { title: "Tasks", w: 1100, h: 640 })
+    out.push(Known { title: "Boids", w: 760, h: 520 })
+    out.push(Known { title: "Boids 3D", w: 760, h: 546 })
+    out.push(Known { title: "Life", w: 720, h: 466 })
+    out.push(Known { title: "Springies", w: 760, h: 546 })
+    out.push(Known { title: "Rings", w: 720, h: 480 })
+    out.push(Known { title: "Sketch", w: 560, h: 380 })
+    out.push(Known { title: "Fireflies", w: 640, h: 480 })
+    out.push(Known { title: "Prism Relay", w: 630, h: 520 })
+    out.push(Known { title: "Settings", w: 860, h: 620 })
+    out.push(Known { title: "Monitor", w: 720, h: 480 })
+    out.push(Known { title: "Pipeline", w: 760, h: 500 })
+    out.push(Known { title: "Environments", w: 860, h: 540 })
+    out.push(Known { title: "Debug REPL", w: 600, h: 460 })
+    out.push(Known { title: "Widgets", w: 640, h: 520 })
+    return out
+}
+
+open_app(title: string, p: *Pane) {
+    match title {
+        "Clock" -> { app_clock.open(p) }
+        "REPL" -> { app_repl.open(p) }
+        "Tasks" -> { app_tasks.open(p) }
+        "Boids" -> { app_boids.open(p) }
+        "Boids 3D" -> { app_boids3d.open(p) }
+        "Life" -> { app_life.open(p) }
+        "Springies" -> { app_springies.open(p) }
+        "Rings" -> { app_rings.open(p) }
+        "Sketch" -> { app_sketch.open(p) }
+        "Fireflies" -> { app_fireflies.open(p) }
+        "Prism Relay" -> { app_prism_relay.open(p) }
+        "Settings" -> { app_settings.open(p) }
+        "Monitor" -> { app_monitor.open(p) }
+        "Pipeline" -> { app_pipeline.open(p) }
+        "Environments" -> { app_environments.open(p) }
+        "Debug REPL" -> { app_debug_repl.open(p) }
+        _ -> { app_widgets.open(p) }
+    }
+}
+
+// The app that --app names, by its title in any case; "" for none of them.
+known_title(name: string) -> string {
+    for k in known() { if string.to_lower(k.title) == string.to_lower(name) { return k.title } }
+    return ""
+}
+
 main() {
     seed_random(sch_clock.ms_now())
-    wrong = saved_look()
-    if wrong != "" { println("schevana: the look that was kept: ${wrong}") }
-    desktop("Schevana", 1200, 800) {
-        // soon, and once for a slider that is dragged
-        on_look_change() callback {
-            _t = timer_once(500) callback { _e = save_look() }
-        }
-        app("Clock", 230, 260) callback |p: *Pane| { app_clock.open(p) }
-        app("REPL", 660, 440) callback |p: *Pane| { app_repl.open(p) }
-        app("Tasks", 1100, 640) callback |p: *Pane| { app_tasks.open(p) }
-        app("Boids", 760, 520) callback |p: *Pane| { app_boids.open(p) }
-        app("Boids 3D", 760, 546) callback |p: *Pane| { app_boids3d.open(p) }
-        app("Life", 720, 466) callback |p: *Pane| { app_life.open(p) }
-        app("Springies", 760, 546) callback |p: *Pane| { app_springies.open(p) }
-        app("Rings", 720, 480) callback |p: *Pane| { app_rings.open(p) }
-        app("Sketch", 560, 380) callback |p: *Pane| { app_sketch.open(p) }
-        app("Fireflies", 640, 480) callback |p: *Pane| { app_fireflies.open(p) }
-        app("Prism Relay", 630, 520) callback |p: *Pane| { app_prism_relay.open(p) }
-        app("Settings", 860, 620) callback |p: *Pane| { app_settings.open(p) }
-        app("Monitor", 720, 480) callback |p: *Pane| { app_monitor.open(p) }
-        app("Pipeline", 760, 500) callback |p: *Pane| { app_pipeline.open(p) }
-        app("Environments", 860, 540) callback |p: *Pane| { app_environments.open(p) }
-        app("Debug REPL", 600, 460) callback |p: *Pane| { app_debug_repl.open(p) }
-        app("Widgets", 640, 520) callback |p: *Pane| { app_widgets.open(p) }
-        first = 1
-        if os.args_count() > 2 && os.args_get(1) == "--style" {
-            begins_in(os.args_get(2))
-            first = 3
-        }
-        if os.args_count() > first {
-            for (i = first; i < os.args_count(); i++) {
-                starts(os.args_get(i), -1, -1)
-            }
+    style = ""
+    one = ""
+    names = make([]string, 0)
+    for (i = 1; i < os.args_count(); i++) {
+        word = os.args_get(i)
+        if (word == "--style" || word == "--app") && i + 1 < os.args_count() {
+            if word == "--style" { style = os.args_get(i + 1) } else { one = os.args_get(i + 1) }
+            i = i + 1
         } else {
-            starts("Clock", 930, 32)
-            starts("REPL", -1, -1)
+            names.push(word)
+        }
+    }
+    wide = 1200
+    high = 800
+    title = "Schevana"
+    if one != "" {
+        title = known_title(one)
+        if title == "" {
+            println("schevana: no app ${one}")
+            exit(2)
+        }
+        for k in known() {
+            if k.title == title {
+                wide = k.w
+                high = k.h
+            }
+        }
+    } else {
+        wrong = saved_look()
+        if wrong != "" { println("schevana: the look that was kept: ${wrong}") }
+    }
+    desktop(title, wide, high) {
+        for k in known() {
+            name = k.title
+            app(name, k.w, k.h) callback |p: *Pane| { open_app(name, p) }
+        }
+        if one != "" {
+            // the host's look, and nothing of it is kept
+            alone()
+            begins_in(if style == "" { "adwaita" } else { style })
+            if style == "" && is_dark_mode() == 1 { use_palette("adwaita-dark") }
+            starts(title, -1, -1)
+        } else {
+            // soon, and once for a slider that is dragged
+            on_look_change() callback {
+                _t = timer_once(500) callback { _e = save_look() }
+            }
+            if style != "" { begins_in(style) }
+            if names.len > 0 {
+                for n in names { starts(n, -1, -1) }
+            } else {
+                starts("Clock", 930, 32)
+                starts("REPL", -1, -1)
+            }
         }
     }
 }

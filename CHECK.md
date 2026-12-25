@@ -26,8 +26,8 @@ From the bottom of the pyramid up:
   our digits, and one pixel in a hundred by more, where a paint changes at once.
   Where there is no GPU it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
-  each with a desktop of its own, side by side. They have a clipboard of their
-  own too, never the machine's.
+  each with a desktop of its own, and one of an app that runs alone, side by
+  side. They have a clipboard of their own too, never the machine's.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.
@@ -97,6 +97,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   of a second on any screen.
 - Pipeline has a window's records, not the whole screen's, and no GPU to look
   into: no costs by drawer, no refreshes, no memory.
+- An app that runs alone (`--app`) is in the toolkit's window, whose title bar
+  is the host's on every desktop; Schevana draws its own where the host draws
+  none. The window may be made smaller than the app needs.
 - A file is picked in the toolkit's own dialog, not in Schevana's, which the
   styles draw. F12 saves no picture of the screen, as nothing here hands an app
   one. A window whose handler fails takes the program with it, where Schevana

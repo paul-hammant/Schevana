@@ -1,0 +1,45 @@
+// spec_host: one app alone, as a program of the host's desktop: schevana --app
+// Tasks. It has the toolkit's window to itself.
+
+import std.spec
+import std.json
+import uidriver
+import driving (*)
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(700)
+
+    spec.describe(fw, "an app alone") {
+        spec.it("gives the window its title and its size") callback {
+            v, _e = json.parse(uidriver.get_body("/windows"))
+            w = json.json_array_get_raw(v, 0)
+            spec.assert_str_eq(uidriver.field_str(w, "title"), "Tasks", "the title")
+            spec.assert_eq(uidriver.field_int(w, "w"), 1100, "as wide as Tasks begins")
+        }
+        spec.it("fills it, with no frame, no bars and no other window") callback {
+            tasks = pane("Tasks")
+            content = named("Content of Tasks")
+            spec.assert_eq(f(tasks, "x"), 0, "from the left edge")
+            spec.assert_eq(f(tasks, "w"), 1100, "to the right one")
+            spec.assert_str_eq("${f(content, "x")} ${f(content, "y")}", "${f(tasks, "x")} ${f(tasks, "y")}",
+                               "what Tasks shows begins where the window does")
+            spec.assert_true(f(content, "w") >= f(tasks, "w"), "and is as wide: no frame takes of it")
+            spec.assert_eq(windows_open(), 1, "and it is the only one")
+        }
+        spec.it("is the app as it is on the desktop") callback {
+            spec.assert_true(search_field() != 0, "with its search field")
+            spec.assert_true(named("+ New task") != 0, "and its buttons")
+        }
+        spec.it("has no launcher, and ends with Ctrl+Q") callback {
+            press("F1")
+            settle()
+            spec.assert_eq(menus_open(), 0, "F1 opens nothing")
+            uidriver.post_ok("/window/key?combo=ctrl%2BQ&real=1", "Ctrl+Q")
+            sleep(800)
+            spec.assert_str_eq(uidriver.get_body("/widgets"), "", "the program is gone")
+        }
+    }
+    return spec.run_summary(fw)
+}

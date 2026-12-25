@@ -31,7 +31,7 @@ exports (
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
     repaint, close_pane, set_title, focus_pane, launch, open_beside,
-    look_changed, ring_bell, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
+    look_changed, ring_bell, alone, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
@@ -102,6 +102,7 @@ struct Desktop {
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
     outline: Widget     // where a drag would put a window, over everything
+    alone: bool         // one app has the toolkit's window to itself (see alone)
     icons: ptr[]        // the minimized windows' icons, where they stand as icons
     flash: Widget       // the bell's, over everything, until flash_ends (ms)
     flash_ends: long
@@ -200,6 +201,28 @@ starts(_ctx: ptr, title: string, x: int, y: int) {
     d.begin_y.push(y)
 }
 
+// The desktop is one app's, as a program of the host's desktop is (Schevana's
+// kits host): the app that starts fills the toolkit's window, which is titled
+// as it is, with no frame of ours, no bars and no launcher; closing it, Ctrl+Q
+// or Ctrl+W ends the program.
+alone(_ctx: ptr) {
+    d = _ctx as *Desktop
+    d.alone = true
+}
+
+// The bars' heights: the style's, or none where one app has it all.
+bar_heights(d: *Desktop) {
+    d.top_h = if d.alone { 0 } else { topbar_height() }
+    d.bar_h = if d.alone { 0 } else { taskbar_height() }
+}
+
+// How much of a window is its frame.
+insets_of(d: *Desktop, win: Frame) -> (float, float, float, float) {
+    if d.alone { return 0.0, 0.0, 0.0, 0.0 }
+    l, t, r, b = frame_insets(win)
+    return l, t, r, b
+}
+
 // The style that the windows' frames begin with.
 begins_in(_ctx: ptr, name: string) {
     if !use_style(name) { panic("no style ${name}") }
@@ -248,8 +271,7 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
         }
         _f = ui.fill_width(ui.canvas_widget(d.top))
         _g = ui.fill_width(ui.canvas_widget(d.bar))
-        d.top_h = topbar_height()
-        d.bar_h = taskbar_height()
+        bar_heights(d)
         d.desk = sch_wm.new_desk(0, 0, w, h - d.top_h - d.bar_h, 0)
         size_bars(d)
         measure_frame(d)
@@ -270,6 +292,10 @@ begin(d: *Desktop) {
         if p != null && d.begin_x[i] >= 0 {
             move_pane(p, d.begin_x[i], d.begin_y[i])
         }
+        if p != null && d.alone {
+            ui.set_window_title(1, p.win.title)
+            maximize_pane(p)
+        }
     }
     paint_bars(d)
 }
@@ -280,6 +306,14 @@ listen(d: *Desktop) {
         sch_wm.resize_desk(d.desk, 0, 0, w as int, h as int)
         paint_wall(d)
         for p in d.panes { settle(p as *Pane) }
+    }
+    if d.alone {
+        // no wallpaper shows there, and the app is as big as the window is
+        ui.set_hidden(ui.canvas_widget(d.wall), 1)
+        ui.window_on_resize(1) callback |w: int, h: int| {
+            sch_wm.resize_desk(d.desk, 0, 0, w, h)
+            for p in d.panes { settle(p as *Pane) }
+        }
     }
     ui.canvas_on_resize(d.top) callback |_w: float, _h: float| { paint_top(d) }
     ui.canvas_on_resize(d.bar) callback |_w: float, _h: float| { paint_bar(d) }
@@ -389,6 +423,11 @@ is_typing() -> bool { return has_int(ui.focused_widget() as int, fields) }
 // The keys that are the desktop's whatever has the keyboard, a text field
 // too, which would keep them for itself.
 desktop_shortcuts(d: *Desktop) {
+    if d.alone {
+        ui.shortcut("Ctrl+Q") callback { ui.app_quit() }
+        ui.shortcut("Ctrl+W") callback { ui.app_quit() }
+        return
+    }
     ui.shortcut("Ctrl+Tab") callback { next_pane(d) }
     ui.shortcut("Ctrl+Shift+W") callback {
         p = focused_pane(d)
@@ -411,7 +450,7 @@ desktop_shortcuts(d: *Desktop) {
 desktop_key(d: *Desktop, key: string, mods: int) {
     k = key_name(key)
     held = mods & (SHIFT | CTRL)
-    if k == "f1" {
+    if k == "f1" && !d.alone {
         toggle_launcher(d)
     } else if launcher_open(d) {
         if (held & CTRL) != 0 { return }
@@ -587,7 +626,7 @@ frame_of(p: *Pane) -> Frame {
 measure_frame(d: *Desktop) {
     plain = Frame { app: "", title: "", w: 400.0, h: 300.0, maximized: false,
                     covered: false, pop_up: false, icon: false }
-    l, t, r, b = frame_insets(plain)
+    l, t, r, b = insets_of(d, plain)
     sch_wm.set_frame(d.desk, l as int, t as int, r as int, b as int)
 }
 
@@ -613,6 +652,10 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     p.right = edge_strip(p, "ew-resize", 1, 0)
     p.bottom = edge_strip(p, "ns-resize", 0, 1)
     p.corner = edge_strip(p, "nwse-resize", 1, 1)
+    if d.alone {
+        // the host's window is what is resized
+        for strip in [p.right, p.bottom, p.corner] { ui.set_hidden(strip, 1) }
+    }
     wire_frame(p)
     name_pane(p)
     _r = ui.on_click(p.root) callback { focus_inside(p) }
@@ -945,7 +988,7 @@ put_pane(p: *Pane) {
 settle(p: *Pane) {
     w = p.win.w
     h = p.win.h
-    l, t, r, b = frame_insets(frame_of(p))
+    l, t, r, b = insets_of(p.shell, frame_of(p))
     cw = imax(1, w - (l + r) as int)
     ch = imax(1, h - (t + b) as int)
     _w = ui.set_width(p.root, w)
@@ -1038,6 +1081,10 @@ take_keyboard(d: *Desktop) {
 close_pane(p: *Pane) {
     d = p.shell
     if sch_wm.close_win(d.desk, p.win.id).len > 0 { forget_closed(d) }
+    if d.alone && d.panes.len == 0 {
+        ui.app_quit()
+        return
+    }
     show(d)
     take_keyboard(d)
 }
@@ -1155,7 +1202,7 @@ surface_over(_ctx: ptr, below: fn, paint: @keep fn) {
 }
 
 surface_in(p: *Pane, _ctx: ptr, paint: @keep fn) {
-    l, t, r, b = frame_insets(frame_of(p))
+    l, t, r, b = insets_of(p.shell, frame_of(p))
     w = p.win.w - (l + r) as int
     h = p.win.h - (t + b) as int
     p.canvas = ui.canvas_create(_ctx, w, h)
@@ -1252,8 +1299,8 @@ paint_pane(p: *Pane) {
     _c = painting(p.canvas)
     // a window's corners may be round, and what it draws is not
     win = frame_of(p)
-    l, t, _r, _b = frame_insets(win)
-    push_clip(-l, -t, win.w, win.h, frame_radius(win))
+    l, t, _r, _b = insets_of(p.shell, win)
+    push_clip(-l, -t, win.w, win.h, if p.shell.alone { 0.0 } else { frame_radius(win) })
     draw = p.paint
     call(draw, p.cw, p.ch)
     pop_frame()
@@ -1341,6 +1388,15 @@ paint_wall(d: *Desktop) {
 // lies under the content on the canvas behind, and the rest on the one over.
 paint_frame(p: *Pane) {
     win = frame_of(p)
+    if p.shell.alone {
+        // no frame, but the window's own color under what it shows
+        _b = painting(p.back)
+        fill_box(REACH as float, REACH as float, win.w, win.h, ink("window-bg"))
+        ui.canvas_redraw(p.back)
+        _v = painting(p.over)
+        ui.canvas_redraw(p.over)
+        return
+    }
     focused = p.shell.desk.focus == p.win.id
     at = REACH as float
     _c = painting(p.back)
@@ -1393,11 +1449,11 @@ over(d: *Desktop, bar: string, what: string) {
 
 // The bars' heights are the style's; a style may have no top bar.
 size_bars(d: *Desktop) {
-    d.top_h = topbar_height()
-    d.bar_h = taskbar_height()
+    bar_heights(d)
     ui.canvas_size(d.top, d.desk.w, imax(1, d.top_h))
-    ui.canvas_size(d.bar, d.desk.w, d.bar_h)
+    ui.canvas_size(d.bar, d.desk.w, imax(1, d.bar_h))
     ui.set_hidden(ui.canvas_widget(d.top), if d.top_h == 0 { 1 } else { 0 })
+    ui.set_hidden(ui.canvas_widget(d.bar), if d.bar_h == 0 { 1 } else { 0 })
 }
 
 // Tells the bars what they show: the windows, and the strip each is in.

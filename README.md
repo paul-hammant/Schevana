@@ -113,6 +113,27 @@ F1 opens the launcher. `build/schevana Life "Boids 3D"` opens those apps, and
 `(set-style! 'genera)` at the REPL, changes it at any time. The look is kept in
 `~/.schevana-in-aether`; `SCHEVANA_LOOK` names another file, or `none`.
 
+An app runs by itself too, as a program of the host's desktop, with no Schevana
+desktop around it: it fills the window, which has the app's title, in Adwaita's
+look, light or dark as the desktop is, or in the style that `--style` names.
+Ctrl+Q ends it. Schevana's three starters are here:
+
+```bash
+build/schevana --app Tasks
+```
+
+```bash
+./prism-relay --style genera
+```
+
+```bash
+./game-demo
+```
+
+```bash
+./rings-demo
+```
+
 ## What is here
 
 | Path | What it is |
