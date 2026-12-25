@@ -100,12 +100,6 @@ What has been fixed is taken out: the history of this file has it.
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn
   field can't be read aloud or edited by a screen reader's keys.
-- The pointer's real motion is ignored while the driver is on, so what follows
-  it (hover, a drag) can be driven only through the canvas's own routes.
-- The driver can't double-click a canvas: `/widget/{id}/double_click` answers
-  `{"fired":false}`, as it looks only for `on_double_click`, and
-  `/canvas/{id}/double_click` is an unknown action. So what a double click on a
-  window's title does has no check.
 - An app can't be drawn bigger or smaller than the desktop's own scale, as
   Schevana's Settings lets one choose from 100% to 300%.
 
