@@ -28,7 +28,7 @@ exports (
     children_of, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
     sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
     begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
-    later, call_later, wait_until, then, float_text
+    later, call_later, wait_until, then, float_text, fail_hard
 )
 
 import std.heap
@@ -49,6 +49,7 @@ const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
 const MACRO: int = 10     // head: its literals; tail: its rules
+const CONT: int = 11      // a continuation: kept is what the machine was in the middle of
 
 // A value. A number is a float that knows whether it is whole. A heap that
 // knows what was made on it (keeps) is swept (see sweep); on another, a value is
@@ -62,6 +63,7 @@ struct Val {
     tail: *Val
     env: *Env
     run: fn
+    kept: ptr           // a continuation's *Snap
     least: int
     most: int
     op: int             // not 0 for one that the machine does itself
@@ -162,7 +164,7 @@ is_pair(v: *Val) -> bool { return v.kind == PAIR }
 is_symbol(v: *Val) -> bool { return v.kind == SYMBOL }
 is_string(v: *Val) -> bool { return v.kind == STRING }
 is_number(v: *Val) -> bool { return v.kind == NUMBER }
-is_procedure(v: *Val) -> bool { return v.kind == LAMBDA || v.kind == PRIMITIVE }
+is_procedure(v: *Val) -> bool { return v.kind == LAMBDA || v.kind == PRIMITIVE || v.kind == CONT }
 // All but #f is true.
 is_true(v: *Val) -> bool { return !(v.kind == BOOL && v.number == 0.0) }
 
@@ -282,6 +284,7 @@ text_of_val(v: *Val, written: bool) -> string {
         7 -> "#<procedure ${v.text}>"
         9 -> "#<${v.text}>"
         10 -> "#<syntax ${v.text}>"
+        11 -> "#<continuation>"
         _ -> ""
     }
 }
@@ -352,6 +355,8 @@ struct Turn {
     req_x: *Val
     req_e: *Env
     req_f: *Val
+    raised: *Val            // what was raised, if a value was
+    hard: bool              // what went wrong is nothing that a guard catches
 }
 
 // What was made, for the Turns that work on the same values, one at a time.
@@ -471,6 +476,10 @@ sweep(t: *Turn) {
             if v.head != null { vals.push(v.head as ptr) }
             if v.tail != null { vals.push(v.tail as ptr) }
             if v.env != null { envs.push(v.env as ptr) }
+            if v.kept != null {
+                for root in snap_vals(v.kept as *Snap) { vals.push(root) }
+                for root in snap_envs(v.kept as *Snap) { envs.push(root) }
+            }
         }
         while k < envs.len {
             n = envs[k] as *Env
@@ -485,7 +494,7 @@ sweep(t: *Turn) {
     }
     kept = make([]ptr, 0)
     for made in h.vals {
-        if (made as *Val).seen == h.sweeps { kept.push(made) } else { heap.free(made as *Val) }
+        if (made as *Val).seen == h.sweeps { kept.push(made) } else { free_val(made as *Val) }
     }
     h.vals = kept
     left = make([]ptr, 0)
@@ -495,6 +504,15 @@ sweep(t: *Turn) {
     h.envs = left
     h.live = h.vals.len + h.envs.len
     h.sweep_at = h.live + imax(SWEEP_AT, h.live)
+}
+
+free_val(v: *Val) {
+    if v.kept != null {
+        s = v.kept as *Snap
+        for fr in s.frames { heap.free(fr as *Pending) }
+        heap.free(s)
+    }
+    heap.free(v)
 }
 
 // After a form, once its value isn't wanted any more.
@@ -540,6 +558,11 @@ fail(me: *Turn, says: string) -> *Val {
     t = me
     if t.error == "" { t.error = says }
     return null
+}
+// The same, for what no guard is to catch: it was stopped, or is out of room.
+fail_hard(me: *Turn, says: string) -> *Val {
+    if me.error == "" { me.hard = true }
+    return fail(me, says)
 }
 failed(me: *Turn) -> bool { return me.error != "" }
 
@@ -815,7 +838,8 @@ copied(c: *Copying, v: *Val) -> *Val {
         out = c.heap.nil_
     } else if v.kind == NOTHING {
         out = c.heap.nothing_
-    } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT || v.kind == MACRO {
+    } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT || v.kind == MACRO ||
+            v.kind == CONT {
         if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_of(c.heap), v.text) }
         if (v.kind == LAMBDA || v.kind == MACRO) && c.procedures { out = val_in(c.heap, v.kind) }
         if out == null {
@@ -1075,6 +1099,7 @@ const F_MAP: int = 14       // map, and for-each
 const F_FILTER: int = 15
 const F_FOLD: int = 16
 const F_NATIVE: int = 17    // hands it to a procedure of the program's own
+const F_GUARD: int = 18     // lets it by; what goes wrong above it is its to catch
 
 // What a built-in asks of the machine in place of a value (later, call_later,
 // wait_until).
@@ -1088,6 +1113,7 @@ const OP_MAP: int = 2
 const OP_FOR_EACH: int = 3
 const OP_FILTER: int = 4
 const OP_FOLD: int = 5
+const OP_CALLCC: int = 6
 
 struct Pending {
     kind: int
@@ -1115,6 +1141,7 @@ reset(me: *Turn) {
     me.inside = null
     me.waiting = false
     me.req = 0
+    me.raised = null
 }
 
 begin_turn(me: *Turn) {
@@ -1124,6 +1151,7 @@ begin_turn(me: *Turn) {
     me.trace_envs = make([]ptr, 0)
     me.printed = ""
     me.fuel = me.limit
+    me.hard = false
     reset(me)
 }
 
@@ -1176,12 +1204,13 @@ advance(me: *Turn, steps: int) -> int {
     h = me.heap
     for (n = 0; n < steps; n++) {
         if me.error != "" {
+            if !me.hard && caught(me) { continue }
             unwind(me)
             return DONE
         }
         me.fuel = me.fuel - 1
         if me.fuel < 0 && me.limit > 0 {
-            _f = fail(me, "stopped: it ran for too long")
+            _f = fail_hard(me, "stopped: it ran for too long")
             continue
         }
         if h.keeps {
@@ -1189,7 +1218,7 @@ advance(me: *Turn, steps: int) -> int {
             if count > h.sweep_at || count > h.most {
                 sweep(me)
                 if h.vals.len + h.envs.len > h.most {
-                    _g = fail(me, "stopped: it ran out of memory")
+                    _g = fail_hard(me, "stopped: it ran out of memory")
                     continue
                 }
             }
@@ -1458,6 +1487,9 @@ return_step(me: *Turn) {
         filter_next(me, fr)
     } else if k == F_FOLD {
         fold_next(me, fr, v)
+    } else if k == F_GUARD {
+        me.sp = me.sp - 1
+        give_back(me, v)
     } else {
         me.sp = me.sp - 1
         then_ = fr.k
@@ -1499,6 +1531,15 @@ run_built_in(me: *Turn, f: *Val, args: ptr[]) -> *Val {
 
 // Calls f, in place of whoever asked: its value is theirs.
 enter(me: *Turn, f: *Val, args: ptr[]) {
+    if f.kind == CONT {
+        if args.len > 1 {
+            _c = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+            return
+        }
+        resume_at(me, f.kept as *Snap)
+        give_back(me, if args.len == 1 { args[0] as *Val } else { nothing(me) })
+        return
+    }
     if f.kind == PRIMITIVE {
         if args.len < f.least || f.most >= 0 && args.len > f.most {
             _f = fail(me, "incorrect number of arguments ${args.len} to ${f.text}")
@@ -1606,6 +1647,14 @@ then(me: *Turn, k: @keep fn) {
 
 native_op(me: *Turn, f: *Val, args: ptr[]) {
     op = f.op
+    if op == OP_CALLCC {
+        k = new_val(me, CONT)
+        k.kept = snapshot(me) as ptr
+        one = make([]ptr, 0)
+        one.push(k as ptr)
+        enter(me, args[0] as *Val, one)
+        return
+    }
     if op == OP_APPLY {
         all = make([]ptr, 0)
         for (i = 1; i < args.len - 1; i++) { all.push(args[i]) }
@@ -1737,6 +1786,7 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
                 tail(me, third(x), e)
             }
         }
+        "guard" -> { guard_form(me, x, e) }
         "quasiquote" -> { if need(me, x, 2) { tail(me, quasi(me, second(x), 1), e) } }
         "define-syntax" -> { define_syntax(me, x, e) }
         "lambda" -> {
@@ -1777,6 +1827,133 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
         "do" -> { do_form(me, x, e) }
         _ -> { return false }
     }
+    return true
+}
+
+// ---- continuations, and what goes wrong caught
+
+// What a machine is in the middle of, for a continuation to go back to.
+struct Snap { frames: ptr[], vs: ptr[], running: *Val, inside: *Env }
+
+copy_frame(to: *Pending, fr: *Pending) {
+    to.kind = fr.kind
+    to.x = fr.x
+    to.at = fr.at
+    to.f = fr.f
+    to.e = fr.e
+    to.base = fr.base
+    to.n = fr.n
+    to.flag = fr.flag
+    to.k = fr.k
+    to.text = fr.text
+    to.running = fr.running
+    to.inside = fr.inside
+}
+
+snapshot(me: *Turn) -> *Snap {
+    s = heap.new(Snap)
+    s.frames = make([]ptr, 0)
+    s.vs = make([]ptr, 0)
+    for (i = 0; i < me.sp; i++) {
+        c = heap.new(Pending)
+        c.text = ""
+        copy_frame(c, me.stack[i] as *Pending)
+        s.frames.push(c as ptr)
+    }
+    for (i = 0; i < me.vn; i++) { s.vs.push(me.vs[i]) }
+    s.running = me.running
+    s.inside = me.inside
+    return s
+}
+
+// The machine is where it was when s was taken, as often as that is asked.
+resume_at(me: *Turn, s: *Snap) {
+    me.sp = 0
+    me.vn = 0
+    for c in s.frames {
+        fr = frame(me, 0, null, null)
+        copy_frame(fr, c as *Pending)
+    }
+    for v in s.vs { vpush(me, v as *Val) }
+    me.running = s.running
+    me.inside = s.inside
+}
+
+// What a sweep is to keep for it.
+snap_vals(s: *Snap) -> ptr[] {
+    vals = make([]ptr, 0)
+    for v in s.vs { vals.push(v) }
+    for c in s.frames {
+        fr = c as *Pending
+        for root in [fr.x as ptr, fr.at as ptr, fr.f as ptr, fr.running as ptr] {
+            if root != null { vals.push(root) }
+        }
+    }
+    if s.running != null { vals.push(s.running as ptr) }
+    return vals
+}
+snap_envs(s: *Snap) -> ptr[] {
+    envs = make([]ptr, 0)
+    for c in s.frames {
+        fr = c as *Pending
+        for root in [fr.e as ptr, fr.inside as ptr] { if root != null { envs.push(root) } }
+    }
+    if s.inside != null { envs.push(s.inside as ptr) }
+    return envs
+}
+
+// (guard (var clause ...) body ...): the body's value, or, if something goes
+// wrong in it, what the clauses make of that, as a cond's with var being what
+// was raised or what the error says; with no clause for it, it goes on up.
+guard_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 3) { return }
+    if second(x).kind != PAIR || second(x).head.kind != SYMBOL {
+        _f = fail(me, "invalid syntax ${show_val(x)}")
+        return
+    }
+    _g = frame(me, F_GUARD, x, e)
+    body(me, x.tail.tail, e)
+}
+
+// What went wrong is the innermost guard's: whether there was one.
+caught(me: *Turn) -> bool {
+    at = me.sp - 1
+    while at >= 0 && (me.stack[at] as *Pending).kind != F_GUARD { at = at - 1 }
+    if at < 0 { return false }
+    fr = me.stack[at] as *Pending
+    x = fr.x
+    was = me.raised
+    says = me.error
+    me.sp = at
+    me.vn = fr.base
+    me.running = fr.running
+    me.inside = fr.inside
+    me.error = ""
+    me.raised = null
+    me.req = 0
+    me.waiting = false
+    me.trace = make([]string, 0)
+    me.trace_vars = make([]string, 0)
+    me.trace_envs = make([]ptr, 0)
+    inner = new_env(me, "", fr.e)
+    name = second(x).head
+    let v: *Val = was
+    if v == null {
+        v = object(me, "condition ${says}", 0)
+        v.head = str(me, says)
+    }
+    define(inner, name.text, v)
+    clauses = items(second(x).tail)
+    other = false
+    for c in clauses {
+        clause = c as *Val
+        if clause.kind == PAIR && clause.head.kind == SYMBOL && clause.head.text == "else" { other = true }
+    }
+    if !other {
+        again = cons(me, lookup(me, scheme_of(me.heap), "raise"), cons(me, name, nil(me)))
+        clauses.push(cons(me, sym(me, "else"), cons(me, again, nil(me))) as ptr)
+    }
+    tail(me, cons(me, sym(me, "cond"), list_of(me, clauses)), inner)
     return true
 }
 
@@ -2414,6 +2591,8 @@ callers(me: *Turn, e: *Env) {
     machine_op(me, e, "for-each", 2, -1, OP_FOR_EACH)
     machine_op(me, e, "filter", 2, 2, OP_FILTER)
     machine_op(me, e, "fold-left", 3, 3, OP_FOLD)
+    machine_op(me, e, "call/cc", 1, 1, OP_CALLCC)
+    machine_op(me, e, "call-with-current-continuation", 1, 1, OP_CALLCC)
 }
 machine_op(me: *Turn, e: *Env, name: string, least: int, most: int, op: int) {
     give(me, e, name, least, most) callback |me: *Turn, _args: ptr[]| { return nothing(me) }
@@ -2494,6 +2673,19 @@ texts(me: *Turn, e: *Env) {
     }
     give(me, e, "number->string", 1, 1) callback |me: *Turn, args: ptr[]| {
         return str(me, show_val(at(args, 0)))
+    }
+    // (raise v): what a guard's variable is then; with no guard, an error
+    give(me, e, "raise", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = at(args, 0)
+        if v.kind == OBJECT && v.head != null && v.head.kind == STRING { return fail(me, v.head.text) }
+        me.raised = v
+        return fail(me, "raised: ${show_val(v)}")
+    }
+    // what an error says, for the one that a guard caught
+    give(me, e, "condition-message", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = at(args, 0)
+        if v.kind == OBJECT && v.head != null && v.head.kind == STRING { return v.head }
+        return str(me, display_val(v))
     }
     give(me, e, "error", 1, -1) callback |me: *Turn, args: ptr[]| {
         out = ""

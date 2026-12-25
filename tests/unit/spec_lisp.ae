@@ -149,6 +149,32 @@ main() {
             check("(define-syntax m (syntax-rules () [(_ a) a])) m", "#<syntax m>")
             check("(define-syntax m 5)", "error: invalid syntax (define-syntax m 5)")
         }
+        spec.it("catches what goes wrong in a guard, or lets it go on up") callback {
+            check("(guard (e [#t (list 'caught (condition-message e))]) (car 5))", "(caught \"car: 5 is not a pair\")")
+            check("(guard (e [(symbol? e) (list 'sym e)]) (raise 'boom))", "(sym boom)")
+            check("(guard (e [(string? e) 1]) (raise 'other))", "error: raised: other")
+            check("(list (+ 1 (guard (e [else 10]) 5)) (+ 1 (guard (e [else 10]) (error \"x\"))))", "(6 11)")
+            check("(guard (o [else (list 'outer (condition-message o))]) (guard (e [else (car e)]) (raise 1)))", "(outer \"car: 1 is not a pair\")")
+            check("(map (lambda (x) (guard (e [else 'no]) (car x))) '((1) 2 (3)))", "(1 no 3)")
+            check("(guard (e [(string? e) 1]) (car 5))", "error: car: 5 is not a pair")
+            check("(guard (e) 1)", "1")
+            check("(guard e 1)", "error: invalid syntax (guard e 1)")
+        }
+        spec.it("but no guard catches a form that is stopped") callback {
+            stop_after(cur(), 20000)
+            check("(guard (e [else 'caught]) (let loop () (loop)))", "error: stopped: it ran for too long")
+            stop_after(cur(), 2000000)
+            e = world()
+            _g = says(e, "(guard (e [else 1]) (car 5))")
+            spec.assert_eq(trace_of(cur()).len, 0, "and what was caught leaves no trace")
+        }
+        spec.it("has continuations: out of a loop, and back in as often as asked") callback {
+            check("(+ 1 (call/cc (lambda (k) (+ 10 (k 1)))))", "2")
+            check("(call/cc (lambda (return) (for-each (lambda (x) (when (> x 1) (return x))) '(1 2 3)) 'none))", "2")
+            check("(define k #f) (define n 0) (define out '()) (set! out (cons (call/cc (lambda (c) (set! k c) 0)) out)) (set! n (+ n 1)) (if (< n 3) (k n) out)", "(2 1 0)")
+            check("(call/cc (lambda (k) (list (procedure? k) k)))", "(#t #<continuation>)")
+            check("(call-with-current-continuation (lambda (k) (k 1 2)))", "error: incorrect number of arguments 2 to #<continuation>")
+        }
         spec.it("has more of arithmetic and of texts") callback {
             check("(list (expt 2 10) (expt 2 0.5) (ceiling 1.2) (truncate -1.7) (ceiling 3) (exact (floor 2.0)))", "(1024 1.4142135623730951 2.0 -1.0 3 2)")
             check("(list (inexact 2) (atan 0) (log 1))", "(2.0 0.0 0.0)")

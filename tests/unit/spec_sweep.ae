@@ -82,6 +82,17 @@ main() {
             spec.assert_str_eq(says(e, "(car (list (g 100)))"), "through", "a hundred times three thousand deep")
             spec.assert_true(made_count(cur()) < 1000, "and nothing is left of it: ${made_count(cur())}")
         }
+        spec.it("keeps what a continuation would go back to") callback {
+            e = kept_env()
+            _d = says(e, "(define k #f) (define (deep n) (if (= n 0) (call/cc (lambda (c) (set! k c) 0)) (+ 1 (deep (- n 1)))))")
+            spec.assert_str_eq(says(e, "(deep 50)"), "50", "the first time")
+            _c = says(e, "(define (churn n) (if (= n 0) 'done (begin (list n n n) (churn (- n 1))))) (churn 30000)")
+            sweep_all(cur())
+            spec.assert_str_eq(says(e, "(k 5)"), "55", "and again, after all else was swept")
+            _f = says(e, "(set! k #f)")
+            sweep_all(cur())
+            spec.assert_true(made_count(cur()) < 1000, "until nobody has it: ${made_count(cur())}")
+        }
         spec.it("says so when calls go deeper than there is room for") callback {
             e = kept_env()
             spec.assert_contains(says(e, "(define (f n) (+ 1 (f n))) (f 1)"), "too deep", "with no end")
