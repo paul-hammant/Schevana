@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips
 )
 
 import std.heap
@@ -696,6 +696,39 @@ glyph_button(_ctx: ptr, does: string, glyph: string, cb: @keep fn) -> Widget {
     c.glyph = glyph
     paint_control(c)
     return c.face
+}
+
+// Tags in a row, each a pill whose hue comes from its words, so that a tag has
+// its color wherever it shows: cb(i) for the one that is pressed.
+chips(_ctx: ptr, labels: string[], cb: @keep fn) -> Widget {
+    row = hstack(_ctx, 6)
+    for (i = 0; i < labels.len; i++) {
+        which = i
+        words = labels[i]
+        w, h = sch_boards.chip_size(words)
+        cid = ui.canvas_create(row as int, math.ceil(w) as int, math.ceil(h) as int)
+        face = ui.canvas_widget(cid)
+        ui.a11y_role(face, "button")
+        ui.a11y_label(face, words)
+        ui.set_focusable(face, 1)
+        ui.canvas_on_resize(cid) callback |_w: float, _h: float| { paint_chip(cid, w, h, words) }
+        works_by_key(face) callback |k: string| {
+            if k == "space" || k == "return" { call(cb, which) }
+        }
+        _d = ui.on_drag(face) callback |phase: int, x: float, y: float| {
+            if phase == 2 && fabs_of(x) < 12.0 && fabs_of(y) < 12.0 { call(cb, which) }
+        }
+        paint_chip(cid, w, h, words)
+    }
+    // (they keep to the left, however wide the row is)
+    _s = spacer(row as int)
+    return row
+}
+
+paint_chip(cid: int, w: float, h: float, words: string) {
+    _p = painting(cid)
+    sch_boards.draw_chip(0.0, 0.0, w, h, make([]string, 0), words)
+    ui.canvas_redraw(cid)
 }
 
 // What a view shows when it has nothing to show: a glyph, faint, over a title
