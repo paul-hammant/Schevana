@@ -19,6 +19,33 @@ schevana_desk() -> (*Desk, *Win, *Win) {
 main() {
     fw = spec.init()
 
+    spec.describe(fw, "a drag") {
+        spec.it("takes the window along where the style drags it live") callback {
+            d, clock, _repl = schevana_desk()
+            drag_to(d, clock, 500, 100, 300, 320, false)
+            spec.assert_str_eq(box(clock), "500 100 300 320", "there at once")
+            spec.assert_true(!drag_end(d, clock), "and the release has nothing to put")
+        }
+        spec.it("takes only an outline where the style drags one, until the release") callback {
+            d, clock, repl = schevana_desk()
+            drag_to(d, clock, 500, 100, 300, 320, true)
+            drag_to(d, clock, 520, 110, 10, 10, true)
+            spec.assert_str_eq(box(clock), "930 60 230 290", "the window stays")
+            spec.assert_eq(d.outline_of, clock.id, "the outline is its")
+            spec.assert_str_eq("${d.ox} ${d.oy} ${d.ow} ${d.oh}", "520 110 ${clock.min_w + 28} ${clock.min_h}",
+                               "no smaller than the window may be")
+            spec.assert_true(!drag_end(d, repl), "another window's release is not its")
+            spec.assert_true(drag_end(d, clock), "its own is")
+            spec.assert_str_eq(box(clock), "520 110 ${clock.min_w + 28} ${clock.min_h}", "the window is in it")
+            spec.assert_eq(d.outline_of, 0, "and the outline is gone")
+        }
+        spec.it("keeps an outline on the desktop, as it does a window") callback {
+            d, clock, _repl = schevana_desk()
+            drag_to(d, clock, 5000, 5000, clock.w, clock.h, true)
+            spec.assert_true(d.ox < 1200 && d.oy < 28 + 734, "${d.ox} ${d.oy}")
+        }
+    }
+
     spec.describe(fw, "a desktop of two windows, as Schevana's") {
         spec.it("puts a new window a step down and right of the last") callback {
             _d, clock, repl = schevana_desk()

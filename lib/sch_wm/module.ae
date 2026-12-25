@@ -11,7 +11,7 @@ exports (
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
-    set_frame, is_under, is_shaded, shade, unshade, toggle_shade
+    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end
 )
 
 import std.heap
@@ -61,6 +61,12 @@ struct Desk {
     focus: int
     next_id: int
     cascaded: int
+    // where a drag would put a window that it only shows the outline of
+    outline_of: int     // the window's id, or 0
+    ox: int
+    oy: int
+    ow: int
+    oh: int
 }
 
 // frame is the width of a window's frame down its left side; set_frame gives
@@ -321,6 +327,38 @@ resize_win(d: *Desk, w: *Win, width: int, height: int) {
     if w.state == MAXIMIZED || is_shaded(w) { return }
     w.w = imax(w.min_w + d.left + d.right, width)
     w.h = imax(w.min_h, height)
+}
+
+// A drag takes w there: at once, or, where the style drags an outline, only
+// the outline goes, and drag_end puts the window in it.
+drag_to(d: *Desk, w: *Win, x: int, y: int, width: int, height: int, outline: bool) {
+    x0 = w.x
+    y0 = w.y
+    w0 = w.w
+    h0 = w.h
+    resize_win(d, w, width, height)
+    move_win(d, w, x, y)
+    if !outline { return }
+    d.outline_of = w.id
+    d.ox = w.x
+    d.oy = w.y
+    d.ow = w.w
+    d.oh = w.h
+    w.x = x0
+    w.y = y0
+    w.w = w0
+    w.h = h0
+}
+
+// The drag is over: whether an outline had w to put somewhere.
+drag_end(d: *Desk, w: *Win) -> bool {
+    if d.outline_of != w.id { return false }
+    d.outline_of = 0
+    w.x = d.ox
+    w.y = d.oy
+    w.w = d.ow
+    w.h = d.oh
+    return true
 }
 
 ceiling(v: float) -> int { return math.ceil(v) as int }

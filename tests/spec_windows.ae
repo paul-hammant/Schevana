@@ -199,6 +199,26 @@ main() {
         }
     }
 
+    spec.describe(fw, "a style that drags an outline") {
+        spec.it("puts the window where the drag ended, by its title or its corner") callback {
+            run_form("(set-style! 'draft)")
+            settle()
+            clock = pane("Clock")
+            was_x = f(clock, "x")
+            was_w = f(clock, "w")
+            face = named_like("Frame of Clock")
+            uidriver.post_ok("/widget/${face}/drag?x=60&y=8&dx=-50&dy=30", "by its title")
+            settle()
+            spec.assert_eq(f(clock, "x"), was_x - 50, "moved")
+            uidriver.post_ok("/widget/${named("Corner of Clock")}/drag?x=5&y=5&dx=40&dy=20", "by its corner")
+            settle()
+            spec.assert_eq(f(clock, "w"), was_w + 40, "wider")
+            spec.assert_eq(named("Where Clock goes"), 0, "and no outline is left")
+            run_form("(set-style! 'spine)")
+            settle()
+        }
+    }
+
     spec.describe(fw, "a window that is shaded") {
         spec.it("is only its tab in Lambda, by the wheel, and comes back") callback {
             run_form("(set-style! 'lambda)")

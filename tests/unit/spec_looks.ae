@@ -22,6 +22,22 @@ source(key: string) -> string {
 
 main() {
     fw = spec.init()
+    spec.describe(fw, "what a drag shows") {
+        spec.it("is the window itself, but an outline in the styles that drag one") callback {
+            begins()
+            for name in ["spine", "mac", "fold"] {
+                _s = use_style(name)
+                spec.assert_str_eq(look_text("drag-feedback"), "live", name)
+            }
+            for name in ["draft", "genera", "cadr", "interlisp", "reticle"] {
+                _s = use_style(name)
+                spec.assert_str_eq(look_text("drag-feedback"), "outline", name)
+            }
+            _s = use_style("mac")
+            change("drag-feedback", "outline")
+            spec.assert_str_eq(look_text("drag-feedback"), "outline", "or where you say so")
+        }
+    }
     spec.describe(fw, "an override") {
         spec.it("holds in every style, over what was changed in it") callback {
             begins()

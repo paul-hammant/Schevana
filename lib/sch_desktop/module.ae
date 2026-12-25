@@ -99,6 +99,8 @@ struct Desktop {
     over_key: fn
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
+    outline: Widget     // where a drag would put a window, over everything
+    outline_cid: int
     busy: float
     profile: *Profile   // whose time it was
     over_bar: string    // the bar under the pointer, and which of its areas
@@ -167,6 +169,7 @@ new_desktop() -> ptr {
     d.launcher = NO_WIDGET
     d.profile = new_profile()
     d.toasts = NO_WIDGET
+    d.outline = NO_WIDGET
     d.over = NO_WIDGET
     d.tip = NO_WIDGET
     d.second = -1
@@ -632,12 +635,43 @@ edge_strip(p: *Pane, cursor: string, dx: int, dy: int) -> Widget {
             p.drag_x = p.win.w
             p.drag_y = p.win.h
         } else {
-            sch_wm.resize_win(p.shell.desk, p.win, p.drag_x + dx * x as int,
-                              p.drag_y + dy * y as int)
-            settle(p)
+            sch_wm.drag_to(p.shell.desk, p.win, p.win.x, p.win.y, p.drag_x + dx * x as int,
+                           p.drag_y + dy * y as int, drags_outline())
+            dragged(p, phase == 2)
         }
     }
     return strip
+}
+
+// Whether a move or a resize shows where the window would go, and takes it
+// there at the release.
+drags_outline() -> bool { return look_text("drag-feedback") == "outline" }
+
+// A drag went on, or ended: the window is where it is now, and the outline, if
+// the style drags one, where the window would be.
+dragged(p: *Pane, is_over: bool) {
+    d = p.shell
+    if is_over && sch_wm.drag_end(d.desk, p.win) { put_pane(p) }
+    settle(p)
+    if d.outline != NO_WIDGET && d.desk.outline_of == 0 {
+        ui.detach(d.outline)
+        d.outline = NO_WIDGET
+    }
+    if d.desk.outline_of == 0 { return }
+    if d.outline == NO_WIDGET {
+        d.outline_cid = ui.canvas_create(d.layer as int, d.desk.ow, d.desk.oh)
+        d.outline = ui.canvas_widget(d.outline_cid)
+        _c = ui.click_through(d.outline, 1)
+        ui.a11y_label(d.outline, "Where ${p.win.title} goes")
+    }
+    ui.canvas_size(d.outline_cid, d.desk.ow, d.desk.oh)
+    _p = ui.zstack_place(d.outline, d.desk.ox, d.desk.oy)
+    _r = ui.zstack_raise(d.outline)
+    _q = painting(d.outline_cid)
+    // a ring of one pixel, half the text's color and half the window's
+    stroke_box(0.0, 0.0, d.desk.ow as float, d.desk.oh as float,
+               stipple(ink("text"), ink("bg-1")).row("#.").row(".#"))
+    ui.canvas_redraw(d.outline_cid)
 }
 
 is_button(kind: string) -> bool {
@@ -655,9 +689,10 @@ wire_frame(p: *Pane) {
             p.drag_x = p.win.x
             p.drag_y = p.win.y
         } else if p.pressed == "move" {
-            sch_wm.move_win(p.shell.desk, p.win, p.drag_x + x as int,
-                            p.drag_y + y as int)
+            sch_wm.drag_to(p.shell.desk, p.win, p.drag_x + x as int, p.drag_y + y as int,
+                           p.win.w, p.win.h, drags_outline())
             put_pane(p)
+            if drags_outline() { dragged(p, phase == 2) }
         }
         if phase == 2 {
             // a press that ends where it began is the button's
@@ -1316,6 +1351,7 @@ show_toasts(d: *Desktop) {
 raise_over(d: *Desktop) {
     if d.launcher != NO_WIDGET { _l = ui.zstack_raise(d.launcher) }
     if d.toasts != NO_WIDGET { _t = ui.zstack_raise(d.toasts) }
+    if d.outline != NO_WIDGET { _o = ui.zstack_raise(d.outline) }
 }
 
 // ---- what lies over the windows and has every press: a dialog, a calendar

@@ -414,8 +414,8 @@
     ;; a palette for the dark needs the system's word on it
     (define left-out '(palette-dark))
     (define behaviors
-      (let ([has '(title-double-click title-wheel menu-hover mouse-doc
-                   scrollbar-show scrollbar-side)])
+      (let ([has '(title-double-click title-wheel drag-feedback menu-hover
+                   mouse-doc scrollbar-show scrollbar-side)])
         (filter (lambda (o) (memq (car o) has))
                 (cadr (made-value settings-file 'settings-behaviors)))))
     (define (settings-of name)
