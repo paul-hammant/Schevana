@@ -17,7 +17,8 @@
 //
 // k is how many of the screen's own pixels one of the window's is.
 
-exports (Under, paint_under, paint_given, paints_here, paint_again, paint_source)
+exports (Under, paint_under, paint_given, paints_here, paint_again, paint_source, paints_made,
+         paints_on_gpu)
 
 import std.heap
 import std.os
@@ -64,6 +65,15 @@ paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
         call(draw, w, h)
     })
     return u
+}
+
+// How many paints windows have asked for since the program began, and how
+// many of them the GPU runs.
+paints_made() -> int { return paints.len }
+paints_on_gpu() -> int {
+    n = 0
+    for q in paints { if !paints_here(q as *Under) { n = n + 1 } }
+    return n
 }
 
 // The shader that the i-th paint is drawn with, as the GPU has it; or why it

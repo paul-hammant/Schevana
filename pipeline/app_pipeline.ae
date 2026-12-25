@@ -16,6 +16,8 @@
 //   Course   the last tick's stages in order, each as wide as its time
 //   Inside   the selected record, decoded, and for a paint that the GPU
 //            runs the shader it is drawn with
+//   Memory   the screen's facts, and what is held: the program's memory,
+//            Scheme's values, the paints on the GPU
 // At the bottom is the River: a column for each of the desktop's last ticks,
 // as tall as the tick was long and colored by its stages, a late one marked.
 // A press holds it at that tick, which Course then shows; Clear lets it flow.
@@ -34,7 +36,10 @@ import sch_frame (app_color)
 import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
-import sch_paint (paint_source)
+import sch_paint (paint_source, paints_made, paints_on_gpu)
+import sch_lisp (made_count)
+import sch_proc (procs)
+import sch_world
 import sch_profile
 import sch_records (*)
 import sch_table (*)
@@ -107,6 +112,7 @@ const LISTS: int = 0
 const WHO: int = 1
 const COURSE: int = 2
 const INSIDE: int = 3
+const MEMORY: int = 4
 
 open(p: *Pane) {
     t = heap.new(Tape)
@@ -187,7 +193,7 @@ build(t: *Tape) {
     t.course = 0
     panel(body(t.pane)) {
         hstack(6) {
-            segmented(strings(["Lists", "Who", "Course", "Inside"]), t.stage) callback |i: int| {
+            segmented(strings(["Lists", "Who", "Course", "Inside", "Memory"]), t.stage) callback |i: int| {
                 t.stage = i
                 rebuild_soon(t)
             }
@@ -248,14 +254,15 @@ build_stage(t: *Tape, _ctx: ptr) {
             _s = spacer(row as int)
             build_table(t, _ctx, "Records")
         }
-        1 -> { build_table(t, _ctx, "Drawers") }
+        1 -> { build_table(t, _ctx, "What each drawer cost") }
         2 -> {
             t.course = ui.canvas_create(_ctx, 200, 200)
             ui.style_weight(ui.canvas_widget(t.course), 1)
-            ui.a11y_label(ui.canvas_widget(t.course), "Course")
+            ui.a11y_label(ui.canvas_widget(t.course), "The course of a tick")
             ui.canvas_on_resize(t.course) callback |_w: float, _h: float| { paint_course(t) }
         }
-        _ -> { build_table(t, _ctx, "The record") }
+        3 -> { build_table(t, _ctx, "The record") }
+        _ -> { build_table(t, _ctx, "What is held") }
     }
 }
 
@@ -275,7 +282,7 @@ build_table(t: *Tape, _ctx: ptr, name: string) {
 // A row of the list was pressed: a drawer opens, or closes; a record is the
 // one that is selected, or no longer.
 pick(t: *Tape, id: int) {
-    if t.stage == INSIDE { return }
+    if t.stage == INSIDE || t.stage == MEMORY { return }
     if id >= DRAWER {
         d = id - DRAWER
         t.drawer = if t.drawer == d { -1 } else { d }
@@ -332,12 +339,41 @@ inside_of(t: *Tape) -> string[] {
     return out
 }
 
+// The screen's facts, and what the program holds now.
+memory_of(t: *Tape) -> string[] {
+    d = shell()
+    out = make([]string, 0)
+    out.push("The screen: ${screen_w() as int} by ${screen_h() as int}")
+    showing = 0
+    for q in panes(d) { if pane_state(q as *Pane) != "minimized" { showing = showing + 1 } }
+    out.push("Windows: ${panes(d).len}, of which ${showing} show")
+    out.push("Drawers: ${t.names.len}, with ${t.records.len} records between them")
+    kept = sch_profile.memory_kept(profile_of(d))
+    if kept.len > 0 {
+        low = kept[0]
+        high = kept[0]
+        for m in kept {
+            low = fmin(low, m)
+            high = fmax(high, m)
+        }
+        out.push("The program's memory: ${fixed(kept[kept.len - 1], 1)} MB now, ${fixed(low, 1)} to ${fixed(high, 1)} MB in the last minutes")
+    } else {
+        out.push("The program's memory: not measured yet")
+    }
+    out.push("Scheme's values in the world: ${made_count(sch_world.main_turn())}")
+    out.push("Processes: ${procs().len}")
+    made = paints_made()
+    out.push(if made == 0 { "Paints: no window has asked for one" } else {
+        "Paints: ${made} asked for, ${paints_on_gpu()} of them run by the GPU" })
+    return out
+}
+
 cell(t: *Tape, id: int, key: string, x: float, y: float, w: float, h: float) {
     f = font("ui-small")
     in_ = sch_tables.cell_inset()
     mid = y + (h - font_line_height(f)) / 2.0
-    if t.stage == INSIDE {
-        lines = inside_of(t)
+    if t.stage == INSIDE || t.stage == MEMORY {
+        lines = if t.stage == INSIDE { inside_of(t) } else { memory_of(t) }
         if id >= 1 && id <= lines.len {
             _i = draw_text(x + in_, mid, text_fit(lines[id - 1], w - 2 * in_, f), ink("text"), f)
         }
@@ -406,9 +442,11 @@ fill_list(t: *Tape) {
     l = t.list as *Table
     rows = make([]Row, 0)
     columns = make([]Column, 0)
-    if t.stage == INSIDE {
-        for (i = 0; i < inside_of(t).len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
-        columns.push(column("what", "The selected record", fmax(60.0, l.w)))
+    if t.stage == INSIDE || t.stage == MEMORY {
+        n = if t.stage == INSIDE { inside_of(t).len } else { memory_of(t).len }
+        for (i = 0; i < n; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
+        columns.push(column("what", if t.stage == INSIDE { "The selected record" } else {
+            "The screen, and what is held" }, fmax(60.0, l.w)))
         show_rows(l, columns, rows, 0, "", "")
         return
     }
