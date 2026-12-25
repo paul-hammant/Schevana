@@ -63,8 +63,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   keep the toolkit's; labels are drawn in them too, where their name is all
   they say. Medley's outside scroll bar stands inside.
 - The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
-  and to define things, with no macros, libraries or live redefinition of the
-  system. Its environments are of Schevana's kinds: a sandbox, a private and a
+  and to define things, with no libraries or live redefinition of the
+  system; its macros are `syntax-rules` alone, and take a name as it is where
+  they are used (they are not hygienic). Its environments are of Schevana's kinds: a sandbox, a private and a
   pure namespace have Scheme and what is shared with them, and none changes
   what it was given. What is shared with a thread's environment is a copy of
   what it is then, where another's is live. `vat-send!` calls a procedure of the

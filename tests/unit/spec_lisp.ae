@@ -128,6 +128,27 @@ main() {
             check("(list 1234567890123456789.0 (exp 1) 0.1 (+ 0.1 0.2) 12345678.9 0.012 1e9 1e10 1.5e10 123e5 123e9)", "(1.2345678901234568e18 2.718281828459045 0.1 0.30000000000000004 12345678.9 0.012 1000000000.0 1e10 1.5e10 12300000.0 1.23e11)")
             check("(list 0.00015 0.0015 0.012345678 1234567.0 4e9 (expt 2. 62) 0.0 (- 0.0 2.5) 9.5 99.99)", "(1.5e-4 0.0015 0.012345678 1234567.0 4000000000.0 4.611686018427388e18 0.0 -2.5 9.5 99.99)")
         }
+        spec.it("quasiquotes: a list with what is unquoted in it evaluated") callback {
+            check("(define b 2) (define c '(3 4)) `(a ,b ,@c ,(+ b 3) . end)", "(a 2 3 4 5 . end)")
+            check("`(1 `(2 ,(3 ,(+ 1 3))))", "(1 `(2 ,(3 4)))")
+            check("(define (cons a b) 'mine) `(1 ,(+ 1 1))", "(1 2)")
+            check("'('a `b ,c ,@d)", "('a `b ,c ,@d)")
+            check("(append '(1) '(2) 3)", "(1 2 . 3)")
+            check("`x", "x")
+            check("`()", "()")
+        }
+        spec.it("has macros by syntax-rules: literals, ellipses and ones that call themselves") callback {
+            check("(define-syntax swap! (syntax-rules () [(_ a b) (let ([t a]) (set! a b) (set! b t))])) (define x 1) (define y 2) (swap! x y) (list x y)", "(2 1)")
+            check("(define-syntax my-or (syntax-rules () [(_) #f] [(_ e) e] [(_ e r ...) (let ([v e]) (if v v (my-or r ...)))])) (list (my-or) (my-or #f 3) (my-or #f #f))", "(#f 3 #f)")
+            check("(define-syntax for (syntax-rules (in) [(_ x in l body ...) (for-each (lambda (x) body ...) l)])) (define n 0) (for i in '(1 2 3) (set! n (+ n i))) n", "6")
+            check("(define-syntax lets (syntax-rules () [(_ ((n v) ...) body ...) ((lambda (n ...) body ...) v ...)])) (lets ((a 1) (b 2)) (+ a b))", "3")
+            check("(define-syntax tab (syntax-rules () [(_ (k v ...) ...) '((k . (v ...)) ...)])) (tab (a 1 2) (b) (c 3))", "((a 1 2) (b) (c 3))")
+            check("(define-syntax while (syntax-rules () [(_ c body ...) (let loop () (when c body ... (loop)))])) (define i 0) (while (< i 5) (set! i (+ i 1))) i", "5")
+            check("(define-syntax two (syntax-rules () [(_ a b) (list a b)])) (two 1)", "error: invalid syntax (two 1)")
+            check("(define-syntax bad (syntax-rules () [(_ a ...) (list a)])) (bad 1 2)", "error: a is to be followed by ...")
+            check("(define-syntax m (syntax-rules () [(_ a) a])) m", "#<syntax m>")
+            check("(define-syntax m 5)", "error: invalid syntax (define-syntax m 5)")
+        }
         spec.it("has more of arithmetic and of texts") callback {
             check("(list (expt 2 10) (expt 2 0.5) (ceiling 1.2) (truncate -1.7) (ceiling 3) (exact (floor 2.0)))", "(1024 1.4142135623730951 2.0 -1.0 3 2)")
             check("(list (inexact 2) (atan 0) (log 1))", "(2.0 0.0 0.0)")

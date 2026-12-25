@@ -48,6 +48,7 @@ const LAMBDA: int = 6
 const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
+const MACRO: int = 10     // head: its literals; tail: its rules
 
 // A value. A number is a float that knows whether it is whole. A heap that
 // knows what was made on it (keeps) is swept (see sweep); on another, a value is
@@ -186,6 +187,7 @@ kind_name(v: *Val) -> string {
         5 -> "a list"
         8 -> "nothing"
         9 -> "an object"
+        10 -> "a syntax"
         _ -> "a procedure"
     }
 }
@@ -279,6 +281,7 @@ text_of_val(v: *Val, written: bool) -> string {
         6 -> if v.text == "" { "#<procedure>" } else { "#<procedure ${v.text}>" }
         7 -> "#<procedure ${v.text}>"
         9 -> "#<${v.text}>"
+        10 -> "#<syntax ${v.text}>"
         _ -> ""
     }
 }
@@ -290,8 +293,15 @@ quoted(s: string) -> string {
 }
 
 list_text(v: *Val, written: bool) -> string {
-    if v.head.kind == SYMBOL && v.head.text == "quote" && v.tail.kind == PAIR {
-        return "'${text_of_val(v.tail.head, written)}"
+    if v.head.kind == SYMBOL && v.tail.kind == PAIR && v.tail.tail.kind == NIL {
+        mark = match v.head.text {
+            "quote" -> "'"
+            "quasiquote" -> "`"
+            "unquote" -> ","
+            "unquote-splicing" -> ",@"
+            _ -> ""
+        }
+        if mark != "" { return "${mark}${text_of_val(v.tail.head, written)}" }
     }
     out = "("
     at = v
@@ -805,9 +815,9 @@ copied(c: *Copying, v: *Val) -> *Val {
         out = c.heap.nil_
     } else if v.kind == NOTHING {
         out = c.heap.nothing_
-    } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT {
+    } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT || v.kind == MACRO {
         if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_of(c.heap), v.text) }
-        if v.kind == LAMBDA && c.procedures { out = val_in(c.heap, LAMBDA) }
+        if (v.kind == LAMBDA || v.kind == MACRO) && c.procedures { out = val_in(c.heap, v.kind) }
         if out == null {
             c.wrong = if c.procedures { "${show_val(v)} is the world's alone" } else {
                 "${show_val(v)}: only data goes, and no procedure" }
@@ -820,7 +830,7 @@ copied(c: *Copying, v: *Val) -> *Val {
     }
     v.twin = out
     v.twin_of = c.of
-    if v.kind == LAMBDA {
+    if v.kind == LAMBDA || v.kind == MACRO {
         // (its own copy is known by now, as it may be among its variables)
         out.head = copied(c, v.head)
         out.tail = copied(c, v.tail)
@@ -891,7 +901,7 @@ skip_space(r: *Reader) {
 
 is_end_of_word(c: int) -> bool {
     return is_space(c) || c == 40 || c == 41 || c == 91 || c == 93 ||
-        c == 34 || c == 59 || c == 39
+        c == 34 || c == 59 || c == 39 || c == 96 || c == 44
 }
 
 read_string(me: *Turn, r: *Reader) -> *Val {
@@ -998,11 +1008,17 @@ read_one(me: *Turn, r: *Reader) -> *Val {
         return null
     }
     if c == 34 { return read_string(me, r) }
-    if c == 39 {
+    if c == 39 || c == 96 || c == 44 {
+        // 'x, `x, ,x and ,@x are lists of two
         r.at = r.at + 1
+        word = if c == 39 { "quote" } else if c == 96 { "quasiquote" } else { "unquote" }
+        if c == 44 && r.at < string.length(r.text) && r.text[r.at] == 64 {
+            r.at = r.at + 1
+            word = "unquote-splicing"
+        }
         v = read_one(me, r)
         if v == null { return null }
-        return cons(me, sym(me, "quote"), cons(me, v, nil(me)))
+        return cons(me, sym(me, word), cons(me, v, nil(me)))
     }
     start = r.at
     while r.at < string.length(r.text) && !is_end_of_word(r.text[r.at]) {
@@ -1306,6 +1322,12 @@ eval_step(me: *Turn) {
         if f == null {
             if special(me, x.head.text, x, e) || failed(me) { return }
             _f = fail(me, "variable ${x.head.text} is not bound")
+            return
+        }
+        if f.kind == MACRO {
+            // the form that its rules make of this one is evaluated in its place
+            made = expanded(me, f, x)
+            if made != null { tail(me, made, e) }
             return
         }
     }
@@ -1715,6 +1737,8 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
                 tail(me, third(x), e)
             }
         }
+        "quasiquote" -> { if need(me, x, 2) { tail(me, quasi(me, second(x), 1), e) } }
+        "define-syntax" -> { define_syntax(me, x, e) }
         "lambda" -> {
             if need(me, x, 3) { give_back(me, make_lambda(me, "", second(x), x.tail.tail, e)) }
         }
@@ -1754,6 +1778,196 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
         _ -> { return false }
     }
     return true
+}
+
+// ---- quasiquote, and macros
+
+call_of(me: *Turn, name: string, a: *Val, b: *Val) -> *Val {
+    // (the procedure itself, whatever the name means where the form is)
+    f = lookup(me, scheme_of(me.heap), name)
+    return cons(me, f, cons(me, a, if b == null { nil(me) } else { cons(me, b, nil(me)) }))
+}
+quoting(me: *Turn, x: *Val) -> *Val { return cons(me, sym(me, "quote"), cons(me, x, nil(me))) }
+is_form_of(x: *Val, word: string) -> bool {
+    return x.kind == PAIR && x.head.kind == SYMBOL && x.head.text == word && x.tail.kind == PAIR
+}
+
+// The form whose value is x with what is unquoted in it evaluated: `(a ,b
+// ,@c) is (cons 'a (cons b (append c '()))). One quasiquote inside another
+// leaves what its own commas unquote.
+quasi(me: *Turn, x: *Val, depth: int) -> *Val {
+    if x.kind != PAIR { return quoting(me, x) }
+    if is_form_of(x, "unquote") {
+        if depth == 1 { return second(x) }
+        return call_of(me, "list", quoting(me, x.head), quasi(me, second(x), depth - 1))
+    }
+    if is_form_of(x, "quasiquote") {
+        return call_of(me, "list", quoting(me, x.head), quasi(me, second(x), depth + 1))
+    }
+    if depth == 1 && is_form_of(x.head, "unquote-splicing") {
+        return call_of(me, "append", second(x.head), quasi(me, x.tail, depth))
+    }
+    return call_of(me, "cons", quasi(me, x.head, depth), quasi(me, x.tail, depth))
+}
+
+// (define-syntax name (syntax-rules (literal ...) [pattern template] ...))
+define_syntax(me: *Turn, x: *Val, e: *Env) {
+    if size_of(x) != 3 || second(x).kind != SYMBOL || !is_form_of(third(x), "syntax-rules") ||
+            !is_list(second(third(x))) {
+        _f = fail(me, "invalid syntax ${show_val(x)}")
+        return
+    }
+    m = new_val(me, MACRO)
+    m.text = second(x).text
+    m.head = second(third(x))
+    m.tail = third(x).tail.tail
+    m.env = e
+    define(e, m.text, m)
+    give_back(me, nothing(me))
+}
+
+is_list(x: *Val) -> bool {
+    at = x
+    while at.kind == PAIR { at = at.tail }
+    return at.kind == NIL
+}
+
+// A pattern's variable and what it stands for: a form, or, under so many
+// ellipses, a list (of lists) of them.
+struct Bound { name: string, depth: int, v: *Val }
+struct Binds { all: ptr[] }
+
+no_binds() -> *Binds {
+    b = heap.new(Binds)
+    b.all = make([]ptr, 0)
+    return b
+}
+
+is_dots(x: *Val) -> bool { return x.kind == SYMBOL && x.text == "..." }
+has_dots_next(x: *Val) -> bool { return x.tail.kind == PAIR && is_dots(x.tail.head) }
+
+bound(binds: *Binds, name: string) -> *Bound {
+    for (i = binds.all.len - 1; i >= 0; i--) {
+        if (binds.all[i] as *Bound).name == name { return binds.all[i] as *Bound }
+    }
+    return null
+}
+
+bind(binds: *Binds, name: string, depth: int, v: *Val) {
+    b = heap.new(Bound)
+    b.name = name
+    b.depth = depth
+    b.v = v
+    binds.all.push(b as ptr)
+}
+
+// Whether form is of the pattern's shape; its variables are added to binds.
+matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
+    if pat.kind == SYMBOL {
+        if has_same(lits, pat) { return form.kind == SYMBOL && form.text == pat.text }
+        if pat.text != "_" { bind(binds, pat.text, 0, form) }
+        return true
+    }
+    if pat.kind != PAIR { return same(pat, form) }
+    if !has_dots_next(pat) {
+        return form.kind == PAIR && matches(me, pat.head, form.head, lits, binds) &&
+            matches(me, pat.tail, form.tail, lits, binds)
+    }
+    // as many of form's as leave enough for what follows the ellipsis
+    after = pat.tail.tail
+    least = 0
+    for (a = after; a.kind == PAIR; a = a.tail) { least = least + 1 }
+    have = 0
+    for (f = form; f.kind == PAIR; f = f.tail) { have = have + 1 }
+    if have < least { return false }
+    each = make([]ptr, 0)
+    names = no_binds()
+    if !matches(me, pat.head, pat.head, nil(me), names) { return false }
+    rest = form
+    for (i = 0; i < have - least; i++) {
+        one = no_binds()
+        if !matches(me, pat.head, rest.head, lits, one) { return false }
+        for b in one.all { each.push(b) }
+        rest = rest.tail
+    }
+    for n in names.all {
+        name = (n as *Bound).name
+        if has_same(lits, sym(me, name)) { continue }
+        found = make([]ptr, 0)
+        depth = 0
+        for b in each {
+            if (b as *Bound).name == name {
+                found.push((b as *Bound).v as ptr)
+                depth = (b as *Bound).depth
+            }
+        }
+        bind(binds, name, depth + 1, list_of(me, found))
+    }
+    return matches(me, after, rest, lits, binds)
+}
+
+// The template with its variables' forms in their places; null, once it has
+// said what is wrong with it.
+filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
+    if t.kind == SYMBOL {
+        b = bound(binds, t.text)
+        if b == null { return t }
+        if b.depth > 0 { return fail(me, "${t.text} is to be followed by ...") }
+        return b.v
+    }
+    if t.kind != PAIR { return t }
+    // (... ...) is an ellipsis itself
+    if is_dots(t.head) && t.tail.kind == PAIR { return t.tail.head }
+    if !has_dots_next(t) {
+        head = filled(me, t.head, binds)
+        if head == null { return null }
+        tail_ = filled(me, t.tail, binds)
+        return if tail_ == null { null as *Val } else { cons(me, head, tail_) }
+    }
+    // once for each of what its variables under the ellipsis stand for
+    names = no_binds()
+    _m = matches(me, t.head, t.head, nil(me), names)
+    count = -1
+    for n in names.all {
+        b = bound(binds, (n as *Bound).name)
+        if b != null && b.depth > 0 { count = imax(count, size_of(b.v)) }
+    }
+    if count < 0 { return fail(me, "nothing before ... has an ellipsis in the pattern") }
+    out = make([]ptr, 0)
+    for (i = 0; i < count; i++) {
+        inner = no_binds()
+        for had in binds.all { inner.all.push(had) }
+        for n in names.all {
+            b = bound(binds, (n as *Bound).name)
+            if b != null && b.depth > 0 {
+                at = b.v
+                for (k = 0; k < i && at.kind == PAIR; k++) { at = at.tail }
+                if at.kind != PAIR { return fail(me, "${b.name}: the ellipses differ in length") }
+                bind(inner, b.name, b.depth - 1, at.head)
+            }
+        }
+        one = filled(me, t.head, inner)
+        if one == null { return null }
+        out.push(one as ptr)
+    }
+    rest = filled(me, t.tail.tail, binds)
+    if rest == null { return null }
+    for (i = out.len - 1; i >= 0; i--) { rest = cons(me, out[i] as *Val, rest) }
+    return rest
+}
+
+// What the first of the macro's rules that x is of the shape of makes of it.
+expanded(me: *Turn, m: *Val, x: *Val) -> *Val {
+    for r in items(m.tail) {
+        rule = r as *Val
+        if rule.kind != PAIR || rule.head.kind != PAIR || rule.tail.kind != PAIR { continue }
+        binds = no_binds()
+        // (the pattern's own first word is whatever the macro is called)
+        if matches(me, rule.head.tail, x.tail, m.head, binds) {
+            return filled(me, second(rule), binds)
+        }
+    }
+    return fail(me, "invalid syntax ${show_val(x)}")
 }
 
 define_form(me: *Turn, x: *Val, e: *Env) {
@@ -2141,9 +2355,13 @@ lists(me: *Turn, e: *Env) {
         return whole(me, items(at(args, 0)).len)
     }
     give(me, e, "append", 0, -1) callback |me: *Turn, args: ptr[]| {
+        // (the last one is the end of the list as it is: a list, or not)
+        if args.len == 0 { return nil(me) }
         out = make([]ptr, 0)
-        for a in args { for x in items(a as *Val) { out.push(x) } }
-        return list_of(me, out)
+        for (i = 0; i < args.len - 1; i++) { for x in items(args[i] as *Val) { out.push(x) } }
+        end = args[args.len - 1] as *Val
+        for (i = out.len - 1; i >= 0; i--) { end = cons(me, out[i] as *Val, end) }
+        return end
     }
     give(me, e, "reverse", 1, 1) callback |me: *Turn, args: ptr[]| {
         out = nil(me)

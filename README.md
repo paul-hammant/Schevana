@@ -24,12 +24,12 @@ Pavel Uvarov, in Chez Scheme.
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
 | [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,356 lines, 29 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
-| [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 2,378 lines, 79 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
+| [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 2,378 lines, 81 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 25 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
 | [Environments](environments/) | 1 | Sandboxes, namespaces and threads of that Scheme, in a tree | 39 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls) |
 | [Pipeline](pipeline/) | 2 | The drawing's recorder: played back, asked of a point, seen as heat | 5 specs, driven | [pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls) |
-| [Debug REPL](debug_repl/) | 1 | What was running when a form failed, and a form among its variables | 36 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls) |
+| [Debug REPL](debug_repl/) | 1 | What was running when a form failed, and a form among its variables | 38 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls) |
 | [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/clock.sls) |
 | [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 11 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
 | [Boids 3D](boids3d/) | 1 | A flock's shaders, translated; the GPU paints it and its evening sky | 11,246 lines, 11 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls) |
