@@ -1,7 +1,7 @@
 // sch_scrollbar: a view's scroll bar on a canvas: where it stands, its thumb,
 // and what a press or a drag of it scrolls to. The style draws it.
 
-exports (ScrollBar, scroll_bar, bar_width, bar_x, bar_shows, most_top, held_top,
+exports (ScrollBar, scroll_bar, thumb, bar_width, bar_x, bar_shows, most_top, held_top,
          bar_press, bar_drag, bar_release, is_on_bar, draw_bar)
 
 import sch_core (*)
@@ -43,9 +43,10 @@ held_top(b: ScrollBar, top: float) -> float {
 }
 
 // Whether it shows: where there is more than the view has, always, or while
-// the pointer is over the view, as the style has it.
+// the pointer is over the view, as the style has it; and where all of it
+// fits too, in a style whose bars are there whether they are needed or not.
 bar_shows(b: ScrollBar, over: bool) -> bool {
-    if most_top(b) <= 0.0 { return false }
+    if most_top(b) <= 0.0 && look_text("scrollbar-full") != "yes" { return false }
     return b.held || over || look_text("scrollbar-show") == "always"
 }
 
@@ -55,8 +56,9 @@ is_on_bar(b: ScrollBar, x: float, y: float) -> bool {
 
 // The thumb's top and height.
 thumb(b: ScrollBar) -> (float, float) {
-    areas = sch_tables.scrollbar_areas(b.x, b.y, b.w, b.h, b.top / b.content,
-                                       b.view / b.content)
+    // (where all of it fits, the thumb is the whole of its track)
+    all = fmax(b.content, fmax(b.view, 1.0))
+    areas = sch_tables.scrollbar_areas(b.x, b.y, b.w, b.h, b.top / all, fmin(1.0, b.view / all))
     t = region_named(areas, "thumb")!
     return (t.y, t.h)
 }

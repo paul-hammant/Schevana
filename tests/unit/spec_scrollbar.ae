@@ -47,6 +47,18 @@ main() {
             spec.assert_true(!bar_shows(all, true), "not even under the pointer")
             spec.assert_true(!is_on_bar(all, 92.0, 20.0), "nor to a press")
         }
+        spec.it("is there all the same in Genera, whose bars always are, with a thumb as long as its track") callback {
+            _g = set_look("genera")
+            all = scroll_bar(90.0, 10.0, 200.0, 150.0, 200.0, 0.0)
+            spec.assert_true(bar_shows(all, true), "it shows")
+            spec.assert_true(!is_on_bar(all, 92.0, 20.0), "but a press finds nothing to scroll")
+            _top, high = thumb(all)
+            more = scroll_bar(90.0, 10.0, 200.0, 400.0, 200.0, 0.0)
+            _t, half = thumb(more)
+            spec.assert_true(high > 1.9 * half, "twice the thumb of twice as much: ${high} and ${half}")
+            _s = set_look("spine")
+            spec.assert_true(!bar_shows(all, true), "and not in Spine")
+        }
     }
 
     spec.describe(fw, "a table's columns") {

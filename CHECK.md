@@ -86,7 +86,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   own to set, and shows frames as it sees fit. There is no Paths tab, as a
   compiled program loads no libraries. A style that you save is kept with the
   rest of the look, not in a file of Scheme. Of the fifteen behaviors it has the
-  ten that the port knows. The bell lays the text's color over what it flashes,
+  eleven that the port knows. The bell lays the text's color over what it flashes,
   where Schevana inverts it.
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band,

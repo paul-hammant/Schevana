@@ -229,10 +229,13 @@ place_at(b: *TextBox, x: float, y: float) -> int {
 
 // The bar as the text and the room are now.
 lay_bar(b: *TextBox) {
-    x, y, _w, h = area_of(b, "bar")
+    x, y, w, h = area_of(b, "bar")
     _ax, _ay, _aw, view = area_of(b, "edit")
     n = sch_edit.rows_total(rows_of(b))
     bar = scroll_bar(x, y, h, n * line_height(b), fmax(1.0, view), 0.0)
+    // as wide as the style's field has room for: ZWEI's is narrower than a
+    // table's
+    bar.w = w
     bar.top = held_top(bar, b.top)
     bar.held = b.bar.held
     bar.grip = b.bar.grip
