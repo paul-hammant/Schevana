@@ -342,6 +342,14 @@ main() {
             at_control("Lists", 0, 0)
             settle()
         }
+        spec.it("holds its River at a tick that is pressed, until it is cleared") callback {
+            spec.assert_true(!shown_like("the River is held"), "it flows")
+            uidriver.post_ok("/canvas/${f(named("River"), "canvas")}/click?x=200&y=20", "a tick of it")
+            settle()
+            spec.assert_true(shown_like("the River is held"), "held")
+            at_control("Clear", 0, 0)
+            spec.assert_true(!shown_like("the River is held"), "and let go")
+        }
         spec.it("plays the picture, and stops where it is told") callback {
             press("Escape")
             press("Home")

@@ -97,8 +97,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   of a second on any screen.
 - Pipeline has the screen's records by drawer, but of a window of widgets
   only the frame, as the toolkit draws the rest. A drawer's time is its
-  window's drawing; the frames and bars are the desktop's, in one. There is no
-  GPU to look into: no shader of a record, no memory, no refreshes.
+  window's drawing; the frames and bars are the desktop's, in one. Its River is
+  of the desktop's ticks, not of the screen's refreshes; only a paint that the
+  GPU runs has a shader to show, and there is no memory to look into.
 - An app that runs alone (`--app`) is in the toolkit's window, whose title bar
   is the host's on every desktop; Schevana draws its own where the host draws
   none. The window may be made smaller than the app needs.

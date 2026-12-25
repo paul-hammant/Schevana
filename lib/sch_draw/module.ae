@@ -19,7 +19,7 @@ exports (
     draw_polyline, fill_polygon, draw_text,
     text_draw_centered, fill_glow, draw_picture,
     Picture, fit_picture,
-    stipple, clear_ink, row, set_own_inks, rgb_of, ink_code, ink_rgba, fill_gradient, text_ink,
+    stipple, clear_ink, note_box, row, set_own_inks, rgb_of, ink_code, ink_rgba, fill_gradient, text_ink,
     text_face_extent, font_char_width, font_size, font_face, face_of,
     font_itself, draw_scale, text_within, text_fit_spaced,
     is_recording, note_shape, record_drawing, recorded, recording_done, drawn_count, only_first,
@@ -540,6 +540,12 @@ noted(what: string, numbers: float[], c: Ink) -> bool {
     for v in numbers { line = "${line} ${n2(v)}" }
     record.push("${line} ${ink_text(c)}")
     return true
+}
+
+// Notes a box that somebody else fills, as a record of a kind of its own,
+// while the drawing is recorded: the GPU's paint under a window.
+note_box(what: string, x: float, y: float, w: float, h: float) {
+    if recording { _n = noted(what, [mx(x, y), my(x, y), scale * w, scale * h], clear_ink()) }
 }
 
 // Notes something that is drawn elsewhere, while the drawing is recorded.

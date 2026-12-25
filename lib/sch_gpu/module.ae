@@ -15,7 +15,7 @@
 // what is wrong, and the program paints on the CPU as if this weren't here.
 
 exports (
-    gpu_buffer, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size)
+    gpu_buffer, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size, gpu_source)
 
 import std.heap
 import std.mem
@@ -113,6 +113,9 @@ half(kind: int, text: string) -> (int, string) {
     free(said)
     return (0, "the shader isn't taken: ${why}")
 }
+
+// The shader as the GPU is given it: the text that ae3d writes of the quote.
+gpu_source(v: *GpuView) -> string { return gpu.emit_glsl(v.shader, gpu.GL) }
 
 make_program(v: *GpuView) {
     if entry("glCreateShader") == null || entry("glGenVertexArrays") == null {

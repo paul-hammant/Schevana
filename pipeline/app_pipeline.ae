@@ -14,7 +14,11 @@
 //   Who      what each drawer cost: its records, the pixels they may touch,
 //            what changed, and the time its window took to draw
 //   Course   the last tick's stages in order, each as wide as its time
-//   Inside   the selected record, decoded
+//   Inside   the selected record, decoded, and for a paint that the GPU
+//            runs the shader it is drawn with
+// At the bottom is the River: a column for each of the desktop's last ticks,
+// as tall as the tick was long and colored by its stages, a late one marked.
+// A press holds it at that tick, which Course then shows; Clear lets it flow.
 
 exports (open)
 
@@ -30,6 +34,7 @@ import sch_frame (app_color)
 import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
+import sch_paint (paint_source)
 import sch_profile
 import sch_records (*)
 import sch_table (*)
@@ -58,11 +63,14 @@ struct Tape {
     began: long         // when Play began, in ms, and at which record
     began_at: int
     flows: bool         // whether it is taken again by itself
+    steps: int
     preview: int
     tape: int
     tape_w: float
     list: ptr
     course: int
+    river: int
+    tick: long          // the tick that the River is held at, or -1 for the newest
     says: Widget
     play: Widget
     leave: Widget
@@ -72,6 +80,11 @@ const PREVIEW: int = 420
 const HIGH: int = 300
 const TAPE_H: float = 52.0
 const LANE: float = 5.0
+const RIVER_H: float = 46.0
+// How wide a tick's column is in the River, and the longest tick that it has
+// room for, in ms.
+const COLUMN: float = 4.0
+const RIVER_MS: float = 50.0
 // How long Play takes, however long a step of it takes to draw, and how
 // often it steps.
 const PLAY_MS: int = 3000
@@ -101,14 +114,23 @@ open(p: *Pane) {
     t.upto = -1
     t.chosen = -1
     t.drawer = -1
+    t.tick = -1
     t.off = make([]string, 0)
     t.before = make([]string, 0)
     t.hit = make([]int, 0)
     empty(t)
     build(t)
     content(p) {
-        each(STEP_MS) callback { if t.playing { play_on(t) } }
-        each(FLOW_MS) callback { if t.flows && !t.playing && t.upto < 0 { take(t) } }
+        // (a window has one clock)
+        each(STEP_MS) callback {
+            if t.playing { play_on(t) }
+            t.steps = t.steps + 1
+            if t.steps % (FLOW_MS / STEP_MS) == 0 {
+                if t.flows && !t.playing && t.upto < 0 { take(t) }
+                paint_river(t)
+                if t.tick < 0 { paint_course(t) }
+            }
+        }
         on_look() callback { rebuild(t) }
         on_keys() callback |k: string| {
             n = t.records.len
@@ -144,6 +166,8 @@ kind_ink(kind: string) -> Ink {
               "magenta", "text", "red", "cyan"]
     all = kinds()
     for (i = 0; i < all.len; i++) { if all[i] == kind { return ink(colors[i]) } }
+    // the GPU's
+    if string.starts_with(kind, "paint#") == 1 { return ink("red") }
     return ink("text-dim")
 }
 
@@ -190,6 +214,14 @@ build(t: *Tape) {
             ui.a11y_label(ui.canvas_widget(t.preview), "Picture")
             t.side = vstack(6)
         }
+        t.river = ui.canvas_create(200, RIVER_H as int)
+        ui.style_height(ui.canvas_widget(t.river), RIVER_H as int)
+        ui.a11y_label(ui.canvas_widget(t.river), "River")
+    }
+    ui.canvas_on_resize(t.river) callback |_w: float, _h: float| { paint_river(t) }
+    ui.canvas_on_click(t.river) callback |x: float, _y: float| {
+        t.tick = tick_at_x(t, x)
+        show(t)
     }
     ui.style_weight(t.side, 1)
     build_stage(t, t.side as int)
@@ -289,6 +321,14 @@ inside_of(t: *Tape) -> string[] {
     out.push("Color: ${s.color}")
     out.push(if t.is_new[t.chosen] { "New since the frame before" } else { "As in the frame before" })
     out.push("As recorded: ${t.records[t.chosen]}")
+    if string.starts_with(s.kind, "paint#") == 1 {
+        // the GPU's own: the shader it is drawn with
+        n, _bad = string.to_int(string.substring(s.kind, 6, string.length(s.kind)))
+        out.push("The shader that the GPU runs for it, as ae3d wrote it from the paint's quote:")
+        parts = string.split(paint_source(n), "\n")
+        defer string.array_free(parts)
+        for (i = 0; i < string.array_size(parts); i++) { out.push(string.copy(string.array_get(parts, i))) }
+    }
     return out
 }
 
@@ -475,6 +515,7 @@ ask_nothing(t: *Tape) {
 }
 ask_none(t: *Tape) {
     ask_nothing(t)
+    t.tick = -1
     show(t)
 }
 
@@ -491,6 +532,7 @@ show(t: *Tape) {
     paint_tape(t)
     paint_preview(t)
     paint_course(t)
+    paint_river(t)
 }
 
 summary(t: *Tape) -> string {
@@ -499,7 +541,8 @@ summary(t: *Tape) -> string {
     if t.asked { return "${t.hit.len} of ${n} may touch that point" }
     fresh = 0
     for c in t.is_new { if c { fresh = fresh + 1 } }
-    return "${if t.upto < 0 { n } else { t.upto }} of ${n} drawn · ${t.names.len} drawers · ${fresh} changed"
+    held = if t.tick >= 0 { " · the River is held" } else { "" }
+    return "${if t.upto < 0 { n } else { t.upto }} of ${n} drawn · ${t.names.len} drawers · ${fresh} changed${held}"
 }
 
 // A mark for each record, as tall as what it may cover is big, over a lane of
@@ -628,14 +671,16 @@ paint_course(t: *Tape) {
     f = font("ui-small")
     lh = font_line_height(f)
     p = profile_of(shell())
-    seq = sch_profile.newest(p)
+    seq = shown_tick(t)
     if seq < sch_profile.oldest(p) {
         _n = draw_text(4.0, 4.0, "No tick is over yet", ink("text-dim"), f)
         ui.canvas_redraw(t.course)
         return
     }
     whole = fmax(1.0, sch_profile.tick_ns(p, seq) as float)
-    _h = draw_text(4.0, 4.0, "The last tick: ${sch_profile.ns_label(whole as long)}", ink("text"), f)
+    which = if t.tick < 0 { "The last tick" } else { "The tick that the River is held at" }
+    late = if sch_profile.is_late(p, seq, sch_profile.PERIOD_NS) { ", late" } else { "" }
+    _h = draw_text(4.0, 4.0, "${which}: ${sch_profile.ns_label(whole as long)}${late}", ink("text"), f)
     names = ["heard", "timers", "frames", "drawing", "processes"]
     colors = ["accent", "teal", "green", "orange", "magenta"]
     y = 8.0 + lh
@@ -670,4 +715,55 @@ paint_course(t: *Tape) {
     own = sch_profile.tick_subject(p, seq, 0, sch_profile.RENDER)
     _o = draw_text(14.0, line, "the desktop's frames and bars: ${sch_profile.ns_label(own)}", ink("text-dim"), f)
     ui.canvas_redraw(t.course)
+}
+
+// ---- the River
+
+// The tick that Course is of: the one the River is held at, while it is kept.
+shown_tick(t: *Tape) -> long {
+    p = profile_of(shell())
+    if t.tick >= sch_profile.oldest(p) && t.tick <= sch_profile.newest(p) { return t.tick }
+    return sch_profile.newest(p)
+}
+
+// The tick whose column is at x: the newest is at the right.
+tick_at_x(t: *Tape, x: float) -> long {
+    p = profile_of(shell())
+    w = ui.get_width(ui.canvas_widget(t.river)) as float
+    back = math.floor((w - x) / COLUMN) as long
+    seq = sch_profile.newest(p) - back
+    return if seq < sch_profile.oldest(p) { sch_profile.oldest(p) } else { seq }
+}
+
+paint_river(t: *Tape) {
+    if t.river == 0 { return }
+    w = ui.get_width(ui.canvas_widget(t.river)) as float
+    if w <= 0.0 { return }
+    _c = painting(t.river)
+    fill_box(0.0, 0.0, w, RIVER_H, ink("bg-0"), 4.0)
+    p = profile_of(shell())
+    newest = sch_profile.newest(p)
+    oldest = sch_profile.oldest(p)
+    colors = ["accent", "teal", "green", "orange", "magenta"]
+    held = shown_tick(t)
+    room = RIVER_H - 6.0
+    for (k = 0; k * COLUMN < w && newest - k >= oldest; k++) {
+        seq = newest - k
+        x = w - (k + 1) * COLUMN
+        whole = sch_profile.tick_ns(p, seq) as float / 1000000.0
+        high = room * fmin(1.0, whole / RIVER_MS)
+        // what nobody was charged for, then the stages over it
+        fill_box(x, RIVER_H - 2.0 - high, COLUMN - 1.0, fmax(1.0, high), faint(ink("text-dim"), 0.45))
+        y = RIVER_H - 2.0
+        for (phase = 0; phase < sch_profile.PHASES; phase++) {
+            part = room * fmin(1.0, sch_profile.tick_phase(p, seq, phase) as float / 1000000.0 / RIVER_MS)
+            if part >= 0.5 {
+                y = y - part
+                fill_box(x, y, COLUMN - 1.0, part, ink(colors[phase]))
+            }
+        }
+        if sch_profile.is_late(p, seq, sch_profile.PERIOD_NS) { fill_box(x, 1.0, COLUMN - 1.0, 2.0, ink("red")) }
+        if t.tick >= 0 && seq == held { stroke_box(x - 1.0, 0.5, COLUMN + 1.0, RIVER_H - 1.0, ink("text")) }
+    }
+    ui.canvas_redraw(t.river)
 }

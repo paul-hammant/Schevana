@@ -1,6 +1,6 @@
 # Pipeline
 
-What the desktop draws, as the list it is. Every shape is a record, and each has a drawer: the wallpaper, a window's frame, what a window draws, a bar. The small screen shows the screen, or who drew each record, each one's kind, how many lie over each part, or what changed since the frame before; a press on it says what may touch that point. The Tape has a mark for each record, with a lane for its drawer and one for its kind, and Play draws the screen record by record. Four stages go with them: the drawers and their records, what each drawer cost, the course of the last tick, and the selected record decoded.
+What the desktop draws, as the list it is. Every shape is a record, and each has a drawer: the wallpaper, a window's frame, what a window draws, a bar. The small screen shows the screen, or who drew each record, each one's kind, how many lie over each part, or what changed since the frame before; a press on it says what may touch that point. The Tape has a mark for each record, with a lane for its drawer and one for its kind, and Play draws the screen record by record. Four stages go with them: the drawers and their records, what each drawer cost, the course of a tick, and the selected record decoded, with its shader if the GPU paints it. At the bottom is the River, a column for each of the desktop's last ticks.
 
 The original is [schevana/apps/pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
 
@@ -81,7 +81,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_records` has what each kind of shape may cover, what lies over a point and how deep. The desktop spec asks of a point and plays a picture to its end. A shape may touch less than the box around it, and a text's width is a guess. A window of widgets is the toolkit's to draw, so only its frame is here. There is no River of refreshes, no pop-out or loupe, and no GPU to look into: no shader, no atlas, no memory.
+`spec_records` has what each kind of shape may cover, what lies over a point and how deep, whose each record is, what a drawer cost and what changed. The desktop spec asks of a point, leaves a drawer out, goes through the stages, holds the River and plays the screen to its end. A shape may touch less than the box around it, and a text's width is a guess. A window of widgets is the toolkit's to draw, so only its frame is here. Its River is of the desktop's ticks, not of the screen's refreshes. A paint that the GPU runs is one record, with its shader; nothing else here has one. There is no pop-out or loupe, no atlas and no memory.
 
 ## The pictures
 

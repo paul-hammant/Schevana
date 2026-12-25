@@ -17,12 +17,13 @@
 //
 // k is how many of the screen's own pixels one of the window's is.
 
-exports (Under, paint_under, paint_given, paints_here, paint_again)
+exports (Under, paint_under, paint_given, paints_here, paint_again, paint_source)
 
 import std.heap
 import std.os
 import ae3d.gpu (GpuShader)
 import sch_desktop (*)
+import sch_draw (note_box)
 import sch_gpu (*)
 
 struct Under {
@@ -31,7 +32,10 @@ struct Under {
     give: fn
     gives: bool
     was_here: bool      // who painted it last
+    number: int         // which of the paints it is, for a record of it
 }
+
+var paints: ptr[] = []
 
 gpu_wanted() -> bool {
     said = os.getenv("SCHEVANA_GPU")
@@ -41,6 +45,8 @@ gpu_wanted() -> bool {
 paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
     u = heap.new(Under)
     u.pane = _ctx as *Pane
+    u.number = paints.len
+    paints.push(u as ptr)
     if !gpu_wanted() || !gpu_here() {
         surface(_ctx, draw)
         return u
@@ -52,8 +58,21 @@ paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
             width, _g = pane_size(u.pane)
             if u.gives { call(u.give, wide as float / (if width > 1.0 { width } else { 1.0 })) }
         }
-    }, draw)
+    }, |w: float, h: float| {
+        // where the drawing is recorded, the GPU's paint is a record too
+        if !paints_here(u) { note_box("paint#${u.number}", 0.0, 0.0, w, h) }
+        call(draw, w, h)
+    })
     return u
+}
+
+// The shader that the i-th paint is drawn with, as the GPU has it; or why it
+// has none.
+paint_source(i: int) -> string {
+    if i < 0 || i >= paints.len { return "No such paint" }
+    u = paints[i] as *Under
+    if paints_here(u) { return "It is painted here, on the CPU" }
+    return gpu_source(u.view)
 }
 
 // Called before each time the GPU paints: the time to give the shader what it

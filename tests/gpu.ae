@@ -8,6 +8,7 @@
 // "differs" or "no GPU".
 import std.heap
 import std.os
+import std.string
 import ae3d.gpu
 import ae3d.gpu (GpuShader)
 import ae3d.shaderlib (Floats)
@@ -160,6 +161,11 @@ main() {
                     exit(1)
                 }
                 if gpu_drawn(v) > 2 {
+                    // what the Pipeline shows of a paint: the shader's own text
+                    if string.contains(gpu_source(v), "void main") != 1 {
+                        println("the shader has no text to show\ndiffers")
+                        exit(1)
+                    }
                     println(if compare(v, c) { "same" } else { "differs" })
                     exit(0)
                 }

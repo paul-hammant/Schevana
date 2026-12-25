@@ -1,6 +1,7 @@
 // spec_records: a recorded shape, read back.
 import std.spec
 import sch_records (*)
+import sch_draw (record_drawing, recorded, recording_done, note_box, push_shift, pop_frame)
 
 box(record: string) -> string {
     s = shape_of(record)
@@ -83,6 +84,23 @@ main() {
         spec.it("is all of it the first time") callback {
             is_new = changed_since(make([]string, 0), ["a 1", "b 2"])
             spec.assert_true(is_new[0] && is_new[1], "both")
+        }
+    }
+    spec.describe(fw, "a paint that the GPU runs") {
+        spec.it("is a record of its own where the drawing is recorded, with the box it fills") callback {
+            record_drawing()
+            push_shift(10.0, 20.0)
+            note_box("paint#2", 0.0, 0.0, 300.0, 200.0)
+            pop_frame()
+            got = recorded()
+            recording_done()
+            spec.assert_eq(got.len, 1, "one record")
+            s = shape_of(got[0])
+            spec.assert_str_eq(s.kind, "paint#2", "which paint it is")
+            spec.assert_str_eq("${s.x as int} ${s.y as int} ${s.w as int} ${s.h as int}", "10 20 300 200",
+                               "where the window has it")
+            note_box("paint#2", 0.0, 0.0, 300.0, 200.0)
+            spec.assert_eq(recorded().len, 1, "and nothing when nothing is recorded")
         }
     }
     return spec.run_summary(fw)
