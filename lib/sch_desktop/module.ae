@@ -31,7 +31,7 @@ exports (
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_look, body, pane_size,
     repaint, close_pane, set_title, focus_pane, launch, open_beside,
-    look_changed, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
+    look_changed, ring_bell, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
@@ -101,6 +101,8 @@ struct Desktop {
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
     outline: Widget     // where a drag would put a window, over everything
+    flash: Widget       // the bell's, over everything, until flash_ends (ms)
+    flash_ends: long
     outline_cid: int
     busy: float
     profile: *Profile   // whose time it was
@@ -171,6 +173,7 @@ new_desktop() -> ptr {
     d.profile = new_profile()
     d.toasts = NO_WIDGET
     d.outline = NO_WIDGET
+    d.flash = NO_WIDGET
     d.over = NO_WIDGET
     d.tip = NO_WIDGET
     d.second = -1
@@ -652,6 +655,36 @@ edge_strip(p: *Pane, cursor: string, dx: int, dy: int) -> Widget {
         }
     }
     return strip
+}
+
+// Rings the bell: a flash over the screen or over the window with the keys,
+// as the style has it, or nothing. Schevana inverts what is there; a canvas
+// here can only lay a color over it, so it is a veil of the text's.
+ring_bell() {
+    d = the_shell as *Desktop
+    x, y, w, h, rings = sch_wm.bell_box(d.desk, look_text("bell"), d.desk.w,
+                                        d.top_h + d.desk.h + d.bar_h)
+    if !rings { return }
+    // (a ring during a flash makes it longer)
+    d.flash_ends = now_ms() + sch_wm.BELL_MS
+    if d.flash == NO_WIDGET {
+        cid = ui.canvas_create(d.layer as int, w, h)
+        d.flash = ui.canvas_widget(cid)
+        _c = ui.click_through(d.flash, 1)
+        ui.a11y_label(d.flash, "The bell")
+        _p = ui.zstack_place(d.flash, x, y)
+        _r = ui.zstack_raise(d.flash)
+        _q = painting(cid)
+        fill_box(0.0, 0.0, w as float, h as float, faint(ink("text"), 0.5))
+        ui.canvas_redraw(cid)
+    }
+    _t = ui.timer_once(sch_wm.BELL_MS + 5) callback { bell_ends(d) }
+}
+
+bell_ends(d: *Desktop) {
+    if d.flash == NO_WIDGET || now_ms() < d.flash_ends { return }
+    ui.detach(d.flash)
+    d.flash = NO_WIDGET
 }
 
 // Whether a move or a resize shows where the window would go, and takes it
@@ -1369,6 +1402,7 @@ raise_over(d: *Desktop) {
     if d.launcher != NO_WIDGET { _l = ui.zstack_raise(d.launcher) }
     if d.toasts != NO_WIDGET { _t = ui.zstack_raise(d.toasts) }
     if d.outline != NO_WIDGET { _o = ui.zstack_raise(d.outline) }
+    if d.flash != NO_WIDGET { _f = ui.zstack_raise(d.flash) }
 }
 
 // ---- what lies over the windows and has every press: a dialog, a calendar

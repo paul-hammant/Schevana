@@ -414,7 +414,7 @@
     ;; a palette for the dark needs the system's word on it
     (define left-out '(palette-dark))
     (define behaviors
-      (let ([has '(title-double-click title-wheel drag-feedback menu-blink
+      (let ([has '(title-double-click title-wheel drag-feedback bell menu-blink
                    menu-hover mouse-doc raise-on-click scrollbar-show
                    scrollbar-side)])
         (filter (lambda (o) (memq (car o) has))

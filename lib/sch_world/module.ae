@@ -317,6 +317,11 @@ windows(me: *Turn, e: *Env) {
         next_pane(shell())
         return nothing(me)
     }
+    // (bell) rings it: a flash, where the style has one
+    give(me, e, "bell", 0, 0) callback |me: *Turn, _args: ptr[]| {
+        ring_bell()
+        return nothing(me)
+    }
     give(me, e, "notify", 1, 2) callback |me: *Turn, args: ptr[]| {
         color = if args.len > 1 { at(args, 1).text } else { "accent" }
         if !sch_theme.is_color(color) { return fail(me, "unknown theme key ${color}") }

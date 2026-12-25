@@ -227,6 +227,23 @@ main() {
         }
     }
 
+    spec.describe(fw, "the bell") {
+        spec.it("is silent in Spine, and a flash over the window where the style is told so") callback {
+            ringing = "(let loop ([i 0]) (when (< i 25) (bell) (sleep-ms 60) (loop (+ i 1))))"
+            run_form(ringing)
+            spec.assert_eq(named("The bell"), 0, "nothing in Spine")
+            sleep(1700)
+            run_form("(override! 'bell 'window)")
+            run_form(ringing)
+            flash = named("The bell")
+            spec.assert_true(flash != 0, "a flash while it rings")
+            spec.assert_str_eq(box(flash), box(pane("REPL — /")), "over the REPL, which has the keys")
+            sleep(1900)
+            spec.assert_eq(named("The bell"), 0, "and gone a moment after the last ring")
+            run_form("(override! 'bell)")
+        }
+    }
+
     spec.describe(fw, "a style that drags an outline") {
         spec.it("puts the window where the drag ended, by its title or its corner") callback {
             run_form("(set-style! 'draft)")

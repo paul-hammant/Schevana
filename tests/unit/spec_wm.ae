@@ -37,6 +37,21 @@ main() {
             spec.assert_eq(window_at_rank(d, 1).id, clock.id, "in front")
         }
     }
+    spec.describe(fw, "the bell") {
+        spec.it("flashes the screen, the window with the keys, or nothing, as the style says") callback {
+            d, clock, repl = schevana_desk()
+            x, y, w, h, rings = bell_box(d, "screen", 1200, 800)
+            spec.assert_str_eq("${x} ${y} ${w} ${h} ${rings}", "0 0 1200 800 true", "the screen")
+            x, y, w, h, rings = bell_box(d, "window", 1200, 800)
+            spec.assert_str_eq("${x} ${y} ${w} ${h} ${rings}", "${box(repl)} true", "the REPL, in front")
+            _x, _y, _w, _h, rings = bell_box(d, "none", 1200, 800)
+            spec.assert_true(!rings, "silent")
+            minimize(d, repl.id)
+            minimize(d, clock.id)
+            _x, _y, _w, _h, rings = bell_box(d, "window", 1200, 800)
+            spec.assert_true(!rings, "and no window, no flash")
+        }
+    }
     spec.describe(fw, "a drag") {
         spec.it("takes the window along where the style drags it live") callback {
             d, clock, _repl = schevana_desk()

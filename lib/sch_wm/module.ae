@@ -11,7 +11,7 @@ exports (
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
-    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at
+    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at, bell_box, BELL_MS
 )
 
 import std.heap
@@ -335,6 +335,18 @@ resize_win(d: *Desk, w: *Win, width: int, height: int) {
     if w.state == MAXIMIZED || is_shaded(w) { return }
     w.w = imax(w.min_w + d.left + d.right, width)
     w.h = imax(w.min_h, height)
+}
+
+// What the bell flashes for so long, as the style says: the whole screen
+// ("screen", which is so wide and high), the window that has the keys
+// ("window"), or nothing ("none", and a window where none has them): then the
+// last value is false.
+const BELL_MS: int = 100
+bell_box(d: *Desk, how: string, screen_w: int, screen_h: int) -> (int, int, int, int, bool) {
+    if how == "screen" { return 0, 0, screen_w, screen_h, true }
+    w = find_win(d, d.focus)
+    if how != "window" || w == null || !is_visible(w) { return 0, 0, 0, 0, false }
+    return w.x, w.y, w.w, w.h, true
 }
 
 // A drag takes w there: at once, or, where the style drags an outline, only

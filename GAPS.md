@@ -100,6 +100,8 @@ What has been fixed is taken out: the history of this file has it.
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn
   field can't be read aloud or edited by a screen reader's keys.
+- A canvas can't invert what is under it, or blend with it in any way but
+  laying a color over: Schevana's bell flashes by inverting the screen.
 - An app can't be drawn bigger or smaller than the desktop's own scale, as
   Schevana's Settings lets one choose from 100% to 300%.
 
