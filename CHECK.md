@@ -95,8 +95,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   What a control in it does, the toolkit's own work and the wait are one band,
   as nothing here can tell them apart. Late is past one and a half sixtieths
   of a second on any screen.
-- Pipeline has a window's records, not the whole screen's, and no GPU to look
-  into: no costs by drawer, no refreshes, no memory.
+- Pipeline has the screen's records by drawer, but of a window of widgets
+  only the frame, as the toolkit draws the rest. A drawer's time is its
+  window's drawing; the frames and bars are the desktop's, in one. There is no
+  GPU to look into: no shader of a record, no memory, no refreshes.
 - An app that runs alone (`--app`) is in the toolkit's window, whose title bar
   is the host's on every desktop; Schevana draws its own where the host draws
   none. The window may be made smaller than the app needs.

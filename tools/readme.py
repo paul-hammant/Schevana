@@ -27,7 +27,7 @@ APPS = [
      ["charts"], ["profile", "proc", "desktop"], "schevana/apps/monitor.sls"),
     ("environments", "Environments", "Sandboxes, namespaces and threads of that Scheme, in a tree",
      [], ["env", "envs", "vat", "desktop"], "schevana/apps/envs.sls"),
-    ("pipeline", "Pipeline", "The drawing's recorder: played back, asked of a point, seen as heat",
+    ("pipeline", "Pipeline", "The screen's records by who drew them: played back, asked of a point, costed",
      [], ["records", "desktop"], "schevana/apps/pipeline.sls"),
     ("debug_repl", "Debug REPL", "What was running when a form failed, and a form among its variables",
      [], ["lisp", "copy", "desktop"], "schevana/apps/debug-repl.sls"),

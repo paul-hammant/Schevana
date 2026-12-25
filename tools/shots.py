@@ -132,7 +132,7 @@ SHOTS = [
     ("monitor/monitor_ticks.png", "spine", ["Clock", "REPL"], "Monitor",
      lambda d: (d.run(*BUSY), d.press("Flags"), d.press("Ticks"), d.wait(6))),
     ("pipeline/pipeline.png", "spine", ["Clock", "Pipeline"], "Pipeline",
-     lambda d: (d.click("Picture", 134, 150), d.wait(1))),
+     lambda d: (d.press("Drawers"), d.click("Picture", 70, 80), d.wait(1))),
     ("pipeline/pipeline_heat.png", "spine", ["Fireflies", "Pipeline"], "Pipeline",
      lambda d: (d.press("Heat"), d.wait(1))),
     ("prism_relay/prism_relay.png", "spine", ["Prism Relay"], "Prism Relay", lambda d: d.wait(1)),

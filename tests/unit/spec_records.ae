@@ -45,6 +45,46 @@ main() {
             spec.assert_eq(most_in(heat(all, 1, 100.0, 100.0, 2, 2)), 1, "with one drawn")
         }
     }
+    spec.describe(fw, "a frame's records, by who drew them") {
+        spec.it("are each their drawer's, by how many each drawer has") callback {
+            who = drawers_of([2, 0, 3])
+            spec.assert_eq(who.len, 5, "five records")
+            spec.assert_str_eq("${who[0]}${who[1]}${who[2]}${who[3]}${who[4]}", "00222", "two of the first, none of the second")
+        }
+        spec.it("are one drawer's where it draws twice, as a frame does under its window and over it") callback {
+            parts = ["Wallpaper", "Clock: frame", "Clock", "Clock: frame", "Taskbar"]
+            names = unique(parts)
+            spec.assert_eq(names.len, 4, "four drawers of five")
+            who = owners(parts, [1, 2, 1, 1, 2])
+            spec.assert_str_eq("${who[0]}${who[1]}${who[2]}${who[3]}${who[4]}${who[5]}${who[6]}", "0112133",
+                               "the frame's three, around the Clock's one")
+        }
+        spec.it("cost their drawer records and the pixels they may touch on the screen") callback {
+            records = ["box 0.00 0.00 100.00 50.00 1,2,3,255", "box 90.00 40.00 100.00 100.00 1,2,3,255",
+                       "disc 10.00 10.00 5.00 9,9,9,255"]
+            shapes = shapes_of(records)
+            new_ = changed_since(["box 0.00 0.00 100.00 50.00 1,2,3,255"], records)
+            cs = costs(["wall", "clock"], drawers_of([2, 1]), shapes, new_, 100.0, 100.0)
+            spec.assert_str_eq("${cs[0].who} ${cs[0].records} ${cs[0].pixels as int} ${cs[0].changed}",
+                               "wall 2 5600 1", "two, the second cut at the screen's edge, and new")
+            spec.assert_str_eq("${cs[1].who} ${cs[1].records} ${cs[1].pixels as int} ${cs[1].changed}",
+                               "clock 1 100 1", "and the disc")
+        }
+    }
+    spec.describe(fw, "what changed since the frame before") {
+        spec.it("is each record that wasn't there, one for one") callback {
+            before = ["a 1", "b 2", "a 1"]
+            now = ["a 1", "c 3", "a 1", "a 1"]
+            is_new = changed_since(before, now)
+            spec.assert_str_eq("${is_new[0]} ${is_new[1]} ${is_new[2]} ${is_new[3]}", "false true false true",
+                               "the third of three alike is new when there were two")
+            spec.assert_eq(changed_since(now, make([]string, 0)).len, 0, "and nothing of nothing")
+        }
+        spec.it("is all of it the first time") callback {
+            is_new = changed_since(make([]string, 0), ["a 1", "b 2"])
+            spec.assert_true(is_new[0] && is_new[1], "both")
+        }
+    }
     return spec.run_summary(fw)
 }
 

@@ -36,7 +36,8 @@ exports (
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
     pane_box, surface_id, typing,
-    records_of, paint_first, pane_id
+    records_of, paint_first, pane_id, screen_size, screen_parts, screen_records,
+    paint_screen_first, Taken
 )
 
 import std.heap
@@ -1310,6 +1311,134 @@ paint_pane(p: *Pane) {
 }
 
 pane_id(p: *Pane) -> int { return p.win.id }
+
+// ---- the whole screen as a drawing, for the Pipeline
+//
+// The screen is drawn by drawers, from the back to the front: the wallpaper,
+// then for each window that shows its frame and, if it is a picture, what it
+// draws, and then the bars. A window of widgets is the toolkit's to draw, so
+// only its frame is here.
+
+const PART_WALL: int = 0
+const PART_FRAME: int = 1
+const PART_CONTENT: int = 2
+const PART_OVER: int = 3
+const PART_TOP: int = 4
+const PART_BAR: int = 5
+
+struct Part { name: string, kind: int, pane: *Pane }
+
+screen_size(d: *Desktop) -> (float, float) {
+    return d.desk.w as float, (d.top_h + d.desk.h + d.bar_h) as float
+}
+
+parts_of(d: *Desktop) -> Part[] {
+    out = make([]Part, 0)
+    out.push(Part { name: "Wallpaper", kind: PART_WALL, pane: null })
+    if !d.alone {
+        for (k = 0; k < sch_wm.window_count(d.desk); k++) {
+            p = find_pane(d, sch_wm.window_at_rank(d.desk, k).id)
+            if p == null || !sch_wm.is_visible(p.win) { continue }
+            out.push(Part { name: "${p.win.title}: frame", kind: PART_FRAME, pane: p })
+            if p.paints { out.push(Part { name: p.win.title, kind: PART_CONTENT, pane: p }) }
+            out.push(Part { name: "${p.win.title}: frame", kind: PART_OVER, pane: p })
+        }
+    }
+    if d.top_h > 0 { out.push(Part { name: "Top bar", kind: PART_TOP, pane: null }) }
+    if d.bar_h > 0 { out.push(Part { name: "Taskbar", kind: PART_BAR, pane: null }) }
+    return out
+}
+
+// The drawers' names, in the order they draw; a frame draws twice, under what
+// its window shows and over it.
+screen_parts(d: *Desktop) -> string[] {
+    out = make([]string, 0)
+    for p in parts_of(d) { out.push(p.name) }
+    return out
+}
+
+// Draws the i-th of them on the canvas in use, at its place on the screen.
+draw_screen_part(d: *Desktop, i: int) {
+    all = parts_of(d)
+    if i < 0 || i >= all.len { return }
+    part = all[i]
+    p = part.pane
+    top = d.top_h as float
+    match part.kind {
+        0 -> { paint_paper(d, 0) }
+        1 -> {
+            win = frame_of(p)
+            push_shift(p.win.x as float - REACH, top + p.win.y - REACH)
+            draw_back(win, REACH as float, REACH as float, d.desk.focus == p.win.id, p.hover, p.pressed)
+            pop_frame()
+        }
+        2 -> {
+            win = frame_of(p)
+            l, t, _r, _b = insets_of(d, win)
+            push_shift(p.win.x as float + l, top + p.win.y + t)
+            push_clip(-l, -t, win.w, win.h, frame_radius(win))
+            draw = p.paint
+            call(draw, p.cw, p.ch)
+            pop_frame()
+            pop_frame()
+        }
+        3 -> {
+            win = frame_of(p)
+            push_shift(p.win.x as float, top + p.win.y)
+            draw_over(win, 0.0, 0.0, d.desk.focus == p.win.id, p.hover, p.pressed)
+            pop_frame()
+        }
+        4 -> {
+            show_bars(d, d.top_h)
+            draw_topbar(top, topbar_areas(top), apps_open(d), mouse_doc_text(mouse_deeds(d)),
+                        status_line(d))
+        }
+        _ -> {
+            h = d.bar_h as float
+            show_bars(d, d.bar_h)
+            doc = if d.top_h == 0 { mouse_doc_text(mouse_deeds(d)) } else { none }
+            push_shift(0.0, top + d.desk.h)
+            draw_taskbar(h, taskbar_areas(h, HINT), apps_open(d), doc, status_line(d), HINT)
+            pop_frame()
+        }
+    }
+}
+
+// The records of the drawers that aren't left out (off, by their names), a
+// line for each shape in the order they are drawn, and how many each drawer
+// has, for all of them in order: 0 for one that is left out.
+struct Taken { records: string[], counts: int[] }
+
+screen_records(d: *Desktop, off: string[]) -> Taken {
+    out = Taken { records: make([]string, 0), counts: make([]int, 0) }
+    names = screen_parts(d)
+    for (i = 0; i < names.len; i++) {
+        if has_text(names[i], off) {
+            out.counts.push(0)
+            continue
+        }
+        record_drawing()
+        draw_screen_part(d, i)
+        got = recorded()
+        for s in got { out.records.push(s) }
+        out.counts.push(got.len)
+        recording_done()
+    }
+    return out
+}
+
+// Draws the first k shapes of the screen on another canvas, as wide as w,
+// without the drawers that are left out.
+paint_screen_first(d: *Desktop, canvas: int, w: float, k: int, off: string[]) {
+    _c = painting(canvas)
+    push_scale(w / fmax(1.0, d.desk.w as float))
+    only_first(k)
+    names = screen_parts(d)
+    for (i = 0; i < names.len; i++) { if !has_text(names[i], off) { draw_screen_part(d, i) } }
+    only_first(-1)
+    pop_frame()
+    ui.canvas_redraw(canvas)
+}
 
 // What a window draws, a line for each shape in the order they are drawn:
 // a surface's paint is run again, and noted instead of shown.

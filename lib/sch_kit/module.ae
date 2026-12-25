@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel
 )
 
 import std.heap
@@ -463,6 +463,15 @@ chosen(w: Widget, on: bool) -> Widget {
         paint_control(c)
     }
     return w
+}
+
+// Other words on a button, which stays as wide as it is.
+relabel(w: Widget, label: string) {
+    c = control_of(w)
+    if c == null || c.label == label { return }
+    c.label = label
+    ui.a11y_label(w, label)
+    paint_control(c)
 }
 
 // A control that can't be used now, or can again.

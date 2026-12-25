@@ -308,15 +308,39 @@ main() {
     }
 
     spec.describe(fw, "Pipeline") {
-        spec.it("says what may touch a point of a window's picture") callback {
+        spec.it("takes the whole screen, by who drew each record") callback {
             launch(["p", "i", "p", "e"])
-            uidriver.focus_widget(named("Clock"))
-            press("space")
-            settle()
+            spec.assert_true(shown_like(" drawers · "), "its drawers are counted")
             spec.assert_true(!shown_like("may touch that point"), "nothing is asked yet")
-            uidriver.post_ok("/canvas/${f(named("Picture"), "canvas")}/click?x=134&y=140", "its middle")
+        }
+        spec.it("says what may touch a point of the small screen, and leaves a drawer out") callback {
+            uidriver.post_ok("/canvas/${f(named("Picture"), "canvas")}/click?x=20&y=280", "the taskbar")
             settle()
             spec.assert_true(shown_like("may touch that point"), "it is answered")
+            at_control("Leave out", 0, 0)
+            spec.assert_true(named("Put back") != 0, "the drawer of what was found is left out")
+            spec.assert_true(!shown_like("may touch that point"), "and the question with it")
+            at_control("Put back", 0, 0)
+            spec.assert_true(named("Leave out") != 0, "and put back")
+        }
+        spec.it("shows the screen by drawer, by kind, as heat and as what changed") callback {
+            for mode in ["Drawers", "Kinds", "Heat", "Changed", "Screen"] {
+                at_control(mode, 0, 0)
+                spec.assert_true(shown_like(" drawers · "), mode)
+            }
+        }
+        spec.it("has what each drawer cost, a tick's course and a record's inside") callback {
+            at_control("Who", 0, 0)
+            settle()
+            spec.assert_true(named("Drawers") != 0, "the drawers' table")
+            at_control("Course", 0, 0)
+            settle()
+            spec.assert_true(named("Course") != 0, "the last tick")
+            at_control("Inside", 0, 0)
+            settle()
+            spec.assert_true(named("The record") != 0, "the selected record")
+            at_control("Lists", 0, 0)
+            settle()
         }
         spec.it("plays the picture, and stops where it is told") callback {
             press("Escape")

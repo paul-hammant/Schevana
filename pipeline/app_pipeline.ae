@@ -1,21 +1,36 @@
-// app_pipeline: the Pipeline: what a window draws, as the list it is. Every
-// shape is a record. The tape has a mark for each, in the order they are
-// drawn; dragging along it, or Play, draws the picture up to there. A press
-// on the picture lists what may touch that point, and Heat shows how many
-// shapes lie over each part of it.
+// app_pipeline: the Pipeline: the way from a draw to the screen, read as the
+// list it is. Every shape that the desktop draws is a record, and each has a
+// drawer: the wallpaper, a window's frame, what a window draws, a bar.
+//
+// At the left is the small screen: the screen as it is, or shown another way:
+// who drew each record, in its drawer's color; each record's kind; heat, a
+// part as bright as the records that lie over it; or what changed since the
+// frame before. A press on it lists the records that may touch that point.
+// Over it is the Tape, a mark for each record in the order they are drawn,
+// with a lane for who drew it and one for its kind: a press on it, or Play,
+// draws the screen only as far as that record.
+// At the right is one of the stages:
+//   Lists    the drawers, and each one's records; one may be left out
+//   Who      what each drawer cost: its records, the pixels they may touch,
+//            what changed, and the time its window took to draw
+//   Course   the last tick's stages in order, each as wide as its time
+//   Inside   the selected record, decoded
 
 exports (open)
 
 import std.heap
 import std.math
+import std.os
 import std.string
 import ui
 import ui (Widget, vstack, hstack, weight, width, spacer)
 import sch_core (*)
 import sch_draw (*)
+import sch_frame (app_color)
 import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
+import sch_profile
 import sch_records (*)
 import sch_table (*)
 import sch_table
@@ -24,47 +39,76 @@ import sch_tables
 struct Tape {
     side: Widget
     pane: *Pane
-    of: int             // the window that is shown
+    parts: string[]     // the drawers as they draw, and each once
+    names: string[]
+    off: string[]       // those that are left out
     records: string[]
+    before: string[]    // the frame before's
+    who: int[]          // each record's drawer, among names
     shapes: Shape[]
+    is_new: bool[]
     upto: int           // how many are drawn, or -1 for all
     chosen: int         // the record that is selected, or -1
+    drawer: int         // the drawer that is open, or -1
     hit: int[]          // those that the list is of, or none for all
     asked: bool         // whether a point was asked of
-    heat: bool
+    mode: int           // what the small screen shows: see MODES
+    stage: int          // see STAGES
     playing: bool
+    began: long         // when Play began, in ms, and at which record
+    began_at: int
+    flows: bool         // whether it is taken again by itself
     preview: int
     tape: int
     tape_w: float
     list: ptr
+    course: int
     says: Widget
     play: Widget
+    leave: Widget
 }
 
-const PREVIEW: int = 400
+const PREVIEW: int = 420
 const HIGH: int = 300
-const TAPE_H: float = 44.0
-// How long Play takes, in ticks of STEP_MS.
-const STEPS: int = 120
+const TAPE_H: float = 52.0
+const LANE: float = 5.0
+// How long Play takes, however long a step of it takes to draw, and how
+// often it steps.
+const PLAY_MS: int = 3000
 const STEP_MS: int = 33
+// How often it is taken again while it flows.
+const FLOW_MS: int = 500
 // The heat's cells, across the picture and down.
-const ACROSS: int = 50
-const DOWN: int = 38
+const ACROSS: int = 60
+const DOWN: int = 40
+// A drawer's row in the list has a number that no record has.
+const DRAWER: int = 1000000
+
+const SCREEN: int = 0
+const BY_WHO: int = 1
+const BY_KIND: int = 2
+const HEAT: int = 3
+const CHANGED: int = 4
+
+const LISTS: int = 0
+const WHO: int = 1
+const COURSE: int = 2
+const INSIDE: int = 3
 
 open(p: *Pane) {
     t = heap.new(Tape)
     t.pane = p
     t.upto = -1
     t.chosen = -1
-    t.records = make([]string, 0)
-    t.shapes = make([]Shape, 0)
+    t.drawer = -1
+    t.off = make([]string, 0)
+    t.before = make([]string, 0)
     t.hit = make([]int, 0)
-    for q in panes(shell()) {
-        if drawn_pane(q as *Pane) { t.of = pane_id(q as *Pane) }
-    }
+    empty(t)
     build(t)
     content(p) {
         each(STEP_MS) callback { if t.playing { play_on(t) } }
+        each(FLOW_MS) callback { if t.flows && !t.playing && t.upto < 0 { take(t) } }
         on_look() callback { rebuild(t) }
         on_keys() callback |k: string| {
             n = t.records.len
@@ -82,19 +126,30 @@ open(p: *Pane) {
     }
 }
 
-// Whether a window is a picture, rather than widgets.
-drawn_pane(p: *Pane) -> bool { return surface_id(p) != 0 }
+empty(t: *Tape) {
+    t.parts = make([]string, 0)
+    t.names = make([]string, 0)
+    t.records = make([]string, 0)
+    t.who = make([]int, 0)
+    t.shapes = make([]Shape, 0)
+    t.is_new = make([]bool, 0)
+}
 
 kinds() -> string[] {
     return strings(["box", "border", "disc", "ring", "line", "polyline",
-                    "polygon", "text", "picture"])
+                    "polygon", "text", "picture", "icon"])
 }
 kind_ink(kind: string) -> Ink {
     colors = ["accent", "accent-2", "yellow", "orange", "teal", "green",
-              "magenta", "text", "red"]
+              "magenta", "text", "red", "cyan"]
     all = kinds()
     for (i = 0; i < all.len; i++) { if all[i] == kind { return ink(colors[i]) } }
     return ink("text-dim")
+}
+
+// A drawer keeps its color, which comes from its name.
+drawer_ink(t: *Tape, d: int) -> Ink {
+    return if d >= 0 && d < t.names.len { app_color(t.names[d]) } else { ink("text-dim") }
 }
 
 rebuild(t: *Tape) {
@@ -104,34 +159,27 @@ rebuild(t: *Tape) {
 rebuild_soon(t: *Tape) { _l = ui.timer_once(1) callback { rebuild(t) } }
 
 build(t: *Tape) {
+    t.list = null
+    t.course = 0
     panel(body(t.pane)) {
         hstack(6) {
-            faintly("Window")
-            for q in panes(shell()) {
-                p = q as *Pane
-                id = pane_id(p)
-                if drawn_pane(p) {
-                    b = press(pane_title(p)) callback {
-                        t.of = id
-                        t.upto = -1
-                        ask_nothing(t)
-                        rebuild_soon(t)
-                    }
-                    _c = chosen(b, id == t.of)
-                }
+            segmented(strings(["Lists", "Who", "Course", "Inside"]), t.stage) callback |i: int| {
+                t.stage = i
+                rebuild_soon(t)
             }
             spacer()
-            press("Take it again") callback { rebuild_soon(t) }
+            switch_row("Flows", t.flows) callback |on: int| { t.flows = on != 0 }
+            press("Take it again") callback { take(t) }
         }
         hstack(6) {
             t.play = press("Play") callback { play_or_stop(t) }
-            switch_row("Heat", t.heat) callback |on: bool| {
-                t.heat = on
+            segmented(strings(["Screen", "Drawers", "Kinds", "Heat", "Changed"]), t.mode) callback |i: int| {
+                t.mode = i
                 show(t)
             }
             press("Clear") callback { ask_none(t) }
-            t.says = says("")
         }
+        t.says = says("")
         t.tape = ui.canvas_create(200, TAPE_H as int)
         ui.style_height(ui.canvas_widget(t.tape), TAPE_H as int)
         ui.a11y_label(ui.canvas_widget(t.tape), "Tape")
@@ -140,11 +188,11 @@ build(t: *Tape) {
             t.preview = ui.canvas_create(PREVIEW, HIGH)
             ui.canvas_size(t.preview, PREVIEW, HIGH)
             ui.a11y_label(ui.canvas_widget(t.preview), "Picture")
-            t.side = vstack(0)
+            t.side = vstack(6)
         }
     }
     ui.style_weight(t.side, 1)
-    build_list(t, t.side as int)
+    build_stage(t, t.side as int)
     ui.canvas_on_resize(t.tape) callback |w: float, _h: float| {
         t.tape_w = w
         paint_tape(t)
@@ -157,65 +205,216 @@ build(t: *Tape) {
     take(t)
 }
 
-build_list(t: *Tape, _ctx: ptr) {
+// ---- the stages
+
+build_stage(t: *Tape, _ctx: ptr) {
+    match t.stage {
+        0 -> {
+            row = hstack(_ctx, 6)
+            t.leave = press(row as int, "Leave out") callback { leave_or_put_back(t) }
+            _f = faintly(row as int, "the drawer that is open")
+            _s = spacer(row as int)
+            build_table(t, _ctx, "Records")
+        }
+        1 -> { build_table(t, _ctx, "Drawers") }
+        2 -> {
+            t.course = ui.canvas_create(_ctx, 200, 200)
+            ui.style_weight(ui.canvas_widget(t.course), 1)
+            ui.a11y_label(ui.canvas_widget(t.course), "Course")
+            ui.canvas_on_resize(t.course) callback |_w: float, _h: float| { paint_course(t) }
+        }
+        _ -> { build_table(t, _ctx, "The record") }
+    }
+}
+
+build_table(t: *Tape, _ctx: ptr, name: string) {
     l = table(_ctx, false)
     t.list = l as ptr
     ui.style_weight(table_canvas(l), 1)
-    say_table(l, "Records")
+    say_table(l, name)
     on_cell(l) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
-        if id <= t.shapes.len { cell(t, id, k, x, y, w, h) }
+        cell(t, id, k, x, y, w, h)
     }
-    on_row(l) callback |id: int| {
-        t.chosen = if t.chosen == id - 1 { -1 } else { id - 1 }
-        show(t)
-    }
+    on_row(l) callback |id: int| { pick(t, id) }
+    on_twist(l) callback |id: int| { pick(t, id) }
     on_fit(l) callback { fill_list(t) }
+}
+
+// A row of the list was pressed: a drawer opens, or closes; a record is the
+// one that is selected, or no longer.
+pick(t: *Tape, id: int) {
+    if t.stage == INSIDE { return }
+    if id >= DRAWER {
+        d = id - DRAWER
+        t.drawer = if t.drawer == d { -1 } else { d }
+    } else if t.stage == LISTS {
+        t.chosen = if t.chosen == id - 1 { -1 } else { id - 1 }
+    }
+    show(t)
+}
+
+leave_or_put_back(t: *Tape) {
+    if t.drawer < 0 || t.drawer >= t.names.len { return }
+    name = t.names[t.drawer]
+    if has_text(name, t.off) {
+        kept = make([]string, 0)
+        for o in t.off { if o != name { kept.push(o) } }
+        t.off = kept
+    } else {
+        t.off.push(name)
+    }
+    ask_nothing(t)
+    take(t)
+}
+
+count_of(t: *Tape, d: int) -> int {
+    n = 0
+    for w in t.who { if w == d { n = n + 1 } }
+    return n
+}
+
+// What the selected record is, a line for each thing that is said of it.
+inside_of(t: *Tape) -> string[] {
+    out = make([]string, 0)
+    if t.chosen < 0 || t.chosen >= t.shapes.len {
+        out.push("No record is selected: press one in Lists, or a point of the small screen")
+        return out
+    }
+    s = t.shapes[t.chosen]
+    out.push("Record ${t.chosen + 1} of ${t.records.len}")
+    out.push("Drawn by ${t.names[t.who[t.chosen]]}")
+    out.push("Kind: ${s.kind}")
+    if s.words != "" { out.push("Words: ${s.words}") }
+    out.push("May cover ${fixed(s.w, 1)} by ${fixed(s.h, 1)} at ${fixed(s.x, 1)}, ${fixed(s.y, 1)}")
+    out.push("Color: ${s.color}")
+    out.push(if t.is_new[t.chosen] { "New since the frame before" } else { "As in the frame before" })
+    out.push("As recorded: ${t.records[t.chosen]}")
+    return out
 }
 
 cell(t: *Tape, id: int, key: string, x: float, y: float, w: float, h: float) {
     f = font("ui-small")
     in_ = sch_tables.cell_inset()
+    mid = y + (h - font_line_height(f)) / 2.0
+    if t.stage == INSIDE {
+        lines = inside_of(t)
+        if id >= 1 && id <= lines.len {
+            _i = draw_text(x + in_, mid, text_fit(lines[id - 1], w - 2 * in_, f), ink("text"), f)
+        }
+        return
+    }
+    if id >= DRAWER {
+        d = id - DRAWER
+        if d >= t.names.len { return }
+        out = has_text(t.names[d], t.off)
+        let says_: string = ""
+        if key == "what" {
+            fill_box(x + in_, y + h / 2.0 - 4.0, 8.0, 8.0, drawer_ink(t, d), 2.0)
+            says_ = if out { "${t.names[d]} (left out)" } else { t.names[d] }
+        } else {
+            c = costs(t.names, t.who, t.shapes, t.is_new, screen_w(), screen_h())[d]
+            says_ = match key {
+                "kind" -> "${c.records}"
+                "records" -> "${c.records}"
+                "pixels" -> "${fixed(c.pixels / fmax(1.0, screen_w() * screen_h()), 2)} screens"
+                "changed" -> "${c.changed}"
+                "time" -> time_of(t, d)
+                _ -> ""
+            }
+        }
+        left = in_ + if key == "what" { 14.0 } else { 0.0 }
+        _e = draw_text(x + left, mid, text_fit(says_, w - left - in_, f),
+                       ink(if out { "text-faint" } else { "text" }), f)
+        return
+    }
+    if id > t.shapes.len { return }
     s = t.shapes[id - 1]
     if key == "kind" {
         fill_box(x + in_, y + h / 2.0 - 4.0, 8.0, 8.0, kind_ink(s.kind), 2.0)
     }
-    says_ = match key {
-        "n" -> "${id}"
-        "kind" -> s.kind
-        _ -> told(s)
-    }
+    says_ = if key == "kind" { s.kind } else { "${id}  ${told(s)}" }
     left = in_ + if key == "kind" { 14.0 } else { 0.0 }
     drawn = t.upto < 0 || id <= t.upto
-    _e = draw_text(x + left, y + (h - font_line_height(f)) / 2.0, text_fit(says_, w - left - in_, f),
+    _e = draw_text(x + left, mid, text_fit(says_, w - left - in_, f),
                    ink(if drawn { "text" } else { "text-faint" }), f)
+}
+
+screen_w() -> float {
+    w, _h = screen_size(shell())
+    return w
+}
+screen_h() -> float {
+    _w, h = screen_size(shell())
+    return h
+}
+
+// What its window took to draw, a tick it drew in, over the last seconds; a
+// frame or a bar is the desktop's own, which isn't told apart.
+time_of(t: *Tape, d: int) -> string {
+    for q in panes(shell()) {
+        p = q as *Pane
+        if pane_title(p) == t.names[d] {
+            c = sch_profile.measured(profile_of(shell()), pane_id(p), sch_profile.RENDER, 5)
+            return if c.calls > 0.0 { "${fixed(c.average, 2)} ms" } else { "at rest" }
+        }
+    }
+    return "the desktop's"
 }
 
 fill_list(t: *Tape) {
     if t.list == null { return }
     l = t.list as *Table
     rows = make([]Row, 0)
+    columns = make([]Column, 0)
+    if t.stage == INSIDE {
+        for (i = 0; i < inside_of(t).len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
+        columns.push(column("what", "The selected record", fmax(60.0, l.w)))
+        show_rows(l, columns, rows, 0, "", "")
+        return
+    }
+    if t.stage == WHO {
+        for (d = 0; d < t.names.len; d++) { rows.push(sch_table.row(DRAWER + d, 0, false, false)) }
+        columns.push(column("what", "Drawer", fmax(90.0, l.w - 330.0)))
+        columns.push(column("records", "Records", 70.0))
+        columns.push(column("pixels", "May touch", 100.0))
+        columns.push(column("changed", "Changed", 70.0))
+        columns.push(column("time", "Its draw", 90.0))
+        show_rows(l, columns, rows, if t.drawer >= 0 { DRAWER + t.drawer } else { 0 }, "", "")
+        return
+    }
     if t.asked {
         for i in t.hit { rows.push(sch_table.row(i + 1, 0, false, false)) }
     } else {
-        for (i = 0; i < t.shapes.len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
+        for (d = 0; d < t.names.len; d++) {
+            open = d == t.drawer
+            rows.push(sch_table.row(DRAWER + d, 0, count_of(t, d) > 0, open))
+            if open {
+                for (i = 0; i < t.shapes.len; i++) {
+                    if t.who[i] == d { rows.push(sch_table.row(i + 1, 1, false, false)) }
+                }
+            }
+        }
     }
-    columns = make([]Column, 0)
-    columns.push(column("n", "#", 44.0))
-    columns.push(column("kind", "Kind", 84.0))
-    columns.push(column("what", "What", fmax(60.0, l.w - 128.0)))
-    show_rows(l, columns, rows, t.chosen + 1, "", "")
+    columns.push(column("what", "Who and what", fmax(60.0, l.w - 96.0)))
+    columns.push(column("kind", "Kind", 96.0))
+    selected = if t.chosen >= 0 { t.chosen + 1 } else if t.drawer >= 0 { DRAWER + t.drawer } else { 0 }
+    show_rows(l, columns, rows, selected, "", "")
 }
 
-// ---- the window's records
+// ---- the screen's records
 
 take(t: *Tape) {
-    p = find_pane(shell(), t.of)
-    if p == null || !drawn_pane(p) {
-        label_set(t.says, "Open a window that draws, as the Clock, and take it.")
-        return
-    }
-    t.records = records_of(p)
+    d = shell()
+    got = screen_records(d, t.off)
+    t.before = t.records
+    t.parts = screen_parts(d)
+    t.names = unique(t.parts)
+    t.records = got.records
+    t.who = owners(t.parts, got.counts)
     t.shapes = shapes_of(t.records)
+    t.is_new = changed_since(t.before, t.records)
+    if t.drawer >= t.names.len { t.drawer = -1 }
+    if t.chosen >= t.records.len { t.chosen = -1 }
     show(t)
 }
 
@@ -238,25 +437,25 @@ play_or_stop(t: *Tape) {
     if t.records.len == 0 { return }
     t.playing = !t.playing
     if t.playing && t.upto < 0 { t.upto = 0 }
+    t.began = os.now_monotonic_ms()
+    t.began_at = t.upto
     show(t)
 }
 
 play_on(t: *Tape) {
-    draw_upto(t, t.upto + imax(1, t.records.len / STEPS))
+    gone = (os.now_monotonic_ms() - t.began) as int
+    draw_upto(t, t.began_at + imax(1, t.records.len * gone / PLAY_MS))
     if t.upto < 0 {
         t.playing = false
         show(t)
     }
 }
 
-// ---- what is asked of the picture
+// ---- what is asked of the small screen
 
-// How much larger or smaller the window is in the preview: all of it shows.
+// How much smaller the screen is there: all of it shows.
 preview_scale(t: *Tape) -> float {
-    p = find_pane(shell(), t.of)
-    if p == null { return 1.0 }
-    w, h = pane_size(p)
-    return fmin(PREVIEW as float / fmax(w, 1.0), HIGH as float / fmax(h, 1.0))
+    return fmin(PREVIEW as float / fmax(screen_w(), 1.0), HIGH as float / fmax(screen_h(), 1.0))
 }
 
 ask_at(t: *Tape, x: float, y: float) {
@@ -266,6 +465,7 @@ ask_at(t: *Tape, x: float, y: float) {
     for i in all { if t.upto < 0 || i < t.upto { t.hit.push(i) } }
     t.asked = true
     t.chosen = if t.hit.len > 0 { t.hit[0] } else { -1 }
+    if t.chosen >= 0 { t.drawer = t.who[t.chosen] }
     show(t)
 }
 ask_nothing(t: *Tape) {
@@ -282,25 +482,28 @@ ask_none(t: *Tape) {
 
 show(t: *Tape) {
     label_set(t.says, summary(t))
+    if t.stage == LISTS && t.leave != 0 {
+        out = t.drawer >= 0 && t.drawer < t.names.len && has_text(t.names[t.drawer], t.off)
+        turn_off(t.leave, t.drawer < 0)
+        relabel(t.leave, if out { "Put back" } else { "Leave out" })
+    }
     fill_list(t)
     paint_tape(t)
     paint_preview(t)
+    paint_course(t)
 }
 
 summary(t: *Tape) -> string {
     n = t.records.len
     if t.playing { return "playing: ${imax(t.upto, 0)} of ${n}" }
     if t.asked { return "${t.hit.len} of ${n} may touch that point" }
-    out = "${if t.upto < 0 { n } else { t.upto }} of ${n} drawn"
-    for k in kinds() {
-        c = 0
-        for s in t.shapes { if s.kind == k { c = c + 1 } }
-        if c > 0 { out = "${out} · ${c} ${k}" }
-    }
-    return out
+    fresh = 0
+    for c in t.is_new { if c { fresh = fresh + 1 } }
+    return "${if t.upto < 0 { n } else { t.upto }} of ${n} drawn · ${t.names.len} drawers · ${fresh} changed"
 }
 
-// A mark for each record, as tall as what it may cover is big.
+// A mark for each record, as tall as what it may cover is big, over a lane of
+// who drew it and one of its kind.
 paint_tape(t: *Tape) {
     if t.tape_w <= 0.0 { return }
     _c = painting(t.tape)
@@ -308,15 +511,20 @@ paint_tape(t: *Tape) {
     n = t.shapes.len
     if n > 0 {
         step = t.tape_w / n
+        room = TAPE_H - 2.0 * LANE - 6.0
         most = 1.0
         for s in t.shapes { most = fmax(most, area_of(s)) }
         for (i = 0; i < n; i++) {
             s = t.shapes[i]
-            high = 6.0 + (TAPE_H - 14.0) * math_root(area_of(s) / most)
+            high = 4.0 + (room - 8.0) * math_root(area_of(s) / most)
             bright = t.upto < 0 || i < t.upto
             if t.asked { bright = has_int(t.hit, i) }
-            fill_box(step * i, TAPE_H - 4.0 - high, fmax(1.0, step - 0.5), high,
-                     faint(kind_ink(s.kind), if bright { 1.0 } else { 0.2 }))
+            if t.drawer >= 0 && !t.asked { bright = bright && t.who[i] == t.drawer }
+            wide = fmax(1.0, step - 0.5)
+            fade = if bright { 1.0 } else { 0.2 }
+            fill_box(step * i, room + 2.0 - high, wide, high, faint(ink("text-dim"), fade))
+            fill_box(step * i, room + 4.0, wide, LANE, faint(drawer_ink(t, t.who[i]), fade))
+            fill_box(step * i, room + 5.0 + LANE, wide, LANE, faint(kind_ink(s.kind), fade))
         }
         if t.chosen >= 0 {
             stroke_box(step * t.chosen - 1.0, 1.0, fmax(3.0, step + 1.0), TAPE_H - 2.0, ink("text"))
@@ -335,17 +543,14 @@ has_int(xs: int[], x: int) -> bool {
 math_root(v: float) -> float { return math.sqrt(math.sqrt(v)) }
 
 paint_preview(t: *Tape) {
-    p = find_pane(shell(), t.of)
-    if p == null { return }
     upto = if t.upto < 0 { t.records.len } else { t.upto }
-    if t.heat {
-        paint_heat(t, p, upto)
-    } else {
-        w, _h = pane_size(p)
-        paint_first(p, t.preview, preview_scale(t) * w, upto)
+    k = preview_scale(t)
+    match t.mode {
+        0 -> { paint_screen_first(shell(), t.preview, k * screen_w(), upto, t.off) }
+        3 -> { paint_heat(t, upto) }
+        _ -> { paint_boxes(t, upto) }
     }
     if t.chosen >= 0 && t.chosen < t.shapes.len {
-        k = preview_scale(t)
         s = t.shapes[t.chosen]
         paint_on(t.preview)
         stroke_box(k * s.x - 2.0, k * s.y - 2.0, k * s.w + 4.0, k * s.h + 4.0, ink("bg-0"), 3.0)
@@ -354,8 +559,38 @@ paint_preview(t: *Tape) {
     }
 }
 
-paint_heat(t: *Tape, p: *Pane, upto: int) {
-    w, h = pane_size(p)
+// Each record as the box that it may cover: in its drawer's color, the open
+// drawer's bright and the rest dim; in its kind's; or bright if it changed.
+paint_boxes(t: *Tape, upto: int) {
+    k = preview_scale(t)
+    _c = painting(t.preview)
+    fill_box(0.0, 0.0, k * screen_w(), k * screen_h(), ink("bg-0"))
+    // (a shape may be bigger than the screen, which it is cut at)
+    push_clip(0.0, 0.0, k * screen_w(), k * screen_h())
+    for (i = 0; i < imin(upto, t.shapes.len); i++) {
+        s = t.shapes[i]
+        let c: Ink = ink("text-dim")
+        strength = 0.35
+        if t.mode == BY_WHO {
+            // an outline each, and the open drawer's filled
+            c = drawer_ink(t, t.who[i])
+            stroke_box(k * s.x, k * s.y, fmax(1.0, k * s.w), fmax(1.0, k * s.h), faint(c, 0.7))
+            strength = if t.who[i] == t.drawer { 0.4 } else { 0.04 }
+        } else if t.mode == BY_KIND {
+            c = kind_ink(s.kind)
+        } else {
+            c = ink(if t.is_new[i] { "red" } else { "text-dim" })
+            strength = if t.is_new[i] { 0.8 } else { 0.08 }
+        }
+        fill_box(k * s.x, k * s.y, fmax(1.0, k * s.w), fmax(1.0, k * s.h), faint(c, strength))
+    }
+    pop_frame()
+    ui.canvas_redraw(t.preview)
+}
+
+paint_heat(t: *Tape, upto: int) {
+    w = screen_w()
+    h = screen_h()
     k = preview_scale(t)
     counts = heat(t.shapes, upto, w, h, ACROSS, DOWN)
     most = imax(1, most_in(counts))
@@ -377,4 +612,62 @@ paint_heat(t: *Tape, p: *Pane, upto: int) {
     }
     _e = draw_text(8.0, 6.0, "at most ${most} shapes deep", ink("text"), font("ui-small"))
     ui.canvas_redraw(t.preview)
+}
+
+// ---- the course of a tick
+
+// The last tick's stages in order, each as wide as its time: what the
+// desktop heard, its timers, the windows' frames, the drawing, with each
+// window's own, the processes, and the rest, which is the toolkit's and the
+// wait.
+paint_course(t: *Tape) {
+    if t.course == 0 || t.stage != COURSE { return }
+    w = ui.get_width(ui.canvas_widget(t.course)) as float
+    if w <= 0.0 { return }
+    _c = painting(t.course)
+    f = font("ui-small")
+    lh = font_line_height(f)
+    p = profile_of(shell())
+    seq = sch_profile.newest(p)
+    if seq < sch_profile.oldest(p) {
+        _n = draw_text(4.0, 4.0, "No tick is over yet", ink("text-dim"), f)
+        ui.canvas_redraw(t.course)
+        return
+    }
+    whole = fmax(1.0, sch_profile.tick_ns(p, seq) as float)
+    _h = draw_text(4.0, 4.0, "The last tick: ${sch_profile.ns_label(whole as long)}", ink("text"), f)
+    names = ["heard", "timers", "frames", "drawing", "processes"]
+    colors = ["accent", "teal", "green", "orange", "magenta"]
+    y = 8.0 + lh
+    x = 4.0
+    room = w - 8.0
+    for (phase = 0; phase < sch_profile.PHASES; phase++) {
+        ns = sch_profile.tick_phase(p, seq, phase) as float
+        wide = room * ns / whole
+        fill_box(x, y, fmax(1.0, wide), 22.0, ink(colors[phase]), 3.0)
+        _l = draw_text(4.0, y + 30.0 + phase * lh,
+                       "${names[phase]}: ${sch_profile.ns_label(ns as long)}", ink(colors[phase]), f)
+        x = x + wide
+    }
+    rest = sch_profile.tick_waited(p, seq) as float
+    fill_box(x, y, fmax(1.0, room * rest / whole), 22.0, ink("bg-3"), 3.0)
+    below = y + 30.0 + sch_profile.PHASES * lh
+    _r = draw_text(4.0, below, "the toolkit's own work, and the wait: ${sch_profile.ns_label(rest as long)}",
+                   ink("text-dim"), f)
+    // the drawing, by whose it was
+    line = below + 1.5 * lh
+    _d = draw_text(4.0, line, "The drawing, by window:", ink("text"), f)
+    line = line + lh
+    for q in panes(shell()) {
+        pn = q as *Pane
+        ns = sch_profile.tick_subject(p, seq, pane_id(pn), sch_profile.RENDER)
+        if ns > 0 {
+            _w = draw_text(14.0, line, "${pane_title(pn)}: ${sch_profile.ns_label(ns)}",
+                           app_color(pane_title(pn)), f)
+            line = line + lh
+        }
+    }
+    own = sch_profile.tick_subject(p, seq, 0, sch_profile.RENDER)
+    _o = draw_text(14.0, line, "the desktop's frames and bars: ${sch_profile.ns_label(own)}", ink("text-dim"), f)
+    ui.canvas_redraw(t.course)
 }

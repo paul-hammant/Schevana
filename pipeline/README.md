@@ -1,22 +1,22 @@
 # Pipeline
 
-What a window draws, as the list it is. Every shape is a record with a mark on the tape, as tall as what it may cover is big. Play, or a drag along the tape, draws the picture up to there; a press on the picture says what may touch that point.
+What the desktop draws, as the list it is. Every shape is a record, and each has a drawer: the wallpaper, a window's frame, what a window draws, a bar. The small screen shows the screen, or who drew each record, each one's kind, how many lie over each part, or what changed since the frame before; a press on it says what may touch that point. The Tape has a mark for each record, with a lane for its drawer and one for its kind, and Play draws the screen record by record. Four stages go with them: the drawers and their records, what each drawer cost, the course of the last tick, and the selected record decoded.
 
 The original is [schevana/apps/pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
 
-![What touches the hub of the Clock: five shapes, the hour hand on top](pipeline.png)
+![The screen by drawer, and the 35 records that may touch a point of the Pipeline's own frame](pipeline.png)
 
-*What touches the hub of the Clock: five shapes, the hour hand on top*
+*The screen by drawer, and the 35 records that may touch a point of the Pipeline's own frame*
 
-![Heat, over Fireflies: its grass is fifty shapes deep](pipeline_heat.png)
+![Heat, with Fireflies open: its grass is fifty shapes deep](pipeline_heat.png)
 
-*Heat, over Fireflies: its grass is fifty shapes deep*
+*Heat, with Fireflies open: its grass is fifty shapes deep*
 
 | | |
 |---|---|
 | Original | `schevana/apps/pipeline.sls` |
 | Port | [`app_pipeline.ae`](app_pipeline.ae), by hand; a record is read back by [`sch_records`](../lib/sch_records/module.ae) |
-| Stands on | `sch_draw`'s recorder, which the oracle is built on too, `sch_records`, `sch_table` |
+| Stands on | `sch_draw`'s recorder, which the oracle is built on too, `sch_records`, `sch_table`, `sch_profile` |
 | Checked by | unit `spec_records`; desktop |
 
 ## In Scheme, and in Aether
@@ -48,11 +48,14 @@ play_or_stop(t: *Tape) {
     if t.records.len == 0 { return }
     t.playing = !t.playing
     if t.playing && t.upto < 0 { t.upto = 0 }
+    t.began = os.now_monotonic_ms()
+    t.began_at = t.upto
     show(t)
 }
 ...
 play_on(t: *Tape) {
-    draw_upto(t, t.upto + imax(1, t.records.len / STEPS))
+    gone = (os.now_monotonic_ms() - t.began) as int
+    draw_upto(t, t.began_at + imax(1, t.records.len * gone / PLAY_MS))
     if t.upto < 0 {
         t.playing = false
         show(t)
@@ -78,7 +81,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_records` has what each kind of shape may cover, what lies over a point and how deep. The desktop spec asks of a point and plays a picture to its end. A shape may touch less than the box around it, and a text's width is a guess. It has one window at a time and no screen's river, no costs by drawer, and no GPU to look into.
+`spec_records` has what each kind of shape may cover, what lies over a point and how deep. The desktop spec asks of a point and plays a picture to its end. A shape may touch less than the box around it, and a text's width is a guess. A window of widgets is the toolkit's to draw, so only its frame is here. There is no River of refreshes, no pop-out or loupe, and no GPU to look into: no shader, no atlas, no memory.
 
 ## The pictures
 
