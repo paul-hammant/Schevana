@@ -991,6 +991,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The driver's `/widgets` stays JSON when a long text is not ASCII.** A
+  widget's text is copied into 1023 bytes, and a copy that ended inside a
+  UTF-8 character went out as it was: the answer was no JSON, and every lookup
+  by a spec found nothing, from the moment a text grew past the cap. The cut
+  character is left out. From Schevana, whose REPL prompts with a λ.
+  `textarea_demo` and its spec show it.
+
 - **`attach_menu_bar(0, bar)` in a `window { }` block did nothing on Win32.**
   The block runs before any application exists and the backend returned for
   an application it did not know; GTK4 and AppKit ignore the handle. 0 now

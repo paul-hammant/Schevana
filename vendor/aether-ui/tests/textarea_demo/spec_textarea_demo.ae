@@ -301,6 +301,14 @@ main() {
             spec.assert_eq(field("sel_start"), 0, "selected from the start")
             spec.assert_eq(field("sel_end"), end, "to the end")
         }
+        // The driver's copy of a text is capped: where the cap falls inside a
+        // character, that character is left out, and /widgets stays JSON.
+        spec.it("is still found by the driver when its text is long and not ASCII") callback {
+            press("Greek")
+            sleep(300)
+            spec.assert_gt(editor(), 0, "/widgets is read")
+            spec.assert_gt(uidriver.widget_id_of("button", "Greek"), 0, "and so is every other widget")
+        }
     }
     return spec.run_summary(fw)
 }
