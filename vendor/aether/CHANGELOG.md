@@ -14,6 +14,83 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1034.0]
+
+### Fixed
+
+- **std.http's client now asks the sandbox for `tcp`, as `tcp.connect` does.** In a `sandbox.enforce` block that granted no `tcp`, an `http://` or `https://` request still went out: dialled, taken from a pool, sent on to another host by a redirect, or through a proxy. Only a request over a Unix socket was checked. Each request now needs `grant_tcp` for the host and port its socket connects to, and through a proxy for the origin as well. The check runs for every request, before the pool is consulted, so a connection pooled outside the block cannot carry a request made inside it, and every redirect hop is checked like a new request. `http.ws_connect` is checked the same way. Found by RexxAE, whose HTTP adapter had to call the runtime's internal `aether_sandbox_check_slow` itself.
+
+## [0.1033.0]
+
+### Performance
+
+- **GCC on x86-64 can overlap successive signed remainder calculations.**
+  For fixed loops such as `x = (x * 17 + i) % 1009`, the compiler can
+  start the next multiply while the previous quotient is being computed.
+  It keeps the first multiply's wrapping behavior and uses the ordinary
+  loop when a later dividend could overflow. Coverage reports also keep
+  loop setup, closure creation and return cleanup from marking skipped
+  loop bodies as executed.
+
+## [0.1032.0]
+
+### Fixed
+
+- **The HTTP counter benchmark collects Python garbage before each server
+  launch.** Scanning earlier responses during a measurement could slow the
+  same run positions on every repetition. The comparison tool keeps older
+  traces separate from runs made with the new collection policy.
+
+- **HTTP worker pools now recover capacity after overlapping thread starts.** If one start failed while another succeeded, shutdown could try to join a thread that never started and undercount workers in other pools.
+
+- **The TCP timeout test checks the probe output separately from the build.**
+  Compiler diagnostics could add blank lines to a passing Windows result.
+  A failed build or probe now fails the test even if its output looks correct.
+
+- **The macOS leak gate selects each shard once.**
+  Workers no longer rescan the entire suite for every test. The gate now
+  fails if a worker result is missing, the leak tool fails or its summary
+  is missing or ambiguous. The two shards keep the same coverage and
+  per-program timeouts.
+
+- **The TCP listener test checks the program's output separately from its build.**
+  Compiler diagnostics could add blank lines to a correct Windows result.
+  The test now checks both exit codes and rejects unexpected program output.
+
+### Performance
+
+- **On x86-64 with GCC, some integer loops have fewer dependent operations.**
+  The compiler can split a multiply and add into an independent shift and
+  subtraction, and shorten the calculation of a signed remainder when one
+  iteration uses the previous result. It reads all digits of long, zero-padded
+  integer constants when deciding whether to use these operations.
+
+## [0.1031.0]
+
+### Fixed
+
+- **Calling a std module without importing it names the import.**
+  `json.parse(...)` in a file without `import std.json` said "check function
+  name spelling", and then reported a second error, that the call "returns
+  'unknown', not a tuple". The help line now names `import std.json`, and a
+  destructure whose right side is already an error adds none of its own
+  (#3925).
+
+- **`s.len` on a string says what to write.** The error's help line was
+  "ensure types are compatible". It now names `string.length(s)` and its
+  import, for `.length`, `.size` and `.count` too, and any field read from
+  an `int`, a `float` or a `bool` is told that the type has none (#3924).
+
+## [0.1030.0]
+
+### Fixed
+
+- **Intel macOS release builds now have 60 minutes to finish.** The previous
+  45-minute limit interrupted two releases after the C and Aether test
+  suites passed. All release checks still apply.
+- **The documentation and test checks stop if temporary storage is unavailable.**
+  Previously, a failed directory creation could direct output to the filesystem root.
+
 ## [0.1029.0]
 
 ### Added
