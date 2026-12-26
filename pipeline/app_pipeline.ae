@@ -37,6 +37,7 @@ import sch_desktop (*)
 import sch_kit (*)
 import sch_label (*)
 import sch_paint (paint_source, paints_made, paints_on_gpu)
+import sch_gpu (passes_run)
 import sch_lisp (made_count)
 import sch_proc (procs)
 import sch_world
@@ -365,6 +366,8 @@ memory_of(t: *Tape) -> string[] {
     made = paints_made()
     out.push(if made == 0 { "Paints: no window has asked for one" } else {
         "Paints: ${made} asked for, ${paints_on_gpu()} of them run by the GPU" })
+    // what a compute shader would work out: Boids 3D's flock
+    if passes_run() > 0 { out.push("Numbers worked out by the GPU: ${passes_run()} passes") }
     return out
 }
 

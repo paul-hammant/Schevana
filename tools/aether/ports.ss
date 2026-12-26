@@ -20,7 +20,8 @@
 ;;;                            shader: with ae3d.shaderlib's words
 
 ;; The apps that have ports of their own, and where.
-(homes! '(boids . "boids") '(boids3d . "boids3d") '(clock_face . "clock")
+(homes! '(boids . "boids") '(boids3d . "boids3d") '(steering . "boids3d")
+        '(clock_face . "clock")
         '(fireflies . "fireflies") '(life . "life")
         '(prism_relay . "prism_relay") '(prism_glass . "prism_relay")
         '(evening . "boids3d") '(rings . "rings")
@@ -171,6 +172,20 @@
             "ae3d.shaderlib (sin, cos, sqrt, floor, min, max, abs, float_of)"
             "ae3d.shaderlib (int_of, Floats, floats_at_i)" sch_shade)
   '(roots (boids3d-view)))
+
+;; (place and bin write through a procedure of their own, which a function
+;; of one number can't be made of, so they stay the crew's)
+(port! 'steering
+  '(from "demo/boids3d/shaders.sls")
+  '(says "A step of Boids 3D's flock for the GPU, which has no compute shader"
+         "beside a view: one number of the next flock, by the flock as it is"
+         "(steering_shader).")
+  '(quotable)
+  '(slots)
+  '(strip "boids3d-")
+  '(imports "ae3d.shaderlib (sqrt, floor, min, max, abs, float_of)"
+            "ae3d.shaderlib (int_of, Floats, floats_at_i)" sch_shade)
+  '(roots (boids3d-steer)))
 
 (port! 'rings
   '(from "demo/rings.sls")

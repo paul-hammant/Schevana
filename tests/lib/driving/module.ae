@@ -12,7 +12,7 @@ exports (
     f, settle, named, pane, windows_open, box, on_spine, at_control, shown,
     named_like, search_field, canvas_named, write_there, tasks_shown, menus_open,
     launch, press, of_type, text_area, field_flag, run_form, said, typed
-)
+, gpu_paints)
 
 import std.spec
 import std.string
@@ -218,6 +218,15 @@ copies_and_pastes(style: string) {
 // The text that the REPL's words are in: the toolkit's, or the drawn one.
 what_was_said() -> int {
     return if canvas_named("What was said") > 0 { named("What was said") } else { text_area(1) }
+}
+
+// Whether the GPU has painted a view of the program's: one of the first few
+// has a pixel to read.
+gpu_paints() -> bool {
+    for (id = 0; id < 8; id++) {
+        if string.contains(uidriver.get_body("/gpuview/${id}/pixel?x=1&y=1"), ":-1}") != 1 { return true }
+    }
+    return false
 }
 
 // The widget of a type that was made last, or 0.

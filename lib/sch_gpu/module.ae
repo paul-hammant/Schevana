@@ -15,7 +15,7 @@
 // what is wrong, and the program paints on the CPU as if this weren't here.
 
 exports (
-    gpu_buffer, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size, gpu_source)
+    gpu_buffer, gpu_pass, pass_run, passes_run, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size, gpu_source)
 
 import std.heap
 import std.mem
@@ -44,6 +44,10 @@ struct GpuView {
     drawn: int
     w: int              // its size, in the screen's own pixels
     h: int
+    frame: int          // a pass's own frame and the texture it paints into,
+    target: int         // which is so many numbers across and down
+    tw: int
+    th: int
 }
 
 // ---- OpenGL, looked up when it is first called, so that a machine without it
@@ -236,6 +240,90 @@ render(v: *GpuView) {
 }
 
 imax(a: int, b: int) -> int { return if a > b { a } else { b } }
+
+// ---- a pass: a shader whose pixels are numbers to have back, not to see
+
+var passes: int = 0
+// How many passes the program has run.
+passes_run() -> int { return passes }
+
+const FRAME: int = 0x8D40
+const FRAME_NOW: int = 0x8CA6
+const FIRST_COLOR: int = 0x8CE0
+const WHOLE: int = 0x8CD5
+const PORT_NOW: int = 0x0BA2
+
+// OpenGL 4.1 has no compute shaders, so what one would work out, a pixel
+// shader does: each pixel of a picture nobody sees is one number (its red),
+// and the picture is read back. The shader's buffers and values are given as
+// a view's are.
+gpu_pass(shader: *GpuShader) -> *GpuView {
+    v = heap.new(GpuView)
+    v.shader = shader
+    v.failed = ""
+    v.id = -1
+    v.lists = make([]List, 0)
+    for name in lists_of(shader) {
+        v.lists.push(List { name: name, texture: 0, place: -1, data: null, count: 0, waits: false })
+    }
+    return v
+}
+
+// Runs it for w numbers across and h down, into `out`, 4 bytes a number, row
+// by row from y = 0: only while a view is being drawn (its before_each), as
+// OpenGL is the view's then. What the view draws into is put back after.
+// False, and gpu_failed says why, when it can't.
+pass_run(v: *GpuView, w: int, h: int, out: ptr) -> bool {
+    if v.failed != "" || w < 1 || h < 1 { return false }
+    if v.program == 0 { make_program(v) }
+    if v.program == 0 { return false }
+    asks = entry("glGetIntegerv") as fn(int, ptr)
+    frames = entry("glGenFramebuffers") as fn(int, ptr)
+    frame = entry("glBindFramebuffer") as fn(int, int)
+    onto = entry("glFramebufferTexture2D") as fn(int, int, int, int, int)
+    state = entry("glCheckFramebufferStatus") as fn(int) -> int
+    bind = entry("glBindTexture") as fn(int, int)
+    image = entry("glTexImage2D") as fn(int, int, int, int, int, int, int, int, ptr)
+    port = entry("glViewport") as fn(int, int, int, int)
+    read = entry("glReadPixels") as fn(int, int, int, int, int, int, ptr)
+    use = entry("glUseProgram") as fn(int)
+    draw = entry("glDrawArrays") as fn(int, int, int)
+    was = calloc(1, 20)
+    asks(FRAME_NOW, was)
+    asks(PORT_NOW, mem.long_to_ptr(mem.ptr_to_long(was) + 4))
+    if v.frame == 0 {
+        at = malloc(4)
+        frames(1, at)
+        v.frame = mem.get_int(at, 0)
+        free(at)
+        v.target = new_texture()
+    }
+    frame(FRAME, v.frame)
+    if v.tw != w || v.th != h {
+        bind(TEXTURE_2D, v.target)
+        image(TEXTURE_2D, 0, R32F, w, h, 0, RED, FLOAT, null)
+        onto(FRAME, FIRST_COLOR, TEXTURE_2D, v.target, 0)
+        v.tw = w
+        v.th = h
+    }
+    good = state(FRAME) == WHOLE
+    if good {
+        port(0, 0, w, h)
+        use(v.program)
+        give_values(v)
+        give_lists(v)
+        draw(TRIANGLES, 0, 3)
+        read(0, 0, w, h, RED, FLOAT, out)
+        v.drawn = v.drawn + 1
+        passes = passes + 1
+    } else {
+        v.failed = "the GPU can't paint into numbers"
+    }
+    frame(FRAME, mem.get_int(was, 0))
+    port(mem.get_int(was, 4), mem.get_int(was, 8), mem.get_int(was, 12), mem.get_int(was, 16))
+    free(was)
+    return good
+}
 
 // ---- the view
 

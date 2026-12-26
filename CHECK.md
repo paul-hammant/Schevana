@@ -24,6 +24,8 @@ From the bottom of the pyramid up:
 - **gpu**: the paints on this machine's GPU, read back and held to the same
   functions run here. A byte may be off by three, as a GPU counts in halves of
   our digits, and one pixel in a hundred by more, where a paint changes at once.
+  A step of Boids 3D's flock is held to the threads' the same way, number by
+  number.
   Where there is no GPU it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
   each with a desktop of its own, and one of an app that runs alone, side by
@@ -79,9 +81,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   stack, so a process is no thread: it is stopped between any two steps. A
   thread's environment has an actor, which does a slice of a form for each
   message it sends itself.
-- The paints of Rings, Prism Relay and Boids 3D run on the GPU. The flock's own
-  compute shaders, a step of it and each bird's place on the screen, still run
-  on the CPU, on four threads.
+- The paints of Rings, Prism Relay and Boids 3D run on the GPU, and so does a
+  step of the flock, as a pixel shader whose picture is the next flock. Each
+  bird's place on the screen and the birds of each tile still run on the CPU,
+  on four threads.
   Boids 3D takes up to 2000 birds, not 4096.
 - Settings' Display has the full screen alone: the toolkit has no scale of its
   own to set, and shows frames as it sees fit. There is no Paths tab, as a

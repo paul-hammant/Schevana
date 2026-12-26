@@ -359,6 +359,20 @@ main() {
             at_control("Lists", 0, 0)
             settle()
         }
+        spec.it("has the GPU step Boids 3D's flock, where there is one") callback {
+            launch(["b", "o", "i", "d", "s", " ", "3"])
+            settle()
+            settle()
+            // (a machine with no GPU has the crew step it)
+            if gpu_paints() {
+                println("      (there is one here)")
+                spec.assert_true(named("1000 birds, stepped by the GPU") != 0, "its steps are passes of numbers")
+            } else {
+                spec.assert_true(named("1000 birds, stepped by a crew of threads") != 0, "the crew steps it")
+            }
+            on_spine("Boids 3D", CLOSE, 0, 0)
+            settle()
+        }
         spec.it("holds its River at a tick that is pressed, until it is cleared") callback {
             spec.assert_true(!shown_like("the River is held"), "it flows")
             uidriver.post_ok("/canvas/${f(named("River"), "canvas")}/click?x=200&y=20", "a tick of it")

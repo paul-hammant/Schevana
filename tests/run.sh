@@ -51,13 +51,13 @@ gpu() {
   screen=
   [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
     screen="xvfb-run -a -s '-screen 0 400x300x24'"
-  for paint in rings glass evening; do
+  for paint in rings glass evening steer; do
     eval "$screen timeout 60 $out/gpu $paint" 2>/dev/null >$out/gpu_$paint.said &
   done
   wait
   # a machine with no GPU has nothing to hold: it says so, and that is no failure
-  for paint in rings glass evening; do
-    echo "$paint: $(grep pixels $out/gpu_$paint.said) $(tail -1 $out/gpu_$paint.said)"
+  for paint in rings glass evening steer; do
+    echo "$paint: $(grep "pixels\|numbers" $out/gpu_$paint.said) $(tail -1 $out/gpu_$paint.said)"
     case $(tail -1 $out/gpu_$paint.said) in
       same|"no GPU") ;; *) fail "gpu $paint" ;; esac
   done

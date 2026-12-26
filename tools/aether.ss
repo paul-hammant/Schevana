@@ -849,6 +849,8 @@
                                 (fun-params f)
                                 (append '(int int)
                                         (map (lambda (p)
+                                               (if (slot? p)
+                                                   'int
                                                (cdr (assq (cadr p)
                                                  '((fixnum . int)
                                                    (flonum . float)
@@ -856,12 +858,28 @@
                                                    (fl-buffer
                                                     . (slice float))
                                                    (fx-buffer
-                                                    . (slice int))))))
-                                             typed))))]
+                                                    . (slice int)))))))
+                                             typed)))
+                      (for-each
+                       (lambda (v p)
+                         (when (slot? p)
+                           (set! slot-vars (cons v slot-vars))
+                           (set! slot-funs (cons f slot-funs))))
+                       (list-tail (fun-params f) 2) typed))]
                    [else (parse-function! f (cdadr x) (cddr x) '())]))
                (set! at-work (cdr at-work))
                (set! order (cons f order))
                f)))))
+
+;; A port by slots has a compute shader as a function of one number that it
+;; writes: the buffer it writes to is the number of the element asked for,
+;; and what it would put there is what it returns. So a pixel shader can
+;; run it, a pixel an element, where there are no compute shaders.
+(define slot-vars '())
+(define slot-funs '())
+(define (slot? p)
+  (and (assq 'slots port-info) (pair? (cddr p)) (eq? (caddr p) 'write)))
+(define (slot-var? e) (and (eq? (car e) 'var) (memq (cadr e) slot-vars)))
 
 (define (clause-of name)
   (let ([c (assq name (info 'clause))]) (and c (cadr c))))
@@ -1448,10 +1466,17 @@
           12)))
 (define-prim (vector-set! fxvector-set! flvector-set! fx-set! fl-set!)
   (lambda (args ts)
-    (grow-elements! (car args) (caddr ts)) 'void)
+    (unless (slot-var? (car args))
+      (grow-elements! (car args) (caddr ts)))
+    'void)
   (lambda (args)
-    (cons (format "~a[~a] = ~a" (tight-plain (car args)) (plain (cadr args))
-                  (say-as (caddr args) (element (type (car args)))))
+    (cons (if (slot-var? (car args))
+              (format "if ~a == ~a { slot_ = ~a }" (plain (cadr args))
+                      (tight-plain (car args))
+                      (say-as (caddr args) 'float))
+              (format "~a[~a] = ~a" (tight-plain (car args))
+                      (plain (cadr args))
+                      (say-as (caddr args) (element (type (car args))))))
           0)))
 (define (grow-elements! e t)
   (when (eq? (car e) 'var)
@@ -2850,10 +2875,12 @@
                                 (zero-text (var-type v)))))
                   own)
              ", ")))
+    (when (memq f slot-funs) (line "slot_ = 0.0"))
     (put (fun-body f) 'return)
     ;; a last bare return says nothing
     (when (and (pair? lines) (string=? (car lines) "    return"))
       (set! lines (cdr lines)))
+    (when (memq f slot-funs) (line "return slot_"))
     (append
      (if (null? own) '()
          (list (format "struct ~a { ~a }" (box-type f)
@@ -2868,8 +2895,10 @@
      (if (quotable?) '("@quotable") '())
      (wrapped
       (format "~a(~a)~a {" (fun-out f) (join-strings params ", ")
-              (if (returns-value?)
-                  (string-append " -> " (type-text (fun-ret f))) "")))
+              (cond [(memq f slot-funs) " -> float"]
+                    [(returns-value?)
+                     (string-append " -> " (type-text (fun-ret f)))]
+                    [else ""])))
      (reverse lines)
      (list "}" ""))))
 

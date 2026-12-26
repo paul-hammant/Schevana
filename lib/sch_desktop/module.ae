@@ -25,7 +25,7 @@
 
 exports (
     works_by_key, works_by_arrows, takes_keys, key_name, open_choices, open_menu_over, open_found,
-    open_over, close_over, over_stack, rect_in_layer, tip_shows, tip_goes,
+    open_over, close_over, over_stack, rect_in_layer, drawing_says, tip_shows, tip_goes,
     on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
@@ -1206,6 +1206,12 @@ surface_over(_ctx: ptr, below: fn, paint: @keep fn) {
     ui.style_weight(pile, 1)
     call(below, pile as int)
     surface_in(p, pile as int, paint)
+}
+
+// What a window that is all drawing says of itself, to who can't see it: its
+// drawing's name.
+drawing_says(p: *Pane, says: string) {
+    if p.paints { ui.a11y_label(ui.canvas_widget(p.canvas), says) }
 }
 
 surface_in(p: *Pane, _ctx: ptr, paint: @keep fn) {

@@ -22,6 +22,7 @@ import boids3d.boids3d
 import boids3d.flight
 import boids3d.evening
 import boids3d.evening_shader (evening_shader)
+import boids3d.steering_shader (Steering, steering_pass, step_there, step_failed)
 import ae3d.gpu
 import sch_gpu (gpu_size, gpu_buffer)
 import sch_paint (*)
@@ -65,6 +66,10 @@ struct Flock {
     from_yaw: float
     from_pitch: float
     from_bearing: float
+    // the GPU's step of the flock, and how much of one it owes
+    steering: *Steering
+    owed: float
+    said: string
 }
 
 // A point picked evenly in the ball of radius r.
@@ -106,9 +111,42 @@ fly(f: *Flock) {
     k = fmin(3.0, (now - f.stepped) as float / STEP_MS)
     f.stepped = now
     if !f.running || k <= 0.0 { return }
-    f.birds = flight.step_flock(f.birds, f.book.rules, k)
+    if steps_there(f) {
+        // the GPU steps it when it next paints, by all that is owed by then
+        f.owed = fmin(3.0, f.owed + k)
+    } else {
+        f.birds = flight.step_flock(f.birds, f.book.rules, k)
+    }
     if !f.dragging { f.yaw = f.yaw + k * 0.0015 }
+    if told(f) != f.said {
+        f.said = told(f)
+        drawing_says(f.pane, f.said)
+    }
     changed(f)
+}
+
+// Whether the GPU steps the flock as well as painting it.
+steps_there(f: *Flock) -> bool {
+    return f.under != null && !paints_here(f.under) && step_failed(f.steering) == ""
+}
+
+// The step that is owed, by the GPU; by the crew if it turns out that it
+// can't.
+step_owed(f: *Flock) {
+    if f.owed <= 0.0 { return }
+    next = step_there(f.steering, f.birds, f.book.rules, f.owed)
+    if next.len > 0 {
+        f.birds = next
+    } else {
+        f.birds = flight.step_flock(f.birds, f.book.rules, f.owed)
+    }
+    f.owed = 0.0
+}
+
+// What it says of itself: how many birds, and who steps them.
+told(f: *Flock) -> string {
+    by = if steps_there(f) { "the GPU" } else { "a crew of threads" }
+    return "${flight.birds_in(f.birds)} birds, stepped by ${by}"
 }
 
 // The birds or the camera moved.
@@ -166,6 +204,7 @@ draw_field(f: *Flock, w: float, h: float) {
 give(f: *Flock, u: *Under, k: float) {
     w, high = gpu_size(u.view)
     ph = imax(1, high - (k * BAR) as int)
+    step_owed(f)
     s = scene(f, w, ph)
     v = u.view.shader
     gpu_buffer(u.view, "shapes", s.shapes)
@@ -229,6 +268,8 @@ open(p: *Pane) {
     f.picture = heap.new(Picture)
     f.places = held()
     f.lists = held()
+    f.steering = steering_pass()
+    f.said = ""
     f.running = true
     f.stepped = os.now_monotonic_ms()
     f.yaw = 0.6

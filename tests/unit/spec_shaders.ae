@@ -8,6 +8,10 @@ import rings.rings_shader (*)
 import boids3d.evening_shader (evening_shader)
 import prism_relay.glass_shader (glass_shader)
 import sch_shade (*)
+import boids3d.boids3d
+import boids3d.steering
+import boids3d.steering_shader (steering_shader)
+import ae3d.shaderlib (Floats)
 
 main() {
     fw = spec.init()
@@ -87,8 +91,41 @@ main() {
             spec.assert_eq(word_of(c, 0), 7, "the room used again")
         }
     }
+    spec.describe(fw, "a step of the flock, a number at a time") {
+        spec.it("is what Schevana's compute shader writes, whichever number is asked for") callback {
+            birds = make([]float, 0)
+            for (i = 0; i < 12; i++) {
+                for (k = 0; k < 8; k++) { birds.push(((i * 37 + k * 11) % 23) as float * 0.5 - 5.0) }
+            }
+            r = boids3d.steering(boids3d.default_rules())
+            next = make([]float, birds.len)
+            for (i = 0; i < 12; i++) {
+                boids3d.steer(i, 0, birds, next, 12, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9],
+                              r[10], r[11], r[12], r[13], r[14], boids3d.space, 0.7)
+            }
+            flock = numbers_held(held(), birds)
+            off = 0
+            for (e = 0; e < birds.len; e++) {
+                one = steering.steer(e / 8, 0, flock, e, 12, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
+                                     r[9], r[10], r[11], r[12], r[13], r[14], boids3d.space, 0.7)
+                d = one - next[e]
+                // (the flock is held in floats of 32 bits, as the GPU has it)
+                if d > 0.0001 || d < -0.0001 { off = off + 1 }
+            }
+            spec.assert_eq(off, 0, "all 96 numbers of twelve birds")
+            spec.assert_true(next[0] != birds[0], "and they moved")
+        }
+        spec.it("is a pixel shader, as OpenGL 4.1 has no other for it") callback {
+            shader = steering_shader(flock_of_none(), 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            spec.assert_eq(lists_of(shader).len, 1, "that reads the flock")
+            text = gpu.emit_glsl(shader, gpu.GL)
+            spec.assert_true(string.contains(text, "void main") == 1, gpu.last_error())
+        }
+    }
     return spec.run_summary(fw)
 }
 import std.math
 cos_of(v: float) -> float { return math.cos(v) }
 sin_of(v: float) -> float { return math.sin(v) }
+flock_of_none() -> Floats { return numbers_held(held(), make([]float, 0)) }

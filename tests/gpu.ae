@@ -1,10 +1,11 @@
 // gpu: the paints on the GPU of this machine, held to the same paints run
 // here:
 //
-//   build/gpu rings | glass | evening
+//   build/gpu rings | glass | evening | steer
 //
 // It opens a window, draws the paint and reads pixels back. A GPU counts in
-// halves of our digits, so a byte may be a little off. Its last line is "same",
+// halves of our digits, so a byte may be a little off. steer is no paint but a
+// step of Boids 3D's flock, whose numbers are held to the crew's. Its last line is "same",
 // "differs" or "no GPU".
 import std.heap
 import std.os
@@ -16,6 +17,7 @@ import boids3d.boids3d
 import boids3d.evening
 import boids3d.evening_shader (evening_shader)
 import boids3d.flight
+import boids3d.steering_shader (Steering, steering_pass, step_there, step_failed)
 import prism_relay.glass_shader (glass_shader)
 import prism_relay.prism_glass
 import prism_relay.prism_relay
@@ -100,6 +102,46 @@ evening_case() -> *Case {
     return out
 }
 
+// A flock, and its next step by the GPU and by the crew. The GPU counts in
+// floats of 32 bits, so a number may be a little off: by this much of itself,
+// or of one.
+const NEAR: float = 0.002
+
+struct Step { birds: float[], by: *Steering, next: float[], ran: bool }
+
+step_case() -> *Step {
+    seed_random(11)
+    s = heap.new(Step)
+    s.birds = make([]float, 0)
+    for (i = 0; i < 300; i++) {
+        for (k = 0; k < 3; k++) { s.birds.push(random_float(300.0) - 150.0) }
+        for (k = 0; k < 3; k++) { s.birds.push(random_float(4.0) - 2.0) }
+        s.birds.push(random_float(6.28))
+        s.birds.push(random_float(1.0) - 0.5)
+    }
+    s.by = steering_pass()
+    return s
+}
+
+step_same(s: *Step) -> bool {
+    there = flight.step_flock(s.birds, boids3d.default_rules(), 0.7)
+    if s.next.len != there.len { return false }
+    odd = 0
+    worst = 0.0
+    moved = 0
+    for (i = 0; i < there.len; i++) {
+        d = s.next[i] - there[i]
+        if d < 0.0 { d = -d }
+        size = if there[i] < 0.0 { -there[i] } else { there[i] }
+        if d > NEAR * (if size > 1.0 { size } else { 1.0 }) { odd = odd + 1 }
+        if d > worst { worst = d }
+        if there[i] != s.birds[i] { moved = moved + 1 }
+    }
+    println("${there.len} numbers, ${odd} further off than ${NEAR} of themselves, at worst ${worst}")
+    // (a step that moved nothing would agree with anything that did nothing)
+    return odd == 0 && moved > there.len / 2
+}
+
 off_by(a: int, b: int) -> int {
     most = 0
     for (by = 0; by <= 16; by += 8) {
@@ -154,13 +196,32 @@ main() {
             }
             v = gpu_view(c.shader)
             for (i = 0; i < c.names.len; i++) { gpu_buffer(v, c.names[i], c.lists[i]) }
+            let step: *Step = null
+            if name == "steer" {
+                // (a pass runs while a view is drawn: any view)
+                step = step_case()
+                before_each(v) callback {
+                    if !step.ran {
+                        step.next = step_there(step.by, step.birds, boids3d.default_rules(), 0.7)
+                        step.ran = step.next.len > 0
+                    }
+                }
+            }
             ui.style_weight(gpu_widget(v), 1)
             _k = ui.timer(120) callback {
                 if gpu_failed(v) != "" {
                     println("${gpu_failed(v)}\ndiffers")
                     exit(1)
                 }
-                if gpu_drawn(v) > 2 {
+                if step != null && step_failed(step.by) != "" {
+                    println("${step_failed(step.by)}\ndiffers")
+                    exit(1)
+                }
+                if step != null && step.ran && gpu_drawn(v) > 2 {
+                    println(if step_same(step) { "same" } else { "differs" })
+                    exit(0)
+                }
+                if step == null && gpu_drawn(v) > 2 {
                     // what the Pipeline shows of a paint: the shader's own text
                     if string.contains(gpu_source(v), "void main") != 1 {
                         println("the shader has no text to show\ndiffers")

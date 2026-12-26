@@ -31,8 +31,8 @@ Pavel Uvarov, in Chez Scheme.
 | [Pipeline](pipeline/) | 2 | The screen's records by who drew them: played back, asked of a point, costed | 11 specs, driven | [pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls) |
 | [Debug REPL](debug_repl/) | 1 | A socket for programs outside; what was running when a form failed, and a form among its variables | 45 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls) |
 | [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/clock.sls) |
-| [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 11 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
-| [Boids 3D](boids3d/) | 1 | A flock's shaders, translated; the GPU paints it and its evening sky | 11,246 lines, 11 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls) |
+| [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 13 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
+| [Boids 3D](boids3d/) | 1 | A flock's shaders, translated; the GPU paints it and its evening sky | 11,246 lines, 13 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls) |
 | [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids.sls) |
 | [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/life.sls) |
 | [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/springies.sls) |
@@ -40,7 +40,7 @@ Pavel Uvarov, in Chez Scheme.
 | [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,730 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls) |
 | [Checklist](checklist/) | 1 | A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's | 4 specs, driven | [window-demo.ss](https://github.com/paul-hammant/Schevana/blob/upstream/window-demo.ss) |
 | [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/fireflies.sls) |
-| [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it | 5,921 lines, 8 specs | [prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls) |
+| [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it | 5,921 lines, 10 specs | [prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls) |
 
 <!-- so far -->
 

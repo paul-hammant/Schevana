@@ -9,6 +9,8 @@ Scheme's `read` gives them, and says them again in Aether:
   of the other;
 - a shader becomes a function of a pixel, or of a cell; and where its port says
   `quotable`, one that a quote can hold, so that the GPU runs that same function;
+- a compute shader of a port that says `slots` becomes a function of one number
+  that it would write, so that a pixel shader can run it;
 - a style's settings, a palette, a font and the demo's tasks become data.
 
 The types come from how the program uses its values: each variable starts as

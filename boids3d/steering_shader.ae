@@ -1,0 +1,75 @@
+// steering_shader: a step of Boids 3D's flock for the GPU. Schevana's is a
+// compute shader; beside a view there is none, so this is a pixel shader whose
+// picture is the next flock: a bird a row, eight numbers across.
+
+exports (steering_shader, Steering, steering_pass, step_there, step_failed)
+
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (vec2, vec3, vec4, int_of, frag_coord, Floats)
+import boids3d.steering
+import boids3d.boids3d
+import std.heap
+import std.mem
+import sch_core (Plist)
+import sch_gpu (GpuView, gpu_pass, pass_run, gpu_buffer, gpu_failed)
+import sch_shade (Held, held, numbers_held)
+
+// a bird's numbers, as boids3d.words
+const WORDS: int = 8
+
+// The names are steering.steer's, and steering_given sets them.
+steering_shader(flock: Floats, n: int, cohesion: float, alignment: float, separation: float,
+                clear_view: float, back_off: float, fov: float, cone: float,
+                cohesion_reach: float, alignment_reach: float, separation_reach: float,
+                clear_reach: float, back_reach: float, home: float, min_speed: float,
+                max_speed: float, space2: float, dt: float) -> *GpuShader {
+    return gpu.fragment("steering") quote |_uv: vec2| {
+        at = frag_coord()
+        bird = int_of(at.y)
+        v = steering.steer(bird, 0, flock, bird * WORDS + int_of(at.x), n, cohesion, alignment,
+                           separation, clear_view, back_off, fov, cone, cohesion_reach,
+                           alignment_reach, separation_reach, clear_reach, back_reach, home,
+                           min_speed, max_speed, space2, dt)
+        return vec4(vec3(v, 0.0, 0.0), 1.0)
+    }
+}
+
+// The pass that steps a flock, and where its numbers go and come back.
+struct Steering { pass: *GpuView, flock: *Held, next: *Held }
+
+steering_pass() -> *Steering {
+    s = heap.new(Steering)
+    s.flock = held()
+    s.next = held()
+    none_ = numbers_held(s.flock, make([]float, 0))
+    s.pass = gpu_pass(steering_shader(none_, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                      0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    return s
+}
+
+// Why it can't, or "".
+step_failed(s: *Steering) -> string { return gpu_failed(s.pass) }
+
+// The flock dt of a step later, steered by the rules, as flight.step_flock
+// returns it, worked out by the GPU: only while a view is being drawn (see
+// sch_gpu.pass_run). A flock of no birds where it can't.
+step_there(s: *Steering, flock: float[], rules: Plist, dt: float) -> float[] {
+    next = make([]float, 0)
+    n = flock.len / WORDS
+    r = boids3d.steering(rules)
+    v = s.pass.shader
+    names = ["cohesion", "alignment", "separation", "clear_view", "back_off", "fov", "cone",
+             "cohesion_reach", "alignment_reach", "separation_reach", "clear_reach",
+             "back_reach", "home", "min_speed", "max_speed"]
+    for (i = 0; i < 15; i++) { _a = gpu.set_float(v, names[i], r[i]) }
+    _n = gpu.set_int(v, "n", n)
+    _s = gpu.set_float(v, "space2", boids3d.space)
+    _d = gpu.set_float(v, "dt", dt)
+    gpu_buffer(s.pass, "flock", numbers_held(s.flock, flock))
+    // (room for the numbers that come back)
+    out = numbers_held(s.next, flock)
+    if !pass_run(s.pass, WORDS, n, out.data) { return next }
+    for (i = 0; i < flock.len; i++) { next.push(mem.get_float32(out.data, 4 * i) as float) }
+    return next
+}

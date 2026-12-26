@@ -176,8 +176,15 @@ what the GPU draws is what the same functions compute here, to one part in 255.
   function that is there already could be `@quotable` as it stands.
 - **A kernel can't run beside a `gpuview`.** `gpu.kernel` is written out for
   Vulkan only ("OpenGL 4.1 has no compute"), and aether-ui's view is OpenGL 4.1.
-  So Boids 3D's paint is on the GPU and its flock isn't. A view that asked for
-  OpenGL 4.3, and a kernel written for it, would do on Linux and Windows.
+  So Boids 3D's step is a pixel shader that paints the next flock into a
+  picture of floats, which is read back (`sch_gpu.pass_run`), and its two other
+  compute shaders are a crew of threads'. A view that asked for OpenGL 4.3, and
+  a kernel written for it, would do on Linux and Windows.
+- **A kernel's helper can't be handed a buffer.** `twice(b: Floats, i: int)`
+  called from a `gpu.kernel` quote that captures `b` is refused: "twice's b is
+  a Floats, which GLSL has no type for". A pixel shader has
+  `gpu.read_in_place` for it; a kernel has nothing, and Schevana's shaders read
+  their buffers through such helpers.
 - **A list of ints can't be read on OpenGL.** An `Ints` that a pixel shader
   captures is written as `cells[i]` on a `sampler2D`, which is no GLSL, and no
   error is given. `Floats` are right. `sch_shade` sends an int as two floats.
