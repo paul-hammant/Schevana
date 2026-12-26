@@ -65,7 +65,9 @@ out: the history of this file has it.
   `.push(...)` in that module.** With `lib/stacks/module.ae` as below, a
   program that imports it stops with "Argument 1 's' of 'stacks_push': expected
   *stacks.Stack, got array" at `s.xs.push(1)`. In one file with no module the
-  same two lines are fine. So `sch_lisp`'s is called `frame`.
+  same two lines are fine. So `sch_lisp`'s is called `frame`. It is so for any
+  method: where a translated style has a `box` of its own, a region's `.box()`
+  found that one, so the translator writes `region_box(r)`.
 
   ```aether
   exports (Stack, grow)

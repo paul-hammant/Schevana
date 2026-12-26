@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes
 )
 
 import std.heap
@@ -768,6 +768,17 @@ paint_chip(c: *Chip) {
     if c.hover { flags.push("hover") }
     sch_boards.draw_chip(0.0, 0.0, c.w, c.h, flags, c.words)
     ui.canvas_redraw(c.cid)
+}
+
+// Two panes side by side, with the line between them dragged to share the
+// room: the first two widgets made in it are the panes, and the first is so
+// wide until the line is moved. The line is the toolkit's own, which no style
+// draws.
+two_panes(_ctx: ptr, at: int, name: string) -> Widget {
+    split = ui.splitview(_ctx, "h")
+    ui.a11y_label(split, name)
+    ui.split_set_position(split, at)
+    return split
 }
 
 // What a view shows when it has nothing to show: a glyph, faint, over a title
