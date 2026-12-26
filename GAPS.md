@@ -1,8 +1,10 @@
 # What the port ran into, and is still open
 
-For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
-2026-12-24, with Aether 0.1029.0, aether-ui at `51eb1a2` and ae3d at `1044cb5`.
-What has been fixed is taken out: the history of this file has it.
+For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself.
+Aether's were tried again on 2026-12-26 with 0.1034.0, and all still stand.
+aether-ui's were looked for in its changelog at `eb17c47`, where none is said
+to be done; ae3d's are as they were at `1044cb5`. What has been fixed is taken
+out: the history of this file has it.
 
 ## Aether: bugs
 

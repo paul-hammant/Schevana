@@ -104,7 +104,7 @@ build/schevana
 
 It needs:
 
-- Aether 0.1027.0 or later, with its `ae` on the path. Its source is here:
+- Aether 0.1034.0 or later, with its `ae` on the path. Its source is here:
   `make -C vendor/aether -j4 install PREFIX=/usr/local`
 - GTK 4 on Linux, as [aether-ui's README](vendor/aether-ui/README.md) says.
   Nothing else has been tried yet.
