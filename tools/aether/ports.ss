@@ -1217,6 +1217,16 @@
      "theme")))
 (define board-forms
   '(((ui-initials name) (initials name))
+    ((apply genera-hover a)
+     (genera-hover (car a) (cadr a) (caddr a) (cadddr a)))
+    ((ui-draw-glyph (+ (car a) (/ (- (caddr a) g) 2))
+                    (+ (cadr a) (/ (- (cadddr a) g) 2)) g g
+                    (if (memq 'hover flags) '(danger hover) '())
+                    'cross)
+     (flag-glyph (+ (car a) (/ (- (caddr a) g) 2))
+                 (+ (cadr a) (/ (- (cadddr a) g) 2)) g g
+                 (if (memq 'hover flags) '(danger hover) '())
+                 'cross))
     ((if (pair? mark) (car mark) mark) (sign-kind mark))
     ((cadr mark) (sign-n mark))
     ((caddr mark) (sign-of mark))
@@ -1242,7 +1252,7 @@
          (list 'strip strip)
          (append '(imports sch_core sch_draw sch_frame sch_board)
                  (given 'imports-too))
-         '(never removable? rem? next)   ; a card's chips stay on it
+         '(never next)
          (cons 'extern (append (given 'extern-too) board-words control-words
                                frame-words))
          (cons 'replace (append (given 'replace) board-forms))
@@ -1254,6 +1264,7 @@
                               [(named) (append box '(string))]
                               [(progress) (append box '(float))]
                               [(size) '(string bool)]
+                              [(areas) '(float float float float)]
                               [(avatar-size) '((slice symbol) string)]
                               [(mark) '(float float float sign ink)]
                               [(due) '(float float float string symbol font)]
@@ -1305,12 +1316,14 @@
     "schevana/kits/ui.sls")
   "cons-"
   '((cons-surface . box) (cons-chip . named) (cons-chip-size . size)
+    (cons-chip-areas . areas)
     (cons-card . box) (cons-card-pad . none) (cons-avatar . named)
     (cons-progress . progress) (cons-board-column . column)
     (cons-board-column-insets . none) (cons-board-header-height . none)
     (cons-board-card-insets . none) (cons-board-slot . slot)
     (cons-board-link . link))
   '(also (define (ui-draw-surface x y w h flags) (cons-surface x y w h flags))
+         (define (ui-chip-areas x y w h) (cons-chip-areas x y w h))
          (define (ui-board-header-height) (cons-board-header-height)))
   '(types (cons-pair-h! cdr-tint (opt ink)) (cons-nil! cross (opt ink))
           (cons-nil-h! cross (opt ink))))
@@ -1331,6 +1344,7 @@
                            "draw_mark"))
   '(also (define (ui-draw-surface x y w h flags)
            (genera-surface x y w h flags))
+         (define (ui-chip-areas x y w h) (genera-chip-areas x y w h))
          (define (ui-draw-mark x y s mark color)
            (genera-mark x y s mark color))))
 

@@ -168,8 +168,12 @@ avatar_size(flags: string[], name: string) -> (int, int) {
     return (lozenge_width(initials(name)), 9)
 }
 
+ui_small_glyph_size() -> float {
+    return theme("small-glyph-size")
+}
+
 chip_size(label: string, is_removable: bool) -> (float, float) {
-    return (text_width("${"{"}${label}${"}"}", font("ui")) + 0, round_even(font_line_height(font("ui")) + 2))
+    return (text_width("${"{"}${label}${"}"}", font("ui")) + (if is_removable { ui_small_glyph_size() + 4 } else { 0.0 }), round_even(font_line_height(font("ui")) + 2))
 }
 
 // Draws n rings of 1 pixel from the outside in: the top and left in
@@ -202,8 +206,8 @@ px_bevel(x: float, y: float, w: float, h: float, light: Ink, dark: Ink, n: int,
 }
 
 // A box n pixels thick.
-box(x: float, y: float, w: float, h: float, n: int, ink_: Ink[]) {
-    c = if ink_.len == 0 { ink("text") } else { ink_[0] }
+box(x: float, y: float, w: float, h: float, n: int, ink_2: Ink[]) {
+    c = if ink_2.len == 0 { ink("text") } else { ink_2[0] }
     items = make([]int, 0)
     px_bevel(x, y, w, h, c, c, n, items)
 }
@@ -219,8 +223,38 @@ card(x: float, y: float, w: float, h: float, flags: string[]) {
     }
 }
 
-ui_small_glyph_size() -> float {
-    return theme("small-glyph-size")
+chip_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    g = ui_small_glyph_size()
+    items = make([]Region, 0)
+    items.push(Region { kind: "remove", x: x + w - g - 4, y: y, w: g + 4, h: h })
+    return items
+}
+
+ui_chip_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    return chip_areas(x, y, w, h)
+}
+
+// Whether the mouse's box shows: under the mouse (or pressed), and not
+// while disabled.
+is_hot(flags: string[]) -> bool {
+    return !has_text("disabled", flags) && (has_text("hover", flags) || has_text("pressed", flags))
+}
+
+// What the mouse is over gets a 1-pixel box; the CADR's sticks out a
+// pixel at the top and left, "the right thing for boxing text"
+// (sheet.lisp:2349-2364), as genera-hover-nudge sets.
+hover(x: float, y: float, w: float, h: float) {
+    n = theme("genera-hover-nudge")
+    stroke_box(x - n, y - n, w + n, h + n, ink("text"))
+}
+
+// Returns the ink of a mark (a box, a rule, a glyph) by the flags: the
+// text's, or faded while disabled.
+ink_(flags: string[]) -> Ink {
+    if has_text("disabled", flags) {
+        return faded(ink("text"))
+    }
+    return ink("text")
 }
 
 // Returns the ink of a word by the flags: the text's, or disabled
@@ -242,7 +276,17 @@ text_y(y: float, h: float, font2: string) -> float {
 // a × after it, and the mouse's box goes around the × alone, which is
 // what a click removes.
 chip(x: float, y: float, w: float, h: float, flags: string[], label: string) {
+    is_removable = has_text("removable", flags)
     g = ui_small_glyph_size()
-    room = w - text_width("{}", font("ui")) - 0
+    room = w - text_width("{}", font("ui")) - (if is_removable { g + 4 } else { 0.0 })
     draw_text(x, text_y(y, h, "ui"), "${"{"}${text_fit(label, room, font("ui"))}${"}"}", ink(word_ink(flags)), font("ui"))
+    if is_removable {
+        a = region_box(region_named(ui_chip_areas(x, y, w, h), "remove")!)
+        items = make([]Mark, 0)
+        items.push(mark_ink(ink_(flags)))
+        ui_draw_glyph(a[0] + (a[2] - g) / 2, a[1] + (a[3] - g) / 2, g, g, items, "cross")
+        if is_hot(flags) {
+            hover(a[0], a[1], a[2], a[3])
+        }
+    }
 }

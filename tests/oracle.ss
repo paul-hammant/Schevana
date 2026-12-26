@@ -745,6 +745,10 @@
   (say "boards" name)
   (let ([part eval] [sizes say-numbers])
     (sizes "chip" (part 'ui-chip-size) "desktop" #f)
+    ;; a tag that can be removed: its size, and where a press removes it
+    (sizes "chip that goes" (part 'ui-chip-size) "desktop" #t)
+    (for-each (lambda (a) (apply say (car a) (map inexact (cdr a))))
+              ((part 'ui-chip-areas) 30 70 90 21))
     (sizes "avatar" (part 'ui-avatar-size) '() "Pavel Uvarov")
     (sizes "radius" (part 'ui-card-radius))
     (sizes "pad" (part 'ui-card-pad))
@@ -761,6 +765,10 @@
      (lambda (w label flags) ((part 'ui-draw-chip) 30 70 w 21 flags label))
      '(80 60 30 90) '("desktop" "a long tag, cut" "gpu" "core")
      '(() (last) () (last)))
+    ;; a tag that can be removed, and under the pointer too
+    (for-each
+     (lambda (flags) ((part 'ui-draw-chip) 30 70 90 21 flags "render"))
+     '((removable) (removable hover)))
     (for-each
      (lambda (who) ((part 'ui-draw-avatar) 150 64 22 22 '() who))
      '("Claude" "Pavel Uvarov" "ada"))
@@ -1166,6 +1174,11 @@
              (eval x)))
          (library-forms "schevana/kits/ui.sls"))
         (frame-words!)
+        ;; (by the fonts' stand-in sizes, as all else here)
+        (eval '(define (ui-small-glyph-size)
+                 (if (theme 'adwaita?)
+                     12
+                     (exact (round (* 4/5 (font-line-height 'ui-small)))))))
         (for-each say-boards '(spine curses halo interlisp))
         (for-each take-library! '("schevana/styles/adwaita/colors.sls"
                                   "schevana/styles/adwaita/text.sls"
@@ -1191,6 +1204,7 @@
           (in-style 'cons
             '((ui-draw-surface . cons-surface) (ui-draw-chip . cons-chip)
               (ui-chip-size . cons-chip-size) (ui-draw-card . cons-card)
+              (ui-chip-areas . cons-chip-areas)
               (ui-draw-avatar . cons-avatar)
               (ui-draw-progress . cons-progress)
               (ui-board-column-insets . cons-board-column-insets)
@@ -1210,6 +1224,7 @@
                `((ui-draw-surface . genera-surface)
                  (ui-draw-chip . genera-chip)
                  (ui-chip-size . genera-chip-size)
+                 (ui-chip-areas . genera-chip-areas)
                  (ui-draw-card . genera-card)
                  (ui-draw-avatar . genera-avatar)
                  (ui-avatar-size . genera-avatar-size)

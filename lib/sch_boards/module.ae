@@ -3,7 +3,7 @@
 // ones, in its colors.
 
 exports (
-    draw_surface, draw_chip, chip_size, draw_card, card_radius, card_pad,
+    draw_surface, draw_chip, chip_size, chip_size_of, chip_areas, draw_card, card_radius, card_pad,
     draw_avatar, avatar_size, draw_progress, draw_mark, draw_due,
     draw_column, column_insets, card_insets, header_height, draw_slot,
     draw_link
@@ -39,6 +39,33 @@ draw_chip(x: float, y: float, w: float, h: float, flags: string[], label: string
         "genera" -> { boards_genera.chip(x, y, w, h, flags, label) }
         "cadr" -> { boards_genera.chip(x, y, w, h, flags, label) }
         _ -> { boards_plain.draw_chip(x, y, w, h, flags, label) }
+    }
+}
+
+// A tag that can be removed has a × after it, which is as wide as this more.
+chip_size_of(label: string, is_removable: bool) -> (float, float) {
+    a = 0.0
+    b = 0.0
+    match look() {
+        "adwaita" -> { a, b = boards_adwaita.chip_size(label, is_removable) }
+        "gnome" -> { a, b = boards_adwaita.chip_size(label, is_removable) }
+        "cons" -> { a, b = boards_cons.chip_size(label, is_removable) }
+        "genera" -> { a, b = boards_genera.chip_size(label, is_removable) }
+        "cadr" -> { a, b = boards_genera.chip_size(label, is_removable) }
+        _ -> { a, b = boards_plain.chip_size(label, is_removable) }
+    }
+    return (a, b)
+}
+
+// Where a press removes it: the area called remove.
+chip_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    return match look() {
+        "adwaita" -> boards_adwaita.ui_chip_areas(x, y, w, h)
+        "gnome" -> boards_adwaita.ui_chip_areas(x, y, w, h)
+        "cons" -> boards_cons.chip_areas(x, y, w, h)
+        "genera" -> boards_genera.chip_areas(x, y, w, h)
+        "cadr" -> boards_genera.chip_areas(x, y, w, h)
+        _ -> boards_plain.chip_areas(x, y, w, h)
     }
 }
 

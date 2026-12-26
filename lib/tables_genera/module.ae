@@ -109,7 +109,7 @@ tree_row(x: float, y: float, w: float, h: float, flags: string[], w0: float,
     g = round_even(0.75 * ui_glyph_size())
     ui_draw_table_row(x, y, w, h, flags)
     if has_text("kids", flags) {
-        t = region_named(areas, "twisty")!.box()
+        t = region_box(region_named(areas, "twisty")!)
         items = make([]Mark, 0)
         items.push(mark_ink(ink("text")))
         ui_draw_glyph(t[0] + (t[2] - g) / 2, y + (h - g) / 2, g, g, items, if has_text("expanded", flags) { "down" } else { "right" })
@@ -214,14 +214,14 @@ ui_scrollbar_areas(x: float, y: float, w: float, h: float, start: float,
 
 cadr_scrollbar(x: float, y: float, w: float, h: float, flags: string[],
         start: float, size: float) {
-    t = region_named(ui_scrollbar_areas(x, y, w, h, start, size), "thumb")!.box()
+    t = region_box(region_named(ui_scrollbar_areas(x, y, w, h, start, size), "thumb")!)
     fill_box(x, t[1], fmin(3.0, w), t[3], ink("text"))
 }
 
 scrollbar(x: float, y: float, w: float, h: float, flags: string[],
         start: float, size: float) {
     bx, by, bw, bh, end = scrollbar_box(x, y, w, h)
-    thumb = region_named(ui_scrollbar_areas(x, y, w, h, start, size), "thumb")!.box()
+    thumb = region_box(region_named(ui_scrollbar_areas(x, y, w, h, start, size), "thumb")!)
     is_elevator = !has_text("unasked", flags)
     ty = round_even(thumb[1])
     th = round_even(thumb[1] + thumb[3]) - ty

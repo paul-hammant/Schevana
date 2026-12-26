@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in
 )
 
 import std.heap
@@ -711,33 +711,63 @@ glyph_button(_ctx: ptr, does: string, glyph: string, cb: @keep fn) -> Widget {
 // its color wherever it shows: cb(i) for the one that is pressed.
 chips(_ctx: ptr, labels: string[], cb: @keep fn) -> Widget {
     row = hstack(_ctx, 6)
-    for (i = 0; i < labels.len; i++) {
-        which = i
-        words = labels[i]
-        w, h = sch_boards.chip_size(words)
-        cid = ui.canvas_create(row as int, math.ceil(w) as int, math.ceil(h) as int)
-        face = ui.canvas_widget(cid)
-        ui.a11y_role(face, "button")
-        ui.a11y_label(face, words)
-        ui.set_focusable(face, 1)
-        ui.canvas_on_resize(cid) callback |_w: float, _h: float| { paint_chip(cid, w, h, words) }
-        works_by_key(face) callback |k: string| {
-            if k == "space" || k == "return" { call(cb, which) }
-        }
-        _d = ui.on_drag(face) callback |phase: int, x: float, y: float| {
-            if phase == 2 && fabs_of(x) < 12.0 && fabs_of(y) < 12.0 { call(cb, which) }
-        }
-        paint_chip(cid, w, h, words)
-    }
-    // (they keep to the left, however wide the row is)
-    _s = spacer(row as int)
+    chips_in(row, labels, false, cb)
     return row
 }
 
-paint_chip(cid: int, w: float, h: float, words: string) {
-    _p = painting(cid)
-    sch_boards.draw_chip(0.0, 0.0, w, h, make([]string, 0), words)
-    ui.canvas_redraw(cid)
+// Tags that can be removed: each has a ×, and cb(i) is for the one whose × is
+// pressed. Whoever removes it fills the row again (chips_in).
+chips_that_go(_ctx: ptr, labels: string[], cb: @keep fn) -> Widget {
+    row = hstack(_ctx, 6)
+    chips_in(row, labels, true, cb)
+    return row
+}
+
+struct Chip { cid: int, words: string, w: float, h: float, goes: bool, hover: bool }
+
+// Fills a row with tags, in place of what it had.
+chips_in(row: Widget, labels: string[], goes: bool, cb: @keep fn) {
+    ui.clear_children(row)
+    for (i = 0; i < labels.len; i++) {
+        which = i
+        c = heap.new(Chip)
+        c.words = labels[i]
+        c.goes = goes
+        w, h = sch_boards.chip_size_of(c.words, goes)
+        c.w = w
+        c.h = h
+        c.cid = ui.canvas_create(row as int, math.ceil(w) as int, math.ceil(h) as int)
+        face = ui.canvas_widget(c.cid)
+        ui.a11y_role(face, "button")
+        ui.a11y_label(face, if goes { "Remove ${c.words}" } else { c.words })
+        ui.set_focusable(face, 1)
+        ui.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_chip(c) }
+        works_by_key(face) callback |k: string| {
+            if k == "space" || k == "return" || goes && (k == "delete" || k == "backspace") { call(cb, which) }
+        }
+        _o = ui.on_hover(face) callback |inside: int| {
+            c.hover = inside != 0
+            paint_chip(c)
+        }
+        _d = ui.on_drag(face) callback |phase: int, x: float, y: float| {
+            if phase != 2 || fabs_of(x) >= 12.0 || fabs_of(y) >= 12.0 { return }
+            // (a tag that goes is removed by its ×, wherever on it the press was:
+            // the × is small, and nothing else on it is pressed)
+            call(cb, which)
+        }
+        paint_chip(c)
+    }
+    // (they keep to the left, however wide the row is)
+    _s = spacer(row as int)
+}
+
+paint_chip(c: *Chip) {
+    _p = painting(c.cid)
+    flags = make([]string, 0)
+    if c.goes { flags.push("removable") }
+    if c.hover { flags.push("hover") }
+    sch_boards.draw_chip(0.0, 0.0, c.w, c.h, flags, c.words)
+    ui.canvas_redraw(c.cid)
 }
 
 // What a view shows when it has nothing to show: a glyph, faint, over a title

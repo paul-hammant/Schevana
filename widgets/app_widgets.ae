@@ -3,6 +3,7 @@
 
 exports (open)
 
+import std.heap
 import std.string
 import ui
 import ui (Widget, vstack, hstack, weight, spacer)
@@ -23,6 +24,21 @@ open(p: *Pane) {
             ui.clear_children(body(p) as Widget)
             build(p)
         }
+    }
+}
+
+struct Tags { names: string[], row: Widget }
+
+// A tag's × was pressed: it is gone from the row.
+tag_goes(t: *Tags, i: int, line: Widget) {
+    if i < 0 || i >= t.names.len { return }
+    label_set(line, "Removed ${t.names[i]}")
+    kept = make([]string, 0)
+    for (k = 0; k < t.names.len; k++) { if k != i { kept.push(t.names[k]) } }
+    t.names = kept
+    // (not from inside the press that this is the end of)
+    _l = ui.timer_once(1) callback {
+        chips_in(t.row, t.names, true, |k: int| { tag_goes(t, k, line) })
     }
 }
 
@@ -63,6 +79,10 @@ build(p: *Pane) {
         chips(strings(["render", "kit", "style", "threads", "docs"])) callback |i: int| {
             label_set(line, "The tag ${["render", "kit", "style", "threads", "docs"][i]}")
         }
+        // tags that go: the row is filled again with those that are left
+        going = heap.new(Tags)
+        going.names = strings(["bug", "perf", "docs", "later"])
+        going.row = chips_that_go(going.names) callback |i: int| { tag_goes(going, i, line) }
         heading("Switches and a slider")
         hstack(16) {
             switch_row("Gravity", true) callback |on: int| {

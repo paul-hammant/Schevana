@@ -22,6 +22,20 @@ import sch_board (*)
 // the row's end.
 const chip_gap: int = 4
 
+// Dashes of 4 and gaps of 3 along the four edges of a box.
+dashes(x: float, y: float, w: float, h: float, color: string) {
+    for (i = 0; i as float < w; i += 7) {
+        d = fmin(4.0, w - i)
+        fill_box(x + i, y, d, 1.0, ink(color))
+        fill_box(x + i, y + h + -1, d, 1.0, ink(color))
+    }
+    for (i2 = 0; i2 as float < h; i2 += 7) {
+        d2 = fmin(4.0, h - i2)
+        fill_box(x, y + i2, 1.0, d2, ink(color))
+        fill_box(x + w + -1, y + i2, 1.0, d2, ink(color))
+    }
+}
+
 // A cell is a square that the title's line fits in, an even number of
 // pixels wide so that the glyphs center: 20 at the default fonts. The
 // chain sits a quarter of a cell from the left, in the middle of the
@@ -32,6 +46,12 @@ line() -> int {
 
 cell() -> int {
     return 2 * ((line() + 6) / 2)
+}
+
+// Where a dragged card would land: a dashed pair.
+board_slot(x: float, y: float, w: float, h: float) {
+    dashes(x, y, w, h, "accent")
+    dashes(x + w + -1, y, (cell() + 1) as float, h, "accent")
 }
 
 // nil: the slash across the cdr whose inside starts at x, crossed out in
@@ -142,59 +162,17 @@ space() -> float {
     return 2 * round_even(0.15 * cell())
 }
 
-// A card's cdr stands at its right, a cell wide; past it is the room the
-// scroll bar keeps (its margin g, its thumb, and g to the well's edge).
-board_card_insets() -> (float, float) {
-    g = space()
-    return (fmax(g, scroll_inset("left") as float), cell() + fmax(g, scroll_inset("right") as float))
-}
-
-// Dashes of 4 and gaps of 3 along the four edges of a box.
-dashes(x: float, y: float, w: float, h: float, color: string) {
-    for (i = 0; i as float < w; i += 7) {
-        d = fmin(4.0, w - i)
-        fill_box(x + i, y, d, 1.0, ink(color))
-        fill_box(x + i, y + h + -1, d, 1.0, ink(color))
-    }
-    for (i2 = 0; i2 as float < h; i2 += 7) {
-        d2 = fmin(4.0, h - i2)
-        fill_box(x, y + i2, 1.0, d2, ink(color))
-        fill_box(x + w + -1, y + i2, 1.0, d2, ink(color))
-    }
-}
-
-// Where a dragged card would land: a dashed pair.
-board_slot(x: float, y: float, w: float, h: float) {
-    dashes(x, y, w, h, "accent")
-    dashes(x + w + -1, y, (cell() + 1) as float, h, "accent")
-}
-
-arrow() -> float {
-    return 2 * round_even(0.35 * cell())
-}
-
-// The cards sit g from the well's sides and from its heading, and the +
-// g from the heading's end; the room between two cards is a pointer.
-board_column_insets() -> (float, float, float, float) {
-    g = space()
-    return (g, g, arrow(), g)
-}
-
 // A heading is a cell high, with g above and below it, so that the +
 // cell sits g inside the well's corner.
 board_header_height() -> float {
     return cell() + 2 * space()
 }
 
-// Progress is a cell that fills with accent ink by the fraction, and
-// green when done.
-progress(x: float, y: float, w: float, h: float, flags: string[], frac: float) {
-    if frac > 0.0 {
-        fill_box(x, y, w * fmin(1.0, frac), h, if frac >= 1.0 { ink("green") } else { ink("accent") })
-    }
-    items = make([]int, 0)
-    items.push(1)
-    ring(x, y, w, h, ink("cons-ink"), items)
+// A card's cdr stands at its right, a cell wide; past it is the room the
+// scroll bar keeps (its margin g, its thumb, and g to the well's edge).
+board_card_insets() -> (float, float) {
+    g = space()
+    return (fmax(g, scroll_inset("left") as float), cell() + fmax(g, scroll_inset("right") as float))
 }
 
 ui_board_header_height() -> float {
@@ -293,10 +271,15 @@ board_column(x: float, y: float, w: float, h: float, flags: string[],
     }
 }
 
-// Inside a card everything is g from its edges; a table's text is g
-// inside its row's box, which is g inside the table.
-card_pad() -> float {
-    return space()
+arrow() -> float {
+    return 2 * round_even(0.35 * cell())
+}
+
+// The cards sit g from the well's sides and from its heading, and the +
+// g from the heading's end; the room between two cards is a pointer.
+board_column_insets() -> (float, float, float, float) {
+    g = space()
+    return (g, g, arrow(), g)
 }
 
 // A person is a cell with the initials, in the person's color.
@@ -308,17 +291,15 @@ avatar(x: float, y: float, w: float, h: float, flags: string[], name: string) {
     text_draw_centered(x, y, w, w, initials(name), color, font("ui-small"))
 }
 
-chip_height() -> float {
-    return round_even(font_line_height(font("ui-small")) + 8)
-}
-
-chip_car(label: string, is_removable: bool) -> float {
-    return 2 * space() + text_width(label, font("ui-small")) + 0
-}
-
-chip_size(label: string, is_removable: bool) -> (float, float) {
-    h = chip_height()
-    return (chip_car(label, false) + h + arrow() + -chip_gap, h)
+// Progress is a cell that fills with accent ink by the fraction, and
+// green when done.
+progress(x: float, y: float, w: float, h: float, flags: string[], frac: float) {
+    if frac > 0.0 {
+        fill_box(x, y, w * fmin(1.0, frac), h, if frac >= 1.0 { ink("green") } else { ink("accent") })
+    }
+    items = make([]int, 0)
+    items.push(1)
+    ring(x, y, w, h, ink("cons-ink"), items)
 }
 
 // A card (a task, a style) is a box: the chosen or dragged one has the
@@ -333,19 +314,60 @@ card(x: float, y: float, w: float, h: float, flags: string[]) {
     ring(x, y, w, h, if is_bold { ink("accent") } else { ink("cons-ink") }, items)
 }
 
+// Inside a card everything is g from its edges; a table's text is g
+// inside its row's box, which is g inside the table.
+card_pad() -> float {
+    return space()
+}
+
+chip_height() -> float {
+    return round_even(font_line_height(font("ui-small")) + 8)
+}
+
+ui_small_glyph_size() -> float {
+    return theme("small-glyph-size")
+}
+
+// A removable chip's ×: a small square holding the glyph and a little
+// room, half a g after the label and half a g from the car's end.
+chip_x_side() -> float {
+    return round_even(ui_small_glyph_size()) + 4
+}
+
+chip_car(label: string, is_removable: bool) -> float {
+    return 2 * space() + text_width(label, font("ui-small")) + (if is_removable { chip_x_side() } else { 0.0 })
+}
+
+chip_size(label: string, is_removable: bool) -> (float, float) {
+    h = chip_height()
+    return (chip_car(label, is_removable) + h + arrow() + -chip_gap, h)
+}
+
 // For a chip w wide and h high: its car's width, which is all of w when
 // the chip is cut short of its cdr (a chip cut to fit its row), and
 // whether it is.
 chip_car_width(w: float, h: float, is_removable: bool) -> (float, bool) {
     cw = w - h - arrow() - -chip_gap
-    if cw < (8 + 0) as float {
+    if cw < 8 + (if is_removable { chip_x_side() } else { 0.0 }) {
         return (w, true)
     }
     return (cw, false)
 }
 
-ui_small_glyph_size() -> float {
-    return theme("small-glyph-size")
+// The × square, (values x y side), of a chip at x y that is h high and
+// whose car is cw wide.
+chip_x_box(x: float, y: float, cw: float, h: float) -> (float, float, float) {
+    s = chip_x_side()
+    return (x + cw - quotient(space(), 2.0) - s, y + math.floor((h - s) / 2), s)
+}
+
+// The remove area: the × and a little room around it.
+chip_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    cw, _got = chip_car_width(w, h, true)
+    bx, by, bs = chip_x_box(x, y, cw, h)
+    items = make([]Region, 0)
+    items.push(Region { kind: "remove", x: bx - 2, y: by - 2, w: bs + 4, h: bs + 4 })
+    return items
 }
 
 // A cell's fill by its state: its ink under the mouse, at 0.6 while
@@ -397,13 +419,24 @@ pair_h(x: float, y: float, w: float, h: float, cw: float, ink_: string,
 }
 
 chip(x: float, y: float, w: float, h: float, flags: string[], label: string) {
-    cw, is_cut = chip_car_width(w, h, false)
+    is_removable = has_text("removable", flags)
+    cw, is_cut = chip_car_width(w, h, is_removable)
     g = ui_small_glyph_size()
     sh = font_line_height(font("ui-small"))
     is_off = has_text("disabled", flags)
     ink_ = if is_off { "text-faint" } else { "cons-ink" }
-    tint = tint_of(flags, ink_)
-    let close: bool = false
+    let tint: Ink? = none
+    if !is_removable {
+        tint = tint_of(flags, ink_)
+    } else {
+        tint = none
+    }
+    let close: Ink? = none
+    if is_removable {
+        close = tint_of(flags, "button-close")
+    } else {
+        close = none
+    }
     if is_cut {
         if tint != none {
             fill_box(x, y, w, h, tint!)
@@ -414,7 +447,16 @@ chip(x: float, y: float, w: float, h: float, flags: string[], label: string) {
     } else {
         pair_h(x, y, cw, h, h, ink_, 1, tint, none)
     }
-    draw_text(x + space(), y + (h - sh) / 2, text_fit(label, cw - 2 * space() - 0, font("ui-small")), if tint != none { ink("window-bg") } else if is_off { ink("text-faint") } else { ink("text") }, font("ui-small"))
+    draw_text(x + space(), y + (h - sh) / 2, text_fit(label, cw - 2 * space() - (if is_removable { chip_x_side() } else { 0.0 }), font("ui-small")), if tint != none { ink("window-bg") } else if is_off { ink("text-faint") } else { ink("text") }, font("ui-small"))
+    if is_removable {
+        bx, by, bs = chip_x_box(x, y, cw, h)
+        if close != none {
+            fill_box(bx, by, bs, bs, close!)
+        }
+        items2 = make([]Mark, 0)
+        items2.push(mark_ink(if close != none { ink("window-bg") } else if is_off { ink("text-faint") } else { ink("text-dim") }))
+        ui_draw_glyph(bx + (bs - g) / 2, by + (bs - g) / 2, g, g, items2, "cross")
+    }
     if !is_cut {
         dx = dot_x(x + cw, h, 1)
         my = dot_y(y, h, 1)

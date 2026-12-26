@@ -1576,12 +1576,15 @@
             [else t])))
   (lambda (args)
     (let ([t (strip-opt (type (car args)))])
-      (cons (format "~a~a" (tight-plain (car args))
-                    (cond [(pt? t) ".y"]
-                          [(eq? t 'region) ".box()"]
-                          [(eq? (car t) 'pair) ".tail"]
-                          [else "[1..]"]))
-            99))))
+      ;; (a region's box by a name of its own: a style may have a box of its
+      ;; own, which a method call would find first)
+      (if (eq? t 'region)
+          (cons (format "region_box(~a)" (plain (car args))) 99)
+          (cons (format "~a~a" (tight-plain (car args))
+                        (cond [(pt? t) ".y"]
+                              [(eq? (car t) 'pair) ".tail"]
+                              [else "[1..]"]))
+                99)))))
 (define-prim (cadr) (lambda (args ts)
                       (if (row? (strip-opt (car ts)))
                           (row-type (strip-opt (car ts)) 1)

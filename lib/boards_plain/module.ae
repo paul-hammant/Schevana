@@ -179,10 +179,14 @@ card_pad() -> int {
     return 10
 }
 
+small_glyph_size() -> float {
+    return theme("small-glyph-size")
+}
+
 // A chip's size: its text 8 in from either end, and, when removable, a ×
 // after it.
 chip_size(label: string, is_removable: bool) -> (float, float) {
-    return (16 + text_width(label, font("ui-small")) + 0, round_even(font_line_height(font("ui-small")) + 8))
+    return (16 + text_width(label, font("ui-small")) + (if is_removable { small_glyph_size() + 4 } else { 0.0 }), round_even(font_line_height(font("ui-small")) + 8))
 }
 
 // A card's outline (a task, a style), drawn over what the app drew in
@@ -192,8 +196,11 @@ draw_card(x: float, y: float, w: float, h: float, flags: string[]) {
     stroke_box(x, y, w, h, if is_selected || has_text("floating", flags) { ink("accent") } else if has_text("hover", flags) { ink("text-faint") } else { ink("window-border") }, if is_selected { 2.0 } else { 1.0 }, card_radius() as float)
 }
 
-small_glyph_size() -> float {
-    return theme("small-glyph-size")
+chip_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    g = small_glyph_size()
+    items = make([]Region, 0)
+    items.push(Region { kind: "remove", x: x + w - g - 10, y: y, w: g + 6, h: h })
+    return items
 }
 
 // A tag: a pill whose hue comes from its label, so that a tag keeps its
@@ -204,7 +211,19 @@ draw_chip(x: float, y: float, w: float, h: float, flags: string[],
     sh = font_line_height(font("ui-small"))
     r = h / 2
     g = small_glyph_size()
+    is_removable = has_text("removable", flags)
     hue = app_color(label)
     fill_box(x, y, w, h, faint(hue, if has_text("disabled", flags) { 0.08 } else { 0.18 }), r)
-    draw_text(x + 8, y + (h - sh) / 2, text_fit(label, w - 16 - 0, font("ui-small")), if has_text("disabled", flags) { ink("text-disabled") } else { ink("text") }, font("ui-small"))
+    draw_text(x + 8, y + (h - sh) / 2, text_fit(label, w - 16 - (if is_removable { g + 4 } else { 0.0 }), font("ui-small")), if has_text("disabled", flags) { ink("text-disabled") } else { ink("text") }, font("ui-small"))
+    if is_removable {
+        a = region_box(region_named(chip_areas(x, y, w, h), "remove")!)
+        let it: string[] = []
+        if has_text("hover", flags) {
+            it = strings(["danger", "hover"])
+        } else {
+            items = make([]string, 0)
+            it = items
+        }
+        flag_glyph(a[0] + (a[2] - g) / 2, a[1] + (a[3] - g) / 2, g, g, it, "cross")
+    }
 }

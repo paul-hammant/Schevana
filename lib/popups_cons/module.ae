@@ -139,8 +139,8 @@ ui_draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {
 ui_draw_calendar(x: float, y: float, w: float, h: float, flags: string[],
         title: string) {
     areas = ui_calendar_areas(x, y, w, h)
-    t = region_named(areas, "title")!.box()
-    wk = region_named(areas, "week")!.box()
+    t = region_box(region_named(areas, "title")!)
+    wk = region_box(region_named(areas, "week")!)
     cell2 = wk[2] / 7
     items = make([]string, 0)
     ui_draw_panel(x, y, w, h, items)
@@ -340,15 +340,15 @@ dialog(x: float, y: float, w: float, h: float, flags: string[], title: string,
     ink_ = "accent"
     labels = dialog_labels()
     areas = ui_dialog_areas(x, y, w, h, labels)
-    t = region_named(areas, "title")!.box()
-    m = region_named(areas, "message")!.box()
+    t = region_box(region_named(areas, "title")!)
+    m = region_box(region_named(areas, "message")!)
     cars = make([]float[], 0)
     it = make([]Region, 0)
     for a in areas {
         if a.kind == "button" { it.push(a) }
     }
     for a2 in it {
-        cars.push(a2.box())
+        cars.push(region_box(a2))
     }
     cy = t[1]
     tw = t[2]

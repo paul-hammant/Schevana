@@ -233,8 +233,12 @@ avatar(x: float, y: float, w: float, h: float, flags: string[],
     return text_centered(x, y, w, w, initials(name), c[0], "ui-small-bold")
 }
 
+ui_small_glyph_size() -> float {
+    return theme("small-glyph-size")
+}
+
 chip_size(label: string, is_removable: bool) -> (float, float) {
-    return (32 + text_width(label, font("ui-small")) + 0, round_even(font_line_height(font("ui-small")) + 10))
+    return (32 + text_width(label, font("ui-small")) + (if is_removable { ui_small_glyph_size() + 4 } else { 0.0 }), round_even(font_line_height(font("ui-small")) + 10))
 }
 
 ui_card_radius() -> int {
@@ -257,8 +261,11 @@ card(x: float, y: float, w: float, h: float, flags: string[]) {
     stroke_box(x, y, w, h, faint(ink("text"), 0.12), 1.0, r as float)
 }
 
-ui_small_glyph_size() -> float {
-    return theme("small-glyph-size")
+ui_chip_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    g = ui_small_glyph_size()
+    items = make([]Region, 0)
+    items.push(Region { kind: "remove", x: x + w - g - 10, y: y, w: g + 6, h: h })
+    return items
 }
 
 chip_ink_(is_off: bool, c: Ink) -> Ink {
@@ -277,8 +284,20 @@ chip_ink_(is_off: bool, c: Ink) -> Ink {
 chip(x: float, y: float, w: float, h: float, flags: string[], label: string) {
     sh = font_line_height(font("ui-small"))
     g = ui_small_glyph_size()
+    is_rem = has_text("removable", flags)
     is_off = has_text("disabled", flags)
     fill_box(x, y, w, h, chip_ink_(is_off, faint(ink("text"), 0.1)), h / 2)
     fill_circle(x + 13, y + h / 2, 3.0, chip_ink_(is_off, app_color(label)))
-    text_in(x + 22, y, h, text_fit(label, fmax(0.0, w - 32 - 0), font("ui-small")), chip_ink_(is_off, ink("text")), "ui-small")
+    text_in(x + 22, y, h, text_fit(label, fmax(0.0, w - 32 - (if is_rem { g + 4 } else { 0.0 })), font("ui-small")), chip_ink_(is_off, ink("text")), "ui-small")
+    if is_rem {
+        a = region_box(region_named(ui_chip_areas(x, y, w, h), "remove")!)
+        cx = a[0] + a[2] / 2
+        cy = y + h / 2
+        if has_text("hover", flags) && !is_off {
+            fill_circle(cx, cy, (h - 4) / 2, faint(ink("text"), if has_text("pressed", flags) { 0.16 } else { 0.07 }))
+        }
+        items = make([]Mark, 0)
+        items.push(mark_ink(chip_ink_(is_off, ink("text"))))
+        ui_draw_glyph(cx - g / 2, cy - g / 2, g, g, items, "cross")
+    }
 }

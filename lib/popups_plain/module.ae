@@ -67,7 +67,7 @@ calendar_areas(x: float, y: float, w: float, h: float) -> Region[] {
 
 calendar_size() -> (float, float) {
     w = 20 + 7 * calendar_cell()
-    t = region_named(calendar_areas(0.0, 0.0, w, 0.0), "today")!.box()
+    t = region_box(region_named(calendar_areas(0.0, 0.0, w, 0.0), "today")!)
     return (w, round_even(t[1] + t[3] + 8))
 }
 
@@ -111,8 +111,8 @@ draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {
 draw_calendar(x: float, y: float, w: float, h: float, flags: string[],
         title: string) {
     areas = calendar_areas(x, y, w, h)
-    t = region_named(areas, "title")!.box()
-    wk = region_named(areas, "week")!.box()
+    t = region_box(region_named(areas, "title")!)
+    wk = region_box(region_named(areas, "week")!)
     cell = wk[2] / 7
     items = make([]string, 0)
     draw_panel(x, y, w, h, items)
@@ -142,7 +142,7 @@ banner_areas(x: float, y: float, w: float, h: float, title: string,
 // The strip, with its title in its place; label is the button's.
 draw_banner(x: float, y: float, w: float, h: float, flags: string[],
         title: string, label: string?) -> float {
-    t = region_named(banner_areas(x, y, w, h, title, label), "title")!.box()
+    t = region_box(region_named(banner_areas(x, y, w, h, title, label), "title")!)
     fill_box(x, y, w, h, faint(ink("accent"), 0.15))
     return draw_text(t[0], y + (h - font_line_height(font("ui-bold"))) / 2, text_fit(title, t[2], font("ui-bold")), ink("text"), font("ui-bold"))
 }
@@ -201,8 +201,8 @@ draw_dialog(x: float, y: float, w: float, h: float, flags: string[],
         title: string, message_: string) -> float {
     items = make([]string, 0)
     areas = dialog_areas(x, y, w, h, items)
-    t = region_named(areas, "title")!.box()
-    m = region_named(areas, "message")!.box()
+    t = region_box(region_named(areas, "title")!)
+    m = region_box(region_named(areas, "message")!)
     draw_panel(x, y, w, h, strings(["dialog"]))
     draw_text(t[0], t[1], text_fit(title, t[2], font("heading")), ink("text"), font("heading"))
     ly = m[1]
