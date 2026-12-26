@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes
+    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes, tag_field
 )
 
 import std.heap
@@ -768,6 +768,56 @@ paint_chip(c: *Chip) {
     if c.hover { flags.push("hover") }
     sch_boards.draw_chip(0.0, 0.0, c.w, c.h, flags, c.words)
     ui.canvas_redraw(c.cid)
+}
+
+// Tags and a field to type more: a comma or Enter adds what is typed, a
+// paste of several at once, and a tag's × removes it. cb(tags) hears them
+// all after each change, as one text with commas between.
+struct TagField { tags: string[], row: Widget, box: Widget, heard: fn }
+
+tag_field(_ctx: ptr, tags: string[], hint: string, cb: @keep fn) -> Widget {
+    t = heap.new(TagField)
+    t.tags = with_tags(make([]string, 0), tags)
+    t.heard = cb
+    all = vstack(_ctx, 4)
+    t.row = hstack(all as int, 6)
+    t.box = field(all as int, hint, "plain") callback |s: string| {
+        if ends_a_tag(s) { take_tags(t, s) }
+    }
+    field_on_enter(t.box) callback { take_tags(t, written(field_of(t.box).text)) }
+    fill_tags(t)
+    return all
+}
+
+take_tags(t: *TagField, typed: string) {
+    more = tags_typed(typed)
+    if more.len == 0 { return }
+    t.tags = with_tags(t.tags, more)
+    // (not from inside the field's own change)
+    _l = ui.timer_once(1) callback {
+        field_set(t.box, "")
+        fill_tags(t)
+        tell_tags(t)
+    }
+}
+
+fill_tags(t: *TagField) {
+    chips_in(t.row, t.tags, true, |i: int| {
+        kept = make([]string, 0)
+        for (k = 0; k < t.tags.len; k++) { if k != i { kept.push(t.tags[k]) } }
+        t.tags = kept
+        _l = ui.timer_once(1) callback {
+            fill_tags(t)
+            tell_tags(t)
+        }
+    })
+}
+
+tell_tags(t: *TagField) {
+    all = ""
+    for g in t.tags { all = if all == "" { g } else { "${all}, ${g}" } }
+    heard = t.heard
+    call(heard, all)
 }
 
 // Two panes side by side, with the line between them dragged to share the

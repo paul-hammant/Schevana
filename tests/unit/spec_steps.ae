@@ -53,5 +53,20 @@ main() {
             spec.assert_eq(stepper_step(5, 1, 99), 5, "between them")
         }
     }
+    spec.describe(fw, "a field of tags") {
+        spec.it("makes tags of what is typed between commas, without the spaces around them") callback {
+            spec.assert_str_eq(said(tags_typed("render")), "render", "one")
+            spec.assert_str_eq(said(tags_typed(" kit ,  style,docs ")), "kit style docs", "a paste of three")
+            spec.assert_eq(tags_typed("  ,  ,").len, 0, "and none of blanks")
+            spec.assert_str_eq(said(tags_typed("two words, one")), "two words one", "a tag may have a space in it")
+        }
+        spec.it("adds them at a comma") callback {
+            spec.assert_true(ends_a_tag("perf,"), "a comma ends one")
+            spec.assert_true(!ends_a_tag("perf"), "and nothing else typed does")
+        }
+        spec.it("has each tag once, a new one after the rest") callback {
+            spec.assert_str_eq(said(with_tags(["a", "b"], ["b", "c", "c"])), "a b c", "b stays where it is, c comes once")
+        }
+    }
     return spec.run_summary(fw)
 }

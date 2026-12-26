@@ -2,7 +2,8 @@
 // which sides a segmented control's choices join by, and what a stepper makes
 // of what is typed into it. They draw nothing; sch_kit has the controls.
 
-exports (segment_flags, stepper_takes, stepper_typed, stepper_entered, stepper_step)
+exports (segment_flags, stepper_takes, stepper_typed, stepper_entered, stepper_step, tags_typed,
+         ends_a_tag, with_tags)
 
 import std.string
 
@@ -45,4 +46,36 @@ stepper_entered(text: string, lo: int, hi: int, value: int) -> int {
     if !stepper_takes(text, lo) { return value }
     n, bad = string.to_int(text)
     return if bad != "" { value } else { stepper_step(n, lo, hi) }
+}
+
+// ---- a field of tags, from the kit's ui-chip-input
+
+// The tags that what is typed makes: its parts between commas, without the
+// spaces around them, and none of a part that is blank. A paste of several
+// gives them all at once.
+tags_typed(draft: string) -> string[] {
+    out = make([]string, 0)
+    parts = string.split(draft, ",")
+    defer string.array_free(parts)
+    for (i = 0; i < string.array_size(parts); i++) {
+        t = string.trim(string.copy(string.array_get(parts, i)))
+        if string.length(t) > 0 { out.push(t) }
+    }
+    return out
+}
+
+// Whether what is typed adds its tags now: a comma does, as Return does.
+ends_a_tag(draft: string) -> bool { return string.contains(draft, ",") == 1 }
+
+// The tags with more of them, each once: one that is there already stays
+// where it is.
+with_tags(tags: string[], more: string[]) -> string[] {
+    out = make([]string, 0)
+    for t in tags { out.push(t) }
+    for m in more {
+        there = false
+        for t in out { if t == m { there = true } }
+        if !there { out.push(m) }
+    }
+    return out
 }
