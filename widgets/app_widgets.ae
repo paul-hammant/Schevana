@@ -27,6 +27,23 @@ open(p: *Pane) {
     }
 }
 
+// What a sheet's widgets have been told, until its buttons say what to do
+// with it.
+struct Renaming { name: string, copies: int }
+
+// A sheet: a dialog with a form of the app's own in it.
+rename_sheet(p: *Pane, line: Widget) {
+    r = heap.new(Renaming)
+    r.name = "Untitled"
+    r.copies = 1
+    form = sheet(body(p) as Widget, "Rename", 320, 96, strings(["Cancel", "Rename"]), -1) callback |i: int| {
+        label_set(line, if i == 1 { "Renamed to ${r.name}, ${r.copies} of it" } else { "Not renamed" })
+    }
+    named_ = field(form as int, "The new name", "plain") callback |s: string| { r.name = s }
+    field_set(named_, r.name)
+    _c = stepper(form as int, r.copies, 1, 9, "Copies of it") callback |n: int| { r.copies = n }
+}
+
 struct Tags { names: string[], row: Widget }
 
 // A tag's × was pressed: it is gone from the row.
@@ -129,6 +146,7 @@ build(p: *Pane) {
                     label_set(line, if i == 1 { "Yes" } else { "No" })
                 }
             }
+            press("Rename…") callback { rename_sheet(p, line) }
             date_button("A date", "") callback |under: Widget| {
                 pick_date(under, NO_DAY) callback |_day: int| {
                     label_set(line, "A date")

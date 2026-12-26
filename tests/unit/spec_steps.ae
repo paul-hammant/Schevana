@@ -68,5 +68,15 @@ main() {
             spec.assert_str_eq(said(with_tags(["a", "b"], ["b", "c", "c"])), "a b c", "b stays where it is, c comes once")
         }
     }
+    spec.describe(fw, "a sheet") {
+        spec.it("is as big as its body, with a dialog's other parts around it as they are") callback {
+            w, h = sheet_size(240.0, 120.0, 200.0, 20.0, 320.0, 90.0)
+            spec.assert_str_eq("${w as int} ${h as int}", "360 190", "40 around the body's width, 100 around its height")
+        }
+        spec.it("is never narrower than its title and its buttons need") callback {
+            w, _h = sheet_size(240.0, 120.0, 200.0, 20.0, 100.0, 90.0)
+            spec.assert_eq(w as int, 240, "a narrow body in a dialog's own width")
+        }
+    }
     return spec.run_summary(fw)
 }

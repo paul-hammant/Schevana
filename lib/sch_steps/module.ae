@@ -3,7 +3,7 @@
 // of what is typed into it. They draw nothing; sch_kit has the controls.
 
 exports (segment_flags, stepper_takes, stepper_typed, stepper_entered, stepper_step, tags_typed,
-         ends_a_tag, with_tags)
+         ends_a_tag, with_tags, sheet_size)
 
 import std.string
 
@@ -78,4 +78,16 @@ with_tags(tags: string[], more: string[]) -> string[] {
         if !there { out.push(m) }
     }
     return out
+}
+
+// ---- a sheet, from the kit's ui-sheet
+
+// A sheet is a dialog with the app's own widgets where its message goes. Its
+// size, from a dialog's of the same title and buttons with no message, dw by
+// dh, whose message would have mw by mh: the body's width and height, bw by
+// bh, with the dialog's other parts around it as they are; never narrower
+// than the title and the buttons need.
+sheet_size(dw: float, dh: float, mw: float, mh: float, bw: float, bh: float) -> (float, float) {
+    wide = bw + (dw - mw)
+    return (if wide > dw { wide } else { dw }), bh + (dh - mh)
 }

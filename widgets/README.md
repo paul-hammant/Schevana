@@ -60,7 +60,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-Each control, in each state, is drawn by both in every style that has its own, and compared. The desktop spec presses them in six styles. Schevana's page shows more: its sheets aren't ported, a field of tags takes no Backspace for its last tag, and the line between two panes is the toolkit's own, which no style draws.
+Each control, in each state, is drawn by both in every style that has its own, and compared. The desktop spec presses them in six styles. Schevana's page shows more: a field of tags takes no Backspace for its last tag, and the line between two panes is the toolkit's own, which no style draws.
 
 ## The picture
 

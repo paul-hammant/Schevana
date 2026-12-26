@@ -5,7 +5,7 @@
 //       callback |i: int| { ... }                  // which one, or -1
 //   pick_date(field, day) callback |day: int| { ... }
 
-exports (ask, pick_date, NO_DAY)
+exports (ask, sheet, pick_date, NO_DAY)
 
 import std.heap
 import ui
@@ -16,7 +16,8 @@ import sch_draw (*)
 import sch_frame (Region, region_named, theme)
 import sch_look (look_yes)
 import sch_controls
-import sch_desktop (open_over, close_over, rect_in_layer)
+import sch_desktop (open_over, close_over, rect_in_layer, over_stack)
+import sch_steps (sheet_size)
 import sch_month (*)
 import sch_popups
 import sch_popup_words
@@ -57,6 +58,27 @@ struct Asked {
 // that is asked about; danger is the number of one that destroys, or -1.
 ask(over: Widget, title: string, says: string, labels: string[], danger: int,
     answer: @keep fn) {
+    _a = asked(over, title, says, labels, danger, 0, 0, answer)
+}
+
+// A sheet: a dialog with the app's own widgets where its message would go,
+// bw wide and bh high. The stack that is returned is theirs to be made in;
+// answer(i) hears the button, or -1 for none, when their values are still
+// whatever they told the app.
+sheet(over: Widget, title: string, bw: int, bh: int, labels: string[], danger: int,
+      answer: @keep fn) -> Widget {
+    a = asked(over, title, "", labels, danger, bw, bh, answer)
+    // Return is its last button's, as the kit has it
+    a.focus = labels.len - 1
+    paint_asked(a)
+    for r in sch_popups.dialog_areas(a.x, a.y, a.w, a.h, labels) {
+        if r.kind == "message" { return over_stack(r.x as int, r.y as int, r.w as int, r.h as int) }
+    }
+    return over_stack(a.x as int, a.y as int, a.w as int, a.h as int)
+}
+
+asked(over: Widget, title: string, says: string, labels: string[], danger: int, bw: int, bh: int,
+      answer: @keep fn) -> *Asked {
     a = heap.new(Asked)
     a.title = title
     a.says = says
@@ -68,6 +90,12 @@ ask(over: Widget, title: string, says: string, labels: string[], danger: int,
     vx, vy, vw, vh = rect_in_layer(over)
     a.view = Region { kind: "", x: vx, y: vy, w: vw, h: vh }
     a.w, a.h = sch_popups.dialog_size(title, says, labels)
+    if bh > 0 {
+        // a sheet: the body where the message would be
+        for r in sch_popups.dialog_areas(0.0, 0.0, a.w, a.h, labels) {
+            if r.kind == "message" { a.w, a.h = sheet_size(a.w, a.h, r.w, r.h, bw as float, bh as float) }
+        }
+    }
     a.x = round_even(vx + (vw - a.w) / 2.0)
     a.y = round_even(vy + (vh - a.h) / 2.0)
     a.spots = make([]Spot, 0)
@@ -98,6 +126,7 @@ ask(over: Widget, title: string, says: string, labels: string[], danger: int,
     }
     ui.canvas_on_resize(a.cid) callback |_w: float, _h: float| { paint_asked(a) }
     paint_asked(a)
+    return a
 }
 
 finish(a: *Asked, i: int) {

@@ -25,7 +25,7 @@
 
 exports (
     works_by_key, works_by_arrows, takes_keys, key_name, open_choices, open_menu_over, open_found,
-    open_over, close_over, rect_in_layer, tip_shows, tip_goes,
+    open_over, close_over, over_stack, rect_in_layer, tip_shows, tip_goes,
     on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
@@ -99,6 +99,7 @@ struct Desktop {
     looks_change: bool
     tip: Widget         // the hint that shows
     over: Widget        // what has every press and key until it is done
+    over_body: Widget   // a sheet's own widgets over it, or none
     over_key: fn
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
@@ -176,6 +177,7 @@ new_desktop() -> ptr {
     d.launcher = NO_WIDGET
     d.profile = new_profile()
     d.toasts = NO_WIDGET
+    d.over_body = NO_WIDGET
     d.outline = NO_WIDGET
     d.flash = NO_WIDGET
     d.icons = make([]ptr, 0)
@@ -1772,10 +1774,28 @@ close_over() {
     d = the_shell as *Desktop
     if d.over == NO_WIDGET { return }
     gone = d.over
+    body_ = d.over_body
     d.over = NO_WIDGET
+    d.over_body = NO_WIDGET
     // the press that ended it is still its own
-    _t = ui.timer_once(1) callback { ui.detach(gone) }
+    _t = ui.timer_once(1) callback {
+        ui.detach(gone)
+        if body_ != NO_WIDGET { ui.detach(body_) }
+    }
     take_keyboard(d)
+}
+
+// A stack for widgets over what open_over opened, at a place in the layer:
+// a sheet's body. It goes when that closes.
+over_stack(x: int, y: int, w: int, h: int) -> Widget {
+    d = the_shell as *Desktop
+    stack = vstack(d.layer as int, 8)
+    _w = ui.set_width(stack, w)
+    _h = ui.set_height(stack, h)
+    _p = ui.zstack_place(stack, x, y)
+    _r = ui.zstack_raise(stack)
+    d.over_body = stack
+    return stack
 }
 
 // A hint under a widget, or over it where there is no room, until the pointer
