@@ -760,6 +760,58 @@ frames resume, so `on_frame` throttles but never silently stops.
 [`examples/frametick_demo`](examples/frametick_demo) and its spec count frames
 over half a second and check their timestamps against wall time.
 
+### A clock a test advances
+
+`timer`, `timer_once`, `on_frame` and a vg scene's animations read one clock.
+It is the machine's monotonic clock unless the app is started with
+`AETHER_UI_CLOCK=manual`, when it stands still until it is advanced:
+
+```sh
+AETHER_UI_CLOCK=manual AETHER_UI_TEST_PORT=9222 ./build/clock_demo &
+curl -X POST 'http://127.0.0.1:9222/clock/advance?ms=250'   # {"ran":17,"now_ms":250.000}
+curl 'http://127.0.0.1:9222/clock'                          # {"mode":"manual","now_ms":250.000,"pending":6}
+```
+
+Every timer that falls due in the time given, and a frame each 60th of a
+second, has run when the call answers, in the order of their times, each
+seeing the clock at its own time. A spec then asserts "three ticks, the third
+at 300" and waits for nothing. `ui.clock_mode()` says which clock it is
+(`"manual"` or `"real"`), `ui.clock_now_ms()` the time on it, and
+`ui.clock_advance(ms)` moves it from inside the app. On the machine's clock an
+advance is refused (409, or -1).
+
+Not on this clock, so not held by it: the toolkits' own transitions (remove
+those with `AETHER_UI_NO_ANIMATION`), the window in which a
+`shortcut_chord`'s second key counts, and what a backend times for itself (a
+tooltip's delay). [`examples/clock_demo`](examples/clock_demo) and its spec
+run both ways.
+
+### What held the UI thread
+
+`ui.stall_watch(100)` (or `AETHER_UI_STALLS=100` in the environment, with the
+driver) keeps a journal of the pieces of work that held the UI thread for 100
+ms or more: the last 64, how long each took, when, and what it was where that
+can be known.
+
+```sh
+curl 'http://127.0.0.1:9222/debug/stalls?over=100'
+# {"watching":100,"recorded":3,"stalls":[
+#   {"at_ms":412.0,"ms":300.2,"what":"driver POST /widget/5/click"},
+#   {"at_ms":980.7,"ms":300.1,"what":"timer_once"},
+#   {"at_ms":1502.3,"ms":281.9,"what":"ui thread"}]}
+```
+
+A `timer_once` block, a frame's `on_frame` blocks and a driver request are
+timed exactly and named. Everything else (a person's click, a layout, a
+draw) is seen from outside, as a 20 ms beat on the UI thread coming late, and
+is `"ui thread"`: how long, not what. (Where the toolkit runs such work while
+a driver request is still being answered, as AppKit does a timer's tick, it
+is under that request.) A late beat is also what the system
+holding the app back looks like (App Nap, a hidden window), so an unnamed
+stall in an app nobody is looking at may be that. `ui.stall_count()` and
+`ui.stalls_json(over_ms)` read it from inside the app.
+[`examples/stall_demo`](examples/stall_demo).
+
 ## Widget accessors
 
 A widget handle is a `ui.Widget` (`type Widget = distinct int`), not a plain
@@ -935,6 +987,53 @@ command's own `command(label, accel)` key stops firing on its own, and a
 `menu_item_command` item shows the key the keymap binds **now**, relabelled
 when a bind, unbind or register changes it.
 
+### Key contexts, and keys in sequence
+
+One key can mean different things in different places, and a binding can be
+several keys one after another:
+
+```aether
+key_context(editor, "Editor mode=insert")        // what this panel is
+key_context(sidebar, "Sidebar")
+
+keymap_bind_when(km, "Ctrl+D", "editor.dup",  "Editor")
+keymap_bind_when(km, "Ctrl+D", "tree.delete", "Sidebar && !renaming")
+keymap_bind_when(km, "Escape", "editor.normal", "Editor && mode == insert")
+keymap_bind_when(km, "Ctrl+K Ctrl+S", "file.save_all", "")     // everywhere
+keymap_bind_when(km, "g g", "list.top", "Sidebar")
+```
+
+The contexts from the window down to the focused widget are a path
+(`key_context_path()`: `gtk4 linux os=linux > Sidebar`), and a binding's
+`when` is a predicate over it: words, `==`, `!=`, `!`, `&&`, `||`, brackets,
+and `A > B` for a B somewhere inside an A. The window's own context names the
+backend and the system, so one keymap can part on the platform.
+
+Which binding, when several apply: the one whose predicate holds deepest in
+the path (one with no predicate counts as deepest), then the nearest keymap
+in the chain, then the one bound last. A binding to `""` is a stop: the key
+does nothing there. A name with no command registered is passed over.
+
+A sequence's first key is held (`keymap_pending`, `keymap_on_pending` for a
+panel that shows what may follow). If the next key is not part of any
+binding, or none comes within a second (`keymap_chord_ms`; `keymap_hold`
+waits as long as it takes), the held keys are **replayed**: they run their
+own binding if they have one (`Ctrl+K` bound alone beside `Ctrl+K Ctrl+S`),
+and otherwise go to `window_on_key`'s handlers as the keys they were. So a
+sequence can start with a key that is also bound alone, and a prefix is
+never swallowed. Escape gives held keys up. A focused text field keeps the
+keys that type, whatever is bound to them.
+
+An app that takes its keys itself (a canvas drawing its own controls) says
+where its focus is with `key_context_pin("Workspace > Canvas tool=pen")` and
+gives its keys to `keymap_feed(km, key)`. `keymap_resolve(km, keys)` and
+`keymap_keys_for(km, name)` answer "what would this run here" and "which keys
+run this here". The wait is on ui's clock, so a test moves it
+(`AETHER_UI_CLOCK=manual`). [`examples/keycontext_demo`](examples/keycontext_demo).
+
+`shortcut_chord` is the older two-key form: timed inside each backend, with
+no replay.
+
 ## Examples
 
 To find the example that already does what you are writing, start from
@@ -965,6 +1064,9 @@ To find the example that already does what you are writing, start from
 | [`examples/cssbatch_demo`](examples/cssbatch_demo) | 500 labels restyled from one handler: one load per sheet touched, not one per rule (GTK4, counted by `GET /style_loads`) |
 | [`examples/barfill_demo`](examples/barfill_demo) | a pinned toolbar with a body that takes the slack |
 | [`examples/frametick_demo`](examples/frametick_demo) | on_frame (the display-synced frame clock), frame_source, timer_once |
+| [`examples/clock_demo`](examples/clock_demo) | `AETHER_UI_CLOCK=manual`: timers, frames and vg animations on a clock a test advances |
+| [`examples/keycontext_demo`](examples/keycontext_demo) | `key_context`, `keymap_bind_when`: one key by where the focus is, keys in sequence held and replayed |
+| [`examples/stall_demo`](examples/stall_demo) | `stall_watch`, `GET /debug/stalls`: what held the UI thread, and for how long |
 
 ## AetherUIDriver — automated UI testing, baked in
 

@@ -9,6 +9,198 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Dashed strokes in AeVG**: `dash("6 3")` and `dash_offset(2.0)` in a
+  shape's block (`vg.dash(node, "6 3")` by handle), and SVG's
+  `stroke-dasharray` and `stroke-dashoffset` in the loader, the transpiler
+  and the style cascade, inherited from a group as SVG has it. The pattern is
+  SVG's: lengths of dash and gap in turn in the shape's own units, an odd
+  count taken twice, each sub-path starting it again, a dash of 0 with a
+  round cap a dot, a closed outline that ends in the dash it began with
+  joined over its seam. The dashes are cut once in vg, from the flattened
+  path (`flatpath.flat_dashed`), measured before the shape's transform, so
+  the canvas, pixel, record and records backends are given the same pieces
+  and no backend's ABI changed. A dashed circle, rectangle or line is drawn
+  as a path; a filled, dashed shape is two calls (the fill, then the
+  dashes). `vg/test/test_dash.ae`. (RexxAE's Draw asked.)
+- **A menu bar can be taken away**: `detach_menu_bar(app)` and
+  `detach_menu_bar_from_window(win)`, while the window is up, on GTK4,
+  AppKit, Win32 and Android; `attach_menu_bar` puts one back, and now works
+  with the window up on GTK4 too (it only took effect before the app
+  started). `menu_bar_shown(win)` is the bar the window shows, read from the
+  toolkit, and `GET /menubar?window=N` is the driver's reading of the same.
+  On macOS the main menu goes back to the bare application menu, which the
+  system always shows. (RexxAE's Draw asked.)
+
+- **A GPU consumer of the scene records** (`vgcore/gpu.ae`), built to be
+  run like the format it reads. It turns a scene into instances, one quad
+  each, and asks nine operations of a device: `vgcore.gl` is that device on
+  OpenGL 3.3 core or ES 3.0, in a context the host has current, and
+  `vgcore.gpusoft` is it in plain memory, for a machine with no GPU and as
+  the statement of what the shader works out. Rectangles (rounded or not),
+  discs and rings are worked out in the shader, so one that moves, turns or
+  changes colour costs its 112 bytes; paths, strokes, glyphs, gradients and
+  pictures are tiles drawn by `vgcore.draw` and kept by what they are a
+  picture of, so a frame after the first uploads nothing for what did not
+  change shape. One program draws every kind: a run of items is one draw
+  call. The device's picture is kept, so a frame is drawn by the scene's
+  damage as on the CPU. An instance's fields are declared once
+  (`gpu_layout`) and the OpenGL program is made from that declaration.
+  `examples/gpuscene_demo` is a vg picture drawn this way in a `gpuview`.
+  On the device in memory it is within 2 in 255 of the CPU's picture where
+  tiles are used and within 17 on the curved edges the shader works out;
+  `vgcore/README.md` has the bounds, the numbers (the page at 1600 x 1200
+  with its tiles kept: 0.49 ms against the CPU's 11.1 on the Mac, 3.6
+  against 47.1 on an N100) and what is not written: a backdrop's blur is
+  still read back and done on the CPU, and no device but OpenGL exists.
+  `vgcore.scene` gains `scene_shape_hash`, `scene_path_hash` and
+  `scene_paint_hash`; `vgcore.draw` gains `draw_tile` and `draw_clip_tile`;
+  `vg.backend.records` gains `records_glyphs`. vg's canvases are drawn as
+  they were.
+- **A scene as records** (`vgcore/scene.ae`), a proposal built to be run:
+  what to draw held as flat arrays (items of 64 bytes, with transforms,
+  paints, clips and resources by index) that several consumers read.
+  `vgcore.draw` draws them on the CPU, whole or only where the scene says it
+  changed; `vgcore.batch` gives the sequence and the runs a GPU would draw;
+  `vgcore.scenedump` prints them. Items are found by id from frame to frame,
+  the damage is up to 8 rectangles, a group moves by one transform written,
+  and `scene_at` finds the item under a point. `vg.backend.records` is a vg
+  backend that keeps a scene this way, held byte for byte against
+  `vg.backend.pixels`, which is untouched and still what vg draws with.
+  `benchmarks/scene_bench.sh`; the trade-offs are in `vgcore/README.md`.
+
+- **A stall journal**: `ui.stall_watch(over_ms)`, or `AETHER_UI_STALLS=<ms>`
+  with the driver, keeps the last 64 pieces of work that held the UI thread
+  that long, with how long each took (`GET /debug/stalls?over=N`,
+  `ui.stalls_json`, `ui.stall_count`). A `timer_once` block, a frame's
+  `on_frame` blocks and a driver request are timed exactly and named; work
+  the toolkit starts (a click, a layout, a draw) is seen as a 20 ms beat on
+  the UI thread coming late and is `"ui thread"`: how long, not what. Shared
+  code only: no backend changed. `examples/stall_demo` and its spec.
+- **Key contexts, and keys in sequence.** `key_context(widget, "Editor
+  mode=insert")` says what a panel is; `keymap_bind_when(km, keys, name,
+  when)` binds one key or several in sequence where a predicate over the
+  contexts from the window to the focus holds (`Editor && mode == insert`,
+  `Workspace > Editor`, `!renaming`). The deepest match wins, then the
+  nearest keymap, then the latest binding; `""` is a stop. A sequence's first
+  key is held (`keymap_pending`, `keymap_on_pending`), and held keys that are
+  not completed are replayed: as their own binding if they have one, else to
+  `window_on_key`'s handlers, after a second on ui's clock or when another
+  key comes. A text field keeps the keys that type. `key_context_pin` and
+  `keymap_feed` are for an app whose focus and keys are its own.
+  `ui/keys.ae` (pure) has the grammar; `tests/keycontext` (102 checks, no
+  window) and `examples/keycontext_demo` (a window, the driver's keys).
+- **A clock a test advances** (`AETHER_UI_CLOCK=manual`): `timer`,
+  `timer_once`, `on_frame` and a vg scene's animations read one clock, which
+  then stands still until the driver's `POST /clock/advance?ms=N` or
+  `ui.clock_advance(ms)` moves it. Every timer due in the time given and a
+  frame each 60th of a second have run when the call answers, in the order of
+  their times. `GET /clock`, `ui.clock_mode()` and `ui.clock_now_ms()` say
+  which clock it is and the time on it. Not held by it: the toolkits' own
+  transitions, a `shortcut_chord`'s window, and what a backend times for
+  itself. `examples/clock_demo` and its spec run both ways.
+- **A live scene drawn by vg's own rasteriser redraws only what a frame
+  changes.** Each drawing op's hash and pixel box are held against the frame
+  before (`vgcore.damage`, `pixels_damage_begin`); the rectangle that differs
+  is cleared and the ops reaching into it drawn again, to the byte what a
+  full draw leaves (`test_pixels_property`). `vg_damage_frames(node)` counts
+  a scene's frames that changed nothing, a part, everything. The page at
+  1600x1200 on the Mac: 12.3 ms in full, 0.11 ms for a frame that changes
+  nothing, 1.35 ms with one card recoloured. Scenes with live regions, and
+  every scene by the toolkit's canvas, are drawn in full as before.
+- **`vgcore` holds the whole of filling a shape**: `outline` (a polyline's
+  fill and stroke, caps and joints), `paint` (one colour, linear and radial
+  gradients, a row at a time), `surface` (premultiplied buffers, layers,
+  pictures), `blur`, `pixmap` and `damage` beside `cover`, `flatten` and
+  `masks`, each with its own test and none naming the toolkit or vg. No byte
+  of the reference scenes changed in the move.
+- **A live scene drawn by vg's own rasteriser keeps its regions' z order**: a
+  `video_region`'s frame goes into the same buffer as the shapes, between the
+  drawn regions below and above it, where it was put on the canvas over all
+  of them. `vgpaint_demo` has a drawn region over a picture and asks for the
+  pixels of each, both ways of drawing.
+- **vg's own rasteriser draws serif text in a serif face** (`system_face_of`:
+  DejaVu Serif; Times New Roman), for a family that says so and for a text
+  with no family, which is serif on the canvas too. `svg_pixels` no longer
+  chooses one bold font for a whole SVG. The corpus mean against librsvg is
+  3.92, with 196 of 208 good.
+- **vg's own rasteriser draws a radial gradient as the ellipse it is, from its
+  focal point**: two radii, the turn of their axes, and `fx`/`fy`. It drew
+  every one as a circle about its centre. The four `radial_ellipse_*` files
+  score 0.0 to 0.1 against librsvg (3.9 to 37.5 before) and the corpus mean is
+  4.52, with 195 of 208 good.
+- **Even-odd fills go through the exact-area fill too** (`cover_row_rule`
+  folds the running sum), and the sub-scanline filler is gone from
+  `vg.backend.pixels`: one way to fill, under either rule. The budget showed
+  it first (an even-odd scene looked at a sixth more pixels than the same
+  shapes filled nonzero); the SVG corpus mean against librsvg is 4.88.
+- **A budget for vg's own rasteriser**: `vg/test/budget_pixels.sh` holds each
+  reference scene to the shapes it fills, the edges they are made of, the rows
+  composited and the pixels looked at (`pixels_work`), in
+  `budget_pixels.golden`. Exact and the same on every machine, so `ci.sh` can
+  fail on a scene that came to cost more, which it cannot do on a time.
+- **vg's own rasteriser works a gradient's colours out once a fill**, at 1024
+  steps along it, and each pixel looks its colour up; a linear gradient steps
+  along a row in place of a projection a pixel, and stores what it covers
+  whole without a blend. A quarter off the gradient scene on a Mac mini, a
+  level's difference in a pixel here and there (`trace_pixels.golden` is new).
+- **`state_observe(a, b) callback { … }` and `state_unobserve(token)`**: an
+  observer of one or two state cells that has an end. A `computed_s` lives as
+  long as the program; a panel that follows a cell while it is open can now
+  stop when it closes. Batched as `computed_s` is, and safe to stop from
+  inside itself or inside a batch that had marked it.
+- **`scene_refresh` draws a scene on screen once, not three times.** It
+  flushed the scene before and after evaluating the bindings and then
+  presented it, which flushes again; the first two were only to track shapes
+  not yet drawn, and are skipped when every shape has been.
+- **vg's own rasteriser keeps glyphs.** A filled text of ordinary size is put
+  down glyph by glyph from masks made once for a face, a size and each quarter
+  of a pixel its pen can sit at (`vgcore.masks`: found by a number, kept in two
+  generations within 4 MB), in place of outlining and filling every glyph at
+  every draw. A page of text at 400x300 is 2.4 times faster on a Mac mini. Its
+  baseline now sits on a whole pixel row and each glyph on a quarter of a pixel
+  across. Stroked text, text in a colour that is not whole and text above 64
+  pixels are drawn from outlines as before.
+- **`test_pixels_property`: a kept scene, changed and drawn again, is the
+  scene made anew.** Forty scenes from seeds (more with `PROPERTY_SEEDS`), each
+  given new colours, opacities and words after a first draw, against the same
+  scene built in that state from the start: the same bytes. It also checks that
+  it would see a shape left stale. For any cache to pass before it is trusted.
+- **A live scene drawn by vg's own rasteriser is cut at its viewBox**, as the
+  canvas cuts it, when the viewBox does not fill the canvas; and the buffers
+  of a canvas that was resized are freed (`pixels_free`).
+- **vg's own rasteriser draws text in the weight, slant and pitch asked for**:
+  regular, bold, italic and monospace faces of the machine's own (DejaVu on
+  Linux and FreeBSD, Arial and Courier New on macOS and Windows) through
+  `vg.system_face`. Every text was in the one bold outline font. A program
+  that chose its font (`use_font`) still gets that one for everything
+  (`font_chosen`).
+- **A shadow's blurred mask reaches vg's own rasteriser as bytes.** It was
+  kept by its element as base64 and decoded on every draw. A page with a few
+  cards at 1600x1200 took 42 ms on a Mac mini and takes 19; the pixels are
+  the same.
+- **A curve is cut into the chords its size asks for** (`vgcore.flatten`),
+  on the toolkit's canvas and in vg's own rasteriser alike: a handful for an
+  icon, dozens for a curve across a window, none further than a tenth of a
+  pixel from the curve. It was 16 for every cubic and 4 for every curve of a
+  glyph, too many for small shapes and visibly few for large ones. A context
+  can say how many pixels a backend draws to a unit (`ctx_set_drawn_scale`),
+  which the own rasteriser's live scenes do, so a screen of scale 2 gets the
+  chords of its pixels.
+- **`vgcore/`: the part of vg that stands by itself**, with nothing of the
+  toolkit or of vg's scene in it (`ci.sh` keeps it so). Its first module,
+  `vgcore.cover`, gives each pixel's exact covered area under the nonzero
+  rule: a port of font-zy's rasteriser (MIT, `THIRD_PARTY_LICENSES.md`).
+  `vg.backend.pixels` fills with it in place of four sub-scanlines a row:
+  strokes two to three times faster, edges exact, and a scene moved by whole
+  pixels now moves to the byte. Even-odd fills stay on the sub-scanlines.
+- **vg's own rasteriser is handed geometry as numbers.** A path's flattened
+  points reach `vg.backend.pixels` as the floats `shape_path` made, as the
+  canvas backend already had them, and a text's glyph outlines as the polypath
+  they are. Both went as text, parsed again on every draw: a page of drawn
+  text took 25 ms on a Mac mini and takes 2.4. Glyph outlines are no longer
+  rounded to a tenth of a unit on the way, and a path's points no longer to
+  six digits, so its pixels differ from before by a level here and there
+  (`trace_pixels.golden` is new; the SVG scores are the same).
 - **A live `vg()` scene can be drawn by vg's own rasteriser**: `AETHER_UI_VG=own`
   in the environment, or `vg_renderer("own")` from `vg.live`, has
   `vg.backend.pixels` draw it at the screen's pixel scale and gives the canvas
@@ -702,6 +894,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`vg/backend/gtk.ae` is `vg/backend/canvas.ae`** (`canvas_backend_new`,
+  `canvas_backend_canvas_id`, `canvas_backend_redraw`). It was never GTK's
+  alone: it is the one adapter from vg to aether-ui's canvas, which each
+  platform's backend implements with its own 2D drawing (Cairo, Core
+  Graphics, GDI+, Android's canvas). `vg/backend/gtk.ae` stays, as the old
+  three names forwarding to the new, so code that imports it still builds.
+
 - **`weight(n)`, `width(px)` and `height(px)` are in-block words; by handle
   they are `style_weight`, `style_width` and `style_height`.** Inside a
   block they act on the element the block is of, as `bg_color`, `font_size`
@@ -792,13 +991,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The driver's `/widgets` stays JSON when a long text is not ASCII.** A
-  widget's text is copied into 1023 bytes, and a copy that ended inside a
-  UTF-8 character went out as it was: the answer was no JSON, and every lookup
-  by a spec found nothing, from the moment a text grew past the cap. The cut
-  character is left out. From Schevana, whose REPL prompts with a λ.
-  `textarea_demo` and its spec show it.
+- **`attach_menu_bar(0, bar)` in a `window { }` block did nothing on Win32.**
+  The block runs before any application exists and the backend returned for
+  an application it did not know; GTK4 and AppKit ignore the handle. 0 now
+  means "the application" on every backend: Win32 keeps the bar and puts it
+  on the window when it is made. `command_demo`'s spec reads the bar back
+  from the window (`/menubar`).
+- **A `<use>` with both `transform` and `x`/`y` was placed wrongly** by the
+  SVG loader and the transpiler: they put `translate(x y)` outside the
+  transform, where SVG has it inside (a `scale(2)` doubles the offset).
+- **The sideways wheel never reached a canvas on Win32.** The canvas took
+  `WM_MOUSEWHEEL` and not `WM_MOUSEHWHEEL`, so `canvas_on_scroll`'s dx was
+  always 0 there. The driver's `/canvas/N/scroll?dx=..&real=1` sends the
+  sideways message as well.
 
+- **A key typed with a sheet up no longer reaches the window behind it when
+  nothing is shown** (`AETHER_UI_HEADLESS`): AppKit, GTK4 and Win32 each
+  present a sheet to nobody then, and a real key (`/window/key?real=1`) went
+  to whatever had the focus in the main window; on AppKit and GTK4 the focus
+  asked after was the main window's too. The sheet is now where the keyboard
+  is, shown or not. Found by Grove (a grid's cursor moved under its own
+  dialog). `sheet_demo`'s spec has the case. UIKit and Android not looked at.
+- **Win32: a sheet that is dismissed gives the focus back** to what had it
+  when the sheet went up. A sheet there is a window of its own, and Windows
+  left the focus on the window behind as a whole, so the next key reached no
+  widget (AppKit and GTK4 put it back themselves). Seen by Grove headless;
+  it happens with the window shown too.
+
+- **A stroke thinner than a pixel is held to a pixel of the buffer it is
+  drawn in.** `map_stroke_width` widened it to one canvas unit and faded it;
+  drawn at a scale (the own rasteriser on a screen of two pixels to a point)
+  a half-point line came out two pixels wide at half strength. The least
+  width is now `1 / ctx_drawn_scale`; at scale 1 nothing changes.
+
+- **vg's own rasteriser: a bevel or miter join no longer cuts a hole in its
+  stroke.** The pieces of a stroke were to be turned one way round before
+  they were filled together, and never were: the test's sum was written over
+  two lines, and the second line, beginning with a minus, was a statement of
+  its own. A join wound against the segments it lay on cancelled them where
+  they met.
 - **GTK4: a real pointer's motion reaches a canvas while the driver is on.**
   Every motion was dropped there, to keep out the one GTK makes of a parked
   pointer after a relayout; now only that one is, so a spec can move a real

@@ -340,20 +340,6 @@ static size_t json_put_str(char* body, size_t pos, const char* s) {
     return pos;
 }
 
-// Ends `s` before a UTF-8 character that the buffer cut short, so that what
-// is written out is still UTF-8: half a character makes the whole of /widgets
-// invalid JSON, and every client-side lookup then finds nothing.
-static void utf8_drop_cut_tail(char* s) {
-    size_t n = strlen(s);
-    size_t i = n;
-    // back over the continuation bytes to the character's first
-    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
-    if (i == 0) return;
-    unsigned char lead = (unsigned char)s[i - 1];
-    size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
-    if (want > 1 && n - (i - 1) < want) s[i - 1] = '\0';
-}
-
 static int widget_to_json(const AetherDriverHooks* h, int handle,
                           char* buf, int bufsize) {
     const char* type = h->widget_type(handle);
@@ -365,7 +351,6 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
     // A number field's text is its buffer: what is typed, committed or not.
     if (strcmp(type, "numberfield") != 0 || !aether_ui_numberfield_text(handle, text, sizeof(text)))
         h->widget_text_into(handle, text, sizeof(text));
-    utf8_drop_cut_tail(text);
 
     // Escape for JSON. Beyond " \ \n \r \t, ANY control char (U+0000–U+001F)
     // must be emitted as \uXXXX — a raw control byte in a widget's text (e.g. a
@@ -836,7 +821,15 @@ static void handle_request_trampoline(void* arg) {
        not whenever the main run loop next turns (spec_driver_rss). */
     void* pool = objc_autoreleasePoolPush();
 #endif
+    /* The stall journal names the request: what a click's handler took is
+       what its POST took (the journal's own route is not journalled). */
+    double st = strncmp(c->path, "/debug/stalls", 13) == 0 ? 0.0 : aether_ui_stall_begin();
     handle_request_with_mods(c->out, c->h, c->method, c->path);
+    if (st > 0.0) {
+        char what[96];
+        snprintf(what, sizeof(what), "driver %s %.80s", c->method == 1 ? "POST" : "GET", c->path);
+        aether_ui_stall_end(what, st);
+    }
 #ifdef __APPLE__
     objc_autoreleasePoolPop(pool);
 #endif
@@ -2110,6 +2103,15 @@ static void handle_request_inner(AeuiReply* out,
         int id = extract_id_from_path(path, "/window/");
         aether_ui_close_window_by_handle_impl(id);
         send_http(out, 200, "OK", "application/json", "{\"ok\":true}");
+    } else if (method == 0 && strncmp(path, "/menubar", 8) == 0
+               && (path[8] == 0 || path[8] == '?')) {
+        // GET /menubar?window=N: the bar window N shows now (its handle, 0
+        // for none), from the toolkit and not from what was asked for.
+        const char* wq = extract_query_param(path, "window");
+        int win = wq ? atoi(wq) : 1;
+        char body[64];
+        snprintf(body, sizeof(body), "{\"window\":%d,\"bar\":%d}", win, aether_ui_menu_bar_shown(win));
+        send_http(out, 200, "OK", "application/json", body);
     } else if (method == 0 && strcmp(path, "/menus") == 0) {
         int handles[64];
         int nh = aether_ui_menu_handles(handles, 64);
@@ -2303,6 +2305,52 @@ static void handle_request_inner(AeuiReply* out,
                  aether_ui_frame_source_impl(), aether_ui_frame_count_impl(),
                  aether_ui_frame_subscribers_impl(), aether_ui_frame_running_impl());
         send_http(out, 200, "OK", "application/json", body);
+
+    // --- /debug/stalls ---
+    // GET /debug/stalls[?over=N] -> the stall journal: work that kept the UI
+    // thread N ms or more (default: the watch's own threshold) since the
+    // watch began. POST /debug/stalls/watch?over=N starts watching (0 stops).
+    // AETHER_UI_STALLS=N in the environment starts it with the driver.
+    } else if (method == 0 && strncmp(path, "/debug/stalls", 13) == 0) {
+        const char* v = extract_query_param(path, "over");
+        int over = v ? atoi(v) : aether_ui_stall_watching();
+        send_http(out, 200, "OK", "application/json", aether_ui_stalls_json(over));
+    } else if (method == 1 && strncmp(path, "/debug/stalls/watch", 19) == 0) {
+        const char* v = extract_query_param(path, "over");
+        aether_ui_stall_watch(v ? atoi(v) : 100);
+        send_http(out, 200, "OK", "application/json", aether_ui_stalls_json(aether_ui_stall_watching()));
+
+    // --- /clock ---
+    // GET /clock -> {"mode":"manual"|"real","now_ms":N,"pending":K}: which
+    // clock timers and frames read, the time on it, and (manual) how many
+    // timers and frame subscribers it holds.
+    // POST /clock/advance?ms=N -> {"ran":R,"now_ms":N}: move the manual clock
+    // on by N ms, running every timer that falls due and a frame each 60th of
+    // a second on the way, before answering. 409 when the clock is the
+    // machine's (start the app with AETHER_UI_CLOCK=manual).
+    } else if (method == 0 && strcmp(path, "/clock") == 0) {
+        char body[160];
+        snprintf(body, sizeof(body), "{\"mode\":\"%s\",\"now_ms\":%.3f,\"pending\":%d}",
+                 aether_ui_clock_is_manual() ? "manual" : "real",
+                 aether_ui_clock_now_ms(), aether_ui_clock_pending());
+        send_http(out, 200, "OK", "application/json", body);
+    } else if (method == 1 && strncmp(path, "/clock/advance", 14) == 0) {
+        if (!aether_ui_clock_is_manual()) {
+            send_http(out, 409, "Conflict", "application/json",
+                      "{\"error\":\"the clock is the machine's: start the app with AETHER_UI_CLOCK=manual\"}");
+        } else {
+            const char* v = extract_query_param(path, "ms");
+            int ms = v ? atoi(v) : 0;
+            if (ms < 0 || ms > 86400000) {
+                send_http(out, 400, "Bad Request", "application/json",
+                          "{\"error\":\"ms: 0 to 86400000\"}");
+            } else {
+                int ran = aether_ui_clock_advance(ms);
+                char body[128];
+                snprintf(body, sizeof(body), "{\"ran\":%d,\"now_ms\":%.3f}", ran, aether_ui_clock_now_ms());
+                send_http(out, 200, "OK", "application/json", body);
+            }
+        }
 
     // --- /style_loads ---
     // GET /style_loads -> {"loads":N}: how many times the sheets holding the
@@ -2649,6 +2697,9 @@ void aether_ui_test_server_start(int port, const AetherDriverHooks* hooks) {
         if (p > 0 && p < 65536) port = p;
     }
     g_server_running = 1;
+    // AETHER_UI_STALLS=<ms>: keep the stall journal from the start.
+    const char* env_stalls = getenv("AETHER_UI_STALLS");
+    if (env_stalls && atoi(env_stalls) > 0) aether_ui_stall_watch(atoi(env_stalls));
     ServerArgs* args = (ServerArgs*)malloc(sizeof(ServerArgs));
     args->port = port;
     args->hooks = hooks;

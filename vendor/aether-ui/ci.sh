@@ -75,7 +75,7 @@ fi
 # -------------------------------------------------------------------------
 
 # All examples that must compile in Phase 1.
-EXAMPLES=(dragout_demo aecs_dark_demo disclosure_demo icons_demo pills_demo textpath_demo counter form picker styled system canvas testable calculator context_menu overlay_demo vg_tooltip each_demo rebuild_demo fileicon_demo richtext_demo scrollbg_demo dropon_demo markdown_demo scrollwide_demo keyhandler_demo focus_order_demo focusable_demo selfrebuild_demo scrollcanvas_demo imagefill_demo filedrop_demo barfill_demo listbox_demo table_demo transitions_demo split_demo fixed_scene_resize splitreenter_demo bindings_demo tabs_demo tabsfill_demo scrollbar_demo secondary_demo typography_demo menu rbind_demo typo_demo multiselect_demo selmode_demo dblclick_demo tree_demo tabledeleg_demo weightclamp_demo splithold_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo flexround_demo shortcut_demo polish_demo vlist_demo wshortcut_demo multiwindow_demo timer_demo settle_demo frametick_demo background_demo canvasscroll_demo canvasinput_demo canvasclip_demo canvasresetclip_demo styledbg_demo gpuview_demo gameinput_demo gpuanim_demo native_view_demo panelcanvas_demo resizecb_demo splitcanvas_demo quit_demo panelsize_demo pinsize_demo cssbatch_demo insets_demo blitborrow_demo groupalpha_demo offscreen_hud hoverpaint_demo gradspread_demo placeholder_demo button_content_demo textarea_demo multikey_demo sheet_demo winmenu_demo reorder_demo reorderable_demo overlaytr_demo a11y_demo material_demo themes_demo csssem_demo zen_demo states_demo undo_demo roles_demo command_demo palette_demo popover_demo numberfield_demo toolbar_demo clipboard window_title openurl_demo prompt_demo raise_demo glass_demo windowstate_demo vgicon_demo device_demo appearance_demo drawnbar_demo submenu_demo)
+EXAMPLES=(dragout_demo aecs_dark_demo disclosure_demo icons_demo pills_demo textpath_demo counter form picker styled system canvas testable calculator context_menu overlay_demo vg_tooltip each_demo rebuild_demo fileicon_demo richtext_demo scrollbg_demo dropon_demo markdown_demo scrollwide_demo keyhandler_demo focus_order_demo focusable_demo selfrebuild_demo scrollcanvas_demo imagefill_demo filedrop_demo barfill_demo listbox_demo table_demo transitions_demo split_demo fixed_scene_resize splitreenter_demo bindings_demo tabs_demo tabsfill_demo scrollbar_demo secondary_demo typography_demo menu rbind_demo typo_demo multiselect_demo selmode_demo dblclick_demo tree_demo tabledeleg_demo weightclamp_demo splithold_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo flexround_demo shortcut_demo polish_demo vlist_demo wshortcut_demo multiwindow_demo timer_demo settle_demo frametick_demo clock_demo keycontext_demo stall_demo background_demo canvasscroll_demo canvasinput_demo canvasclip_demo canvasresetclip_demo styledbg_demo gpuview_demo gpuscene_demo gameinput_demo gpuanim_demo native_view_demo panelcanvas_demo resizecb_demo splitcanvas_demo quit_demo panelsize_demo pinsize_demo cssbatch_demo insets_demo blitborrow_demo groupalpha_demo offscreen_hud hoverpaint_demo gradspread_demo placeholder_demo button_content_demo textarea_demo multikey_demo sheet_demo winmenu_demo reorder_demo reorderable_demo overlaytr_demo a11y_demo material_demo themes_demo csssem_demo zen_demo states_demo undo_demo roles_demo command_demo palette_demo popover_demo numberfield_demo toolbar_demo clipboard window_title openurl_demo prompt_demo raise_demo glass_demo windowstate_demo vgicon_demo device_demo appearance_demo drawnbar_demo submenu_demo)
 # Examples without a test server — Phase 2 smoke-launches each.
 # calculator and testable are exercised through their HTTP drivers in
 # Phases 3-4, so they are not smoke-tested here.
@@ -340,7 +340,7 @@ run_smoke_test() {
 # AeVG port unit tests — pure Aether (no GTK/display), so they run even
 # under SKIP_RUNTIME. Each is a self-contained `main()` that exits non-zero
 # on the first failed assertion. Append new modules' tests here as they land.
-AEVG_TESTS=(test_paint_memory test_flatpath test_font test_text_path test_transform test_normalizer test_easing test_parser test_bbox test_region test_blur test_rasterize test_grammar_utils test_chrome test_grammar_context test_grammar_element test_grammar_rendering test_grammar_style test_grammar_shapes test_grammar_factories test_grammar_animations test_loader test_grammar_defs test_grammar_text test_grammar_css test_grammar_events test_path_builder test_polypath test_vg3d test_render_as_raster test_grammar_bind test_grammar_reactive test_gradient_transform test_font_family test_refresh test_reactive_bindpos test_backend_dispatch test_raster_roundtrip test_filter_routing test_gradient_fill test_vg test_transpiler test_grammar_interaction test_vg_interactive test_vg_when test_vg_bindto test_vg_bindpos test_vg_clock test_vg_hidpi test_vg_anim test_live_region test_effects test_behavior test_base64 test_vg_image test_vg_live_paint test_offscreen test_glass test_icon test_image_turned test_pixels_invariants)
+AEVG_TESTS=(test_paint_memory test_flatpath test_font test_text_path test_transform test_normalizer test_easing test_parser test_bbox test_region test_rasterize test_grammar_utils test_chrome test_grammar_context test_grammar_element test_grammar_rendering test_grammar_style test_grammar_shapes test_grammar_factories test_grammar_animations test_loader test_grammar_defs test_grammar_text test_grammar_css test_grammar_events test_path_builder test_polypath test_vg3d test_render_as_raster test_grammar_bind test_grammar_reactive test_gradient_transform test_font_family test_refresh test_reactive_bindpos test_backend_dispatch test_raster_roundtrip test_filter_routing test_gradient_fill test_vg test_transpiler test_grammar_interaction test_vg_interactive test_vg_when test_vg_bindto test_vg_bindpos test_vg_clock test_vg_hidpi test_vg_anim test_live_region test_effects test_behavior test_base64 test_vg_image test_vg_live_paint test_offscreen test_glass test_icon test_image_turned test_pixels_invariants test_pixels_property test_records test_gpu_scenes test_dash)
 # Tests that exercise the REAL cairo text metrics — linked against the GTK4
 # backend (the pure-Aether AEVG_TESTS link with $(ae cflags) only).
 AEVG_GTK_TESTS=(test_text_metrics test_group_pixels)
@@ -483,6 +483,35 @@ for t in "${AEVG_TESTS[@]}"; do
     fi
 done
 
+# vgcore is the part of vg that stands by itself: nothing of the toolkit and
+# nothing of vg's scene in it, so that something else could use it. Kept so
+# here, and its own tests run with no stub and no backend linked.
+if grep -rnE "aether_ui_|^import (ui|vg)( |\.|$)" vgcore --include='*.ae' | grep -v "^vgcore/[a-z_/]*\.ae:[0-9]*: *//"; then
+    echo "  FAIL vgcore names the toolkit or vg (the lines above)"
+    FAIL=$((FAIL + 1))
+else
+    echo "  OK   vgcore stands by itself"
+fi
+for t in vgcore/test/test_*.ae; do
+    name="$(basename "$t" .ae)"
+    if aetherc --lib "$ROOT" "$t" "build/vgcore_${name}.c" > "/tmp/ci_vgcore_${name}.log" 2>&1 \
+       && "$HOST_CC" "build/vgcore_${name}.c" $(ae cflags) -o "build/vgcore_${name}" >> "/tmp/ci_vgcore_${name}.log" 2>&1 \
+       && "build/vgcore_${name}" > "/tmp/ci_vgcore_${name}_run.log" 2>&1; then
+        echo "  OK   vgcore $name"
+    else
+        echo "  FAIL vgcore $name"
+        tail -15 "/tmp/ci_vgcore_${name}.log" "/tmp/ci_vgcore_${name}_run.log" 2>/dev/null | sed 's/^/       /'
+        FAIL=$((FAIL + 1))
+    fi
+done
+# vgcore.gl on this machine's OpenGL, with no window: held to the device in
+# memory and to the CPU's pictures (vgcore/gltest). It says SKIP where there
+# is no OpenGL to build against or no context to be had, so a green line
+# here always names the driver it ran on.
+gl_line="$(HOST_CC="$HOST_CC" sh vgcore/gltest/run.sh 2>&1)"
+echo "  $gl_line"
+case "$gl_line" in FAIL*) FAIL=$((FAIL + 1)) ;; esac
+
 # vg's own rasteriser draws the reference scenes to the same bytes whatever
 # the machine, the compiler or the optimisation level (trace_pixels.golden),
 # and holds its invariants on each of them. Both before any cache or faster
@@ -490,6 +519,9 @@ done
 for flags in "-O2" "-O0"; do
     if ! CC="$HOST_CC" TRACE_CFLAGS="$flags" sh vg/test/trace_pixels.sh; then FAIL=$((FAIL + 1)); fi
 done
+# What each of those scenes asks of it (fills, edges, rows, pixels) is held
+# to budget_pixels.golden: exact on every machine, where a time is not.
+if ! CC="$HOST_CC" sh vg/test/budget_pixels.sh; then FAIL=$((FAIL + 1)); fi
 # And its drawing of the vendored SVGs is scored against librsvg's, each file
 # held to its line in svg-scores-pixels.csv. Skipped (77) without
 # rsvg-convert and Pillow, which the GitHub runners lack and the lab's Linux
@@ -566,9 +598,9 @@ done
 # ui.civildate; ui.mdtext, F2.5; from moi: ui.motion, ui.formrules,
 # ui.contrast): modules that import no widget, so their tests link libaether
 # alone. That they link with no backend is itself part of the test.
-PURE_HELPER_TESTS=(test_pagination test_avatar test_civildate test_mdtext test_motion test_formrules test_contrast)
+PURE_HELPER_TESTS=(test_pagination test_avatar test_civildate test_mdtext test_motion test_formrules test_contrast test_keys)
 echo
-echo "=== Phase 0: ui pure helpers (pagination, avatar, civildate, mdtext, motion, formrules, contrast) ==="
+echo "=== Phase 0: ui pure helpers (pagination, avatar, civildate, mdtext, motion, formrules, contrast, keys) ==="
 for t in "${PURE_HELPER_TESTS[@]}"; do
     src="tests/pure_helpers/${t}.ae"; cfile="build/ph_${t}.c"; bin="build/ph_${t}"
     if ! aetherc --lib "$ROOT" "$src" "$cfile" > "/tmp/ci_ph_${t}.log" 2>&1; then
@@ -804,7 +836,7 @@ echo "=== Phase 1c3: headless UI-logic tests (tests/<name>/) ==="
 #
 # Built by the .all.ae fan-out (it scans tests/**/.build.ae), so a compile
 # failure has already been reported by Phase 1. This phase RUNS them.
-UI_TESTS=(derived_views selection_survives tree_selection list_invariants platform_claims sort_keeps_model headless_canvas string_ownership undo_stack undo_group style_release ctxmenu_rebuild no_echo roundtrip keymap docs_snippets min_size state_batch background_for background_keyed scheme_contrast style_churn reorderable palette_score place)
+UI_TESTS=(derived_views selection_survives tree_selection list_invariants platform_claims sort_keeps_model headless_canvas string_ownership undo_stack undo_group style_release ctxmenu_rebuild no_echo roundtrip keymap keycontext docs_snippets min_size state_batch background_for background_keyed scheme_contrast style_churn reorderable palette_score place)
 UT_BIN() { echo "$ROOT/target/build/tests/$1/bin/$1"; }
 for ut in "${UI_TESTS[@]}"; do
     bin="$(UT_BIN "$ut")"
@@ -851,9 +883,12 @@ for cc in x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc; do
 done
 if [ -n "$W32_CC" ]; then
     w32_fail=0
+    # (vgcore/gl_win32.c: what vgcore.gl calls of OpenGL past 1.1, asked of
+    # the driver by name. Nothing else compiles it on a machine here.)
     for src in backend/aether_ui_win32.c \
                backend/aether_ui_test_server.c \
-               backend/aether_ui_system_extras.c; do
+               backend/aether_ui_system_extras.c \
+               vgcore/gl_win32.c; do
         # -O2 -c, not -fsyntax-only: -Wformat-truncation and the unused-
         # function check need the optimiser's flow analysis, and the MSYS2
         # build on win11 has it (a truncating snprintf passed -fsyntax-only
@@ -1149,8 +1184,12 @@ else
     # a11y_demo (roles, names, and a11y_announce through UIAccessibility),
     # vg_chart_demo (vg/chart's charts on UIKit's vg scenes),
     # glass_demo (a blurred backdrop, and a picture masked by a picture).
-    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo glass_demo vgicon_demo device_demo; do
+    # A name with ":own" is that example again with its vg scenes drawn by
+    # vg's own rasteriser (AETHER_UI_VG=own), as Phase 5 runs it on the desktop.
+    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo vgpaint_demo:own spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo glass_demo vgicon_demo device_demo; do
         [ "$sim_fail" -eq 0 ] || break
+        SIM_VG=""
+        case "$SIM_EX" in *:own) SIM_VG=own; SIM_EX="${SIM_EX%:own}" ;; esac
         SIM_FRAME_SOURCE=""
         if [ "$SIM_EX" = frametick_demo ]; then SIM_FRAME_SOURCE=cadisplaylink; fi
         rm -f "$SIM_APP/AetherUIProbe"
@@ -1217,8 +1256,12 @@ else
             if curl -sf -o /dev/null "http://127.0.0.1:$PORT/widgets" 2>/dev/null; then
                 echo "  FAIL port $PORT already answering (stray app?)"
                 sim_fail=1
-            elif ! SIMCTL_CHILD_AETHER_UI_TEST_PORT="$PORT" \
+            # (the rasteriser is said on the launch alone: a SIMCTL_CHILD_
+            # variable in the environment of `simctl boot` stays with the
+            # simulator for every later launch)
+            elif ! env SIMCTL_CHILD_AETHER_UI_TEST_PORT="$PORT" \
                     SIMCTL_CHILD_AETHER_UI_NO_ANIMATION=1 \
+                    ${SIM_VG:+SIMCTL_CHILD_AETHER_UI_VG=$SIM_VG} \
                     xcrun simctl launch --stdout=/tmp/ci_ios_sim.app.log --stderr=/tmp/ci_ios_sim.app.err \
                         "$IOS_SIM_UDID" dev.aether.ui.simprobe > /tmp/ci_ios_sim_launch.log 2>&1; then
                 echo "  FAIL launch"
@@ -1234,9 +1277,9 @@ else
                     echo "  FAIL the app's driver server never answered from the simulator"
                     ios_sim_diagnose
                     sim_fail=1
-                elif AETHER_UI_EXPECT_FRAME_SOURCE="$SIM_FRAME_SOURCE" \
+                elif AETHER_UI_EXPECT_FRAME_SOURCE="$SIM_FRAME_SOURCE" AETHER_UI_VG="$SIM_VG" \
                         UI_SPEC="$SIM_EX/spec_$SIM_EX" "$SCRIPT_DIR/tests/run_spec.sh" "$PORT"; then
-                    echo "  OK   $SIM_EX spec passes on the iOS simulator"
+                    echo "  OK   $SIM_EX spec passes on the iOS simulator${SIM_VG:+ (vg: $SIM_VG)}"
                 else
                     echo "  FAIL $SIM_EX spec on the iOS simulator"
                     ios_sim_diagnose
@@ -2033,6 +2076,43 @@ if [ "$SPEC_OK" -eq 1 ]; then
     unset G_DEBUG AETHER_UI_EXPECT_FRAME_SOURCE
 fi
 
+echo "=== Phase 5e11a2: AetherUIDriver clock spec (a clock the test advances, and the machine's) ==="
+# timer, timer_once, on_frame and a vg scene's animations read one clock. With
+# AETHER_UI_CLOCK=manual it stands still until POST /clock/advance?ms=N moves
+# it, and the spec asserts exact counts and times with no wait its outcome
+# depends on; without, the same window counts by itself and an advance is
+# refused with 409.
+if [ "$SPEC_OK" -eq 1 ]; then
+    AETHER_UI_CLOCK=manual UI_SPEC=clock_demo/spec_clock_demo \
+    run_server_test "$(EX_BIN clock_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" clock_demo_manual || FAIL=$((FAIL + 1))
+    UI_SPEC=clock_demo/spec_clock_demo \
+    run_server_test "$(EX_BIN clock_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" clock_demo || FAIL=$((FAIL + 1))
+fi
+
+echo "=== Phase 5e11a3: AetherUIDriver key-context spec (one key by where the focus is, keys in sequence) ==="
+# key_context on real widgets, bindings with a `when`, sequences held and
+# replayed: the contexts are the focused widget's, the keys come through the
+# window, and the wait for a sequence's next key is on the clock the spec
+# moves.
+if [ "$SPEC_OK" -eq 1 ]; then
+    AETHER_UI_CLOCK=manual UI_SPEC=keycontext_demo/spec_keycontext_demo \
+    run_server_test "$(EX_BIN keycontext_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" keycontext_demo || FAIL=$((FAIL + 1))
+fi
+
+echo "=== Phase 5e11a4: AetherUIDriver stall-journal spec (what held the UI thread, and for how long) ==="
+# AETHER_UI_STALLS=100 keeps the journal from the start. A handler, a
+# timer_once block and a timer's tick each block for 300 ms: the first is
+# named by the driver request that ran it, the second by name, the third is
+# seen as the UI thread's beat coming late.
+if [ "$SPEC_OK" -eq 1 ]; then
+    AETHER_UI_STALLS=100 UI_SPEC=stall_demo/spec_stall_demo \
+    run_server_test "$(EX_BIN stall_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" stall_demo || FAIL=$((FAIL + 1))
+fi
+
 echo "=== Phase 5e11b: AetherUIDriver background-work spec (std.worker completions land on the UI thread) ==="
 # ui.background(work) callback |result| runs work on a pool thread and the
 # completion on the UI thread through the backend's std.worker poster. The
@@ -2210,6 +2290,11 @@ if [ "$SPEC_OK" -eq 1 ]; then
     UI_SPEC=gpuview_demo/spec_gpuview_demo \
     run_server_test "$(EX_BIN gpuview_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" gpuview_demo || FAIL=$((FAIL + 1))
+
+    echo "-- Phase 5e21-scene: a vg picture, kept as records, drawn by vgcore.gpu in a gpuview --"
+    UI_SPEC=gpuscene_demo/spec_gpuscene_demo \
+    run_server_test "$(EX_BIN gpuscene_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" gpuscene_demo || FAIL=$((FAIL + 1))
 
     echo "-- Phase 5e21a: game input: a filled zstack, modifier keys, the right button held, pointer capture, a screenshot of the GPU view --"
     UI_SPEC=gameinput_demo/spec_gameinput_demo \

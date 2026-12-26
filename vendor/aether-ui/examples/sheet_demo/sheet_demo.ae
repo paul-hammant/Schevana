@@ -37,6 +37,13 @@ main() {
         status = text("status: idle")
         keys = text("keys: none")
         drawn = text("canvas: none")
+        // A canvas of the window's own that hears the arrows while it has
+        // the focus: and none while a sheet is up, wherever the focus was
+        // left behind it.
+        behind = text("behind: 0")
+        behind_n = 0
+        mc = ui.canvas_create(120, 20)
+        ui.canvas_on_key(mc, |k: string| { behind_n = behind_n + 1; ui.set_text(behind, "behind: ${behind_n} ${k}") })
         // The app's shortcut and its key handler: heard whichever of its
         // windows the keyboard is in, the sheet too.
         ui.shortcut("Ctrl+J") callback { heard = heard + 1; ui.set_text(keys, "keys: Ctrl+J ${heard}") }
@@ -48,6 +55,15 @@ main() {
             body = root_vstack(8) {
                 text("Inside the sheet")
                 _ok = btn("sheet ok") callback { }
+                // The sheet's own way out: the focus then goes back to
+                // whatever had it in the window behind.
+                _done = btn("sheet done") callback {
+                    if sheet > 0 {
+                        sheet_dismiss(sheet)
+                        sheet = 0
+                        ui.set_text(status, "status: dismissed")
+                    }
+                }
                 // Clicked or tabbed to, it hears the arrows itself.
                 cv = ui.canvas_create(120, 30)
                 ui.canvas_on_key(cv, |k: string| { ui.set_text(drawn, "canvas: ${k}") })

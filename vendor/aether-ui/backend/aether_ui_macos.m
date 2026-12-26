@@ -8012,9 +8012,17 @@ static NSWindow* aeui_sheet_parent_window(void) {
     return primary_window;
 }
 
+// The sheet that is up when AppKit has none attached to say so: headless, a
+// sheet is presented to nobody, but it is still where the keyboard is, and
+// the window behind it must not hear a key meant for it.
+static NSWindow* aeui_sheet_up_headless = nil;
+
 void aether_ui_sheet_present_impl(int handle) {
-    if (aeui_is_headless()) return;  // sheet tracking needs an interactive runloop
     if (!sheet_windows || handle < 1 || handle > (int)[sheet_windows count]) return;
+    if (aeui_is_headless()) {        // sheet tracking needs an interactive runloop
+        aeui_sheet_up_headless = sheet_windows[handle - 1];
+        return;
+    }
     NSWindow* sheet = sheet_windows[handle - 1];
     NSWindow* parent = aeui_sheet_parent_window();
     if (parent) {
@@ -8027,6 +8035,7 @@ void aether_ui_sheet_present_impl(int handle) {
 void aether_ui_sheet_dismiss_impl(int handle) {
     if (!sheet_windows || handle < 1 || handle > (int)[sheet_windows count]) return;
     NSWindow* sheet = sheet_windows[handle - 1];
+    if (aeui_sheet_up_headless == sheet) aeui_sheet_up_headless = nil;
     /* Unregister HERE, not only from windowWillClose:. -endSheet: ends the
        modal session; it does NOT close the window and sends no willClose, so a
        sheet dismissed while it is a REAL sheet keeps its widgets in the
@@ -12305,6 +12314,8 @@ static void hook_widget_a11y(int handle, char* role, int rolesz,
 static NSWindow* aeui_focus_window(void) {
     NSWindow* w = [NSApp keyWindow] ?: primary_window;
     while ([w attachedSheet]) w = [w attachedSheet];
+    // (headless a sheet is attached to nothing: it is up all the same)
+    if (aeui_sheet_up_headless && (w == primary_window || !w)) w = aeui_sheet_up_headless;
     return w;
 }
 
@@ -12653,8 +12664,13 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
                     ctx->result = 0;
                     return;
                 }
+                // To the sheet while one is up, as the keyboard is: the window
+                // behind a sheet hears nothing a person types.
+                NSWindow* kw = primary_window;
+                while ([kw attachedSheet]) kw = [kw attachedSheet];
+                if (kw == primary_window && aeui_sheet_up_headless) kw = aeui_sheet_up_headless;
                 for (int j = 0; j < 2; j++)
-                    aeui_driver_deliver_key(aeui_driver_key_event(j ? NSEventTypeKeyUp : NSEventTypeKeyDown, kname, kmods, primary_window), primary_window);
+                    aeui_driver_deliver_key(aeui_driver_key_event(j ? NSEventTypeKeyUp : NSEventTypeKeyDown, kname, kmods, kw), kw);
                 ctx->retval = 1;
                 ctx->result = 0;
                 return;
@@ -13681,6 +13697,30 @@ void aether_ui_menu_bar_attach_window(int win_handle, int bar_handle) {
     aeui_attached_bar = mac_menus[bar_handle - 1].menu;
     aeui_bar_with_app_menu(aeui_attached_bar);
     [[NSApplication sharedApplication] setMainMenu:aeui_attached_bar];
+}
+
+// The one bar comes off: the main menu goes back to the bare application
+// menu (Quit), which macOS has whatever the app does.
+void aether_ui_menu_bar_detach(int app_handle) {
+    (void)app_handle;
+    aeui_attached_bar = nil;
+    NSMenu* bare = [[NSMenu alloc] init];
+    aeui_bar_with_app_menu(bare);
+    [[NSApplication sharedApplication] setMainMenu:bare];
+}
+
+void aether_ui_menu_bar_detach_window(int win_handle) {
+    (void)win_handle;
+    aether_ui_menu_bar_detach(0);
+}
+
+int aether_ui_menu_bar_shown(int win_handle) {
+    (void)win_handle;
+    NSMenu* m = [[NSApplication sharedApplication] mainMenu];
+    if (!m) return 0;
+    for (int i = 0; i < mac_menu_count; i++)
+        if (mac_menus[i].menu == m) return i + 1;
+    return 0;
 }
 
 // --- on_secondary_click: a right click on any widget, the closure kept in
