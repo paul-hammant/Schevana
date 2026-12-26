@@ -24,6 +24,7 @@ import sch_look
 import sch_palettes
 import sch_proc (*)
 import sch_profile (*)
+import sch_stalls (*)
 import sch_profile
 import sch_table (*)
 import sch_table
@@ -54,9 +55,10 @@ struct Watch {
     selected: int           // the row whose share is shown, or 0
     open: int[]             // the consumers that show their phases
     late: long[]
+    stalls: Stall[]
 }
 
-const TABS[] = ["Overview", "Ticks", "Flags", "Platform"]
+const TABS[] = ["Overview", "Ticks", "Flags", "Stalls", "Platform"]
 const SECONDS: int = 5      // over which the consumers are told
 const PHASE_NAMES[] = ["events", "timers", "ticks", "render", "processes"]
 const PHASE_COLORS[] = ["chart-1", "chart-2", "chart-4", "chart-5", "chart-3"]
@@ -71,6 +73,7 @@ open(p: *Pane) {
     w.held = -1
     w.open = make([]int, 0)
     w.late = make([]long, 0)
+    w.stalls = make([]Stall, 0)
     build(w)
     content(p) {
         each(500) callback { refresh(w) }
@@ -122,6 +125,7 @@ go_to(w: *Watch, tab: string) {
         "Overview" -> { build_overview(w) }
         "Ticks" -> { if profile_here().on { build_ticks(w) } else { build_off(w) } }
         "Flags" -> { if profile_here().on { build_flags(w) } else { build_off(w) } }
+        "Stalls" -> { build_stalls(w) }
         _ -> { build_platform(w) }
     }
     refresh(w)
@@ -142,6 +146,7 @@ refresh(w: *Watch) {
             }
         }
         "Flags" -> { if w.table != null { fill_flags(w) } }
+        "Stalls" -> { if w.table != null { fill_stalls(w) } }
         _ -> { }
     }
 }
@@ -598,6 +603,42 @@ fill_flags(w: *Watch) {
     show_rows(t, columns_of(t, strings(["when", "took", "why", "ticks"]),
                             strings(["When", "Took", "Why", "Ticks about it, ms"]),
                             floats([0.13, 0.11, 0.48, 0.28])), rows, 0, "", "")
+}
+
+// ---- Stalls: what held the toolkit's thread, from its own journal
+//
+// A tick that came late says who of ours took long. This says what the
+// toolkit knows: its own work is named so, how long and not what.
+
+build_stalls(w: *Watch) {
+    group(w, "Stalls", "")
+    t = page_table(w, false, "What held the thread")
+    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
+        if id - 1 < w.stalls.len { write_cell(x, y, cw, h, stall_cell(w.stalls[id - 1], k), "text") }
+    }
+    on_fit(t) callback { fill_stalls(w) }
+}
+
+fill_stalls(w: *Watch) {
+    if w.shows != "Stalls" || w.table == null { return }
+    t = w.table as *Table
+    w.stalls = stalls_of(ui.stalls_json(WATCHED_MS))
+    rows = make([]Row, 0)
+    for (i = 0; i < w.stalls.len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
+    label_set(w.about, if ui.stall_watching() == 0 { "the toolkit isn't watching for them" }
+                         else if rows.len == 0 { "nothing has held the toolkit's thread for ${WATCHED_MS} ms" }
+                         else { "the last ${rows.len} that held it for ${WATCHED_MS} ms or more" })
+    show_rows(t, columns_of(t, strings(["at", "took", "what"]),
+                            strings(["At", "Took", "What held the thread"]),
+                            floats([0.16, 0.14, 0.70])), rows, 0, "", "")
+}
+
+stall_cell(s: Stall, key: string) -> string {
+    return match key {
+        "at" -> "${fixed(s.at_ms / 1000.0, 1)} s in"
+        "took" -> "${fixed(s.ms, 1)} ms"
+        _ -> stall_says(s)
+    }
 }
 
 flag_cell(seq: long, key: string) -> string {

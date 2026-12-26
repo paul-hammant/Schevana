@@ -24,7 +24,7 @@ APPS = [
     ("settings", "Settings", "Every style in small, a color editor; the options translated",
      ["palettes", "hues", "controls"], ["looks", "saved", "desktop"], "schevana/apps/settings.sls"),
     ("monitor", "Monitor", "Charts and a profiler of the desktop's own frames",
-     ["charts"], ["profile", "proc", "desktop"], "schevana/apps/monitor.sls"),
+     ["charts"], ["profile", "proc", "stalls", "desktop"], "schevana/apps/monitor.sls"),
     ("environments", "Environments", "Sandboxes, namespaces and threads of that Scheme, in a tree",
      [], ["env", "envs", "vat", "desktop"], "schevana/apps/envs.sls"),
     ("pipeline", "Pipeline", "The screen's records by who drew them: played back, asked of a point, costed",

@@ -1,6 +1,6 @@
 # Monitor
 
-How the desktop does: its facts, its windows and its processes, each of which can be killed; a bar for each frame with who spent the time, the frames that came late with what made them so, and the platform.
+How the desktop does: its facts, its windows and its processes, each of which can be killed; a bar for each frame with who spent the time, the frames that came late with what made them so, what held the toolkit's own thread, and the platform.
 
 The original is [schevana/apps/monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
 
@@ -17,7 +17,7 @@ The original is [schevana/apps/monitor.sls](https://github.com/paul-hammant/Sche
 | Original | `schevana/apps/monitor.sls` |
 | Port | [`app_monitor.ae`](app_monitor.ae), by hand; the history is [`sch_profile`](../lib/sch_profile/module.ae) |
 | Stands on | `sch_profile`, `sch_proc`, `sch_charts`, `sch_table` |
-| Checked by | oracle `charts`; unit `spec_profile`, `spec_proc`; desktop |
+| Checked by | oracle `charts`; unit `spec_profile`, `spec_proc`, `spec_stalls`; desktop |
 
 ## In Scheme, and in Aether
 

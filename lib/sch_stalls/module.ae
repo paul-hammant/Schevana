@@ -1,0 +1,47 @@
+// sch_stalls: what held the toolkit's thread, read from aether-ui's stall
+// journal (ui.stalls_json): each piece of work that took longer than was
+// watched for, when, how long and what. A timer's block, a frame's and a
+// driver's request are named; what the toolkit starts itself is "ui thread",
+// how long and not what. It asks for nothing; Monitor shows them.
+//
+//   {"watching":25,"recorded":2,"stalls":[{"at_ms":812.4,"ms":301.2,"what":"ui thread"}]}
+
+exports (Stall, stalls_of, stall_says, WATCHED_MS)
+
+import std.json
+import std.string
+import sch_core (*)
+
+// A stall is what took one and a half sixtieths of a second or more.
+const WATCHED_MS: int = 25
+
+struct Stall { at_ms: float, ms: float, what: string }
+
+// The journal's stalls, the newest first; none of a text that is no journal.
+stalls_of(text: string) -> Stall[] {
+    out = make([]Stall, 0)
+    v, bad = json.parse(text)
+    if bad != "" || v == null { return out }
+    list = json.json_object_get_raw(v, "stalls")
+    if list != null {
+        for (i = json.json_array_size(list) - 1; i >= 0; i--) {
+            one = json.json_array_get_raw(list, i)
+            what = json.json_object_get_raw(one, "what")
+            out.push(Stall { at_ms: json.json_get_number(json.json_object_get_raw(one, "at_ms")),
+                             ms: json.json_get_number(json.json_object_get_raw(one, "ms")),
+                             what: if what == null { "" } else { string.copy(json.json_get_string_raw(what)) } })
+        }
+    }
+    json.json_free(v)
+    return out
+}
+
+// What one was, as a person would say it.
+stall_says(s: Stall) -> string {
+    return match s.what {
+        "ui thread" -> "the toolkit's own work: a press, a layout or a draw"
+        "frame" -> "a frame: the windows' turns and their drawing"
+        "timer" -> "a timer's block"
+        _ -> s.what
+    }
+}

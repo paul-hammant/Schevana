@@ -1,0 +1,28 @@
+// spec_stalls: aether-ui's stall journal, read for Monitor.
+import std.spec
+import sch_stalls (*)
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "the stall journal") {
+        spec.it("is read as what held the thread, the newest first") callback {
+            text = "{\"watching\":25,\"recorded\":3,\"stalls\":[{\"at_ms\":812.4,\"ms\":301.2,\"what\":\"ui thread\"},{\"at_ms\":900.0,\"ms\":40.5,\"what\":\"frame\"},{\"at_ms\":1200.5,\"ms\":26.0,\"what\":\"driver POST /widget/7/click\"}]}"
+            all = stalls_of(text)
+            spec.assert_eq(all.len, 3, "three")
+            spec.assert_str_eq(all[0].what, "driver POST /widget/7/click", "the last one first")
+            spec.assert_eq(all[2].ms as int, 301, "how long the first took")
+            spec.assert_eq(all[2].at_ms as int, 812, "and when")
+        }
+        spec.it("is none where nothing stalled, or the text is no journal") callback {
+            spec.assert_eq(stalls_of("{\"watching\":25,\"recorded\":0,\"stalls\":[]}").len, 0, "an empty one")
+            spec.assert_eq(stalls_of("not json").len, 0, "no journal at all")
+            spec.assert_eq(stalls_of("{}").len, 0, "or one without stalls")
+        }
+        spec.it("says in words what the toolkit only names") callback {
+            spec.assert_contains(stall_says(Stall { at_ms: 0.0, ms: 30.0, what: "ui thread" }), "the toolkit's own work", "its own")
+            spec.assert_str_eq(stall_says(Stall { at_ms: 0.0, ms: 30.0, what: "driver GET /widgets" }), "driver GET /widgets", "and what has a name keeps it")
+        }
+    }
+    return spec.run_summary(fw)
+}

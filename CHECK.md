@@ -92,9 +92,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   began on. The bell lays the text's color over what it flashes, where Schevana
   inverts it.
 - Monitor tells a window's time by its events, timers, frames and drawing.
-  What a control in it does, the toolkit's own work and the wait are one band,
-  as nothing here can tell them apart. Late is past one and a half sixtieths
-  of a second on any screen.
+  What a control in it does, the toolkit's own work and the wait are one band
+  of a tick; its Stalls tab has the toolkit's own journal of what held its
+  thread, which names a timer, a frame or its own work, and how long. Late is
+  past one and a half sixtieths of a second on any screen.
 - Pipeline has the screen's records by drawer, but of a window of widgets
   only the frame, as the toolkit draws the rest. A drawer's time is its
   window's drawing; the frames and bars are the desktop's, in one. Its River is

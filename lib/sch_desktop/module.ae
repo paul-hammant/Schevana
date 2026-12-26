@@ -287,6 +287,8 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
 begin(d: *Desktop) {
     // the style may be the one it has without being asked for one
     refresh_colors()
+    // what holds the toolkit's thread is kept, for Monitor to show
+    ui.stall_watch(STALL_MS)
     paint_wall(d)
     for (i = 0; i < d.begin.len; i++) {
         p = launch(d, d.begin[i])
@@ -1318,6 +1320,9 @@ pane_id(p: *Pane) -> int { return p.win.id }
 // then for each window that shows its frame and, if it is a picture, what it
 // draws, and then the bars. A window of widgets is the toolkit's to draw, so
 // only its frame is here.
+
+// What the toolkit's stall journal is asked to keep: a tick and a half.
+const STALL_MS: int = 25
 
 const PART_WALL: int = 0
 const PART_FRAME: int = 1
