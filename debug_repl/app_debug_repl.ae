@@ -15,7 +15,8 @@
 // A request runs as a process, so one that never ends holds nothing up, and is
 // killed past its time. It runs in the world, with all the power that gives,
 // so only the user who owns the socket can reach it. SCHEVANA_DEBUG_SOCK names
-// another place for it; with neither, there is none.
+// another place for it; with neither, there is none. A request may run for ten
+// seconds, or for as many ms as SCHEVANA_DEBUG_LIMIT_MS says.
 
 exports (open)
 
@@ -230,6 +231,17 @@ show_said(l: *Look) {
 
 // ---- the socket, for programs outside
 
+// How long a request may run: ten seconds, or what SCHEVANA_DEBUG_LIMIT_MS
+// says.
+limit_ms() -> int {
+    said = os.getenv("SCHEVANA_DEBUG_LIMIT_MS")
+    if said != null && said != "" {
+        n, bad = string.to_int(said)
+        if bad == "" && n > 0 { return n }
+    }
+    return LIMIT_MS
+}
+
 socket_path() -> string {
     named = os.getenv("SCHEVANA_DEBUG_SOCK")
     if named != null && named != "" { return named }
@@ -279,7 +291,7 @@ serve(l: *Look) {
     for q in l.clients {
         c = q as *Client
         if c.proc == null { read_more(l, c) } else if !c.over &&
-                os.now_monotonic_ms() - c.began > LIMIT_MS {
+                os.now_monotonic_ms() - c.began > limit_ms() {
             printed = c.proc.turn.printed
             proc_kill(c.proc)
             answer(l, c, reply_killed(printed, os.now_monotonic_ms() - c.began), "yellow")

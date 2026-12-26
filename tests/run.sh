@@ -101,7 +101,7 @@ if [ "$1" = --one ]; then
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
-        SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock \
+        SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock SCHEVANA_DEBUG_LIMIT_MS=1200 \
         $out/driven $starts" >$out/desktop_$name.log 2>&1 &
       log=$out/spec_$name.log
       SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock \

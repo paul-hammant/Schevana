@@ -74,7 +74,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_lisp` has the errors, who was running and with what. The desktop spec makes an error at the REPL and finds its cause here. `spec_copy` keeps the frames of what went wrong through the sweeps after it, and `spec_vat` goes into a thread's. The desktop spec asks a frame for its variable; and it sends Scheme through the socket with `nc`, reads the answers, sees the world changed, and finds the socket gone with the window. That a request is killed past ten seconds was not run.
+`spec_lisp` has the errors, who was running and with what. The desktop spec makes an error at the REPL and finds its cause here. `spec_copy` keeps the frames of what went wrong through the sweeps after it, and `spec_vat` goes into a thread's. The desktop spec asks a frame for its variable; and it sends Scheme through the socket with `nc`, reads the answers, sees the world changed, and finds the socket gone with the window. It sends one that never ends, too, and has it killed past its time.
 
 ## The picture
 
