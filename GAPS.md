@@ -2,9 +2,9 @@
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself, and
 again on 2026-12-27: Aether's with 0.1039.0, which has none of the bugs that
-were here, aether-ui's bug at `4087aec`, and ae3d's at `215d863`. What
-aether-ui lacks was looked for in its API at `4087aec`. What has been fixed is
-taken out: the history of this file has it.
+were here, and ae3d's at `215d863`. What aether-ui lacks was looked for in its
+API at `5575413`. What has been fixed is taken out: the history of this file has
+it.
 
 ## Aether: missing
 
@@ -13,14 +13,6 @@ taken out: the history of this file has it.
   as a quote, and each `@quotable` function it calls, has to say
   `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
   can't be quoted as it stands.
-
-## aether-ui: bugs
-
-- **The driver's `/widgets` is no JSON once a long text is cut inside a
-  character.** A widget's text is copied into 1023 bytes, and half a UTF-8
-  character went out as it was, so every lookup of a spec's found nothing from
-  then on. Fixed in `vendor/aether-ui` here, in a commit of its own with a spec
-  that fails without it (`textarea_demo`), to be taken upstream.
 
 ## aether-ui: missing
 

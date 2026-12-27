@@ -186,4 +186,6 @@ from, above. The bitmap fonts in `lib/` (`font_cadr`, `font_genera`,
 they are made from.
 
 `vendor/ae3d` is two modules of [ae3d](https://github.com/aether-lang-dev/ae3d)
-(MIT), with its `LICENSE` and `NOTICE`.
+(MIT), with its `LICENSE` and `NOTICE`. `vendor/ae2d` is the package of
+[ae2d](https://github.com/aether-lang-dev/ae2d) (MIT), with its `LICENSE` and
+`THIRD_PARTY_LICENSES.md`.

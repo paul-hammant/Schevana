@@ -148,7 +148,7 @@ build/schevana --app Tasks
 | [`lib/`](lib/) | what they stand on: the desktop, the window manager, the kit, the styles, a small Scheme ([what is in it](TRANSLATOR.md#what-is-written-by-hand)) |
 | [`tools/`](tools/) | the translator, Schevana's own tree, the pictures and these pages' checks |
 | [`tests/`](tests/) | the oracle, the unit specs and the desktop's |
-| [`vendor/`](vendor/README.md) | Aether, aether-ui and a part of ae3d, each at a commit of its upstream |
+| [`vendor/`](vendor/README.md) | Aether, aether-ui, ae2d and a part of ae3d, each at a commit of its upstream |
 | [TRANSLATOR.md](TRANSLATOR.md) | how the Scheme is translated, and how to add to it |
 | [CHECK.md](CHECK.md) | how it is checked, what that doesn't cover, and what differs from Schevana |
 | [GAPS.md](GAPS.md) | what is still open in Aether and aether-ui |
