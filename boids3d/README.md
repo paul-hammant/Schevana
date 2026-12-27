@@ -1,6 +1,6 @@
 # Boids 3D
 
-A flock in space, over water, against an evening sky. In Schevana it is all shaders: a step of the flock, each bird's place on the screen, the birds that each tile holds, and the sky. Here the GPU paints the sky and the birds and steps the flock, and threads do the rest.
+A flock in space, over water, against an evening sky. In Schevana it is all shaders: a step of the flock, each bird's place on the screen, the birds that each tile holds, and the sky. Here the GPU paints the sky and the birds and steps the flock, and the CPU does the rest.
 
 The original is [demo/boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/SHADERS.md)).
 
@@ -13,7 +13,7 @@ The original is [demo/boids3d.sls](https://github.com/paul-hammant/Schevana/blob
 | Original | `demo/boids3d.sls` and `demo/boids3d/` |
 | Port | [`app_boids3d.ae`](app_boids3d.ae) and [`flight.ae`](flight.ae) and [`evening_shader.ae`](evening_shader.ae) and [`steering_shader.ae`](steering_shader.ae), by hand; the shaders are translated, [`boids3d.ae`](boids3d.ae), [`evening.ae`](evening.ae) and [`steering.ae`](steering.ae) |
 | Stands on | `sch_paint`, `sch_crew`, `flock_rules` |
-| Checked by | oracle `boids3d`, `rules`; the GPU held to the CPU; unit `spec_shaders`, `spec_crew` |
+| Checked by | oracle `boids3d`, `rules`; the GPU held to the CPU; unit `spec_flight`, `spec_shaders`, `spec_crew` |
 
 ## In Scheme, and in Aether
 
@@ -84,7 +84,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-A flock's steps, the birds' places and the sky's pixels are held to Schevana's shaders, run on the CPU by both; then the GPU is held to the same sky, and its step of 300 birds to the threads': 2,400 numbers, none off by more than 2 in 1,000 of itself. The step is no compute shader, as ae3d's kernels need Vulkan and aether-ui's view is OpenGL: the translator writes it as a function of one number of the next flock, and a pixel shader paints them into a picture that is read back. It takes up to 2,000 birds, not 4,096, as a machine with no GPU steps them on threads.
+A flock's steps, the birds' places and the sky's pixels are held to Schevana's shaders, run on the CPU by both; then the GPU is held to the same sky, and its step of 4,096 birds to the threads': 32,768 numbers, none off by more than 2 in 1,000 of itself. The step is no compute shader, as ae3d's kernels need Vulkan and aether-ui's view is OpenGL: the translator writes it as a function of one number of the next flock, and a pixel shader paints them into a picture that is read back. It takes up to 4,096 birds, as Schevana does, or 2,000 on a machine with no GPU, which steps them on threads. The birds of each tile are found bird by bird, not tile by tile as a GPU would, and a unit spec holds the lists to the shader's.
 
 ## The picture
 

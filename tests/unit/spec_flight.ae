@@ -1,0 +1,82 @@
+// spec_flight: the birds that each tile lists, found bird by bird, held to
+// Schevana's shader, which asks each tile about every bird.
+import std.spec
+import boids3d.boids3d
+import boids3d.flight
+import sch_core (seed_random, random_float)
+
+// The words in which the two differ, for a picture of w x h pixels; and how
+// many birds the fullest tile has.
+differ(shapes: float[], w: int, h: int) -> (int, int) {
+    quick, across = flight.tiles_for(w, h)
+    slow, _a = flight.tiles_for(w, h)
+    flight.bin_flock(shapes, quick, across)
+    room = boids3d.tile_most + 1
+    fullest = 0
+    for (k = 0; k < slow.len / room; k++) {
+        boids3d.bin(k % across, k / across, shapes, slow, shapes.len / boids3d.shape_words, across,
+                    boids3d.tile_most, boids3d.tile as float)
+        if slow[k * room] > fullest { fullest = slow[k * room] }
+    }
+    off = 0
+    for (i = 0; i < slow.len; i++) { if quick[i] != slow[i] { off = off + 1 } }
+    return (off, fullest)
+}
+
+flock_in(r: float, n: int) -> float[] {
+    birds = make([]float, 0)
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < 3; k++) { birds.push(random_float(2.0 * r) - r) }
+        for (k = 0; k < 3; k++) { birds.push(random_float(4.0) - 2.0) }
+        birds.push(random_float(6.28))
+        birds.push(random_float(1.0) - 0.5)
+    }
+    return birds
+}
+
+// A shape with this box and nothing else.
+box_at(shapes: *Boxes, x0: float, y0: float, x1: float, y1: float) {
+    for v in [x0, y0, x1, y1] { shapes.all.push(v) }
+    for (k = 4; k < boids3d.shape_words; k++) { shapes.all.push(0.0) }
+}
+
+struct Boxes { all: float[] }
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "the birds of each tile") {
+        spec.it("are those that Schevana's shader lists, in its order") callback {
+            seed_random(7)
+            birds = flock_in(250.0, 400)
+            // from afar, from among them, and from where some are behind the eye
+            for distance in [760.0, 300.0, 60.0] {
+                shapes = flight.place_flock(birds, boids3d.camera(0.6, -0.17, distance), 321, 200)
+                off, fullest = differ(shapes, 321, 200)
+                spec.assert_eq(off, 0, "from ${distance}")
+                spec.assert_true(fullest > 0, "where there are some to list")
+            }
+        }
+        spec.it("stop at the most that a tile has room for") callback {
+            seed_random(3)
+            shapes = flight.place_flock(flock_in(20.0, 300), boids3d.camera(0.0, 0.0, 760.0), 320, 200)
+            off, fullest = differ(shapes, 320, 200)
+            spec.assert_eq(off, 0, "the first that touch it")
+            spec.assert_eq(fullest, boids3d.tile_most, "and it is full")
+        }
+        spec.it("are in both of two tiles whose edge they touch, and in none off the picture") callback {
+            b = Boxes { all: make([]float, 0) }
+            all = &b
+            box_at(all, 16.0, 16.0, 32.0, 32.0)          // on the edges of tiles
+            box_at(all, 20.0, 20.0, 21.0, 21.0)          // inside of one
+            box_at(all, -5.0, -5.0, 0.0, 0.0)            // its corner on the picture's
+            box_at(all, 64.0, 48.0, 70.0, 50.0)          // on the far edges
+            box_at(all, -40.0, 3.0, -30.0, 9.0)          // off it on the left
+            box_at(all, 90.0, 3.0, 99.0, 9.0)            // and on the right
+            box_at(all, 1.0, 1.0, -1.0, -1.0)            // ends before it starts
+            box_at(all, -1.0e12, -1.0e12, 1.0e12, 1.0e12)   // by the eye
+            off, _f = differ(b.all, 64, 48)
+            spec.assert_eq(off, 0, "as the shader has them")
+        }
+    }
+    return spec.run_summary(fw)
+}

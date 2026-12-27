@@ -83,9 +83,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   message it sends itself.
 - The paints of Rings, Prism Relay and Boids 3D run on the GPU, and so does a
   step of the flock, as a pixel shader whose picture is the next flock. Each
-  bird's place on the screen and the birds of each tile still run on the CPU,
-  on four threads.
-  Boids 3D takes up to 2000 birds, not 4096.
+  bird's place on the screen and the birds of each tile are worked out on the
+  CPU, bird by bird: for 4096 of them that is under a millisecond a frame.
+  Boids 3D takes up to 4096 birds where the GPU steps them, and 2000 where a
+  crew of threads does.
 - Settings' Display has the full screen alone: the toolkit has no scale of its
   own to set, and shows frames as it sees fit. There is no Paths tab, as a
   compiled program loads no libraries. A style that you save is kept with the

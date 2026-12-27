@@ -32,7 +32,8 @@ import sch_shade (Held, held, words_held, numbers_held)
 const BAR: float = 26.0
 const STEP_MS: float = 15.0
 const COUNT: int = 1000
-const MOST: int = 2000
+const MOST: int = 4096          // that a flock has, as Schevana has it,
+const MOST_HERE: int = 2000     // and where a crew of threads steps it
 const FINE: int = 2
 const TURN: float = 6.283185307179586
 
@@ -111,6 +112,8 @@ fly(f: *Flock) {
     k = fmin(3.0, (now - f.stepped) as float / STEP_MS)
     f.stepped = now
     if !f.running || k <= 0.0 { return }
+    // (a GPU that turned out not to do leaves a flock that is too big for here)
+    if flight.birds_in(f.birds) > most_birds(f) { f.birds = flock_of(f.birds, most_birds(f)) }
     if steps_there(f) {
         // the GPU steps it when it next paints, by all that is owed by then
         f.owed = fmin(3.0, f.owed + k)
@@ -129,6 +132,8 @@ fly(f: *Flock) {
 steps_there(f: *Flock) -> bool {
     return f.under != null && !paints_here(f.under) && step_failed(f.steering) == ""
 }
+
+most_birds(f: *Flock) -> int { return if steps_there(f) { MOST } else { MOST_HERE } }
 
 // The step that is owed, by the GPU; by the crew if it turns out that it
 // can't.
@@ -299,11 +304,11 @@ open(p: *Pane) {
 fill_rules(f: *Flock, q: *Pane) {
     panel(body(q)) {
         n = flight.birds_in(f.birds)
-        count = slide("birds", 10.0, MOST as float, n as float) callback |v: float| {
+        count = slide("birds", 10.0, most_birds(f) as float, n as float) callback |v: float| {
             f.birds = flock_of(f.birds, v as int)
             repaint(f.pane)
         }
-        slide_shows(count, "to ${MOST}")
+        slide_shows(count, "to ${most_birds(f)}")
         hstack(8) {
             press("Randomize (R)") callback { key(f, "r") }
             press("Defaults (D)") callback { key(f, "d") }

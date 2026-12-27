@@ -1,9 +1,11 @@
-// flight: Boids 3D's flock on the CPU: its translated shaders, each called
-// for every cell that Schevana's GPU would run it on. It draws nothing on the
-// screen, so that a test can hold it to Schevana's.
+// flight: Boids 3D's flock on the CPU: its translated shaders, a step and a
+// bird's place, each called for every cell that Schevana's GPU would run it on,
+// and the birds of each tile. It draws nothing on the screen, so that a test
+// can hold it to Schevana's.
 
 exports (birds_in, step_flock, place_flock, bin_flock, tiles_for)
 
+import std.math
 import sch_core (*)
 import sch_crew (*)
 import boids3d.boids3d
@@ -51,12 +53,37 @@ place_flock(flock: float[], eye: float[], w: int, h: int) -> float[] {
     return shapes
 }
 
-// Lists in each tile the birds that touch it.
+// Lists in each tile the birds that touch it, as boids3d.bin does. That one
+// asks each tile about every bird, which is a GPU's way; here each bird in turn
+// goes to the few tiles that its box touches, which gives the same lists. The
+// tiles are as tiles_for made them.
 bin_flock(shapes: float[], tiles: int[], across: int) {
     room = boids3d.tile_most + 1
-    for (k = 0; k < tiles.len / room; k++) {
-        boids3d.bin(k % across, k / across, shapes, tiles,
-                    shapes.len / boids3d.shape_words, across,
-                    boids3d.tile_most, boids3d.tile as float)
+    side = boids3d.tile as float
+    down = tiles.len / room / across
+    for (j = 0; j < shapes.len / boids3d.shape_words; j++) {
+        at = j * boids3d.shape_words
+        // the first and last of the tiles, across and down, that it touches; an
+        // edge that two tiles share is in both
+        left, right = tiles_touched(shapes[at], shapes[at + 2], side, across)
+        top, bottom = tiles_touched(shapes[at + 1], shapes[at + 3], side, down)
+        for (ty = top; ty <= bottom; ty++) {
+            for (tx = left; tx <= right; tx++) {
+                base = (tx + ty * across) * room
+                if tiles[base] < boids3d.tile_most {
+                    tiles[base] = tiles[base] + 1
+                    tiles[base + tiles[base]] = j
+                }
+            }
+        }
     }
+}
+
+// Of `count` tiles in a row, each `side` long, the first and last that from..to
+// touches: the last is before the first where there is none.
+tiles_touched(from: float, to: float, side: float, count: int) -> (int, int) {
+    // (clamped before they are whole numbers: a bird by the eye is far too wide)
+    first = fmin(fmax(math.ceil(from / side) - 1.0, 0.0), count as float)
+    last = fmin(fmax(math.floor(to / side), -1.0), count as float - 1.0)
+    return (first as int, last as int)
 }
