@@ -1602,7 +1602,7 @@
   (lambda (args)
     (let ([t (strip-opt (type (car args)))])
       ;; (a region's box by a name of its own: a style may have a box of its
-      ;; own, which a method call would find first)
+      ;; own, which `b = r!.box()` finds first)
       (if (eq? t 'region)
           (cons (format "region_box(~a)" (plain (car args))) 99)
           (cons (format "~a~a" (tight-plain (car args))
