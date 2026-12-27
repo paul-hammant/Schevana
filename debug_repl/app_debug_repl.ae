@@ -305,15 +305,10 @@ read_more(l: *Look, c: *Client) {
     while true {
         ready, bad = tcp.poll(c.sock, 0)
         if bad != "" || !ready { break }
-        // Readable with nothing to read: its sender has stopped writing. (A read
-        // that met the end would leave the socket closed to the answer too.)
-        if tcp.available(c.sock) <= 0 {
-            run(l, c)
-            return
-        }
         data, ended = tcp.read(c.sock, 65536)
         if ended != "" {
-            c.over = true
+            // its sender has stopped writing, and waits for the answer
+            run(l, c)
             return
         }
         c.text = "${c.text}${data}"
