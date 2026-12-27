@@ -6,7 +6,7 @@ own.
 
 | Folder | From | At | Changed here |
 |---|---|---|---|
-| `aether` | [aether-lang-dev/aether](https://github.com/aether-lang-dev/aether) (MIT) | `da528aafa471` (0.1035.0) | nothing |
+| `aether` | [aether-lang-dev/aether](https://github.com/aether-lang-dev/aether) (MIT) | `b64105b82689` (0.1038.0) | nothing |
 | `aether-ui` | [aether-lang-dev/aether-ui](https://github.com/aether-lang-dev/aether-ui) (MIT, and the notices in its README) | `eb17c472c868` | the driver's `/widgets` stays JSON when a long text is cut inside a character |
 | `ae3d` | [aether-lang-dev/ae3d](https://github.com/aether-lang-dev/ae3d) (MIT; its `NOTICE`) | `1044cb50967d` | nothing, but it is two modules of the engine: `ae3d.gpu`, which writes a quote out as a shader, and `ae3d.shaderlib`, the words of one |
 

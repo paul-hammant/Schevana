@@ -1,39 +1,18 @@
 # What the port ran into, and is still open
 
-For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself.
-All were tried again on 2026-12-27: Aether's with 0.1035.0, whose compiler is
-0.1036.0's too, aether-ui's bug at `79d1cde`, and ae3d's at `215d863`. What
+For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself, and
+again on 2026-12-27: Aether's with 0.1038.0, which fixes every bug of its own
+that was here, aether-ui's bug at `79d1cde`, and ae3d's at `215d863`. What
 aether-ui lacks was looked for in its API at `79d1cde`. What has been fixed is
 taken out: the history of this file has it.
 
-## Aether: bugs
+## Aether: missing
 
-- **`b = r!.box()` calls the file's own `box`, not the method of what `r`
-  holds.** 0.1035.0 has the receiver's type decide, but not where an optional is
-  unwrapped and the result is given to a variable. This stops with "'box'
-  returns no value, so there is nothing to assign here"; in a module it is the
-  same. `return r!.box()` is right, and so is `s = r!` with `b = s.box()` after
-  it. Styles have a `box` of their own, so the translator writes
-  `region_box(r)`.
-
-  ```aether
-  // lib/regions/module.ae
-  exports (Region, box, found)
-  struct Region { x: int }
-  box(r: Region) -> int { return r.x }
-  found(x: int) -> Region? {
-      if x > 0 { return Region { x: x } }
-      return none
-  }
-  // main.ae
-  import regions (Region, found)
-  box(x: int, y: int) { println("${x} ${y}") }
-  main() {
-      r = found(7)
-      b = r!.box()
-      println("${b}")
-  }
-  ```
+- **A quote doesn't take a cast.** `x as float` in one is E0800, "can't be
+  quoted", and its guide says so: the tree has no node for it. A shader written
+  as a quote, and each `@quotable` function it calls, has to say
+  `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
+  can't be quoted as it stands.
 
 ## aether-ui: bugs
 
@@ -67,9 +46,6 @@ what the GPU draws is what the same functions compute here, to one part in 255.
   else of the engine, and any program with a `gpuview` could use them, but they
   come with a tree of 226 MB. A package of their own, or a place in Aether's
   `contrib`, would do.
-- A paint that is translated has to be written in `ae3d.shaderlib`'s words, as a
-  quote doesn't take a cast (`x as float`). Were it taken, more functions that
-  are there already could be `@quotable` as they stand.
 - **A kernel can't run beside a `gpuview`.** `gpu.kernel` is written out for
   Vulkan only ("OpenGL 4.1 has no compute"), and aether-ui's view is OpenGL 4.1.
   So Boids 3D's step is a pixel shader that paints the next flock into a
