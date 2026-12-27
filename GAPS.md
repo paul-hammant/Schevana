@@ -1,9 +1,9 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself, and
-again on 2026-12-27: Aether's with 0.1038.0, which fixes every bug of its own
-that was here, aether-ui's bug at `79d1cde`, and ae3d's at `215d863`. What
-aether-ui lacks was looked for in its API at `79d1cde`. What has been fixed is
+again on 2026-12-27: Aether's with 0.1039.0, which has none of the bugs that
+were here, aether-ui's bug at `4087aec`, and ae3d's at `215d863`. What
+aether-ui lacks was looked for in its API at `4087aec`. What has been fixed is
 taken out: the history of this file has it.
 
 ## Aether: missing
