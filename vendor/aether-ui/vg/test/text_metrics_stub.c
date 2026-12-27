@@ -9,6 +9,17 @@
 // symbols to exist — a pure-vg test never calls them, and if it did, 0 is
 // the same safe degrade the win32/macOS backends give.
 double aether_ui_text_measure(double size, const char* text) { (void)size; (void)text; return 0.0; }
+double aether_ui_canvas_text_width_impl(double size, const char* text, int flags, const char* family) {
+    (void)size; (void)text; (void)flags; (void)family; return 0.0;
+}
+/* No system to ask for a font file: "" (so vg looks in its own lists), or
+ * what a test says the system would answer. */
+static const char* g_aeui_stub_font_file = "";
+static int g_aeui_stub_font_index = 0;
+void aeui_stub_font_file(const char* path, int index) { g_aeui_stub_font_file = path; g_aeui_stub_font_index = index; }
+const char* aether_ui_font_file_impl(const char* family, int flags, int* face_index) {
+    (void)family; (void)flags; *face_index = g_aeui_stub_font_index; return g_aeui_stub_font_file;
+}
 double aether_ui_font_ascent(double size)  { (void)size; return 0.0; }
 double aether_ui_font_descent(double size) { (void)size; return 0.0; }
 double aether_ui_font_height(double size)  { (void)size; return 0.0; }
@@ -21,16 +32,29 @@ void* aether_ui_vgfont_get(void) { return g_aeui_vgfont; }
 void aether_ui_vgfont_set(void* f) { g_aeui_vgfont = f; }
 
 /* The vg image element's decoder and the string->ptr cast (vg.image_bytes).
- * A pure-vg test feeds pixels directly (image_pixels), never bytes, so the
- * decoder answers "not an image"; the cast is the same identity the shared
- * system_extras.c gives. */
+ * There is no PNG reader in a pure-vg test, so the decoder knows one format
+ * of its own, for the SVG loader's <image> (test_loader): "AEPX", a width
+ * and a height as a byte each, which it answers with that many opaque red
+ * pixels. Anything else is "not an image". The cast is the same identity
+ * the shared system_extras.c gives. */
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+static int g_aeui_stub_decodes = 0;
+int aeui_stub_decode_count(void) { return g_aeui_stub_decodes; }
 unsigned char* aether_ui_image_decode_rgba_impl(const unsigned char* data, int length,
                                                 int* out_w, int* out_h) {
-    (void)data; (void)length;
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
-    return 0;
+    g_aeui_stub_decodes++;
+    if (!data || length < 6 || memcmp(data, "AEPX", 4) != 0) return 0;
+    int w = data[4], h = data[5];
+    if (w < 1 || h < 1) return 0;
+    unsigned char* px = malloc((size_t)w * h * 4);
+    for (int i = 0; i < w * h; i++) { px[i*4] = 255; px[i*4+1] = 0; px[i*4+2] = 0; px[i*4+3] = 255; }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return px;
 }
 void* aether_ui_string_ptr(const char* s) { return (void*)s; }
 

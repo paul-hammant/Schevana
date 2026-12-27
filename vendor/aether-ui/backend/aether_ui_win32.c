@@ -52,6 +52,9 @@
 #include <uxtheme.h>
 #include <shlobj.h>
 #include <initguid.h>   // materialise CLSID_AccPropServices / IID_IAccPropServices
+#define COBJMACROS      // dwrite.h: its interfaces as C calls, IDWriteFont_Release(f)
+#include <dwrite.h>     // which file a font family is in (aether_ui_font_file_impl)
+#undef COBJMACROS
 #include <oleacc.h>     // MSAA Dynamic Annotation (accessible name/role override)
 
 #include <stdlib.h>
@@ -398,6 +401,11 @@ typedef struct {
     // half) and the EFFECTIVE position from the last layout.
     int split_pos_enc;
     int split_eff;
+    // Room given to a widget in one pane that asked to be bigger than it
+    // (w32_make_room), over split_pos_enc and only while the widget still
+    // asks for that size: its handle (0 = none), the size it asked, the pane
+    // it is in, what that pane needs, and where the divider was put for it.
+    int split_ask, split_ask_size, split_ask_pane, split_ask_need, split_ask_pos;
     // Context-menu side-store: labels + closures, driven by the real
     // WM_CONTEXTMENU popup AND the driver's /context_menu routes.
     struct W32CtxItem* ctx_items;
@@ -1065,8 +1073,15 @@ static void measure_stack_natural(Widget* sw, int* out_w, int* out_h) {
         if (cw->kind == WK_SPACER) { n++; continue; }   // spacers are flex-only
         measure_widget(cw, &mw, &mh);
         int along, across;
-        if (sw->kind == WK_ZSTACK || sw->kind == WK_TABS
-            || sw->kind == WK_SPLITVIEW) {
+        if (sw->kind == WK_TABS) {
+            // The strip over the pages: as tall as both. (Measured as the
+            // taller of them, a tabs was a strip too short for its page.)
+            if (mw > total) total = mw;
+            cross += mh + (n > 0 ? sl->spacing : 0);
+            n++;
+            continue;
+        }
+        if (sw->kind == WK_ZSTACK || sw->kind == WK_SPLITVIEW) {
             // Overlay-ish containers: natural = max in BOTH axes.
             if (mw > total) total = mw;
             if (mh > cross) cross = mh;
@@ -1605,6 +1620,25 @@ static int w32_layout_stale(int h, unsigned gen) {
     return !w || w->dead || w->layout_gen != gen;
 }
 
+// Where the divider goes: where the app or the person put it (half way with
+// neither), moved for a widget that asked for more than its pane had, for as
+// long as it asks. That room is not a floor: in a window made narrower the
+// divider stays where it was put for it, and the pane narrows.
+static int w32_split_wish(Widget* sw, int vertical, int primary) {
+    int pos = sw->split_pos_enc > 0 ? sw->split_pos_enc - 1 : primary / 2;
+    if (!sw->split_ask) return pos;
+    Widget* a = widget_at(sw->split_ask);
+    if (!a || a->dead || (vertical ? a->pref_height : a->pref_width) != sw->split_ask_size) {
+        sw->split_ask = 0;
+        return pos;
+    }
+    if (sw->split_ask_pane == 0) return pos > sw->split_ask_need ? pos : sw->split_ask_need;
+    int most = primary - AEUI_SPLIT_DIV - sw->split_ask_need;
+    if (pos <= most) return pos;
+    int put = sw->split_ask_pos < pos ? sw->split_ask_pos : pos;
+    return most > put ? most : put;
+}
+
 static void stack_do_layout(HWND stack_hwnd) {
     int h = handle_for_hwnd(stack_hwnd);
     if (h == 0) return;
@@ -1770,7 +1804,7 @@ static void stack_do_layout(HWND stack_hwnd) {
     // clamps so both panes keep >= 24px.
     if (sw->kind == WK_SPLITVIEW) {
         int primary = (orientation == 1) ? avail_h : avail_w;
-        int pos = sw->split_pos_enc > 0 ? sw->split_pos_enc - 1 : primary / 2;
+        int pos = w32_split_wish(sw, orientation == 1, primary);
         // Each pane's own floor, where it set one, else the 24px hard floor
         // that keeps a pane from vanishing entirely.
         int min_a = 24, min_b = 24;
@@ -2512,6 +2546,7 @@ static LRESULT CALLBACK stack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 int p = (w3->stack.orientation == 1) ? my : mx;
                 RECT was = w32_split_band(hwnd, w3);
                 w3->split_pos_enc = (p > 0 ? p : 0) + 1;
+                w3->split_ask = 0;
                 stack_do_layout(hwnd);
                 // The sash moved: the band it left and the one it is in.
                 RECT now = w32_split_band(hwnd, w3);
@@ -2544,7 +2579,9 @@ static LRESULT CALLBACK stack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // where the pointer is.
             if (g_drag_target && hwnd == g_drag_hwnd && (HWND)lp != hwnd) {
                 POINT s; GetCursorPos(&s);
+                aether_ui_drag_end_called_off(1);
                 w32_drag_track(hwnd, s, 2);
+                aether_ui_drag_end_called_off(0);
             }
             w32_reorder_capture_lost(hwnd, (HWND)lp);
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -3111,6 +3148,8 @@ static void w32_dark_menubar_underline(HWND hwnd) {
     ReleaseDC(hwnd, hdc);
 }
 
+static int w32_overlay_follows(HWND child, int W, int H);
+static int w32_modal_click_outside(HWND host);
 static LRESULT CALLBACK app_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_UAHDRAWMENU || msg == WM_UAHDRAWMENUITEM) {
         if (w32_dark_menubar_draw(hwnd, msg, wp, lp)) return 0;
@@ -3121,6 +3160,9 @@ static LRESULT CALLBACK app_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         w32_dark_menubar_underline(hwnd);
         return r;
     }
+    // A click on the body under a modal that has no scrim (the body is
+    // switched off, so its clicks come here) is the click on the scrim.
+    if (msg == WM_LBUTTONDOWN && w32_modal_click_outside(hwnd)) return 0;
     switch (msg) {
         case WM_ERASEBKGND: {
             // What shows where no container does: the system ground, dark
@@ -3180,6 +3222,12 @@ static LRESULT CALLBACK app_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 int ch = handle_for_hwnd(c);
                 Widget* cw = widget_at(ch);
                 if (!cw) continue;
+                // An overlay's card is a root-level stack too, and is NOT
+                // the window's body: it keeps its own size and follows its
+                // anchor. Resized with the rest it filled the window from
+                // where it stood, over everything, at the first resize with
+                // it up (a menu bar attached, the window dragged wider).
+                if (w32_overlay_follows(c, r.right - r.left, r.bottom - r.top)) continue;
                 if (w32_is_stack(cw->kind) || cw->kind == WK_TABS
                     || cw->kind == WK_SPLITVIEW || cw->kind == WK_WRAP
                     || cw->kind == WK_SCRIM) {
@@ -7082,6 +7130,7 @@ void aether_ui_split_set_position_impl(int handle, int px) {
     Widget* w = widget_at(handle);
     if (!w || w->kind != WK_SPLITVIEW || px < 0) return;
     w->split_pos_enc = px + 1;
+    w->split_ask = 0;
     stack_do_layout(w->hwnd);
     InvalidateRect(w->hwnd, NULL, TRUE);
 }
@@ -8430,6 +8479,11 @@ static LRESULT CALLBACK styled_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
             HBRUSH oldbr = (HBRUSH)SelectObject(hdc, br);
             HPEN oldpen = (HPEN)SelectObject(hdc, pen);
 
+            // With no pen GDI stops a pixel short on the right and at the
+            // bottom, and what was there before showed: slivers of the box
+            // a tab strip had moved up over (Vaector, touch mode off).
+            RECT face = rc;
+            if (pen == (HPEN)GetStockObject(NULL_PEN)) { face.right++; face.bottom++; }
             int r = w->corner_radius;
             if (r > 0) {
                 // A capsule: cap the radius at half the SHORT side, matching
@@ -8437,9 +8491,9 @@ static LRESULT CALLBACK styled_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
                 int maxr = ((rc.right - rc.left) < (rc.bottom - rc.top)
                             ? (rc.right - rc.left) : (rc.bottom - rc.top)) / 2;
                 if (r > maxr) r = maxr;
-                RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, r * 2, r * 2);
+                RoundRect(hdc, face.left, face.top, face.right, face.bottom, r * 2, r * 2);
             } else {
-                Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+                Rectangle(hdc, face.left, face.top, face.right, face.bottom);
             }
 
             SelectObject(hdc, oldbr);
@@ -8591,11 +8645,149 @@ static void w32_size_changed(Widget* w) {
     }
 }
 
+// The least width (or height) of what has been given a size inside `h`: 0
+// with nothing sized in it. What scrolls asks for none.
+static int w32_pinned_size(HWND h, int vertical) {
+    Widget* w = widget_at(handle_for_hwnd(h));
+    if (!w || w->dead) return 0;
+    int own = vertical ? w->pref_height : w->pref_width;
+    if (own > 0) return own;
+    int least = vertical ? w->min_height : w->min_width;
+    if (w->kind == WK_SCROLLVIEW) return least;
+    int along = (w->kind == WK_SPLITVIEW || (w32_is_stack(w->kind) && w->kind != WK_ZSTACK))
+             && (w->stack.orientation == 1) == (vertical != 0);
+    int total = 0;
+    for (HWND c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        Widget* cw = widget_at(handle_for_hwnd(c));
+        if (!cw || cw->placed || !w32_own_visible(c)) continue;
+        int m = w32_pinned_size(c, vertical);
+        if (m <= 0) continue;
+        m += vertical ? cw->margin_top + cw->margin_bottom : cw->margin_left + cw->margin_right;
+        if (along) total += m;
+        else if (m > total) total = m;
+    }
+    if (total > 0) total += vertical ? w->stack.padding_top + w->stack.padding_bottom
+                                     : w->stack.padding_left + w->stack.padding_right;
+    return total > least ? total : least;
+}
+
+// A widget inside a split view's pane, with the window up, has been asked to
+// be bigger than the pane: the divider gives way, and where the other pane
+// has no more to give the window grows, as a GTK window grows to its
+// content's minimum. (Vaector's Objects canvas, asked to be 375 wide in a
+// 318 px pane, stayed 318.)
+//
+// The other pane gives only what nothing in it is pinned to: Vaector's 640
+// canvas was squeezed to 632 beside that table, and its page drawn 1.2% small.
+//
+// Once, as it is asked, and for that widget alone. It is not a floor under
+// the pane from then on: a grid sets its cells to the width its pane has, so
+// a pane held to what is pinned in it could never be made narrower. What
+// scrolls pushes nothing out.
+//
+// With no split view the other way in between, height is asked of the window
+// itself: what the columns above now need, all their children counted, is
+// what it grows to. (Vaector set for a finger, its strip and its table both
+// taller, had its status line pushed off the bottom.) What scrolls, and a
+// container the app gave a height of its own, asks for nothing more.
+static int w32_height_with(HWND parent, HWND child, int need) {
+    Widget* pw = widget_at(handle_for_hwnd(parent));
+    int column = pw->kind == WK_TABS || (w32_is_stack(pw->kind) && pw->kind != WK_ZSTACK && pw->stack.orientation == 1);
+    int total = 0, n = 0;
+    for (HWND c = GetWindow(parent, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        Widget* cw = widget_at(handle_for_hwnd(c));
+        if (!cw || cw->dead || !w32_own_visible(c) || (cw->placed && pw->kind == WK_ZSTACK)) continue;
+        int mw = 0, mh = 0;
+        if (c == child) mh = need;
+        else if (cw->kind != WK_SPACER) measure_widget(cw, &mw, &mh);
+        mh += cw->margin_top + cw->margin_bottom;
+        if (column) total += mh;
+        else if (mh > total) total = mh;
+        n++;
+    }
+    if (column && n > 1) total += pw->stack.spacing * (n - 1);
+    return total + pw->stack.padding_top + pw->stack.padding_bottom;
+}
+static void w32_grow_taller(Widget* w, HWND top, int need) {
+    HWND a = w->hwnd;
+    for (HWND p = GetParent(a); p && p != top; a = p, p = GetParent(a)) {
+        Widget* pw = widget_at(handle_for_hwnd(p));
+        if (!pw || !(w32_is_stack(pw->kind) || pw->kind == WK_TABS || pw->kind == WK_SPLITVIEW)) return;
+        if (pw->kind == WK_SPLITVIEW && pw->stack.orientation == 1) return;
+        need = w32_height_with(p, a, need);
+        if (pw->pref_height > 0 && pw->weight == 0) return;
+    }
+    RECT r, outer;
+    if (!GetClientRect(top, &r) || r.bottom >= need) return;
+    GetWindowRect(top, &outer);
+    SetWindowPos(top, NULL, 0, 0, outer.right - outer.left, outer.bottom - outer.top + need - r.bottom,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void w32_make_room(Widget* w, int vertical, int need) {
+    int asked = need;
+    if (!w->hwnd) return;
+    HWND top = GetAncestor(w->hwnd, GA_ROOT);
+    RECT r;
+    if (!top || top == widget_holder || IsZoomed(top) || IsIconic(top)) return;
+    if (!GetClientRect(w->hwnd, &r) || r.right <= 0 || r.bottom <= 0) return;   // not laid out yet
+    if ((vertical ? r.bottom : r.right) >= need) return;   // it has that now
+    if (vertical) w32_grow_taller(w, top, need);
+    int more = 0;
+    for (HWND a = w->hwnd; a && a != top; a = GetParent(a)) {
+        HWND p = GetParent(a);
+        Widget* pw = widget_at(handle_for_hwnd(p));
+        if (!pw || pw->kind == WK_SCROLLVIEW) break;
+        int pad = vertical ? pw->stack.padding_top + pw->stack.padding_bottom
+                           : pw->stack.padding_left + pw->stack.padding_right;
+        if (pw->kind != WK_SPLITVIEW || (pw->stack.orientation == 1) != (vertical != 0)) {
+            // Tabs pad their page too, and a child has its own margins.
+            Widget* aw = widget_at(handle_for_hwnd(a));
+            need += pad;
+            if (aw) need += vertical ? aw->margin_top + aw->margin_bottom : aw->margin_left + aw->margin_right;
+            continue;
+        }
+        GetClientRect(a, &r);
+        if ((vertical ? r.bottom : r.right) >= need) break;                     // it fits, so all above does
+        int index = 0, panes = 0, other = 24;
+        for (HWND c = GetWindow(p, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            if (!w32_own_visible(c)) continue;
+            if (c == a) index = panes;
+            else {
+                int least = w32_pinned_size(c, vertical);
+                if (least > other) other = least;
+            }
+            panes++;
+        }
+        if (panes < 2) { need += pad; continue; }
+        GetClientRect(p, &r);
+        int have = (vertical ? r.bottom : r.right) - pad;
+        int all = need + AEUI_SPLIT_DIV + other;
+        int grow = all > have ? all - have : 0;
+        pw->split_ask = handle_for_hwnd(w->hwnd);
+        pw->split_ask_size = asked;
+        pw->split_ask_pane = index;
+        pw->split_ask_need = need;
+        pw->split_ask_pos = have + grow - AEUI_SPLIT_DIV - need;
+        stack_do_layout(p);   // as split_set_position does
+        InvalidateRect(p, NULL, TRUE);
+        if (!grow) break;
+        more = grow;
+        need = all + pad;
+    }
+    if (more <= 0) return;
+    GetWindowRect(top, &r);
+    SetWindowPos(top, NULL, 0, 0, r.right - r.left + (vertical ? 0 : more),
+                 r.bottom - r.top + (vertical ? more : 0),
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void aether_ui_set_width(int handle, int width) {
     Widget* w = widget_at(handle);
     if (!w || w->pref_width == width) return;
     w->pref_width = width;
     w32_size_changed(w);
+    w32_make_room(w, 0, width);
 }
 
 void aether_ui_set_height(int handle, int height) {
@@ -8603,6 +8795,7 @@ void aether_ui_set_height(int handle, int height) {
     if (!w || w->pref_height == height) return;
     w->pref_height = height;
     w32_size_changed(w);
+    w32_make_room(w, 1, height);
 }
 
 static void w32_apply_opacity(Widget* w, double v);
@@ -9451,7 +9644,9 @@ static LRESULT CALLBACK w32_wdrag_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_CAPTURECHANGED:
             if (g_drag_target && hwnd == g_drag_hwnd && (HWND)lp != hwnd) {
                 POINT s; GetCursorPos(&s);
+                aether_ui_drag_end_called_off(1);
                 w32_drag_track(hwnd, s, 2);
+                aether_ui_drag_end_called_off(0);
             }
             break;
         default: break;
@@ -9952,13 +10147,14 @@ int aether_ui_fire_scroll(int container_handle, int dy) {
 // ---------------------------------------------------------------------------
 // System services: alert, file open, clipboard, timer, open URL, dark mode.
 // ---------------------------------------------------------------------------
+static HWND w32_dialog_owner(void);
 void aether_ui_alert_impl(const char* title, const char* message) {
     if (aeui_is_headless()) {  // MessageBox would block indefinitely: record it
         free(aether_ui_prompt_headless(AEUI_PROMPT_ALERT, title, message));
         return;
     }
     ensure_win_init();
-    MessageBoxW(NULL, utf8_to_wide(message), utf8_to_wide(title),
+    MessageBoxW(w32_dialog_owner(), utf8_to_wide(message), utf8_to_wide(title),
                 MB_OK | MB_ICONINFORMATION);
 }
 
@@ -10008,9 +10204,20 @@ static int w32_type_ext(const char* types, int chosen, char* exts, int cap) {
 // These dialogs leave the process in the folder the person looked at last, so
 // an app's own relative paths would stop working after one. (The flag against
 // it, OFN_NOCHANGEDIR, does nothing for GetOpenFileName.)
+// The window a native dialog belongs to: the one in use, if it is this
+// program's, else the first application window. A dialog with no owner is not
+// modal to anything: the window behind an open file dialog still took clicks
+// (a canvas drew under one), and the dialog could go behind it.
+static HWND w32_dialog_owner(void) {
+    HWND a = GetActiveWindow();
+    if (a && IsWindowVisible(a)) return a;
+    return (app_count > 0 && apps[0].hwnd && IsWindowVisible(apps[0].hwnd)) ? apps[0].hwnd : NULL;
+}
+
 static BOOL w32_file_dialog(BOOL (WINAPI *ask)(LPOPENFILENAMEW), OPENFILENAMEW* ofn) {
     wchar_t was[1024];
     DWORD n = GetCurrentDirectoryW(1024, was);
+    if (!ofn->hwndOwner) ofn->hwndOwner = w32_dialog_owner();
     BOOL ok = ask(ofn);
     if (n > 0 && n < 1024) SetCurrentDirectoryW(was);
     return ok;
@@ -10079,6 +10286,7 @@ char* aether_ui_file_pick_folder(const char* title, const char* start_dir) {
     ensure_win_init();
     BROWSEINFOW bi;
     memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = w32_dialog_owner();
     bi.lpszTitle = utf8_to_wide(title ? title : "Choose Folder");
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     // The start folder arrives through the callback: BROWSEINFO has no
@@ -10861,11 +11069,48 @@ typedef struct {
     // so "blur" degrades to "tint": a heavier, lighter-frost scrim. Effective:
     // "dim" | "tint" (never "blur"). NULL = "dim".
     char* material;
+    int anchor, dx, dy;   // as opened, to place it again when the window is resized
 } Win32OverlayEntry;
 
 static Win32OverlayEntry* w32_overlays = NULL;
 static int w32_overlay_count = 0;
 static int w32_overlay_capacity = 0;
+
+// Where an overlay of size cw x ch goes in a W x H window: anchor packs
+// halign in bits 0-1 (0 start, 1 centre, 2 end) and valign in bits 2-3;
+// dx and dy are signed insets (positive from start/top, negative from
+// end/bottom).
+static void w32_overlay_spot(int anchor, int dx, int dy, int W, int H, int cw, int ch, int* x, int* y) {
+    int h = anchor & 3, v = (anchor >> 2) & 3;
+    if (h == 0)      *x = dx > 0 ? dx : 0;
+    else if (h == 2) *x = W - cw + (dx < 0 ? dx : 0);
+    else             *x = (W - cw) / 2 + dx;
+    if (v == 0)      *y = dy > 0 ? dy : 0;
+    else if (v == 2) *y = H - ch + (dy < 0 ? dy : 0);
+    else             *y = (H - ch) / 2 + dy;
+}
+
+static int w32_is_overlay_card(HWND child) {
+    for (int i = 0; i < w32_overlay_count; i++)
+        if (w32_overlays[i].live && w32_overlays[i].content == child) return 1;
+    return 0;
+}
+
+// The window was resized to W x H: 1 if `child` is a live overlay's card,
+// which is moved to where its anchor now is and keeps its size.
+static int w32_overlay_follows(HWND child, int W, int H) {
+    for (int i = 0; i < w32_overlay_count; i++) {
+        Win32OverlayEntry* e = &w32_overlays[i];
+        if (!e->live || e->content != child) continue;
+        if (e->exiting) return 1;   // its exit tween moves it
+        RECT r; GetWindowRect(child, &r);
+        int x, y;
+        w32_overlay_spot(e->anchor, e->dx, e->dy, W, H, r.right - r.left, r.bottom - r.top, &x, &y);
+        SetWindowPos(child, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return 1;
+    }
+    return 0;
+}
 
 static Win32OverlayEntry* w32_overlay_at(int handle) {
     if (handle < 1 || handle > w32_overlay_count) return NULL;
@@ -10949,12 +11194,44 @@ int aether_ui_os_reduced_motion_check(void) {
     return on ? 0 : 1;
 }
 
+// Whether a CHILD window may be layered in this process. Windows allows it
+// only to a program whose manifest names Windows 8 or later as supported;
+// to any other, a layered child is a window that never shows. MinGW's
+// default manifest names them, and Aether's own (linked instead of it, for
+// UTF-8 paths) did not: every overlay, modal, scrim and toast of a program
+// built with it was there, took input and was invisible on a real screen,
+// with every driver spec passing. Asked of Windows once, by making one.
+static int w32_child_layers(void) {
+    static int known = -1;
+    if (known >= 0) return known;
+    ensure_win_init();
+    known = 0;
+    HWND probe = CreateWindowExW(WS_EX_LAYERED, L"STATIC", L"", WS_CHILD, 0, 0, 1, 1,
+                                 widget_holder, NULL, GetModuleHandleW(NULL), NULL);
+    if (probe) {
+        known = SetLayeredWindowAttributes(probe, 0, 255, LWA_ALPHA) ? 1 : 0;
+        DestroyWindow(probe);
+    }
+    if (getenv("AETHER_UI_DEBUG")) fprintf(stderr, "aeui: layered child windows: %s\n", known ? "yes" : "no");
+    return known;
+}
+static int w32_is_child(HWND h) { return (GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0; }
+
 // Make a child HWND layered so SetLayeredWindowAttributes can fade its alpha.
 static void w32_make_layered(HWND h) {
     if (!h) return;
+    if (w32_is_child(h) && !w32_child_layers()) return;
     LONG ex = GetWindowLongW(h, GWL_EXSTYLE);
-    if (!(ex & WS_EX_LAYERED))
-        SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    if (ex & WS_EX_LAYERED) return;
+    SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    // A window that becomes layered gets a new, empty surface, and is not
+    // asked to paint it: it and everything in it has to be redrawn. In a
+    // program whose manifest names Windows 8 or later, where a child really
+    // is layered (Aether's has since 0.1021), an overlay's card and a popup
+    // of buttons were there, took clicks and typing, and showed nothing but
+    // the button the pointer was over. Without such a manifest the style is
+    // ignored on a child and nothing was lost, which is how this hid.
+    RedrawWindow(h, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 // Detach an overlay entry's windows for real (end state of a close, whether
@@ -10977,6 +11254,7 @@ static void w32_overlay_detach(Win32OverlayEntry* e) {
         DestroyWindow(e->scrim);
         e->scrim = NULL;
     }
+    HWND host = e->content ? GetParent(e->content) : NULL;
     if (e->content) {
         mark_subtree_dead(e->content);
         DestroyWindow(e->content);
@@ -10984,6 +11262,17 @@ static void w32_overlay_detach(Win32OverlayEntry* e) {
     }
     e->exiting = 0;
     e->live = 0;
+    // The body a scrimless modal switched off (no layered children) comes
+    // back when the last modal over it has gone.
+    if (host && e->modal && !w32_child_layers()) {
+        int still = 0;
+        for (int i = 0; i < w32_overlay_count; i++)
+            if (w32_overlays[i].live && w32_overlays[i].modal && w32_overlays[i].content
+                && GetParent(w32_overlays[i].content) == host) still = 1;
+        if (!still)
+            for (HWND sib = GetWindow(host, GW_CHILD); sib; sib = GetWindow(sib, GW_HWNDNEXT))
+                if (!w32_is_overlay_card(sib)) EnableWindow(sib, TRUE);
+    }
 }
 
 // WM_TIMER proc stepping an overlay's exit fade (content + scrim alpha) from
@@ -11131,7 +11420,7 @@ int aether_ui_overlay_open_impl(int win_handle, int content_handle,
     int W = cr.right - cr.left, H = cr.bottom - cr.top;
 
     // Scrim first so it sits BELOW the content in z-order.
-    if (modal) {
+    if (modal && w32_child_layers()) {
         HWND scrim = CreateWindowExW(WS_EX_LAYERED, SCRIM_CLASS, L"",
             WS_CHILD | WS_VISIBLE, 0, 0, W, H,
             host, NULL, GetModuleHandleW(NULL), NULL);
@@ -11165,14 +11454,9 @@ int aether_ui_overlay_open_impl(int win_handle, int content_handle,
     if (ch < 24) ch = 24;
     if (cw > W) cw = W;
     if (ch > H) ch = H;
-    int h = anchor & 3, v = (anchor >> 2) & 3;
     int x, y;
-    if (h == 0)      x = dx > 0 ? dx : 0;
-    else if (h == 2) x = W - cw + (dx < 0 ? dx : 0);
-    else             x = (W - cw) / 2 + dx;
-    if (v == 0)      y = dy > 0 ? dy : 0;
-    else if (v == 2) y = H - ch + (dy < 0 ? dy : 0);
-    else             y = (H - ch) / 2 + dy;
+    w32_overlay_spot(anchor, dx, dy, W, H, cw, ch, &x, &y);
+    e->anchor = anchor; e->dx = dx; e->dy = dy;
 
     // Preserve the content's OWN visibility (its WS_VISIBLE bit — the same
     // flag hook_widget_visible reports) through the promotion. An app may
@@ -11194,7 +11478,23 @@ int aether_ui_overlay_open_impl(int win_handle, int content_handle,
     // every capture, however hard HWND_TOP tried. Layered siblings compose
     // in Z order. Owed until the window shows, like any other alpha
     // (w32_present_opacity).
-    w32_present_opacity(content, 1.0);
+    if (w32_child_layers()) {
+        w32_present_opacity(content, 1.0);
+    } else {
+        // No layered children in this process (w32_child_layers): the card
+        // is a plain child on top, and everything else at the window's root
+        // is told to keep off it, or the body paints over it at its next
+        // repaint. A modal has no scrim then, so the body is switched off
+        // under it instead and a click on it reaches the window, which
+        // dismisses (app_wnd_proc).
+        for (HWND sib = GetWindow(host, GW_CHILD); sib; sib = GetWindow(sib, GW_HWNDNEXT)) {
+            if (sib == content->hwnd) continue;
+            SetWindowLongW(sib, GWL_STYLE, GetWindowLongW(sib, GWL_STYLE) | WS_CLIPSIBLINGS);
+            if (modal && !w32_is_overlay_card(sib)) EnableWindow(sib, FALSE);
+        }
+        SetWindowPos(content->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        RedrawWindow(content->hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
     if (content->overlay_card) {
         HRGN rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1,
                                       w32_px(content->hwnd, 20), w32_px(content->hwnd, 20));
@@ -11211,7 +11511,7 @@ void aether_ui_overlay_close_impl(int overlay_handle) {
     // A per-entry exit transition (and animation on): fade the content+scrim
     // alpha to 0 over trans_ms, holding exiting:1, then detach in the timer.
     // Everything else detaches immediately (same end-state as before).
-    if (e->trans_kind && e->trans_ms > 0 && !w32_anim_off() && e->content) {
+    if (e->trans_kind && e->trans_ms > 0 && !w32_anim_off() && e->content && w32_child_layers()) {
         w32_make_layered(e->content);
         SetLayeredWindowAttributes(e->content, 0, 255, LWA_ALPHA);
         e->exiting = 1;
@@ -11222,6 +11522,18 @@ void aether_ui_overlay_close_impl(int overlay_handle) {
         return;
     }
     w32_overlay_detach(e);
+}
+
+static int w32_modal_click_outside(HWND host) {
+    if (w32_overlay_count == 0 || w32_child_layers()) return 0;
+    for (int i = w32_overlay_count - 1; i >= 0; i--) {
+        Win32OverlayEntry* e = &w32_overlays[i];
+        if (!e->live || !e->modal || !e->content || GetParent(e->content) != host) continue;
+        if (e->on_dismiss && e->on_dismiss->fn) ((void(*)(void*))e->on_dismiss->fn)(e->on_dismiss->env);
+        aether_ui_overlay_close_impl(i + 1);
+        return 1;
+    }
+    return 0;
 }
 
 void aether_ui_overlay_set_on_dismiss_impl(int overlay_handle, void* boxed_closure) {
@@ -11287,6 +11599,7 @@ void aether_ui_overlay_set_material_impl(int overlay_handle, const char* kind) {
 
 const char* aether_ui_overlay_material_effective_impl(int overlay_handle) {
     Win32OverlayEntry* e = w32_overlay_at(overlay_handle);
+    if (!w32_child_layers()) return "none";   // no scrim can be shown: nothing is dimmed
     return (e && e->material) ? e->material : "dim";
 }
 
@@ -11468,6 +11781,7 @@ void aether_ui_widget_apply_css_impl(int handle, const char* property_css) {
 static void w32_present_opacity(Widget* w, double v) {
     HWND top = GetAncestor(w->hwnd, GA_ROOT);
     if (top && !IsWindowVisible(top)) { w->opacity_owed = 1; return; }
+    if (w32_is_child(w->hwnd) && !w32_child_layers()) return;   // cannot be shown see-through here
     w32_make_layered(w->hwnd);
     SetLayeredWindowAttributes(w->hwnd, 0, (BYTE)(v * 255.0), LWA_ALPHA);
 }
@@ -12599,12 +12913,22 @@ static void w32_menu_track(int menu_handle, int anchor_widget, const POINT* at) 
     MenuEntry* m = menu_at(menu_handle);
     Widget* w = widget_at(anchor_widget);
     if (!m || !w || !w->hwnd) return;
-    HWND owner = GetParent(w->hwnd);
+    // The menu's owner is the top-level window, and the item chosen comes
+    // back from the call. The owner used to be the anchor's parent, a stack,
+    // and the choice was left to WM_COMMAND: a stack's window procedure
+    // takes that message for its child controls' notifications alone, so an
+    // item picked from a popped menu closed the menu and ran nothing, where
+    // the same item in the menu bar (whose owner is the window) ran.
+    HWND owner = GetAncestor(w->hwnd, GA_ROOT);
     if (!owner || !IsWindowVisible(owner)) return;
     POINT pt;
     if (at) pt = *at; else GetCursorPos(&pt);
-    TrackPopupMenu(m->hmenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_LEFTBUTTON,
-                   pt.x, pt.y, 0, owner, NULL);
+    SetForegroundWindow(owner);   // or a click elsewhere does not dismiss it
+    UINT id = (UINT)TrackPopupMenu(m->hmenu,
+                                   TPM_LEFTALIGN | TPM_TOPALIGN | TPM_LEFTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                                   pt.x, pt.y, 0, owner, NULL);
+    PostMessageW(owner, WM_NULL, 0, 0);
+    if (id != 0) menu_dispatch_command(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -15054,6 +15378,124 @@ static GpFontFamily* gdip_resolve_family(const char* stack) {
     return NULL;
 }
 
+/* A run's advance as CV_FILL_TEXT draws it: the same family, size, format and
+   hint. GenericTypographic leaves trailing spaces out of a measurement unless
+   it is asked for them, and the pen does move over them, so a copy of it asks.
+   The Graphics is on a 1x1 bitmap, kept: measuring needs no window. */
+__declspec(dllimport) int __stdcall GdipMeasureString(GpGraphics* g,
+    const unsigned short* str, int length, const GpFont* font, const GpRectF* layout,
+    const GpStringFormat* format, GpRectF* box, int* chars, int* lines);
+__declspec(dllimport) int __stdcall GdipCloneStringFormat(const GpStringFormat* format,
+                                                          GpStringFormat** copy);
+__declspec(dllimport) int __stdcall GdipGetStringFormatFlags(const GpStringFormat* format, int* flags);
+__declspec(dllimport) int __stdcall GdipSetStringFormatFlags(GpStringFormat* format, int flags);
+#define GDIP_FORMAT_MEASURE_TRAILING 0x800
+double aether_ui_canvas_text_width_impl(double font_size, const char* text,
+                                        int font_flags, const char* font_family) {
+    (void)font_flags;   /* the draw takes no weight, slant or pitch from them either */
+    if (!text || !text[0] || font_size <= 0) return 0.0;
+    static GpGraphics* g = NULL;
+    static GpStringFormat* fmt = NULL;
+    if (!g) {
+        ensure_gdiplus();
+        void* bmp = NULL;
+        if (GdipCreateBitmapFromScan0(1, 1, 0, GDIP_FMT_32BPP_ARGB, NULL, &bmp) != 0 || !bmp) return 0.0;
+        if (GdipGetImageGraphicsContext(bmp, &g) != 0 || !g) { g = NULL; GdipDisposeImage(bmp); return 0.0; }
+        GdipSetTextRenderingHint(g, GDIP_TEXT_ANTIALIAS);
+        GpStringFormat* plain = NULL;
+        if (GdipStringFormatGetGenericTypographic(&plain) == 0 && plain &&
+            GdipCloneStringFormat(plain, &fmt) == 0 && fmt) {
+            int flags = 0;
+            GdipGetStringFormatFlags(fmt, &flags);
+            GdipSetStringFormatFlags(fmt, flags | GDIP_FORMAT_MEASURE_TRAILING);
+        }
+    }
+    double out = 0.0;
+    GpFontFamily* fam = gdip_resolve_family(font_family);
+    if (!fam) return 0.0;
+    GpFont* font = NULL;
+    if (GdipCreateFont(fam, (float)font_size, GDIP_FONTSTYLE_REGULAR, GDIP_UNIT_PIXEL, &font) == 0 && font) {
+        wchar_t* w = utf8_to_wide(text);
+        GpRectF layout = {0, 0, 0, 0}, box = {0, 0, 0, 0};
+        if (w && GdipMeasureString(g, (const unsigned short*)w, -1, font, &layout, fmt, &box, NULL, NULL) == 0)
+            out = box.Width;
+        GdipDeleteFont(font);
+    }
+    GdipDeleteFontFamily(fam);
+    return out;
+}
+
+/* The file behind a family: DirectWrite's to say (GDI+ and GDI have no call
+   for it), for the family the canvas would draw in. dwrite.dll is loaded when
+   first asked for, so nothing more is linked. */
+__declspec(dllimport) int __stdcall GdipGetFamilyName(const GpFontFamily* family,
+                                                      wchar_t* name, unsigned short lang);
+static void w32_font_face_file(IDWriteFontFace* face, char* out, int cap, int* face_index) {
+    UINT32 n = 1;
+    IDWriteFontFile* file = NULL;
+    IDWriteFontFileLoader* loader = NULL;
+    IDWriteLocalFontFileLoader* local = NULL;
+    const void* key = NULL;
+    UINT32 key_size = 0;
+    wchar_t path[1024];
+    if (SUCCEEDED(IDWriteFontFace_GetFiles(face, &n, &file)) && file &&
+        SUCCEEDED(IDWriteFontFile_GetReferenceKey(file, &key, &key_size)) &&
+        SUCCEEDED(IDWriteFontFile_GetLoader(file, &loader)) && loader &&
+        SUCCEEDED(IDWriteFontFileLoader_QueryInterface(loader, &IID_IDWriteLocalFontFileLoader,
+                                                       (void**)&local)) && local &&
+        SUCCEEDED(IDWriteLocalFontFileLoader_GetFilePathFromKey(local, key, key_size, path, 1024)) &&
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, out, cap, NULL, NULL) > 0) {
+        *face_index = (int)IDWriteFontFace_GetIndex(face);
+    } else {
+        out[0] = 0;
+    }
+    if (local) IDWriteLocalFontFileLoader_Release(local);
+    if (loader) IDWriteFontFileLoader_Release(loader);
+    if (file) IDWriteFontFile_Release(file);
+}
+
+const char* aether_ui_font_file_impl(const char* font_family, int font_flags,
+                                     int* face_index) {
+    static char out[3072];
+    static IDWriteGdiInterop* gdi = NULL;
+    static int tried = 0;
+    out[0] = 0;
+    *face_index = 0;
+    if (!tried) {
+        tried = 1;
+        typedef HRESULT (WINAPI *CreateFactory)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+        HMODULE m = LoadLibraryW(L"dwrite.dll");
+        CreateFactory make = m ? (CreateFactory)(void*)GetProcAddress(m, "DWriteCreateFactory") : NULL;
+        IDWriteFactory* f = NULL;
+        if (make && SUCCEEDED(make(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown**)&f)) && f) {
+            if (FAILED(IDWriteFactory_GetGdiInterop(f, &gdi))) gdi = NULL;
+            IDWriteFactory_Release(f);
+        }
+    }
+    if (!gdi) return out;
+    ensure_gdiplus();
+    if ((!font_family || !font_family[0]) && (font_flags & 1)) font_family = "monospace";
+    GpFontFamily* fam = gdip_resolve_family(font_family);
+    if (!fam) return out;
+    LOGFONTW lf;
+    memset(&lf, 0, sizeof lf);
+    lf.lfHeight = -16;
+    lf.lfWeight = (font_flags & 2) ? FW_BOLD : FW_NORMAL;
+    lf.lfItalic = (font_flags & 4) ? 1 : 0;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    int named = GdipGetFamilyName(fam, lf.lfFaceName, 0) == 0;   /* LF_FACESIZE (32) characters, as here */
+    GdipDeleteFontFamily(fam);
+    if (!named) return out;
+    IDWriteFont* font = NULL;
+    IDWriteFontFace* face = NULL;
+    if (SUCCEEDED(IDWriteGdiInterop_CreateFontFromLOGFONT(gdi, &lf, &font)) && font &&
+        SUCCEEDED(IDWriteFont_CreateFontFace(font, &face)) && face)
+        w32_font_face_file(face, out, sizeof out, face_index);
+    if (face) IDWriteFontFace_Release(face);
+    if (font) IDWriteFont_Release(font);
+    return out;
+}
+
 /* The dot a zero-length stroke's cap paints (see the CV_STROKE path assembly
    below): a disc for a round cap, a square for a square one, nothing for butt. */
 static void w32_gdip_cap_dot(GpGraphics* g, CanvasCmd* cmd, int x, int y, float w) {
@@ -16860,7 +17302,14 @@ static LRESULT CALLBACK canvas_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     int y = (int)(short)HIWORD(lp);
                     ((void(*)(void*, double, double))cv->on_right_click->fn)(
                         cv->on_right_click->env, (double)x, (double)y);
-                    return 0;
+                    // Not the end of it: the canvas's WIDGET may have an
+                    // on_secondary_click or a context menu of its own, which
+                    // wait on the WM_CONTEXTMENU DefWindowProc makes of this
+                    // message. An AeVG scene always has a right-click hook
+                    // (vg.live), so returning here left every such canvas's
+                    // on_secondary_click deaf to a real right click, while
+                    // the driver, which calls the closure, passed. GTK4 tells
+                    // both too.
                 }
             }
             break;
@@ -17851,6 +18300,19 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
             // (result 3 = "no such handler wired", so a spec can tell a missed
             // click from an unwired canvas).
             ctx->result = 3;
+            if (ctx->action == AETHER_DRV_CANVAS_RIGHT_CLICK && aether_ui_driver_real_events_now
+                && ctx->handle >= 1 && ctx->handle <= canvas_count && canvases[ctx->handle - 1].hwnd) {
+                /* ?real=1: the button's release as Windows sends it, so what
+                   follows it follows too: the canvas's own hook, then the
+                   WM_CONTEXTMENU its widget's on_secondary_click and context
+                   menu wait on. Calling the closure tested neither. */
+                Canvas* cv = &canvases[ctx->handle - 1];
+                SendMessageW(cv->hwnd, WM_RBUTTONUP, 0,
+                             MAKELPARAM((WORD)(int)ctx->dval, (WORD)(int)ctx->dval2));
+                ctx->result = 0;
+                ctx->done = 1;
+                return 0;
+            }
             if (ctx->handle >= 1 && ctx->handle <= canvas_count
                 && aether_ui_driver_real_events_now
                 && (ctx->action == AETHER_DRV_CANVAS_KEY
@@ -18208,9 +18670,9 @@ static LRESULT CALLBACK driver_host_proc(HWND hwnd, UINT msg,
                     ctx->result = 3; ctx->done = 1; return 0;
                 }
                 w32_drag_call(w->on_drag, 0, ctx->dval, ctx->dval2);
-                w32_drag_call(w->on_drag, 1, ctx->ival / 2.0, ctx->ival2 / 2.0);
-                w32_drag_call(w->on_drag, 1, (double)ctx->ival, (double)ctx->ival2);
-                w32_drag_call(w->on_drag, 2, (double)ctx->ival, (double)ctx->ival2);
+                w32_drag_call(w->on_drag, 1, ctx->dval3 / 2.0, ctx->dval4 / 2.0);
+                w32_drag_call(w->on_drag, 1, ctx->dval3, ctx->dval4);
+                w32_drag_call(w->on_drag, 2, ctx->dval3, ctx->dval4);
                 break;
             case AETHER_DRV_SUBMIT:
                 // Return in a field, posted so it travels the message loop's
@@ -18586,6 +19048,9 @@ static const AetherDriverHooks win32_driver_hooks = {
 
 static int test_server_started = 0;
 void aether_ui_enable_test_server_impl(int port, int root_handle) {
+    // A build with no driver in it is not under remote control: no banner,
+    // and nothing to start, whatever the environment says.
+    if (!aether_ui_test_server_linked()) return;
     // Idempotent — the env auto-start and an explicit app call must not
     // stack a second banner (seen as duplicate "Under Remote Control").
     if (test_server_started) return;

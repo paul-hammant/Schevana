@@ -28,6 +28,7 @@
 #include "aether_ui_a11y_announce.h"   // the last announcement each widget made (a11y_announce)
 #include "aether_ui_keynames.h"       // a typed character -> its GDK key name
 #include "aether_ui_focus_watch.h"    // on_focus_change
+#include "aether_ui_fontfile.h"       // aeui_ct_font_file
 #include <stdint.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -1556,6 +1557,14 @@ void aether_ui_text_set_truncate(int handle, int mode) {
     // AppKit only ellipsizes when the text is allowed to run past the box.
     // A wrapped label keeps its line budget; a single-line one gets 1.
     if (mode != 0 && !aether_ui_text_get_wrap(handle)) [tf setMaximumNumberOfLines:1];
+    // Cut short is what it is to be when there is no room, so its text does
+    // not hold the window open or widen it: below the window's own size (500)
+    // and the size it was opened at (495), above a row's fill (490). At
+    // AppKit's 750 a status line with a long path in it took a 964 px window
+    // to 2391. An ellipsized GTK label asks for no room either.
+    [tf setContentCompressionResistancePriority:mode != 0 ? NSLayoutPriorityWindowSizeStayPut - 6
+                                                          : NSLayoutPriorityDefaultHigh
+                                 forOrientation:NSLayoutConstraintOrientationHorizontal];
     aeui_label_redecorate(tf);
     [tf setNeedsDisplay:YES];
 }
@@ -2953,8 +2962,143 @@ static void aeui_floor_size(NSView* v, const char* key, int px, int vertical) {
     [root layoutSubtreeIfNeeded];
 }
 
+// A pane is the size its split view gives it, and does not hold the split
+// view to its content (see the NSSplitView branch of add_child). Across the
+// divider that left a size asked for inside a pane with nowhere to come
+// from: a canvas in a tab panel beside the page, set 95 taller, grew by the
+// 6 pt the pane happened to have spare, where GtkPaned's minimum is its
+// taller child's and the window grows. So when a size is pinned inside a
+// pane, the split view is given a floor across its divider: the most either
+// pane's content needs. Not along the divider's axis, where the panes share
+// what there is.
+// A pane's own size ACROSS the divider is the least it may be, not what it
+// must be. NSSplitView pins a pane's top and bottom (side by side) to its
+// own, so a canvas that is a pane and was given style_height(300) held the
+// whole split view at exactly 300, whatever its other pane needed; GtkPaned
+// takes a child's size request as its minimum and gives it the pane.
+static void aeui_pane_cross_min(NSView* pane) {
+    if (![[pane superview] isKindOfClass:[NSSplitView class]]) return;
+    BOOL side_by_side = [(NSSplitView*)[pane superview] isVertical];
+    NSLayoutAttribute attr = side_by_side ? NSLayoutAttributeHeight : NSLayoutAttributeWidth;
+    NSString* ident = side_by_side ? @"aeui-height" : @"aeui-width";
+    for (NSLayoutConstraint* c in [[pane constraints] copy]) {
+        if (c.firstItem != pane || c.firstAttribute != attr || c.secondItem != nil
+            || c.relation != NSLayoutRelationEqual || ![[c identifier] isEqualToString:ident]) continue;
+        NSLayoutConstraint* least = side_by_side
+            ? [[pane heightAnchor] constraintGreaterThanOrEqualToConstant:c.constant]
+            : [[pane widthAnchor]  constraintGreaterThanOrEqualToConstant:c.constant];
+        [least setIdentifier:ident];
+        c.active = NO;
+        least.active = YES;
+    }
+}
+
+static void aeui_split_floor(NSSplitView* sv) {
+    BOOL side_by_side = [sv isVertical];
+    CGFloat need = 0;
+    for (NSView* pane in [sv subviews]) {
+        if ([pane isHidden]) continue;
+        // What its content needs, not what it has: a pane's frame is held
+        // by constraints made of its autoresizing mask, and its fitting
+        // size with those on is that frame.
+        BOOL framed = [pane translatesAutoresizingMaskIntoConstraints];
+        if (framed) [pane setTranslatesAutoresizingMaskIntoConstraints:NO];
+        NSSize f = [pane fittingSize];
+        if (framed) [pane setTranslatesAutoresizingMaskIntoConstraints:YES];
+        CGFloat n = side_by_side ? f.height : f.width;
+        if (n > need) need = n;
+    }
+    NSLayoutConstraint* c = objc_getAssociatedObject(sv, "aeui_split_floor");
+    if (c) {
+        c.constant = need;
+    } else {
+        c = side_by_side
+            ? [[sv heightAnchor] constraintGreaterThanOrEqualToConstant:need]
+            : [[sv widthAnchor]  constraintGreaterThanOrEqualToConstant:need];
+        c.priority = NSLayoutPriorityDefaultHigh;   /* 750: over the window's stay-put, under a pin */
+        [c setIdentifier:@"aeui-split-floor"];
+        c.active = YES;
+        objc_setAssociatedObject(sv, "aeui_split_floor", c, OBJC_ASSOCIATION_RETAIN);
+    }
+}
+
+// Split views whose floor is to be worked out again, all of them at once at
+// the end of this turn of the run loop. A floor is the fitting size of both
+// whole panes and then a layout, so doing it at each size set made building
+// a page of n sized rows in a pane n solves of a page of up to n rows: a long
+// Markdown page in Grove ran for half an hour.
+static NSHashTable* aeui_floor_dirty = nil;   /* weak */
+static BOOL aeui_floor_queued = NO;
+
+static void aeui_split_floors_flush(void) {
+    aeui_floor_queued = NO;
+    NSArray* all = [aeui_floor_dirty allObjects];
+    [aeui_floor_dirty removeAllObjects];
+    NSMutableSet* wins = [NSMutableSet set];
+    for (NSSplitView* sv in all) {
+        if (![sv window]) continue;
+        for (NSView* pane in [sv subviews]) aeui_pane_cross_min(pane);
+        aeui_split_floor(sv);
+        [wins addObject:[sv window]];
+    }
+    for (NSWindow* win in wins) {
+        [[win contentView] layoutSubtreeIfNeeded];
+        // The window's body is held to the window, not the window to its body,
+        // so a floor the body cannot meet is met by the window growing by what
+        // is short, as a GTK window grows to its content's minimum. Its top
+        // left stays where it is.
+        CGFloat more_w = 0, more_h = 0;
+        for (NSSplitView* sv in all) {
+            if ([sv window] != win) continue;
+            NSLayoutConstraint* c = objc_getAssociatedObject(sv, "aeui_split_floor");
+            if (!c) continue;
+            CGFloat short_by = c.constant - ([sv isVertical] ? sv.frame.size.height : sv.frame.size.width);
+            if ([sv isVertical]) { if (short_by > more_h) more_h = short_by; }
+            else if (short_by > more_w) more_w = short_by;
+        }
+        if (more_w > 0.5 || more_h > 0.5) {
+            NSRect f = [win frame];
+            f.size.width += ceil(more_w);
+            f.size.height += ceil(more_h);
+            f.origin.y -= ceil(more_h);
+            [win setFrame:f display:YES];
+            [[win contentView] layoutSubtreeIfNeeded];
+        }
+    }
+}
+
+// The split views `v` is in a pane of are to have their floors again: a size
+// inside the pane was changed while the window is up. Only those the size is
+// ACROSS the divider of (a height, for panes side by side), and none beyond a
+// scroll view: what scrolls pushes nothing out.
+static void aeui_split_floors_above(NSView* v, int vertical) {
+    aeui_pane_cross_min(v);
+    if (![v window]) return;
+    for (NSView* a = v; [a superview]; a = [a superview]) {
+        NSView* up = [a superview];
+        if ([up isKindOfClass:[NSScrollView class]]) break;
+        if (![up isKindOfClass:[NSSplitView class]] || [(NSSplitView*)up isVertical] != (vertical != 0)) continue;
+        if (!aeui_floor_dirty) aeui_floor_dirty = [NSHashTable weakObjectsHashTable];
+        [aeui_floor_dirty addObject:up];
+        if (!aeui_floor_queued) {
+            aeui_floor_queued = YES;
+            // The main queue, so it is done before the driver's next request.
+            dispatch_async(dispatch_get_main_queue(), ^{ aeui_split_floors_flush(); });
+        }
+    }
+}
+
+// The 80 a textarea is created with is what it opens at, not a floor under a
+// height it is given.
+static void aeui_textarea_floor_off(NSView* v, int height) {
+    if (height <= 0 || ![v isKindOfClass:[NSScrollView class]]) return;
+    for (NSLayoutConstraint* c in [v constraints])
+        if ([c.identifier isEqualToString:@"aeui-textarea-opens"]) c.constant = MIN(height, 80);
+}
+
 static void aeui_pin_size(NSView* v, const char* key, int px, int vertical) {
     if (!v) return;
+    if (vertical) aeui_textarea_floor_off(v, px);
     NSLayoutConstraint* c = objc_getAssociatedObject(v, key);
     if (c) {
         c.constant = (CGFloat)px;
@@ -2970,6 +3114,7 @@ static void aeui_pin_size(NSView* v, const char* key, int px, int vertical) {
     [v setNeedsLayout:YES];
     NSView* root = [v superview] ?: v;
     [root layoutSubtreeIfNeeded];
+    aeui_split_floors_above(v, vertical);
 }
 
 void aether_ui_set_width_impl(int handle, int px) {
@@ -4438,7 +4583,9 @@ int aether_ui_textarea_create(const char* placeholder, void* boxed_closure) {
     [scrollView setHasHorizontalScroller:NO];
     [scrollView setBorderType:NSBezelBorder];
     [scrollView setTranslatesAutoresizingMaskIntoConstraints:NO];
-    [scrollView.heightAnchor constraintGreaterThanOrEqualToConstant:80].active = YES;
+    NSLayoutConstraint* opens = [scrollView.heightAnchor constraintGreaterThanOrEqualToConstant:80];
+    opens.identifier = @"aeui-textarea-opens";
+    opens.active = YES;
 
     if (boxed_closure) {
         AetherTextViewDelegate* d = [[AetherTextViewDelegate alloc] init];
@@ -5863,17 +6010,19 @@ void aether_ui_set_width(int handle, int width) {
                     && widget_weights[handle - 1] > 0);
     if (weighted) {
         NSLayoutConstraint* old = aeui_own_size(v, NSLayoutAttributeWidth, @"aeui-flexmin");
-        if (old) { old.constant = width; return; }
+        if (old) { if (old.constant != width) { old.constant = width; aeui_split_floors_above(v, 0); } return; }
         NSLayoutConstraint* mn =
             [v.widthAnchor constraintGreaterThanOrEqualToConstant:width];
         [mn setIdentifier:@"aeui-flexmin"];
         mn.active = YES;
+        aeui_split_floors_above(v, 0);
     } else {
         NSLayoutConstraint* old = aeui_own_size(v, NSLayoutAttributeWidth, @"aeui-width");
-        if (old) { old.constant = width; return; }
+        if (old) { if (old.constant != width) { old.constant = width; aeui_split_floors_above(v, 0); } return; }
         NSLayoutConstraint* eq = [v.widthAnchor constraintEqualToConstant:width];
         [eq setIdentifier:@"aeui-width"];
         eq.active = YES;
+        aeui_split_floors_above(v, 0);
     }
 }
 
@@ -5881,11 +6030,13 @@ void aether_ui_set_height(int handle, int height) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
     if (!v) return;
     [v setTranslatesAutoresizingMaskIntoConstraints:NO];
+    aeui_textarea_floor_off(v, height);
     NSLayoutConstraint* old = aeui_own_size(v, NSLayoutAttributeHeight, @"aeui-height");
-    if (old) { old.constant = height; return; }
+    if (old) { if (old.constant != height) { old.constant = height; aeui_split_floors_above(v, 1); } return; }
     NSLayoutConstraint* eq = [v.heightAnchor constraintEqualToConstant:height];
     [eq setIdentifier:@"aeui-height"];
     eq.active = YES;
+    aeui_split_floors_above(v, 1);
 }
 
 // Implicit-transition lookups — defined with apply_css, which records them.
@@ -10448,13 +10599,13 @@ static NSFont* aeui_metrics_font(double size) {
     return [NSFont systemFontOfSize:(size > 0 ? size : 16.0)];
 }
 
-double aether_ui_text_measure(double size, const char* text) {
+static double aeui_font_advance(NSFont* font, const char* text) {
     if (!text || !text[0]) return 0.0;
     NSString* s = [NSString stringWithUTF8String:text];
     if (!s) return 0.0;
     NSAttributedString* as = [[NSAttributedString alloc]
         initWithString:s
-            attributes:@{ NSFontAttributeName: aeui_metrics_font(size) }];
+            attributes:@{ NSFontAttributeName: font }];
     CTLineRef line = CTLineCreateWithAttributedString(
         (__bridge CFAttributedStringRef)as);
     if (!line) return 0.0;
@@ -10464,6 +10615,29 @@ double aether_ui_text_measure(double size, const char* text) {
     double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
     CFRelease(line);
     return w;
+}
+
+double aether_ui_text_measure(double size, const char* text) {
+    return aeui_font_advance(aeui_metrics_font(size), text);
+}
+
+// In the face CANVAS_FILL_TEXT draws with. That draw takes no weight, slant
+// or pitch from the flags (the family alone picks the face), so neither does
+// this.
+double aether_ui_canvas_text_width_impl(double font_size, const char* text,
+                                        int font_flags, const char* font_family) {
+    (void)font_flags;
+    if (font_size <= 0) return 0.0;
+    return aeui_font_advance(aeui_resolve_font(font_size, font_family), text);
+}
+
+const char* aether_ui_font_file_impl(const char* font_family, int font_flags,
+                                     int* face_index) {
+    if ((!font_family || !font_family[0]) && (font_flags & 1)) font_family = "monospace";
+    @autoreleasepool {   // may be asked for off the main thread
+        return aeui_ct_font_file((__bridge CTFontRef)aeui_resolve_font(16.0, font_family),
+                                 font_flags, face_index);
+    }
 }
 
 double aether_ui_font_ascent(double size) {
@@ -11763,6 +11937,7 @@ void aether_ui_widget_add_child_ctx(void* parent_ctx, int child_handle) {
         // to its panes; both panes alike, so they still share a resize, and
         // split_set_position's pin (751) still outranks it.
         [sv setHoldingPriority:149 forSubviewAtIndex:(NSInteger)[[sv subviews] count] - 1];
+        aeui_pane_cross_min(child);   // a size it was given before it was a pane
         return;
     }
 
@@ -13034,6 +13209,9 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
             break;
         case AETHER_DRV_DRAG: {
             // A press, two moves and a release through on_drag's closure.
+            // Laid out first: a row rebuilt by the last drag has children with
+            // no place yet, and a person drags what is on the screen.
+            [[v window] layoutIfNeeded];
             NSValue* nv = v ? objc_getAssociatedObject(v, "aeui_wdrag") : nil;
             AeClosure* c = nv ? (AeClosure*)[nv pointerValue] : NULL;
             if (!c) {
@@ -13046,9 +13224,9 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
                 ctx->result = 3; return;
             }
             aeui_drag_call(c, 0, ctx->dval, ctx->dval2);
-            aeui_drag_call(c, 1, ctx->ival / 2.0, ctx->ival2 / 2.0);
-            aeui_drag_call(c, 1, (double)ctx->ival, (double)ctx->ival2);
-            aeui_drag_call(c, 2, (double)ctx->ival, (double)ctx->ival2);
+            aeui_drag_call(c, 1, ctx->dval3 / 2.0, ctx->dval4 / 2.0);
+            aeui_drag_call(c, 1, ctx->dval3, ctx->dval4);
+            aeui_drag_call(c, 2, ctx->dval3, ctx->dval4);
             ctx->result = 0;
             return;
         }
@@ -13480,6 +13658,9 @@ static void inject_remote_control_banner(int root_handle) {
 
 static int test_server_started = 0;
 void aether_ui_enable_test_server_impl(int port, int root_handle) {
+    // A build with no driver in it is not under remote control: no banner,
+    // and nothing to start, whatever the environment says.
+    if (!aether_ui_test_server_linked()) return;
     // Idempotent: the env auto-start and an explicit app call must not stack
     // a second banner (it shows up as a duplicate "Under Remote Control").
     if (test_server_started) return;

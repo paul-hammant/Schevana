@@ -94,6 +94,7 @@
 #include "aether_ui_a11y_grid.h"     // the grid a11y side-store (data-grid.md phase 5)
 #include "aether_ui_a11y_announce.h"   // the last announcement each widget made (a11y_announce)
 #include "aether_ui_focus_watch.h"   // on_focus_change
+#include "aether_ui_fontfile.h"      // aeui_ct_font_file
 
 // ---------------------------------------------------------------------------
 // Closure struct — must match Aether codegen's _AeClosure layout (identical to
@@ -4889,6 +4890,25 @@ double aether_ui_text_measure(double size, const char* text) {
         NSFontAttributeName: aeui_metrics_font(size)
     }].width;
 }
+// In the face CANVAS_FILL_TEXT draws with; as there, the family alone picks it.
+double aether_ui_canvas_text_width_impl(double font_size, const char* text,
+                                        int font_flags, const char* font_family) {
+    (void)font_flags;
+    if (!text || !text[0] || font_size <= 0) return 0.0;
+    NSString* s = [NSString stringWithUTF8String:text];
+    if (!s) return 0.0;
+    return (double)[s sizeWithAttributes:@{
+        NSFontAttributeName: aeui_resolve_font(font_size, font_family)
+    }].width;
+}
+const char* aether_ui_font_file_impl(const char* font_family, int font_flags,
+                                     int* face_index) {
+    if ((!font_family || !font_family[0]) && (font_flags & 1)) font_family = "monospace";
+    @autoreleasepool {   // may be asked for off the main thread
+        return aeui_ct_font_file((__bridge CTFontRef)aeui_resolve_font(16.0, font_family),
+                                 font_flags, face_index);
+    }
+}
 double aether_ui_font_ascent(double size)  { return (double)[aeui_metrics_font(size) ascender]; }
 double aether_ui_font_descent(double size) { return (double)-[aeui_metrics_font(size) descender]; }
 double aether_ui_font_height(double size)  { return (double)[aeui_metrics_font(size) lineHeight]; }
@@ -6347,8 +6367,12 @@ static void aeui_drag_call(AeClosure* c, int phase, double x, double y) {
             aeui_drag_call(g.closure, 1, t.x, t.y);
             break;
         case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
             aeui_drag_call(g.closure, 2, t.x, t.y);
+            break;
+        case UIGestureRecognizerStateCancelled:   // a call coming in, the system's own gesture
+            aether_ui_drag_end_called_off(1);
+            aeui_drag_call(g.closure, 2, t.x, t.y);
+            aether_ui_drag_end_called_off(0);
             break;
         default:
             break;
@@ -9309,9 +9333,9 @@ static void driver_perform(AetherDriverActionCtx* ctx) {
                 ctx->result = 3; return;
             }
             aeui_drag_call(c, 0, ctx->dval, ctx->dval2);
-            aeui_drag_call(c, 1, ctx->ival / 2.0, ctx->ival2 / 2.0);
-            aeui_drag_call(c, 1, (double)ctx->ival, (double)ctx->ival2);
-            aeui_drag_call(c, 2, (double)ctx->ival, (double)ctx->ival2);
+            aeui_drag_call(c, 1, ctx->dval3 / 2.0, ctx->dval4 / 2.0);
+            aeui_drag_call(c, 1, ctx->dval3, ctx->dval4);
+            aeui_drag_call(c, 2, ctx->dval3, ctx->dval4);
             break;
         }
         case AETHER_DRV_SUBMIT: {
@@ -9390,6 +9414,9 @@ static void aeui_inject_banner(int root_handle) {
 
 static int uikit_test_server_started = 0;
 void aether_ui_enable_test_server_impl(int port, int root_handle) {
+    // A build with no driver in it is not under remote control: no banner,
+    // and nothing to start, whatever the environment says.
+    if (!aether_ui_test_server_linked()) return;
     if (uikit_test_server_started) return;   // idempotent (env + explicit call)
     uikit_test_server_started = 1;
     if ([NSThread isMainThread]) aeui_inject_banner(root_handle);

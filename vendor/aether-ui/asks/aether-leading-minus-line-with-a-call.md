@@ -1,5 +1,8 @@
 # A line that starts with `-` and has a call in it is still silently a statement
 
+**RESOLVED in Aether 0.1038.0** (#4238): the program below is refused with
+E0702. (0.1034.0 still printed 6.)
+
 For Aether. Found 2026-12-25 in aether-ui's `vg/backend/pixels.ae`; Aether
 0.1027.0 and 0.1029.0 both.
 

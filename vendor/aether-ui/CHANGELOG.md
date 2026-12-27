@@ -9,6 +9,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The SVG loader draws masks, and clips and blurs on anything**: `mask`,
+  `clip-path` and a `filter` that only blurs, on an `<image>`, a `<g>`, a
+  `<use>` or a shape, one inside another. They were read for a few shapes and
+  passed over elsewhere. A clip may be made of `<use>`s, what a drawing refers
+  to may be defined after it, and a stylesheet inside `<defs>` is read. The
+  selectors `>`, `+` and `:first-child` are still not.
+
+- **AeVG's own renderer draws text in the system's own fonts**, whatever they
+  are, where it knew a fixed list of places for DejaVu, Arial, Times and a few
+  more. New in the backend ABI, on all five backends:
+  `aether_ui_font_file_impl(family, flags, &face_index)`, the file (and the
+  face in it, for a `.ttc`) a font-family stack is drawn from, from fontconfig,
+  CoreText, DirectWrite or Android's font matcher. Nothing more is linked. The
+  old list is still there for a file std.truetype cannot read (an `.otf`), and
+  for a bold that exists only as a setting of a variable font. `text_path`
+  type falls back to the system's face too, so a phone has outlines.
+- **AeVG's own renderer finds a text's face by the names in its
+  `font-family`**, the first one the machine can answer (`vg.text_face`):
+  Arial, Helvetica, Times, Courier and Georgia, or on Linux the TrueType faces
+  that stand in for them. It took only the kind of face from the list, so
+  "sans-serif, Courier" was monospace. Fonts with CFF outlines (.otf) are
+  read when built with Aether 0.1036.0 or later.
+- **228 of the W3C's own SVG 1.1 tests, in `vg/test/w3c-svg11-testsuite`**
+  (W3C's files under W3C's licences, unmodified; see its LICENSE.md). vg's
+  rasteriser is scored on each against librsvg and `ci.sh` holds each to its
+  score. They replace the 14 styling tests that were here and a set of 208
+  drawings kept in another project, which the comparison script no longer
+  looks for.
+- **`apps/svg_bake`: an SVG baked into Aether source that needs only ae2d.**
+  The SVG is read by AeVG's loader into scene records and written out by
+  `ae2d.scenecode` as a module whose one function appends the picture to any
+  ae2d scene, under any transform. A program with no SVG loader and no
+  toolkit (a game on ae3d) then draws it; the loader stays here. Text and
+  embedded pictures are not carried, and the tool says how many items it
+  left out. ae2d's `tests/gpl/tiger.ae` (the Ghostscript tiger, 305 records)
+  was made with it.
+- **`GET /system` names the toolkit** (`"toolkit":"win32"`, `gtk4`, `appkit`,
+  `uikit`, `android`), for a spec that holds one backend to its own event
+  path. `examples/canvasover_demo` and its spec: a menu bar, a popup of
+  buttons, a card of fields and a secondary click over AeVG scenes in a split
+  view, as a drawing program has them.
+- **AeVG's SVG loader draws `<image>`**: `vg.icon_open`, `load_svg` and
+  everything on them (`ui.svg`, the icons) show an `<image>` whose `href` (or
+  `xlink:href`) is a `data:` URI in base64 or a file's path (`file://` or
+  bare), decoded by the toolkit (PNG, JPEG, GIF, BMP) once and kept with the
+  drawing. `preserveAspectRatio` fits it inside (the default), stretches it
+  (`none`) or covers the box (`slice`), centred; `image-rendering`,
+  `opacity`, `transform` and a missing `width`/`height` (the picture's own
+  size) are honoured. Nothing is fetched: an http(s) href draws nothing, as
+  does anything that is not a picture, and the rest of the drawing is drawn.
+  The drawing code for a raster element moved from `vg/module.ae` to
+  `vg/grammar/raster.ae`, which `vg.image` and the loader share. Not yet: a
+  `clip-path` or filter on the image, an alignment other than the middle, and
+  the transpiler. `vg/test/test_loader.ae`. (RexxAE's Draw asked.)
+- **`drag_cancelled()`**: in an `on_drag` callback's phase 2, 1 when the drag
+  was called off and not let go: a second finger coming down on a touch
+  screen (GTK4), the toolkit taking the touch away (GTK4's `cancel`, UIKit's
+  cancelled pan, Android's `ACTION_CANCEL`), or the mouse capture lost to a
+  dialog or Alt+Tab (Win32). Every drag that begins ends with one phase 2, as
+  before, so no existing handler changes; one that commits on release can now
+  leave a called-off drag undone. On GTK4 a touch taken away used to end the
+  drag with no phase 2 at all. (RexxAE's Draw asked.)
 - **Dashed strokes in AeVG**: `dash("6 3")` and `dash_offset(2.0)` in a
   shape's block (`vg.dash(node, "6 3")` by handle), and SVG's
   `stroke-dasharray` and `stroke-dashoffset` in the loader, the transpiler
@@ -31,15 +93,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On macOS the main menu goes back to the bare application menu, which the
   system always shows. (RexxAE's Draw asked.)
 
-- **A GPU consumer of the scene records** (`vgcore/gpu.ae`), built to be
+- **A GPU consumer of the scene records** (`deps/ae2d/ae2d/gpu.ae`), built to be
   run like the format it reads. It turns a scene into instances, one quad
-  each, and asks nine operations of a device: `vgcore.gl` is that device on
+  each, and asks nine operations of a device: `ae2d.gl` is that device on
   OpenGL 3.3 core or ES 3.0, in a context the host has current, and
-  `vgcore.gpusoft` is it in plain memory, for a machine with no GPU and as
+  `ae2d.gpusoft` is it in plain memory, for a machine with no GPU and as
   the statement of what the shader works out. Rectangles (rounded or not),
   discs and rings are worked out in the shader, so one that moves, turns or
   changes colour costs its 112 bytes; paths, strokes, glyphs, gradients and
-  pictures are tiles drawn by `vgcore.draw` and kept by what they are a
+  pictures are tiles drawn by `ae2d.draw` and kept by what they are a
   picture of, so a frame after the first uploads nothing for what did not
   change shape. One program draws every kind: a run of items is one draw
   call. The device's picture is kept, so a frame is drawn by the scene's
@@ -48,25 +110,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `examples/gpuscene_demo` is a vg picture drawn this way in a `gpuview`.
   On the device in memory it is within 2 in 255 of the CPU's picture where
   tiles are used and within 17 on the curved edges the shader works out;
-  `vgcore/README.md` has the bounds, the numbers (the page at 1600 x 1200
+  `deps/ae2d/README.md` has the bounds, the numbers (the page at 1600 x 1200
   with its tiles kept: 0.49 ms against the CPU's 11.1 on the Mac, 3.6
   against 47.1 on an N100) and what is not written: a backdrop's blur is
   still read back and done on the CPU, and no device but OpenGL exists.
-  `vgcore.scene` gains `scene_shape_hash`, `scene_path_hash` and
-  `scene_paint_hash`; `vgcore.draw` gains `draw_tile` and `draw_clip_tile`;
+  `ae2d.scene` gains `scene_shape_hash`, `scene_path_hash` and
+  `scene_paint_hash`; `ae2d.draw` gains `draw_tile` and `draw_clip_tile`;
   `vg.backend.records` gains `records_glyphs`. vg's canvases are drawn as
   they were.
-- **A scene as records** (`vgcore/scene.ae`), a proposal built to be run:
+- **A scene as records** (`deps/ae2d/ae2d/scene.ae`), a proposal built to be run:
   what to draw held as flat arrays (items of 64 bytes, with transforms,
   paints, clips and resources by index) that several consumers read.
-  `vgcore.draw` draws them on the CPU, whole or only where the scene says it
-  changed; `vgcore.batch` gives the sequence and the runs a GPU would draw;
-  `vgcore.scenedump` prints them. Items are found by id from frame to frame,
+  `ae2d.draw` draws them on the CPU, whole or only where the scene says it
+  changed; `ae2d.batch` gives the sequence and the runs a GPU would draw;
+  `ae2d.scenedump` prints them. Items are found by id from frame to frame,
   the damage is up to 8 rectangles, a group moves by one transform written,
   and `scene_at` finds the item under a point. `vg.backend.records` is a vg
   backend that keeps a scene this way, held byte for byte against
   `vg.backend.pixels`, which is untouched and still what vg draws with.
-  `benchmarks/scene_bench.sh`; the trade-offs are in `vgcore/README.md`.
+  `benchmarks/scene_bench.sh`; the trade-offs are in `deps/ae2d/README.md`.
 
 - **A stall journal**: `ui.stall_watch(over_ms)`, or `AETHER_UI_STALLS=<ms>`
   with the driver, keeps the last 64 pieces of work that held the UI thread
@@ -100,14 +162,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself. `examples/clock_demo` and its spec run both ways.
 - **A live scene drawn by vg's own rasteriser redraws only what a frame
   changes.** Each drawing op's hash and pixel box are held against the frame
-  before (`vgcore.damage`, `pixels_damage_begin`); the rectangle that differs
+  before (`ae2d.damage`, `pixels_damage_begin`); the rectangle that differs
   is cleared and the ops reaching into it drawn again, to the byte what a
   full draw leaves (`test_pixels_property`). `vg_damage_frames(node)` counts
   a scene's frames that changed nothing, a part, everything. The page at
   1600x1200 on the Mac: 12.3 ms in full, 0.11 ms for a frame that changes
   nothing, 1.35 ms with one card recoloured. Scenes with live regions, and
   every scene by the toolkit's canvas, are drawn in full as before.
-- **`vgcore` holds the whole of filling a shape**: `outline` (a polyline's
+- **`ae2d` holds the whole of filling a shape**: `outline` (a polyline's
   fill and stroke, caps and joints), `paint` (one colour, linear and radial
   gradients, a row at a time), `surface` (premultiplied buffers, layers,
   pictures), `blur`, `pixmap` and `damage` beside `cover`, `flatten` and
@@ -154,7 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not yet drawn, and are skipped when every shape has been.
 - **vg's own rasteriser keeps glyphs.** A filled text of ordinary size is put
   down glyph by glyph from masks made once for a face, a size and each quarter
-  of a pixel its pen can sit at (`vgcore.masks`: found by a number, kept in two
+  of a pixel its pen can sit at (`ae2d.masks`: found by a number, kept in two
   generations within 4 MB), in place of outlining and filling every glyph at
   every draw. A page of text at 400x300 is 2.4 times faster on a Mac mini. Its
   baseline now sits on a whole pixel row and each glyph on a quarter of a pixel
@@ -178,7 +240,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept by its element as base64 and decoded on every draw. A page with a few
   cards at 1600x1200 took 42 ms on a Mac mini and takes 19; the pixels are
   the same.
-- **A curve is cut into the chords its size asks for** (`vgcore.flatten`),
+- **A curve is cut into the chords its size asks for** (`ae2d.flatten`),
   on the toolkit's canvas and in vg's own rasteriser alike: a handful for an
   icon, dozens for a curve across a window, none further than a tenth of a
   pixel from the curve. It was 16 for every cubic and 4 for every curve of a
@@ -186,9 +248,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can say how many pixels a backend draws to a unit (`ctx_set_drawn_scale`),
   which the own rasteriser's live scenes do, so a screen of scale 2 gets the
   chords of its pixels.
-- **`vgcore/`: the part of vg that stands by itself**, with nothing of the
+- **`deps/ae2d/ae2d/`: the part of vg that stands by itself**, with nothing of the
   toolkit or of vg's scene in it (`ci.sh` keeps it so). Its first module,
-  `vgcore.cover`, gives each pixel's exact covered area under the nonzero
+  `ae2d.cover`, gives each pixel's exact covered area under the nonzero
   rule: a port of font-zy's rasteriser (MIT, `THIRD_PARTY_LICENSES.md`).
   `vg.backend.pixels` fills with it in place of four sub-scanlines a row:
   strokes two to three times faster, edges exact, and a scene moved by whole
@@ -894,6 +956,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`vgcore/` is now `ae2d`, a package of its own** (`aether-lang-dev/ae2d`),
+  here as the git submodule `deps/ae2d`: the modules are `ae2d.scene`,
+  `ae2d.draw`, `ae2d.gpu` and the rest, with their history. It is a separate
+  repository so that a 3D engine can draw the same scenes without depending
+  on this toolkit, and this toolkit never depends on an engine.
+  **What a project built on aether-ui does:** `git submodule update --init`
+  in its aether-ui checkout, and add ae2d's root to the module path wherever
+  it gives aether-ui's: `--lib <aether-ui> --lib <aether-ui>/deps/ae2d`, or in
+  its own `aether.toml` `[dependencies]` and `[patch]` as aether-ui's has
+  them (a dependency's manifest does not reach its consumer, aether#2335).
+  `build.sh` adds it itself. Anything that imported `vgcore.x` imports
+  `ae2d.x`; there is no forwarding module.
 - **`vg/backend/gtk.ae` is `vg/backend/canvas.ae`** (`canvas_backend_new`,
   `canvas_backend_canvas_id`, `canvas_backend_redraw`). It was never GTK's
   alone: it is the one adapter from vg to aether-ui's canvas, which each
@@ -991,13 +1065,165 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The driver's `/widgets` stays JSON when a long text is not ASCII.** A
-  widget's text is copied into 1023 bytes, and a copy that ended inside a
-  UTF-8 character went out as it was: the answer was no JSON, and every lookup
-  by a spec found nothing, from the moment a text grew past the cap. The cut
-  character is left out. From Schevana, whose REPL prompts with a λ.
+- **A textarea can be lower than 80** on GTK4 and AppKit. The 80 it opens at
+  was a floor as well, so `set_height(area, 55)` left it 80 high, over what was
+  under it; on GTK4 its scrollbar was a second floor, of 46. A height it is
+  given is now its height. Win32 had it right. GTK4's from the Slint ports;
+  `pinsize_demo` and its spec show it.
+- **The driver's JSON stays JSON when a long text is not ASCII.** A widget's
+  text, accessible name and placeholder, an announcement and a string state are
+  each copied into a buffer, and a copy that ended inside a UTF-8 character went
+  out as it was: `/widgets` was then no JSON, and a spec found no widget at all.
+  The cut character is left out. From Schevana, whose REPL prompts with a λ;
   `textarea_demo` and its spec show it.
+- **Win32, touch mode: a window grows taller as well as wider** for controls
+  that touch mode made bigger; tabs asked for no height of their own.
+- **Win32: no stray marks left under a styled button** that has moved or
+  shrunk; its face was drawn a pixel short on the right and at the bottom.
+- **`/widget/N/drag` keeps the fractions of dx and dy**, on every backend.
+- **GTK4: Escape closes an open menu first**, and the overlay it was popped
+  over only with the next one, when the key comes from the driver.
+- **GTK4: `/screenshot` of a window that is not on a screen
+  (`AETHER_UI_HEADLESS`) has its menu bar and all of its content**; there was
+  a blank strip as high as the bar, and as much missing at the bottom.
+- **macOS: a driven drag lays the window out first**, so one that follows a
+  rebuild at once finds the new children where they will be.
 
+- **AeVG's own renderer draws Courier, Helvetica and Times in the faces Linux
+  has for them**, URW's Nimbus, as every other program there does; it took
+  heavier stand-ins. They are `.otf` files, which Aether 0.1035.0 does not
+  read yet: until one does, the stand-ins stay.
+- `svg-compare-aevg.py` knows where librsvg's picture is not the measure: three
+  drawings that give no frame are given one, a text of no family is "serif" in
+  both, and one W3C test librsvg fails is scored against Firefox.
+- **The SVG converter keeps `fill-rule`**, so a converted drawing keeps its
+  holes: from a shape, its inline style, a group or the root `<svg>`. In vg it
+  is a new word, `fill_rule("evenodd")`, on a shape or on a `g()` for all in it.
+  The editable form also carries the root's own fill and stroke now, and imports
+  `transform`, `text_sized` and `text_anchored`: a drawing that used one of
+  those did not compile. The headless form compiles again too, and
+  `svg-compare-aevg.py --transpile` with it.
+- **AeVG's text is measured in the face it is drawn in.** Text anchored in the
+  middle or at its end, `vg.text_width`, `text_extent`'s width, `ellipsize` and
+  a text's bounds used the toolkit's default face, while the text was drawn in
+  its own family (or a serif face, with none named), so labels stood off centre
+  and fitted ones could overrun. The backends have a new function for it,
+  `aether_ui_canvas_text_width_impl(size, text, flags, family)`: a program that
+  links stubs of the metrics instead of a backend needs one of it too. The
+  driver's `GET /text_extent` takes `family=`.
+- **Trajan's Column has its shading.** 28 blocks were black, their gradients
+  never having been brought over, and the opening in the drum's top was filled.
+  The file now says whose drawing it is (Hk kng, Wikimedia Commons) and that it
+  is under CC BY-SA 3.0, not aether-ui's own licence.
+- **`on_frame` no longer runs twice in a row after the app pauses.** With the
+  app's own thread busy for over 100 ms, the timer that stands in for a stopped
+  display took the display for stopped and delivered a frame, and the display's
+  own came 0 ms after it. It now waits to see whether the display's comes.
+- **Win32: room asked for in a split pane is lent, not taken.** A widget asked
+  to be bigger than its pane moved the divider for good, and took the room
+  from the other pane even where something was pinned there: Vaector's 640
+  canvas was drawn at 632, so its drags landed 1.2% off. The window now grows
+  instead, and once the widget stops asking the divider goes back to where the
+  app or the person put it. (`examples/splitask_demo`.)
+- **AppKit: a label with `text_truncate` no longer widens the window.** Its
+  whole text was the least the window could be: a status line with a long
+  path took a 964 px window to 2391.
+- **A `g()` in a live `vg` scene hands its fill, stroke, linecap, linejoin,
+  dash, class and `transform` on to the shapes inside it, and its
+  `visible_when` shows or hides them all**, clicks included. All of these did
+  nothing on a group, so a transpiled drawing whose `<g>` moves or paints its
+  children came out in the wrong place or black: Trajan's Column drew an empty
+  window. A group's `clip_path` is now in the group's own space, as SVG has it.
+- **AppKit: many sizes set inside a split pane no longer freeze the app.**
+  Each `set_width` or `set_height` in a pane, with the window up, measured
+  both whole panes and laid the window out, so a page of n sized rows cost n
+  solves of n rows (a long Markdown page in Grove: over half an hour). The
+  split view's floor is now worked out once a turn of the run loop, only for
+  a size across the divider, only when the size changed, and not for what is
+  inside a scroll view. (Since 155d688f; found by Grove.)
+- **Win32: what is pinned in a split pane no longer stops the divider.** A
+  pane was held to the natural width of its content as soon as anything in it
+  had a width, and a grid gives its cells the width the pane has. A widget
+  asked to be bigger than its pane still gets its room (the divider gives
+  way, then the window grows), once, as it is asked; it is no floor after.
+  (Since 6144b139; found by Grove.) `examples/splitpins_demo` holds both.
+- **Win32: an item chosen from a popped menu runs.** `menu_popup` and
+  `menu_popup_at` gave the menu the anchor's parent, a stack, as its owner,
+  and a stack's window procedure takes `WM_COMMAND` for its child controls'
+  notifications alone: the menu showed, an item was clicked, the menu closed
+  and nothing ran, while the same item in the menu bar did. The owner is the
+  top-level window and the chosen item comes back from `TrackPopupMenu`
+  itself. (Found by hand on RexxAE's Vaector.)
+- **The driver: a click whose handler pops a menu is answered (AppKit,
+  Win32).** There, a menu popped while the driver runs one of its actions is
+  recorded (`GET /popup`) and not shown; GTK4's popups do not block, and it
+  still shows them. That was so for a secondary click only: a
+  plain click on a button that opens a menu showed it, and AppKit's and
+  Win32's popups run a loop of their own, so that reply and every request
+  after it waited for a person to close a menu.
+- **GTK4: a menu bar first attached with the window already up is drawn.**
+  A GtkApplicationWindow takes the application's menubar when it is realized
+  and not again, so `attach_menu_bar(0, bar)` on a showing window that had
+  none put the bar in the model and nothing on the screen, and
+  `menu_bar_shown` said it was there. The window is now made to take it, and
+  `menu_bar_shown` reads the bar the window draws.
+  `tests/command_demo/late_bar.py`. (Found by hand on RexxAE's Vaector.)
+- **Win32: the native file, folder and alert dialogs belong to the app's
+  window.** They had no owner, so they were not modal: the window behind an
+  open file dialog still took clicks, and the dialog could go behind it.
+- **Win32: overlays show in a program that cannot have layered child
+  windows.** Windows lets a child window be layered only in a program whose
+  manifest names Windows 8 or later, and Aether's own manifest (linked in
+  place of MinGW's default since it has had one) names none: built with
+  Aether 0.1034.0, every overlay's card, modal, scrim and toast was there,
+  took input, answered the driver, and showed nothing on a real screen. The
+  backend now asks Windows once (`w32_child_layers`). Where the answer is no,
+  a card is a plain child the rest of the window clips to, a modal has no
+  scrim (the body is disabled under it; a click on the body dismisses),
+  nothing fades, a child's `opacity()` is not shown, and
+  `overlay_material_effective` answers `"none"`. Where it is yes, nothing
+  changes. `asks/aether-manifest-supported-os.md` asks Aether for the
+  manifest. (Found by hand on RexxAE's Vaector.)
+- **Win32: a size pinned inside a split view's pane makes room for itself.**
+  A pane took its floor from its own `min_width` alone, so a canvas in a tab
+  panel asked to be 375 wide in a 318 px pane stayed 318. A pane with a
+  pinned size inside it is now at least its natural size along the divider's
+  axis, and a size changed with the window up grows the window by what the
+  two panes are short, as on GTK4 and AppKit.
+- **Win32: a real right click on an AeVG scene's canvas reaches
+  `on_secondary_click`.** The canvas's own right-click hook, which every
+  `live.vg` scene has, ended the `WM_RBUTTONUP` there, so the
+  `WM_CONTEXTMENU` its widget's `on_secondary_click` and context menu wait on
+  was never made. The driver calls the closure, so every spec passed.
+  `POST /canvas/{id}/rightclick?real=1` now sends the message itself on
+  Win32. (Found by hand on RexxAE's Vaector.)
+- **Win32: an overlay keeps its size when the window is resized.** Its card
+  is a root-level stack, and every root-level stack was resized to the client
+  area: at the first resize with one up (a menu bar attached, the window
+  dragged) the card filled the window from where it stood, over everything.
+  It now keeps its size and follows the corner it was anchored to, as on
+  GTK4. A modal's card too.
+- **No "Under Remote Control" banner on a build without the driver.** With
+  `AETHER_UI_TEST_PORT` in the environment a release build showed the banner
+  though nothing was listening, on every backend. The control surface says
+  whether it is the real one (`aether_ui_test_server_linked`).
+- **AppKit: a split view's pane can grow across the divider.** A pane's own
+  `style_height` (side by side; `style_width` one above the other) held the
+  whole split view at exactly that, so a size asked for in the other pane
+  had nowhere to come from: a canvas in a tab panel beside a 300 pt canvas,
+  set 95 taller, grew 24. A pane's own size across the divider is now its
+  minimum, as GtkPaned takes it, and a size changed inside a pane while the
+  window is up grows the window by what is short.
+- **GTK4: a canvas's pointer hooks hear a finger.** `canvas_on_click`,
+  `canvas_on_release` and `canvas_on_double_click` passed button 1's press
+  and release only, and `canvas_on_move` pointer motion only, so a canvas
+  drawn on with them was not drawn on by touch: GTK4 makes no button event of
+  a touch. They now hear `GDK_TOUCH_BEGIN`, `_UPDATE` and `_END` of the touch
+  that stands for the pointer (the first finger; a second is not a click).
+  `examples/touch_demo` and `tests/touch_demo/touch_broadway.py`, which runs
+  the app on GTK's Broadway backend and sends it the touch events a tablet's
+  browser would, since Xvfb has no touch screen: real GDK touch events, with
+  no screen to touch. (Found by RexxAE's Draw, by reading.)
 - **`attach_menu_bar(0, bar)` in a `window { }` block did nothing on Win32.**
   The block runs before any application exists and the backend returned for
   an application it did not know; GTK4 and AppKit ignore the handle. 0 now

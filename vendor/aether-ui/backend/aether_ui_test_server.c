@@ -75,7 +75,8 @@ extern double aether_ui_state_get(int handle);
 // which is the same latitude GTK4's embedded server takes for /text_extent
 // and /state. Anything that touches the widget tree goes through
 // dispatch_action instead.
-extern double aether_ui_text_measure(double size, const char* text);
+extern double aether_ui_canvas_text_width_impl(double font_size, const char* text,
+                                               int font_flags, const char* font_family);
 extern double aether_ui_font_ascent(double size);
 extern double aether_ui_font_descent(double size);
 extern double aether_ui_font_height(double size);
@@ -139,6 +140,35 @@ static char* nodes_copy(int canvas_id) {
     return r;
 }
 
+int aether_ui_test_server_linked(void) { return 1; }
+
+/* Every action goes through here, so that what it runs knows it is the
+ * driver's (aether_ui_driver_acting: where a popup blocks, a popped menu is
+ * recorded, not shown). */
+static void aeui_drv_act(const AetherDriverHooks* h, AetherDriverActionCtx* ctx) {
+    aether_ui_driver_acting++;
+    h->dispatch_action(ctx);
+    aether_ui_driver_acting--;
+}
+
+/* Which backend this is, for GET /system: a spec that holds one backend to
+ * its own event path (?real=1) asks. */
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+static const char* aeui_toolkit_name(void) {
+#if defined(_WIN32)
+    return "win32";
+#elif defined(__ANDROID__)
+    return "android";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    return "uikit";
+#elif defined(__APPLE__)
+    return "appkit";
+#else
+    return "gtk4";
+#endif
+}
 void aether_ui_test_server_set_banner(int handle) {
     banner_handle = handle;
 }
@@ -340,9 +370,10 @@ static size_t json_put_str(char* body, size_t pos, const char* s) {
     return pos;
 }
 
-// Ends `s` before a UTF-8 character that the buffer cut short, so that what
-// is written out is still UTF-8: half a character makes the whole of /widgets
-// invalid JSON, and every client-side lookup then finds nothing.
+// Ends `s` before a UTF-8 character that a buffer cut short, so that what is
+// written out is still UTF-8: half a character makes the whole of /widgets
+// invalid JSON, and every client-side lookup then finds nothing. Called on a
+// text once it is escaped, which is the last buffer it can be cut by.
 static void utf8_drop_cut_tail(char* s) {
     size_t n = strlen(s);
     size_t i = n;
@@ -365,7 +396,6 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
     // A number field's text is its buffer: what is typed, committed or not.
     if (strcmp(type, "numberfield") != 0 || !aether_ui_numberfield_text(handle, text, sizeof(text)))
         h->widget_text_into(handle, text, sizeof(text));
-    utf8_drop_cut_tail(text);
 
     // Escape for JSON. Beyond " \ \n \r \t, ANY control char (U+0000–U+001F)
     // must be emitted as \uXXXX — a raw control byte in a widget's text (e.g. a
@@ -391,6 +421,7 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
         else esc[ei++] = (char)ch;
     }
     esc[ei] = '\0';
+    utf8_drop_cut_tail(esc);
 
     int visible   = h->widget_visible(handle);
     int sealed    = aether_ui_test_server_is_sealed(handle);
@@ -512,6 +543,7 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
                 else ne[j++] = (char)ch;
             }
             ne[j] = '\0';
+            utf8_drop_cut_tail(ne);
             n += snprintf(buf + n, bufsize - n, ",\"a11y_name\":\"%s\"", ne);
         }
     }
@@ -533,6 +565,7 @@ static int widget_to_json(const AetherDriverHooks* h, int handle,
                 else pe[j++] = (char)ch;
             }
             pe[j] = '\0';
+            utf8_drop_cut_tail(pe);
             n += snprintf(buf + n, bufsize - n, ",\"placeholder\":\"%s\"", pe);
         }
     }
@@ -719,7 +752,7 @@ static int activate_on_ui_thread(const AetherDriverHooks* h,
     if (label) {
         snprintf(ctx.sval, sizeof(ctx.sval), "%s", label);
     }
-    h->dispatch_action(&ctx);
+    aeui_drv_act(h, &ctx);
     return ctx.retval;
 }
 
@@ -740,7 +773,7 @@ static void dispatch_and_reply(AeuiReply* out,
                   "{\"error\":\"no action dispatcher on this backend\"}");
         return;
     }
-    h->dispatch_action(ctx);
+    aeui_drv_act(h, ctx);
     // Reply in the same JSON shape as the GTK driver (gtk4.c) so the shared
     // AetherUIDriver harness (test_automation.sh) passes identically on both
     // backends: success → {"ok":true}; seal/banner/not-found → {"error":...}.
@@ -1033,6 +1066,7 @@ static void handle_request_inner(AeuiReply* out,
                     else out[j++] = (char)ch;
                 }
                 out[j] = '\0';
+                utf8_drop_cut_tail(out);
             }
             char body[10600];
             snprintf(body, sizeof(body),
@@ -1428,8 +1462,10 @@ static void handle_request_inner(AeuiReply* out,
         const char* dys = extract_query_param(path, "dy");
         ctx.dval = xs ? atof(xs) : 0.0;
         ctx.dval2 = ys ? atof(ys) : 0.0;
-        ctx.ival = dxs ? atoi(dxs) : 0;
-        ctx.ival2 = dys ? atoi(dys) : 0;
+        ctx.dval3 = dxs ? atof(dxs) : 0.0;   // to a fraction: a canvas may not be 1:1
+        ctx.dval4 = dys ? atof(dys) : 0.0;
+        ctx.ival = (int)(ctx.dval3 < 0 ? ctx.dval3 - 0.5 : ctx.dval3 + 0.5);   // a reorder's, in whole pixels
+        ctx.ival2 = (int)(ctx.dval4 < 0 ? ctx.dval4 - 0.5 : ctx.dval4 + 0.5);
         // A scrollbar's thumb dragged by (dx, dy): the value moves by the
         // drag's share of the room the thumb moves in (the track less the
         // thumb, the window's share of it), as a person's drag does.
@@ -1446,7 +1482,7 @@ static void handle_request_inner(AeuiReply* out,
             if (share > 1.0) share = 1.0;
             double room = track * (1.0 - share);
             double top = max - page < min ? min : max - page;
-            double d = vertical ? ctx.ival2 : ctx.ival;
+            double d = vertical ? ctx.dval4 : ctx.dval3;
             ctx.action = AETHER_DRV_SCROLLBAR_SET;
             ctx.dval = aether_ui_scrollbar_info(ctx.handle, 0)
                      + (room > 0 ? d / room * (top - min) : 0.0);
@@ -1475,7 +1511,7 @@ static void handle_request_inner(AeuiReply* out,
         if (!h->dispatch_action) {
             send_http(out, 404, "Not Found", "application/json", "{\"error\":\"no action dispatcher\"}");
         } else {
-            h->dispatch_action(&ctx);
+            aeui_drv_act(h, &ctx);
             if (ctx.result == 3) {
                 send_http(out, 404, "Not Found", "application/json", "{\"error\":\"not a textarea\"}");
             } else {
@@ -1507,7 +1543,7 @@ static void handle_request_inner(AeuiReply* out,
         if (!h->dispatch_action) {
             send_http(out, 404, "Not Found", "application/json", "{\"error\":\"no action dispatcher\"}");
         } else {
-            h->dispatch_action(&ctx);
+            aeui_drv_act(h, &ctx);
             char body[96];
             snprintf(body, sizeof(body), "{\"fired\":%s,\"popup\":%d}",
                      ctx.retval ? "true" : "false", ctx.retval ? aether_ui_last_popup_menu : 0);
@@ -1523,7 +1559,7 @@ static void handle_request_inner(AeuiReply* out,
         ctx.action = AETHER_DRV_SECONDARY;
         ctx.ival = 2;
         ctx.dval = dir && strncmp(dir, "forward", 7) == 0 ? 1 : -1;
-        if (h->dispatch_action) h->dispatch_action(&ctx);
+        if (h->dispatch_action) aeui_drv_act(h, &ctx);
         send_http(out, ctx.retval ? 200 : 404, ctx.retval ? "OK" : "Not Found", "application/json",
                   ctx.retval ? "{\"fired\":true}" : "{\"fired\":false}");
     } else if (method == 1 && strcmp(path, "/window/front") == 0) {
@@ -1532,7 +1568,7 @@ static void handle_request_inner(AeuiReply* out,
         // with keys (AppKit) differs from what an inactive one does.
         AetherDriverActionCtx ctx = {0};
         ctx.action = AETHER_DRV_WIN_FRONT;
-        if (h->dispatch_action) h->dispatch_action(&ctx);
+        if (h->dispatch_action) aeui_drv_act(h, &ctx);
         char body[64];
         snprintf(body, sizeof(body), "{\"key\":%s,\"active\":%s}", ctx.retval >= 1 ? "true" : "false", ctx.retval >= 2 ? "true" : "false");
         send_http(out, 200, "OK", "application/json", body);
@@ -1628,7 +1664,7 @@ static void handle_request_inner(AeuiReply* out,
         AetherDriverActionCtx ctx = {0};
         ctx.action = AETHER_DRV_CTX_MENU;
         ctx.handle = id;
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         int mapped = ctx.retval;
 
         if (!idx_s) {
@@ -1641,7 +1677,7 @@ static void handle_request_inner(AeuiReply* out,
             act.action = AETHER_DRV_CTX_ACTIVATE;
             act.handle = id;
             act.ival = idx;
-            h->dispatch_action(&act);
+            aeui_drv_act(h, &act);
             if (!act.retval) {
                 send_http(out, 404, "Not Found", "application/json",
                           "{\"error\":\"no such context menu item\"}");
@@ -1662,7 +1698,7 @@ static void handle_request_inner(AeuiReply* out,
         ctx.handle = extract_id_from_path(path, "/widget/");
         const char* px = extract_query_param(path, "px");
         ctx.ival = px ? atoi(px) : -1;
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         char body[64];
         snprintf(body, sizeof(body), "{\"ok\":true,\"position\":%d}", ctx.retval);
         send_http(out, 200, "OK", "application/json", body);
@@ -1698,7 +1734,7 @@ static void handle_request_inner(AeuiReply* out,
         ctx.handle = extract_id_from_path(path, "/widget/");
         const char* i = extract_query_param(path, "i");
         ctx.ival = i ? atoi(i) : -1;
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         char body[64];
         snprintf(body, sizeof(body), "{\"ok\":true,\"tabSelected\":%d}", ctx.retval);
         send_http(out, 200, "OK", "application/json", body);
@@ -1733,7 +1769,7 @@ static void handle_request_inner(AeuiReply* out,
             send_http(out, 404, "Not Found", "application/json",
                       "{\"error\":\"focus order not wired on this backend\"}");
         } else {
-            h->dispatch_action(&ctx);
+            aeui_drv_act(h, &ctx);
             if (ctx.result == 3) {
                 send_http(out, 404, "Not Found", "application/json",
                           "{\"error\":\"focus order not wired on this backend\"}");
@@ -1773,7 +1809,7 @@ static void handle_request_inner(AeuiReply* out,
         const char* ds = extract_query_param(path, "drag");
         ctx.dval = (ds && atoi(ds)) ? 1.0 : 0.0;
         if (ctx.ival > 0 && ctx.ival2 > 0) {
-            h->dispatch_action(&ctx);
+            aeui_drv_act(h, &ctx);
             // Nothing here is a server failure, so no 5xx: the window took
             // the size (200), there is no window to size (404), or the
             // platform sizes it itself, as iOS does (409, with the size it
@@ -1805,7 +1841,7 @@ static void handle_request_inner(AeuiReply* out,
         query_param_decoded(path, "combo", ctx.sval, sizeof(ctx.sval), 0);
         const char* rk = extract_query_param(path, "real");
         aether_ui_driver_real_events_now = rk && atoi(rk) ? 1 : 0;   // as /click's
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         aether_ui_driver_real_events_now = 0;
         char body[64];
         snprintf(body, sizeof(body), "{\"fired\":%s}",
@@ -1822,7 +1858,7 @@ static void handle_request_inner(AeuiReply* out,
         const char* ys = extract_query_param(path, "y");
         ctx.ival = xs ? atoi(xs) : 0;
         ctx.ival2 = ys ? atoi(ys) : 0;
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         if (ctx.result == 3) {
             send_http(out, 404, "Not Found", "application/json",
                       "{\"error\":\"window pick not wired on this backend\"}");
@@ -1838,17 +1874,20 @@ static void handle_request_inner(AeuiReply* out,
         }
     } else if (method == 0 && strncmp(path, "/text_extent", 12) == 0) {
         // GET /text_extent?size=&s= — the metrics vg.text_extent() reports.
-        // Measured with the SAME font the canvas draws with, or centring
-        // math built on it would drift from what the user sees.
+        // The width is in the face vg.text() draws with ("serif"), or in the
+        // CSS stack family= names, or centring math built on it would drift
+        // from what the user sees.
         const char* sz = extract_query_param(path, "size");
         double size = sz ? atof(sz) : 16.0;
         if (size <= 0) size = 16.0;
         char text[512] = "";
         query_param_decoded(path, "s", text, sizeof(text), 1);
+        char family[256] = "";
+        query_param_decoded(path, "family", family, sizeof(family), 1);
         char body[256];
         snprintf(body, sizeof(body),
                  "{\"width\":%.3f,\"ascent\":%.3f,\"descent\":%.3f,\"height\":%.3f}",
-                 aether_ui_text_measure(size, text),
+                 aether_ui_canvas_text_width_impl(size, text, 0, family[0] ? family : "serif"),
                  aether_ui_font_ascent(size),
                  aether_ui_font_descent(size),
                  aether_ui_font_height(size));
@@ -1998,7 +2037,7 @@ static void handle_request_inner(AeuiReply* out,
             aether_ui_last_popup_anchor = 0;
             aether_ui_secondary_from_driver = 1;
         }
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         aether_ui_driver_real_events_now = 0;
         if (ctx.action == AETHER_DRV_CANVAS_SCROLL) aeui_scroll_note(0, 0);
         if (right) aether_ui_secondary_from_driver = 0;
@@ -2022,7 +2061,7 @@ static void handle_request_inner(AeuiReply* out,
         send_http(out, 200, "OK", "application/json", "{\"ok\":true}");
         AetherDriverActionCtx ctx = {0};
         ctx.action = AETHER_DRV_SHUTDOWN;
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         return;
     } else if (method == 0 && strncmp(path, "/state/", 7) == 0) {
         int id = extract_id_from_path(path, "/state/");
@@ -2054,6 +2093,7 @@ static void handle_request_inner(AeuiReply* out,
                     else esc[ei++] = (char)ch;
                 }
                 esc[ei] = 0;
+                utf8_drop_cut_tail(esc);
                 snprintf(body, sizeof(body), "{\"id\":%d,\"type\":\"string\",\"value\":\"%s\"}",
                          id, esc);
                 free((void*)sv);
@@ -2075,7 +2115,7 @@ static void handle_request_inner(AeuiReply* out,
         ctx.handle = extract_id_from_path(path, "/state/");
         if (query_param_decoded(path, "v", ctx.sval, sizeof(ctx.sval), 1))
             ctx.dval = atof(ctx.sval);
-        h->dispatch_action(&ctx);
+        aeui_drv_act(h, &ctx);
         send_http(out, 200, "OK", "application/json", "{\"ok\":true}");
 
     // --- /menus ---
@@ -2195,7 +2235,7 @@ static void handle_request_inner(AeuiReply* out,
         ctx.handle = extract_id_from_path(path, "/menu/");
         query_param_decoded(path, "label", ctx.sval, sizeof(ctx.sval), 1);
         if (!h->dispatch_action) ctx.result = 3;
-        else h->dispatch_action(&ctx);
+        else aeui_drv_act(h, &ctx);
         if (ctx.result == 4)
             send_http(out, 409, "Conflict", "text/plain",
                       "no menu bar on this platform");
@@ -2435,8 +2475,9 @@ static void handle_request_inner(AeuiReply* out,
         if (method == 0) {
             char body[512];
             char* felt = aether_ui_haptics_log();
-            int n = snprintf(body, sizeof(body), "{\"screen_on\":%s,\"battery\":%d,\"plugged_in\":%s,\"haptics\":[",
-                             aether_ui_screen_kept_on() ? "true" : "false", aether_ui_battery_level(),
+            const char* toolkit = aeui_toolkit_name();
+            int n = snprintf(body, sizeof(body), "{\"toolkit\":\"%s\",\"screen_on\":%s,\"battery\":%d,\"plugged_in\":%s,\"haptics\":[",
+                             toolkit, aether_ui_screen_kept_on() ? "true" : "false", aether_ui_battery_level(),
                              aether_ui_plugged_in() ? "true" : "false");
             int first = 1;
             for (char* k = felt ? strtok(felt, ",") : NULL; k; k = strtok(NULL, ",")) {

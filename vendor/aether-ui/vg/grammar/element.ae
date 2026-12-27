@@ -74,6 +74,7 @@ exports (
     element_set_cursor, element_cursor,
     element_set_when, element_when_predicate,
     element_set_visible, element_is_visible,
+    element_set_group_hidden, element_own_visible,
     element_set_destroyed, element_is_destroyed, element_destroy,
 
     // Reactive bindings — each callback returns a fresh value on
@@ -100,6 +101,7 @@ exports (
     element_set_transform, element_last_transform,
     element_set_linecap, element_last_linecap,
     element_set_linejoin, element_last_linejoin,
+    element_set_fill_rule, element_last_fill_rule,
     element_set_dash, element_last_dash, element_set_dash_offset, element_last_dash_offset,
     element_set_clip, element_last_clip,
     element_set_class, element_last_class,
@@ -190,6 +192,7 @@ struct AevgElement {
 
     // Visibility / destroyed flags
     visible: int            // 1 = visible (default)
+    group_hidden: int       // 1 = inside a group that is hidden
     destroyed: int
 
     // Bounds
@@ -219,6 +222,7 @@ struct AevgElement {
     last_transform: string    // SVG transform string (e.g. "scale(0.1)"), "" if none
     last_linecap: string      // stroke-linecap ("round"/"square"/"butt"), "" if none
     last_linejoin: string     // stroke-linejoin ("round"/"bevel"/"miter"), "" if none
+    last_fill_rule: string    // fill-rule ("evenodd"/"nonzero"), "" if none
     last_dash: string         // stroke-dasharray ("6 3"), "" if none
     last_dash_offset: string  // stroke-dashoffset as text, "" if none
     last_clip: string         // clip-path reference ("url(#c)"), "" if none
@@ -318,6 +322,7 @@ element_new(underlying: @keep ptr) -> ptr {
     e.sh_cache = null
     e.cursor_str = ""
     e.visible = 1
+    e.group_hidden = 0
     e.destroyed = 0
     e.has_bounds = 0
     e.bounds_x = 0.0
@@ -335,6 +340,7 @@ element_new(underlying: @keep ptr) -> ptr {
     e.last_transform = ""
     e.last_linecap = ""
     e.last_linejoin = ""
+    e.last_fill_rule = ""
     e.last_dash = ""
     e.last_dash_offset = ""
     e.last_clip = ""
@@ -537,7 +543,19 @@ element_set_visible(p: ptr, v: int) {
 
 element_is_visible(p: ptr) -> int {
     e = p as *AevgElement
+    if e.group_hidden == 1 { return 0 }
     return e.visible
+}
+
+// The element's own say, whatever the groups around it say.
+element_own_visible(p: ptr) -> int {
+    e = p as *AevgElement
+    return e.visible
+}
+
+element_set_group_hidden(p: ptr, hidden: int) {
+    e = p as *AevgElement
+    e.group_hidden = hidden
 }
 
 element_set_destroyed(p: ptr, d: int) {
@@ -639,6 +657,7 @@ element_hit_test(p: ptr, px: float, py: float) -> int {
     e = p as *AevgElement
     if e.destroyed == 1 { return 0 }
     if e.visible == 0 { return 0 }
+    if e.group_hidden == 1 { return 0 }
     if e.has_bounds == 0 { return 0 }
     if px < e.bounds_x { return 0 }
     if py < e.bounds_y { return 0 }
@@ -696,6 +715,7 @@ element_release(p: ptr) {
     string_release(e.last_transform)
     string_release(e.last_linecap)
     string_release(e.last_linejoin)
+    string_release(e.last_fill_rule)
     string_release(e.last_dash)
     string_release(e.last_dash_offset)
     string_release(e.last_clip)
@@ -859,6 +879,16 @@ element_set_linejoin(p: ptr, v: string) {
 element_last_linejoin(p: ptr) -> string {
     e = p as *AevgElement
     return e.last_linejoin
+}
+
+// fill-rule, folded in the same way.
+element_set_fill_rule(p: ptr, v: string) {
+    e = p as *AevgElement
+    e.last_fill_rule = string.copy(v)
+}
+element_last_fill_rule(p: ptr) -> string {
+    e = p as *AevgElement
+    return e.last_fill_rule
 }
 
 // stroke-dasharray / stroke-dashoffset caches, folded in the same way.

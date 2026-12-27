@@ -2,11 +2,19 @@
 """
 AeVG SVG rendering conformance — side-by-side comparison against librsvg.
 
-For each SVG in the corpus, renders three ways and reports per-pixel MAE
+For each SVG in the corpus, renders several ways and reports per-pixel MAE
 (Mean Absolute Error, 0=identical .. 255=max) of each AeVG column vs librsvg:
 
   Reference  — librsvg (rsvg-convert), the "correct" answer.
-  Loader     — AeVG loader.load_svg → canvas → PNG (the render pipeline).
+  Default    — (loader_* in the CSVs) AeVG loader.load_svg → canvas → PNG (the render pipeline):
+               the platform's 2D library, on Linux cairo.
+  Own        — --own: the same loader through vg.backend.pixels, vg's own
+               rasteriser. It draws with ae2d. Also scored against the default, which says
+               how alike the two are whatever librsvg makes of the file.
+  Firefox    — --firefox: a second opinion on the reference. Where Firefox and
+               librsvg are far apart, a score against librsvg says little.
+               For the few files where librsvg is the one that is wrong
+               (LIBRSVG_WRONG) it is the reference.
   Transpiled — SVG → AeVG render fn → batched compile → render → PNG
                (transpiler fidelity). All SVGs' render fns are bin-packed into
                ~14 batch modules compiled once each (vs one compile per SVG).
@@ -17,25 +25,28 @@ For each SVG in the corpus, renders three ways and reports per-pixel MAE
 Produces a self-contained HTML report (sortable, worst-first) + CSVs.
 
 Adapted from cosyne/test/svg-compare.py (the TS CVG harness). The corpus is the
-same 208-file W3C/CVG set; default location is the cosyne test/svg dir.
+W3C SVG 1.1 tests in vg/test/w3c-svg11-testsuite.
 
 Usage:
   python3 aevg/test/svg-compare-aevg.py                 # all SVGs, loader only
   python3 aevg/test/svg-compare-aevg.py 410.svg heart   # specific files
   python3 aevg/test/svg-compare-aevg.py --transpile     # also build+render transpiled
+  python3 aevg/test/svg-compare-aevg.py --own --firefox # the two renderers and a browser
   python3 aevg/test/svg-compare-aevg.py --limit 20      # first 20 (quick smoke)
   python3 aevg/test/svg-compare-aevg.py --svg-dir DIR   # custom corpus dir
 """
 
 import sys
 import os
+import re
 import base64
 import html as html_mod
 import argparse
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 SCRIPT_DIR = Path(__file__).resolve().parent           # vg/test
 AEVG_ROOT = SCRIPT_DIR.parent.parent                   # repo root (aether-ui)
@@ -47,9 +58,8 @@ AEVG_ROOT = SCRIPT_DIR.parent.parent                   # repo root (aether-ui)
 _RENDER_DIR = AEVG_ROOT / 'target' / 'build' / 'apps' / 'svg_render_png' / 'bin'
 RENDER_BIN = (_RENDER_DIR / 'svg_render_png.exe') if (_RENDER_DIR / 'svg_render_png.exe').exists() \
              else (_RENDER_DIR / 'svg_render_png')
-BUILD_SH = AEVG_ROOT / 'build.sh'      # only used by the --transpile path (removed; that path is stale)
+BUILD_SH = AEVG_ROOT / 'build.sh'
 
-# Default corpus: the cosyne 208-file W3C/CVG set. Override with --svg-dir.
 # MSYS2's python defaults stdout to cp1252, which cannot encode the U+2713
 # tick this harness prints per file. The run then dies with UnicodeEncodeError
 # on the FIRST SUCCESSFUL render -- i.e. it crashes precisely because things
@@ -61,40 +71,74 @@ try:
 except Exception:
     pass
 
-def _default_svg_dir():
-    # Path.home() raises RuntimeError when HOME/USERPROFILE are unset, which is
-    # exactly the case in a non-interactive `ssh box 'cmd'` shell on MSYS2. It
-    # used to be evaluated at import time, so the harness died before argparse
-    # could even see a --svg-dir that made it irrelevant.
-    try:
-        base = Path.home()
-    except RuntimeError:
-        base = Path(os.environ.get('HOME') or os.environ.get('USERPROFILE') or '.')
-    return base / 'scm' / 'tsyne' / 'tsyne' / 'cosyne' / 'test' / 'svg'
-
-DEFAULT_SVG_DIR = _default_svg_dir()
+# The W3C's own tests, in this repository. Another set: --svg-dir.
+DEFAULT_SVG_DIR = SCRIPT_DIR / 'w3c-svg11-testsuite' / 'svg'
 DEFAULT_OUTPUT = SCRIPT_DIR / 'screenshots' / 'svg-compare-aevg'
 
 SIZE = 400
 
+# What draws the default column: the platform's own 2D library.
+NATIVE = {'darwin': 'CoreGraphics', 'linux': 'cairo'}.get(sys.platform, 'GDI+')
+
+
+# ─── Where librsvg's picture is not the one to be measured by ────────────────
+#
+# Written down by hand, a file at a time, after looking at it. Not a place for
+# a file AeVG gets wrong: an entry in LIBRSVG_WRONG has Firefox, a third party,
+# on AeVG's side, and it is still scored, against Firefox's picture.
+
+# These say no size and no (valid) viewBox, so what part of the drawing to show
+# is each program's own choice, and librsvg's cuts some of it off. AeVG fits
+# the drawing. The reference and Firefox are given a copy with AeVG's frame.
+FRAMES = {
+    'bloglines.svg': '-1 -1 15 15',             # its own, spelt "viewbox"
+    'circles1.svg': '73.7797 3.7008 343.78 343.78',
+    'tiger.svg': '-0.939 43.2 532.402 532.402',
+}
+
+# Firefox and AeVG agree and librsvg stands alone: scored against Firefox, or
+# not at all in a run without --firefox.
+LIBRSVG_WRONG = {
+    # The suite's own words: "four green triangles ... and no red".
+    'shapes-polygon-03-t.svg': 'it drops a polygon with an odd number of coordinates, and red shows',
+}
+# painting-marker-07-f looks like another, and is not: Firefox shows nothing
+# there, as AeVG does, and the test asks for the triangles librsvg draws.
+
+# Nothing to compare: each program shows something else, and none is wrong.
+NOT_A_PICTURE = {
+    'blocks_game.svg': 'a game its script draws, which only a browser runs',
+}
+
+# A text that names no family has the program's default face. librsvg's is
+# Times New Roman; browsers' and AeVG's is "serif".
+DEFAULT_FACE = 'svg:not([font-family]) { font-family: serif }\n'
+
+
+def as_shown(svg: Path, out: Path) -> Path:
+    """The file, or for one of FRAMES a copy that says what part to show."""
+    if svg.name not in FRAMES:
+        return svg
+    text = svg.read_text(encoding='utf-8', errors='replace')
+    root = re.search(r'<svg\b[^>]*>', text, re.S)
+    tag = re.sub(r'\s(width|height|viewbox)\s*=\s*("[^"]*"|\'[^\']*\')', '', root.group(0), flags=re.I)
+    tag = tag.replace('<svg', f'<svg viewBox="{FRAMES[svg.name]}"', 1)
+    copy = out / f'{svg.stem}_framed.svg'
+    copy.write_text(text[:root.start()] + tag + text[root.end():], encoding='utf-8')
+    return copy
+
 
 def render_reference(svg_path: Path, output_path: Path):
-    """Render SVG with rsvg-convert (librsvg) — the reference. White bg, square."""
-    tmp = output_path.with_suffix('.tmp.png')
+    """Render SVG with rsvg-convert (librsvg) — the reference. White bg."""
+    # Kept at the size librsvg gives it, the SVG's own aspect, which is the size
+    # both renderers draw at. (It was padded to a square once, and the others
+    # then stretched to that square: every 4:3 file was compared out of place.)
+    css = output_path.parent / 'default-face.css'
     subprocess.run(
-        ['rsvg-convert', '-w', str(SIZE), '-h', str(SIZE),
-         '--keep-aspect-ratio', '-b', 'white', '-o', str(tmp), str(svg_path)],
+        ['rsvg-convert', '-s', str(css), '-w', str(SIZE), '-h', str(SIZE),
+         '--keep-aspect-ratio', '-b', 'white', '-o', str(output_path), str(svg_path)],
         check=True, capture_output=True,
     )
-    img = Image.open(tmp).convert('RGBA')
-    if img.size != (SIZE, SIZE):
-        canvas = Image.new('RGBA', (SIZE, SIZE), (255, 255, 255, 255))
-        canvas.paste(img, ((SIZE - img.width) // 2, (SIZE - img.height) // 2))
-        canvas.save(output_path)
-    else:
-        img.save(output_path)
-    img.close()
-    tmp.unlink(missing_ok=True)
 
 
 def _composite_white(png_path: Path) -> Image.Image:
@@ -120,6 +164,109 @@ def render_loader(svg_path: Path, output_path: Path) -> bool:
     except subprocess.TimeoutExpired:
         print(f'  loader render timed out: {svg_path.name}', file=sys.stderr)
         return False
+
+
+def build_own() -> Path:
+    """vg/test/svg_pixels.ae with the real toolkit linked in, by build.sh.
+    svg-score-pixels.py links a stub instead, which decodes no JPEG or PNG:
+    there an SVG's images are missing, and not for the rasteriser's fault."""
+    exe = AEVG_ROOT / 'build' / 'svg_pixels'       # build.sh writes nowhere else
+    exe.unlink(missing_ok=True)
+    r = subprocess.run([str(BUILD_SH), 'vg/test/svg_pixels.ae'],
+                       cwd=str(AEVG_ROOT), capture_output=True, text=True)
+    if r.returncode != 0 or not exe.exists():
+        raise SystemExit(f'svg_pixels did not build:\n{(r.stdout + r.stderr)[-2000:]}')
+    return exe
+
+
+def render_own(exe: Path, svg_path: Path, output_path: Path) -> bool:
+    """Render SVG by vg's own rasteriser: svg_pixels <in> <out.ppm> <size>."""
+    ppm = output_path.with_suffix('.ppm')
+    try:
+        r = subprocess.run([str(exe), str(svg_path), str(ppm), str(SIZE)],
+                           cwd=str(AEVG_ROOT), capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return False
+    if r.returncode != 0 or not ppm.exists():
+        return False
+    Image.open(ppm).convert('RGB').save(output_path)
+    ppm.unlink()
+    return True
+
+
+def _natural_size(svg: Path):
+    """The width and height in px the file's root gives itself, or None."""
+    root = re.search(r'<svg\b[^>]*>', svg.read_text(encoding='utf-8', errors='replace'), re.S)
+    got = []
+    for name in ('width', 'height'):
+        m = root and re.search(r'\s' + name + r'\s*=\s*["\']\s*([0-9.]+)\s*(px|pt|pc|mm|cm|in)?\s*["\']', root.group(0))
+        if not m or float(m.group(1)) <= 0:
+            return None
+        got.append(float(m.group(1)) * {'pt': 4 / 3, 'pc': 16, 'mm': 96 / 25.4, 'cm': 96 / 2.54, 'in': 96}.get(m.group(2), 1))
+    return got
+
+
+def _firefox_frame(out: Path, svg: Path, x: int, y: int, w: int, h: int) -> str:
+    """A file that says its own size is shown at that size, scaled to the
+    reference's as rsvg-convert scales it; any other fills the frame."""
+    svg = as_shown(svg, out)
+    n = _natural_size(svg)
+    fw, fh, scale = (n[0], n[1], f'transform-origin:0 0;transform:scale({w / n[0]},{h / n[1]})') if n else (w, h, '')
+    return (f'<div style="left:{x}px;top:{y}px;width:{w}px;height:{h}px">'
+            f'<iframe scrolling="no" src="{html_mod.escape(svg.resolve().as_uri())}" '
+            f'style="width:{fw}px;height:{fh}px;{scale}"></iframe></div>')
+
+
+def _firefox_sheet(svgs, out: Path, tag: str) -> None:
+    """The files in one page, a frame each the size of its reference,
+    photographed once and cut up. One file that never finishes loading holds
+    up the whole page: then each half is tried, and that file alone is left
+    without a picture."""
+    cols = 6
+    cells = []
+    for i, svg in enumerate(svgs):
+        w, h = Image.open(out / f'{svg.stem}_ref.png').size
+        cells.append((svg, (i % cols) * SIZE, (i // cols) * SIZE, w, h))
+    page = out / f'firefox-{tag}.html'
+    page.write_text(
+        '<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0;background:#fff}'
+        'div{position:absolute;overflow:hidden}iframe{border:0;display:block}</style>'
+        + ''.join(_firefox_frame(out, *c) for c in cells))
+    shot = out / f'firefox-{tag}.png'
+    shot.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as profile:
+        # No network: some files name pictures on hosts long gone.
+        Path(profile, 'user.js').write_text(
+            'user_pref("network.proxy.type", 1);\n'
+            'user_pref("network.proxy.http", "127.0.0.1");\nuser_pref("network.proxy.http_port", 9);\n'
+            'user_pref("network.proxy.ssl", "127.0.0.1");\nuser_pref("network.proxy.ssl_port", 9);\n')
+        try:
+            subprocess.run(
+                ['firefox', '--headless', '--no-remote', '--profile', profile,
+                 '--window-size', f'{cols * SIZE},{((len(svgs) + cols - 1) // cols) * SIZE}',
+                 '--screenshot', str(shot.resolve()), page.resolve().as_uri()],
+                capture_output=True, timeout=25)
+        except subprocess.TimeoutExpired:
+            pass
+    if not shot.exists():
+        if len(svgs) == 1:
+            print(f'  Firefox: no picture of {svgs[0].name}')
+            return
+        half = len(svgs) // 2
+        _firefox_sheet(svgs[:half], out, tag + 'a')
+        _firefox_sheet(svgs[half:], out, tag + 'b')
+        return
+    sheet = Image.open(shot).convert('RGB')
+    for svg, x, y, w, h in cells:
+        sheet.crop((x, y, x + w, y + h)).save(out / f'{svg.stem}_firefox.png')
+
+
+def render_firefox(svgs, out: Path) -> None:
+    """<stem>_firefox.png for each SVG that has a reference."""
+    todo = [s for s in svgs if (out / f'{s.stem}_ref.png').exists()]
+    parts = [todo[i:i + 24] for i in range(0, len(todo), 24)]
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda p: _firefox_sheet(p[1], out, str(p[0])), enumerate(parts)))
 
 
 # Tools for the transpiled column. Post-re-namespace (2026-07) these are aeb
@@ -206,7 +353,7 @@ def _compile_combined_batch(idx: int, entries) -> Path:
         '    if string.length(out) == 0 { println("no AEVG_OUT"); exit(2) }\n'
         '    sz = 400\n'
         '    szs = getenv("AEVG_SIZE")\n'
-        '    if string.length(szs) > 0 { v, ok = string.to_int(szs); if ok == 1 { sz = v } }\n'
+        '    if string.length(szs) > 0 { v, bad = string.to_int(szs); if bad == "" { sz = v } }\n'
         '    which = getenv("AEVG_WHICH")\n'
         + '\n'.join(dispatch) + '\n'
         '    println("unknown AEVG_WHICH"); exit(3)\n'
@@ -219,16 +366,17 @@ def _compile_combined_batch(idx: int, entries) -> Path:
         # aetherc → C, then gcc link against the GTK4 backend (the batch
         # `import ui` + vg canvas need it). Mirrors ci.sh's AEVG_GTK_TESTS.
         ae_cflags = subprocess.run(['ae', 'cflags'], capture_output=True, text=True).stdout.split()
-        gtk_cflags = subprocess.run(['pkg-config', '--cflags', 'gtk4'], capture_output=True, text=True).stdout.split()
-        gtk_libs = subprocess.run(['pkg-config', '--libs', 'gtk4'], capture_output=True, text=True).stdout.split()
-        c = subprocess.run(['aetherc', '--lib', str(AEVG_ROOT), str(gen_ae), str(gen_c)],
+        # What a program that imports `ui` compiles and links, as build.sh asks.
+        ui = {q: subprocess.run([str(AEVG_ROOT / 'tools' / 'ui-flags'), q],
+                                capture_output=True, text=True, check=True).stdout.split()
+              for q in ('--sources', '--cflags', '--libs')}
+        c = subprocess.run(['aetherc', '--lib', str(AEVG_ROOT), '--lib', str(AEVG_ROOT / 'deps/ae2d'), str(gen_ae), str(gen_c)],
                            cwd=str(AEVG_ROOT), capture_output=True, text=True, timeout=600)
         out, err = c.stdout, c.stderr
         if gen_c.exists():
             l = subprocess.run(
-                ['gcc', *gtk_cflags, str(gen_c),
-                 'backend/aether_ui_gtk4.c', 'backend/aether_ui_system_extras.c', 'backend/aether_ui_sni.c',
-                 *ae_cflags, '-pthread', '-lm', *gtk_libs, '-o', str(bin_path)],
+                ['gcc', *ui['--cflags'], str(gen_c), *ui['--sources'],
+                 *ae_cflags, '-pthread', '-lm', *ui['--libs'], '-o', str(bin_path)],
                 cwd=str(AEVG_ROOT), capture_output=True, text=True, timeout=600)
             out += l.stdout; err += l.stderr
     finally:
@@ -330,14 +478,15 @@ def png_to_data_uri(png_path: Path) -> str:
     return 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
 
 
-def pixel_mae(ref_path: Path, other_white: Image.Image) -> float:
-    import numpy as np
-    ref = np.array(Image.open(ref_path).convert('RGB'), dtype=float)
+def pixel_mae(ref_path, other_white: Image.Image) -> float:
+    if ref_path is None:
+        return -1.0
+    ref = Image.open(ref_path).convert('RGB')
     oth = other_white
-    if oth.size != (ref.shape[1], ref.shape[0]):
-        oth = oth.resize((ref.shape[1], ref.shape[0]))
-    o = np.array(oth, dtype=float)
-    return float(np.mean(np.abs(ref - o)))
+    if oth.size != ref.size:
+        oth = oth.resize(ref.size)
+    m = ImageStat.Stat(ImageChops.difference(ref, oth)).mean
+    return float(sum(m) / len(m))
 
 
 def bucket(mae: float) -> str:
@@ -371,9 +520,12 @@ def generate_html(results: list[dict], html_path: Path, has_transpile: bool):
             return f'<div class="panel"><div class="label {cls}">{label}</div><div class="wrap">{img}</div></div>'
 
         cols = [
-            panel('Reference (librsvg)', r['ref_uri'], 'ref'),
-            panel(f'Loader · {mae_str}', r.get('loader_uri'), 'loader'),
+            panel('librsvg', r['ref_uri'], 'ref'),
+            panel(f'AeVG default: {NATIVE} · {mae_str}', r.get('loader_uri'), 'loader'),
         ]
+        for key, label in (('own', 'AeVG new renderer: ae2d'), ('firefox', 'Firefox')):
+            if r.get(key + '_uri'):
+                cols.append(panel(f'{label} · MAE {r[key + "_mae"]:.1f}', r[key + '_uri'], key))
         # Transpiler-gap flag: loader renders well but the transpiled output
         # doesn't (or fails). Isolates a transpiler-fidelity bug from a renderer
         # bug — those are the rows to look at when improving the transpiler.
@@ -397,7 +549,7 @@ def generate_html(results: list[dict], html_path: Path, has_transpile: bool):
     <div class="cmp" data-bucket="{b}" data-tgap="{1 if tgap else 0}">
       <div class="hdr"><span class="name">{r['name']}</span>
         <span class="badge {b}">{badge}</span>
-        {tgap}
+        {tgap}<span class="note">{html_mod.escape(r['note'])}</span>
         <span class="links">{src_links}</span></div>
       <div class="imgs">{''.join(cols)}</div>
       {src_blocks}
@@ -418,22 +570,24 @@ def generate_html(results: list[dict], html_path: Path, has_transpile: bool):
  .cmp{{background:#fff;border-radius:8px;margin-bottom:14px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}}
  .hdr{{display:flex;align-items:center;gap:10px;margin-bottom:10px}}
  .name{{font-weight:600}} .links{{margin-left:auto;font-size:12px}}
+ .note{{color:#a80;font-size:12px}}
  .badge{{padding:2px 8px;border-radius:3px;font-size:11px;font-weight:700}}
  .badge.good{{background:#d4edda;color:#155724}} .badge.ok{{background:#fff3cd;color:#856404}}
  .badge.diff{{background:#f8d7da;color:#721c24}} .badge.none{{background:#e2e3e5;color:#383d41}}
  .badge.tgap{{background:#e0d4f8;color:#4a2a72}}
  .imgs{{display:flex;gap:14px;flex-wrap:wrap}}
- .panel{{text-align:center}} .panel img,.no-shot{{width:300px;height:300px;border:1px solid #ddd;background:#fff}}
+ .panel{{text-align:center}} .panel img,.no-shot{{width:300px;height:300px;border:1px solid #ddd;background:#fff;object-fit:contain}}
  .no-shot{{display:flex;align-items:center;justify-content:center;color:#bbb;font-size:24px}}
  .label{{font-size:12px;color:#666;margin-bottom:4px}}
  .ref{{color:#2a2}} .loader{{color:#07a}} .transpiled{{color:#a2a}}
+ .own{{color:#b50}} .firefox{{color:#666}}
  .src{{color:#888;text-decoration:none;margin-left:6px}} .src:hover{{color:#333;text-decoration:underline}}
  .srcpane{{display:none;text-align:left;background:#282c34;color:#ddd;border-radius:6px;padding:12px;margin-top:10px;max-height:420px;overflow:auto}}
  .srcpane pre{{margin:0}} .srcpane code{{font-family:Menlo,Consolas,monospace;font-size:12px;line-height:1.5}}
 </style></head><body>
 <div class="sticky">
  <h1>AeVG SVG Conformance</h1>
- <p class="sum">{len(results)} SVGs · <span class="g">{good} good</span>, <span class="o">{ok} ok</span>, <span class="d">{bad} diff</span>, {none} none · loader vs librsvg · MAE 0–255 · worst first</p>
+ <p class="sum">{len(results)} SVGs · <span class="g">{good} good</span>, <span class="o">{ok} ok</span>, <span class="d">{bad} diff</span>, {none} none · AeVG default ({NATIVE}) vs librsvg · MAE 0–255 · worst first</p>
  <div class="filters">
   <input id="q" placeholder="filter by name…" oninput="flt()">
   <button class="on" data-f="all" onclick="setf(this)">All</button>
@@ -467,6 +621,8 @@ def main():
     ap.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
     ap.add_argument('--limit', type=int, default=0, help='only first N (smoke)')
     ap.add_argument('--transpile', action='store_true', help='also build+render transpiled column')
+    ap.add_argument('--own', action='store_true', help="also vg's own rasteriser")
+    ap.add_argument('--firefox', action='store_true', help='also Firefox')
     ap.add_argument('--no-open', action='store_true')
     args = ap.parse_args()
 
@@ -478,6 +634,7 @@ def main():
     svg_dir = args.svg_dir
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
+    (out / 'default-face.css').write_text(DEFAULT_FACE)
 
     if args.files:
         svgs = []
@@ -508,25 +665,62 @@ def main():
             print(f'\nTRANSPILE ABORT: {e}', file=sys.stderr)
             return 2
 
+    own_exe = build_own() if args.own else None
+
+    # Every picture first, a few files at once: each is a program run to its
+    # end. What went wrong with a reference is kept to be said in its turn.
+    def draw(svg):
+        ref_err = None
+        try:
+            render_reference(as_shown(svg, out), out / f'{svg.stem}_ref.png')
+        except Exception as e:
+            ref_err = e
+        loader_ok = render_loader(svg, out / f'{svg.stem}_loader.png')
+        own_ok = bool(own_exe) and render_own(own_exe, svg, out / f'{svg.stem}_own.png')
+        return ref_err, loader_ok, own_ok
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        drawn = list(pool.map(draw, svgs))
+    if args.firefox:
+        render_firefox(svgs, out)
+
     results = []
     for i, svg in enumerate(svgs):
+        ref_err, loader_ok, own_ok = drawn[i]
         name = svg.name
         print(f'[{i+1}/{len(svgs)}] {name}', end=' ', flush=True)
         ref = out / f'{svg.stem}_ref.png'
-        try:
-            render_reference(svg, ref)
-        except Exception as e:
-            print(f'ref FAIL: {e}'); continue
+        if ref_err:
+            print(f'ref FAIL: {ref_err}'); continue
+        # What it is scored against, and a word on it where that is not
+        # librsvg's own picture. None: not scored.
+        against, note = ref, ''
+        if name in FRAMES:
+            note = 'librsvg was told what part to show'
+        elif name in NOT_A_PICTURE:
+            against, note = None, f'not scored: {NOT_A_PICTURE[name]}'
+        elif name in LIBRSVG_WRONG:
+            fpng = out / f'{svg.stem}_firefox.png'
+            against = fpng if args.firefox and fpng.exists() else None
+            note = f'librsvg is wrong ({LIBRSVG_WRONG[name]}): ' + (
+                'scored against Firefox' if against else 'not scored without --firefox')
 
         loader_uri = None
         loader_mae = -1.0
         lpng = out / f'{svg.stem}_loader.png'
-        if render_loader(svg, lpng):
+        if loader_ok:
             loader_uri = png_to_data_uri(lpng)
             try:
-                loader_mae = pixel_mae(ref, _composite_white(lpng))
+                loader_mae = pixel_mae(against, _composite_white(lpng))
             except ImportError:
                 pass
+
+        own_uri, own_mae, own_loader_mae = None, -1.0, -1.0
+        opng = out / f'{svg.stem}_own.png'
+        if own_ok:
+            own_uri = png_to_data_uri(opng)
+            own_mae = pixel_mae(against, _composite_white(opng))
+            if loader_uri:
+                own_loader_mae = pixel_mae(opng, _composite_white(lpng))
 
         transpiled_uri = None
         transpiled_mae = -1.0
@@ -548,7 +742,7 @@ def main():
                 return 2
             transpiled_uri = png_to_data_uri(tpng)
             try:
-                transpiled_mae = pixel_mae(ref, _composite_white(tpng))
+                transpiled_mae = pixel_mae(against, _composite_white(tpng))
             except ImportError:
                 pass
 
@@ -558,8 +752,13 @@ def main():
 
         results.append({
             'name': name,
+            'note': note,
             'loader_mae': loader_mae,
             'transpiled_mae': transpiled_mae,
+            'own_mae': own_mae,
+            'own_loader_mae': own_loader_mae,
+            'own_uri': own_uri,
+            'firefox_mae': -1.0,
             'ref_uri': png_to_data_uri(ref),
             'loader_uri': loader_uri,
             'transpiled_uri': transpiled_uri,
@@ -569,6 +768,14 @@ def main():
 
     cleanup_combined(combined['routes'])
 
+    if args.firefox:
+        for r in results:
+            stem = Path(r['name']).stem
+            fpng = out / f'{stem}_firefox.png'
+            if fpng.exists():
+                r['firefox_mae'] = pixel_mae(out / f'{stem}_ref.png', _composite_white(fpng))
+                r['firefox_uri'] = png_to_data_uri(fpng)
+
     results.sort(key=lambda r: r['loader_mae'] if r['loader_mae'] >= 0 else 999, reverse=True)
 
     html_path = out / 'comparison.html'
@@ -576,17 +783,19 @@ def main():
 
     csv_path = out / 'results.csv'
     with open(csv_path, 'w') as f:
-        f.write('file,loader_mae,loader_status,transpiled_mae\n')
+        f.write('file,loader_mae,loader_status,transpiled_mae,own_mae,own_loader_mae,firefox_mae\n')
         for r in results:
-            f.write(f'{r["name"]},{r["loader_mae"]:.1f},{bucket(r["loader_mae"])},{r["transpiled_mae"]:.1f}\n')
+            f.write(f'{r["name"]},{r["loader_mae"]:.1f},{bucket(r["loader_mae"])},{r["transpiled_mae"]:.1f},'
+                    f'{r["own_mae"]:.1f},{r["own_loader_mae"]:.1f},{r["firefox_mae"]:.1f}\n')
 
-    # Checked-in conformance snapshot (alpha-sorted) for full runs.
-    if not args.files and args.limit == 0:
+    # Checked-in conformance snapshot (alpha-sorted), for full runs of every column.
+    if not args.files and args.limit == 0 and args.own and args.firefox and svg_dir == DEFAULT_SVG_DIR:
         conf = SCRIPT_DIR / 'svg-conformance-aevg.csv'
         with open(conf, 'w') as f:
-            f.write('file,loader_mae,status\n')
+            f.write('file,loader_mae,status,own_mae,own_loader_mae,firefox_mae\n')
             for r in sorted(results, key=lambda r: r['name'].lower()):
-                f.write(f'{r["name"]},{r["loader_mae"]:.1f},{bucket(r["loader_mae"])}\n')
+                f.write(f'{r["name"]},{r["loader_mae"]:.1f},{bucket(r["loader_mae"])},'
+                        f'{r["own_mae"]:.1f},{r["own_loader_mae"]:.1f},{r["firefox_mae"]:.1f}\n')
         print(f'Conformance snapshot: {conf}')
 
     good = sum(1 for r in results if 0 <= r['loader_mae'] < 20)

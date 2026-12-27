@@ -97,6 +97,13 @@ void aether_ui_pinch_arm_impl(int handle);
 int  aether_ui_pinch_wants(int handle);
 int  aether_ui_pinch_tell(int handle, double scale, double x, double y);
 void aether_ui_pinch_forget(int handle);
+/* From inside an on_drag callback at phase 2: 1 when the drag did not end by
+ * its own release but was called off (a second finger down on a touch screen,
+ * the toolkit's gesture cancelled, the mouse capture taken away). A backend
+ * ends such a drag with aether_ui_drag_end_called_off(1) set round the
+ * closure's phase 2, so every drag that begins still ends. */
+int  aether_ui_drag_cancelled(void);
+void aether_ui_drag_end_called_off(int on);
 /* From inside an on_drag callback: the drag becomes one of these files (one a
  * line), to any program that takes files. 1 when it did. Headless, and when
  * the drag is the driver's, it is recorded ("drag:PATH\nPATH" in
@@ -1247,6 +1254,7 @@ extern int aether_ui_last_popup_menu, aether_ui_last_popup_anchor;
 extern int aether_ui_last_popup_placed;
 extern double aether_ui_last_popup_x, aether_ui_last_popup_y;
 extern int aether_ui_secondary_from_driver;
+extern int aether_ui_driver_acting;   /* an action of the driver's is running: menus are recorded */
 
 // Grid layout (Group 3b) — 2D layout container.
 // Children are placed with aether_ui_grid_place() at (row, col) with
@@ -1355,6 +1363,24 @@ void aether_ui_canvas_stroke_text_impl(int canvas_id, const char* text,
                                         double line_width, int font_flags,
                                         const char* font_family,
                                         double r, double g, double b, double a);
+/* How far the pen moves over `text` as the two calls above draw it: same
+   size, flags and family stack, through the same choice of face, so a run
+   centred or fitted by this width lands where it is drawn. In the canvas's
+   units; 0 for no text. Needs no canvas and no window.
+   (aether_ui_text_measure has no family and measures the toolkit's default
+   face, which is not the one a run with a family is drawn in.) */
+double aether_ui_canvas_text_width_impl(double font_size, const char* text,
+                                        int font_flags, const char* font_family);
+/* The font file this machine has for a family stack, for a caller that reads
+   the glyphs itself (AeVG's own renderer): its path, "" when the system will
+   not say, good until the next call. The stack is resolved as the canvas's
+   text calls resolve it; bold and italic in font_flags pick the family's own
+   such face where it has one, and with no family bit0 asks for the monospace
+   one. *face_index (never NULL) is the face's number in a collection (.ttc),
+   else 0. A variable font's file may be drawn at another weight than its
+   default one: only the file is named, not the setting. */
+const char* aether_ui_font_file_impl(const char* font_family, int font_flags,
+                                     int* face_index);
 /* Turns the text just queued (the canvas's last command, a fill or a stroke of
    text) about its own (x, y), clockwise, in degrees. */
 void aether_ui_canvas_turn_text_impl(int canvas_id, double degrees);

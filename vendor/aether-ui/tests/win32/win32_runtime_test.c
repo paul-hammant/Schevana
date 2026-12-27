@@ -995,6 +995,45 @@ static void a_removed_picture_frees_its_bitmaps(void) {
     expect_eq((unsigned)(grew < 20), 1u, "picture: a removed one frees its bitmaps");
 }
 
+static int CALLBACK first_outline_family(const LOGFONTW* lf, const TEXTMETRICW* tm, DWORD type, LPARAM out) {
+    (void)tm;
+    if (!(type & TRUETYPE_FONTTYPE) || lf->lfFaceName[0] == L'@') return 1;
+    WideCharToMultiByte(CP_UTF8, 0, lf->lfFaceName, -1, (char*)out, 128, NULL, NULL);
+    return 0;
+}
+
+static void has_its_file(const char* family, int flags) {
+    int index = -1;
+    const char* path = aether_ui_font_file_impl(family, flags, &index);
+    FILE* f = path[0] ? fopen(path, "rb") : NULL;
+    printf("  (%s/%d: %s face %d)\n", family, flags, path, index);
+    expect_eq((unsigned)(f != NULL && index >= 0), 1u, "font file: a family names one that opens");
+    if (f) fclose(f);
+}
+
+// The font files AeVG's own renderer asks for. Which faces there are is the
+// machine's affair: a family it lists has a file. CSS's names are asked where
+// the canvas has a face for them; Wine has no Arial, and the canvas none.
+static void a_family_has_its_file(void) {
+    char here[128] = "";
+    LOGFONTW every;
+    memset(&every, 0, sizeof every);
+    every.lfCharSet = DEFAULT_CHARSET;
+    HDC dc = GetDC(NULL);
+    EnumFontFamiliesExW(dc, &every, first_outline_family, (LPARAM)here, 0);
+    ReleaseDC(NULL, dc);
+    if (!here[0]) { printf("  SKIP font file: this machine has no outline font\n"); return; }
+    has_its_file(here, 0);
+    if (aether_ui_canvas_text_width_impl(16, "M", 0, "sans-serif") <= 0) {
+        printf("  SKIP font file: the canvas has no face for sans-serif here\n");
+        return;
+    }
+    static const struct { const char* family; int flags; } ask[] = {
+        { "serif", 0 }, { "serif", 2 }, { "'No Such Family', \"sans-serif\"", 0 }, { "monospace", 0 }, { "", 1 }, { "Cambria Math", 0 },
+    };
+    for (int i = 0; i < 6; i++) has_its_file(ask[i].family, ask[i].flags);
+}
+
 int main(void) {
     // Unbuffered: under Wine a fault would otherwise discard everything this
     // has printed, which is exactly the run you most need the output from.
@@ -1023,6 +1062,7 @@ int main(void) {
     scrollbar_with_a_length_asks_for_no_more();
     a_press_passes_through_a_picture();
     a_removed_picture_frees_its_bitmaps();
+    a_family_has_its_file();
     capture_stacks_widgets_as_the_screen_does();   // last: it runs the app's loop
 
     if (failures) {

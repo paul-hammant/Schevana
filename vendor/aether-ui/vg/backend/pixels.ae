@@ -23,7 +23,7 @@
 //                       enclosing group ends
 //   backdrop            the frame so far, blurred, inside the clip
 //
-// Anti-aliasing: each pixel's exact covered area (vgcore.cover), under
+// Anti-aliasing: each pixel's exact covered area (ae2d.cover), under
 // either fill rule. Strokes become polygons (each segment a quad, joins miter / round /
 // bevel with SVG's miter limit 4, caps butt / round / square) filled nonzero,
 // all of one orientation so overlaps union instead of cancelling.
@@ -40,7 +40,7 @@
 // turn of their axes), from its focal point.
 
 exports (
-    pixels_backend_new, pixels_clear, pixels_width, pixels_height,
+    pixels_backend_new, pixels_open, pixels_clear, pixels_width, pixels_height,
     pixels_premultiplied, pixels_straight, pixels_at, pixels_set_scale, pixels_scale, pixels_free, pixels_work
 , pixels_track, pixels_tracked, pixels_damage_begin, pixels_damage_end, pixels_damage_rect, DAMAGE_NONE, DAMAGE_PART, DAMAGE_ALL )
 
@@ -52,7 +52,7 @@ import std.list
 import std.floatarr
 import vg
 import vg.raster.rasterize
-import vgcore.pixmap
+import ae2d.pixmap
 import vg.backend.dispatch
 import vg.grammar.utils
 import vg.grammar.shapes
@@ -60,19 +60,19 @@ import vg.grammar.context
 import vg.geom.transform
 import vg.geom.polypath
 import vg.grammar.flatpath
-import vgcore.cover
-import vgcore.outline
-import vgcore.paint
-import vgcore.surface
-import vgcore.flatten
-import vgcore.masks
-import vgcore.damage
+import ae2d.cover
+import ae2d.outline
+import ae2d.paint
+import ae2d.surface
+import ae2d.flatten
+import ae2d.masks
+import ae2d.damage
 import vg.font
 
 extern malloc(size: int) -> ptr
 extern free(p: ptr)
 extern aether_ui_string_ptr(s: string) -> ptr
-extern aether_ui_text_measure(size: float, text: string) -> float
+extern aether_ui_canvas_text_width_impl(font_size: float, text: string, font_flags: int, font_family: string) -> float
 
 // ─── state ───────────────────────────────────────────────────────
 
@@ -85,29 +85,29 @@ struct PxBackend {
     clip: ptr        // coverage mask w*h (0..255), or null for no clip
     layers: ptr      // std.list of *PxLayer, innermost last
     cov: ptr         // floatarr w+2: one pixel row's coverage
-    ol: ptr          // vgcore.outline: the lines of the shape at hand
+    ol: ptr          // ae2d.outline: the lines of the shape at hand
     pts: ptr         // floatarr: a parsed "points" polyline (x, y pairs)
     subs: ptr        // floatarr: subpaths of pts (start, count, closed)
     n_pts: int
     n_subs: int
-    pt: ptr          // vgcore.paint: the paint of the fill at hand
+    pt: ptr          // ae2d.paint: the paint of the fill at hand
     mask_mode: int   // 1 while a clip outline is being rasterized into `mask`
     mask: ptr        // the mask being built (mask_mode 1)
     glass: ptr       // the blurred backdrop last taken (vg.backdrop_blur), and its Area
     garea: ptr
     font_ctx: ptr    // identity context, for flattening glyph outlines
     s: float         // buffer pixels to one unit of the ops (pixels_set_scale); 1.0
-    cv: ptr          // vgcore.cover: the patch nonzero fills are worked out in
+    cv: ptr          // ae2d.cover: the patch nonzero fills are worked out in
     n_fills: int     // since pixels_clear: shapes filled,
     n_edges_all: int //   the edges they were made of,
     n_rows: int      //   rows composited,
     n_px: int        //   and pixels those rows looked at (pixels_work)
-    glyphs: ptr      // vgcore.masks: glyphs kept between texts and draws
+    glyphs: ptr      // ae2d.masks: glyphs kept between texts and draws
     faces: ptr       // the font handles those are of, GLYPH_FACES pointers
     n_faces: int
     // What a frame changes (pixels_track, pixels_damage_begin):
     track: int       // 1: each op's number and box are kept, frame against frame
-    dm: ptr          // vgcore.damage
+    dm: ptr          // ae2d.damage
     mode: int        // 0 drawing all; 1 measuring, nothing drawn; 2 drawing the damage alone
     opi: int         // in mode 2: which op of the frame this is
     armed: int       // the next pixels_clear clears and keeps to the damage
@@ -186,12 +186,24 @@ pixels_backend_new(w: int, h: int) -> ptr {
     fh = h * 1.0
     b.font_ctx = context.new_context(context.mapping_new(0.0, 0.0, fw, fh, fw, fh, 1.0, 0.0, 0.0, id))
     d = dispatch.backend_make(b) callback |be: ptr, op: int, opts: ptr| {
+        if op == 12 { return pixels_open(opts) }
+        if op == 13 { t = be as *PxBackend; return t.base }
+        if op == 14 { _free_all(be); return null }
         return _op(be, op, opts)
     }
     dispatch.backend_set_image(d) callback |be: ptr, opts: ptr, rgba: ptr, byte_len: int| {
         _op_image(be, opts, rgba, byte_len)
     }
     dispatch.backend_set_flat(d)
+    return d
+}
+
+// pixels_open(opts) — dispatch_pixels_open for the backends that answer it: a
+// backend of its own, "w" x "h" canvas px at "scale" pixels to each.
+pixels_open(opts: ptr) -> ptr {
+    s = _of(opts, "scale", 1.0)
+    d = pixels_backend_new(math.ceil(_of(opts, "w", 1.0) * s) as int, math.ceil(_of(opts, "h", 1.0) * s) as int)
+    pixels_set_scale(d, s)
     return d
 }
 
@@ -349,8 +361,25 @@ pixels_scale(d: ptr) -> float { b = _px(d); return b.s }
 // (pixels_premultiplied, pixels_straight) goes with them, and d is not to be
 // drawn with again.
 pixels_free(d: ptr) {
-    b = _px(d)
     pixels_clear(d)
+    _free_buffers(_px(d) as ptr)
+}
+// The backend with its buffers (dispatch_pixels_free: nobody has it after).
+_free_all(be: ptr) {
+    b = be as *PxBackend
+    while list.size(b.layers) > 0 { _ = px_group_end_alpha(b, 0.0) }
+    if b.clip != null { free(b.clip) }
+    b.clip = null
+    _free_buffers(be)
+    list.free(b.layers)
+    m = context.ctx_mapping(b.font_ctx)
+    free(context.mapping_transform(m))
+    free(m)
+    context.ctx_free(b.font_ctx, |_g: ptr| { }, |_f: ptr| { }, |_c: ptr| { })
+    free(be)
+}
+_free_buffers(be: ptr) {
+    b = be as *PxBackend
     free(b.base)
     if b.out != null { free(b.out) }
     _glass_drop(b)
@@ -659,7 +688,7 @@ _set_gradient(b: *PxBackend, opts: ptr, prefix: string, grad_type: string) -> in
 
 // ─── edges ───────────────────────────────────────────────────────
 //
-// The lines of the shape at hand are vgcore.outline's (b.ol): polygons,
+// The lines of the shape at hand are ae2d.outline's (b.ol): polygons,
 // discs, fills and strokes of polylines.
 
 _grow(a: ptr, size: int) -> ptr {
@@ -715,7 +744,7 @@ _parse_points(b: *PxBackend, s: string) {
     string_array_free(toks)
 }
 
-// A filled text put down glyph by glyph from kept masks (vgcore.masks): each
+// A filled text put down glyph by glyph from kept masks (ae2d.masks): each
 // glyph of a face at a size is worked out once for each quarter of a pixel
 // its pen can sit at, and put down wherever it comes again. The baseline
 // sits on a whole pixel row. 1 when it drew the text; 0 for one this is not
@@ -947,7 +976,7 @@ _join_code(opts: ptr) -> int {
     return 0
 }
 
-// The parsed polyline's stroke: vgcore.outline's, a subpath at a time.
+// The parsed polyline's stroke: ae2d.outline's, a subpath at a time.
 _stroke_edges_from_pts(b: *PxBackend, sw: float, cap: int, join: int) {
     for (k = 0; k < b.n_subs; k++) {
         outline.outline_stroke(b.ol, b.pts, _sub_start(b, k), _sub_count(b, k), _sub_closed(b, k), sw, cap, join, PX_MITER_LIMIT)
@@ -992,7 +1021,7 @@ _fill(b: *PxBackend, evenodd: int) {
     if b.mode == 2 {
         if rx0 >= b.rx1 || rx1 < b.rx0 || y0 >= b.ry1 || y1 <= b.ry0 { outline.outline_reset(b.ol); return }
     }
-    // Each pixel's exact covered area (vgcore.cover), over the box the shape
+    // Each pixel's exact covered area (ae2d.cover), over the box the shape
     // is in, under either rule.
     cover.cover_begin(b.cv, rx1 - rx0 + 1, y1 - y0)
     ox = rx0 * 1.0
@@ -1167,16 +1196,11 @@ px_text(p: ptr, opts: ptr) -> ptr {
     // machine's for this text's weight, slant and pitch, else the one found.
     ptr face = null
     if vg.font_chosen() == 0 {
-        // a serif face for a family that says so ("serif", Times, Georgia),
-        // which "sans-serif" does not
-        fam = string.to_lower(_os(opts, "fontFamily"))
-        serif = 0
-        if string.contains(fam, "times") == 1 || string.contains(fam, "georgia") == 1 { serif = 1 }
-        if string.contains(fam, "serif") == 1 && string.contains(fam, "sans") == 0 { serif = 1 }
-        face = vg.system_face_of(_oi(opts, "bold", 0), _oi(opts, "italic", 0), _oi(opts, "monospace", 0), serif)
+        face = vg.text_face(_os(opts, "fontFamily"), _oi(opts, "bold", 0), _oi(opts, "italic", 0), _oi(opts, "monospace", 0))
     }
     if k > 0.0 {
-        adv = aether_ui_text_measure(size, txt)
+        fl = _oi(opts, "monospace", 0) + 2 * _oi(opts, "bold", 0) + 4 * _oi(opts, "italic", 0)
+        adv = aether_ui_canvas_text_width_impl(size, txt, fl, _os(opts, "fontFamily"))
         if adv <= 0.0 { adv = string.length(txt) * size * 0.6 }
         own = 0.0
         if face != null { own = vg.text_paths_width_in(face, txt, size) } else { own = vg.text_paths_width(txt, size) }

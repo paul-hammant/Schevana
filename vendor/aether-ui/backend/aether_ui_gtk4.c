@@ -2295,12 +2295,31 @@ void aether_ui_set_width_impl(int handle, int px) {
 }
 
 static void aether_ui_apply_css(int handle, GtkWidget* widget, const char* property_css);
+static void widget_css_set(int handle, const char* key, const char* rule);
 
 // The theme gives an entry a floor of its own (34px in Adwaita), which a size
 // request can't go below: one given a height has only that.
 static void aeui_entry_floor_off(int handle, GtkWidget* w, int height) {
     if (height > 0 && (GTK_IS_ENTRY(w) || GTK_IS_PASSWORD_ENTRY(w)))
         aether_ui_apply_css(handle, w, "min-height: 0px;");
+}
+
+// The 80 a textarea is created with is what it opens at, not a floor under a
+// height it is given.
+static void aeui_textarea_floor_off(int handle, GtkWidget* w, int height) {
+    if (height <= 0 || !GTK_IS_SCROLLED_WINDOW(w) || !aeui_textarea_view(handle)) return;
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(w), height < 80 ? height : 80);
+    // Nor is its scrollbar's: the theme's shortest slider is 40, 46 with the
+    // room round it, and a scrolled window is no lower than its scrollbar. One
+    // size for every low one: a window not shown yet reads no rule changed
+    // after its first.
+    int slider = height < 80 ? 14 : 40;
+    char cls[32], key[64], css[128];
+    snprintf(cls, sizeof(cls), "aui-%d", handle);
+    gtk_widget_add_css_class(w, cls);
+    snprintf(key, sizeof(key), "%s/slider", cls);
+    snprintf(css, sizeof(css), ".%s > scrollbar.vertical slider { min-height: %dpx; }", cls, slider);
+    widget_css_set(handle, key, css);
 }
 
 void aether_ui_set_height_impl(int handle, int px) {
@@ -2311,6 +2330,7 @@ void aether_ui_set_height_impl(int handle, int px) {
     gtk_widget_set_size_request(w, cur_w, px);
     aeui_drawing_area_pin_size(w);
     aeui_entry_floor_off(handle, w, px);
+    aeui_textarea_floor_off(handle, w, px);
     gtk_widget_set_vexpand(w, FALSE);
 }
 
@@ -5151,6 +5171,7 @@ void aether_ui_set_height(int handle, int height) {
     gtk_widget_set_size_request(w, keep_w, height);
     aeui_drawing_area_pin_size(w);
     aeui_entry_floor_off(handle, w, height);
+    aeui_textarea_floor_off(handle, w, height);
     // A pinned height means "this is exactly my size" — stop expanding.
     // valign FILL (not CENTER): a height()'d CONTAINER — e.g. a scrollview
     // holding a list — must fill the box it was just given, or it centres a
@@ -7239,6 +7260,7 @@ static void aeui_attach_pending_shortcuts(void) {
 }
 
 static int aeui_canvas_walk_key(int handle, const char* name);   // by the canvases
+static int aeui_menu_escape(void);   // by the menus
 int aether_ui_focused_widget(void);
 
 // The driver's /window/key: activate the registered shortcut whose
@@ -7249,6 +7271,9 @@ int aether_ui_focused_widget(void);
 int aeui_window_key_fire(const char* combo) {
     char* want = aeui_normalize_combo(NULL, combo);
     if (!want) return 0;   // no keyboard has it
+    // An open menu has the keyboard: its Escape closes it, and nothing under
+    // it (an overlay it was popped over, a shortcut on Escape) hears the key.
+    if (strcmp(want, "Escape") == 0 && aeui_menu_escape()) { free(want); return 1; }
     // Chord layer first: a prefix key arms, a completion key fires the chord.
     // If the chord machine consumed it (armed or completed), we're done.
     if (aeui_chord_feed(want) == 1) { free(want); return 1; }
@@ -9743,8 +9768,19 @@ static gboolean on_canvas_button_legacy(GtkEventControllerLegacy* c,
     (void)c;
     CanvasButtonHook* hook = (CanvasButtonHook*)data;
     GdkEventType t = gdk_event_get_event_type(ev);
-    if (t != hook->fires_on) return FALSE;
-    if (gdk_button_event_get_button(ev) != (hook->button ? hook->button : 1)) return FALSE;
+    /* A finger is the primary button: GTK4 makes no button event of a touch,
+       so the hooks hear GDK_TOUCH_BEGIN and _END themselves, of the touch
+       that stands for the pointer (the first finger down; a second is a
+       pinch's, not a click). */
+    if (t == GDK_TOUCH_BEGIN || t == GDK_TOUCH_END) {
+        if ((hook->button ? hook->button : 1) != 1) return FALSE;
+        if (!gdk_touch_event_get_emulating_pointer(ev)) return FALSE;
+        t = t == GDK_TOUCH_BEGIN ? GDK_BUTTON_PRESS : GDK_BUTTON_RELEASE;
+        if (t != hook->fires_on) return FALSE;
+    } else {
+        if (t != hook->fires_on) return FALSE;
+        if (gdk_button_event_get_button(ev) != (hook->button ? hook->button : 1)) return FALSE;
+    }
     if (aeui_ctx_debug()) {
         GdkDevice* dev = gdk_event_get_device(ev);
         fprintf(stderr, "aeui: canvas btn1 %s dev=%s src=%d time=%u\n",
@@ -9759,6 +9795,8 @@ static gboolean on_canvas_button_legacy(GtkEventControllerLegacy* c,
         /* GTK4 events carry no click count (GDK_2BUTTON_PRESS is gone), so
            pair presses by the toolkit's own double-click time and distance. */
         guint32 now = gdk_event_get_time(ev);
+        if (now == 0) now = (guint32)(g_get_monotonic_time() / 1000);   // an event with no time of its own
+        if (now == 0) now = 1;
         int dbl_ms = 400, dbl_px = 5;
         GtkSettings* st = gtk_widget_get_settings(hook->widget);
         if (st) g_object_get(st, "gtk-double-click-time", &dbl_ms,
@@ -9904,6 +9942,21 @@ static void on_canvas_move(GtkEventControllerMotion* ctrl, double x, double y,
     }
 }
 
+static gboolean on_canvas_touch_move(GtkEventControllerLegacy* c, GdkEvent* ev, gpointer data) {
+    if (gdk_event_get_event_type(ev) != GDK_TOUCH_UPDATE) return FALSE;
+    if (!gdk_touch_event_get_emulating_pointer(ev)) return FALSE;
+    GtkWidget* w = GTK_WIDGET(data);
+    CanvasState* cs = NULL;
+    for (int i = 0; i < canvas_state_count && !cs; i++)
+        if (aether_ui_get_widget(canvas_states[i].widget_handle) == w) cs = &canvas_states[i];
+    (void)c;
+    if (!cs || !cs->on_move || !cs->on_move->fn) return FALSE;
+    double x = 0, y = 0;
+    event_widget_coords(w, ev, &x, &y);
+    ((void(*)(void*, double, double))cs->on_move->fn)(cs->on_move->env, x, y);
+    return FALSE;
+}
+
 // Register a pointer-move hook on a canvas. The boxed Aether closure takes
 // (x: float, y: float) in canvas-local pixels — fired on every motion event.
 // Used for hover hit-testing (e.g. a status line tracking the item under the
@@ -9917,6 +9970,11 @@ void aether_ui_canvas_on_move_impl(int canvas_id, void* boxed_closure) {
     GtkEventController* motion = gtk_event_controller_motion_new();
     g_signal_connect(motion, "motion", G_CALLBACK(on_canvas_move), boxed_closure);
     gtk_widget_add_controller(w, motion);
+    /* A finger moving on the canvas: the motion controller hears pointer
+       motion only, so a click, moves and a release by touch had no moves. */
+    GtkEventController* touch = gtk_event_controller_legacy_new();
+    g_signal_connect(touch, "event", G_CALLBACK(on_canvas_touch_move), w);
+    gtk_widget_add_controller(w, touch);
 }
 
 // Relative motion: each motion's distance from the last one. While the
@@ -10382,6 +10440,94 @@ double aether_ui_text_measure(double size, const char* text) {
     return ext.x_advance;   // pen advance, the width you position siblings by
 }
 
+// The same for a run as CANVAS_FILL_TEXT draws it, in its own face. Saved and
+// restored: the scratch keeps the default face for the measurements above.
+double aether_ui_canvas_text_width_impl(double font_size, const char* text,
+                                        int font_flags, const char* font_family) {
+    if (!text || !text[0] || font_size <= 0) return 0.0;
+    cairo_t* cr = text_scratch_cr();
+    cairo_text_extents_t ext;
+    cairo_save(cr);
+    canvas_select_font_family(cr, font_flags, font_family);
+    cairo_set_font_size(cr, font_size);
+    cairo_text_extents(cr, text, &ext);
+    cairo_restore(cr);
+    return ext.x_advance;
+}
+
+// The file fontconfig has for a family stack: the matcher cairo's own face
+// choice goes through. GTK has libfontconfig loaded already, but gtk4.pc does
+// not name it, so its few functions are looked up instead of making every
+// program that links this backend link one library more. The types are
+// fontconfig's opaque ones; the numbers are its public constants.
+const char* aether_ui_font_file_impl(const char* font_family, int font_flags,
+                                     int* face_index) {
+    static char out[1024];
+    static int tried = 0;
+    static void* (*create)(void);
+    static int (*add_string)(void*, const char*, const unsigned char*);
+    static int (*add_integer)(void*, const char*, int);
+    static int (*substitute)(void*, void*, int);
+    static void (*defaults)(void*);
+    static void* (*match)(void*, void*, int*);
+    static int (*get_string)(const void*, const char*, int, unsigned char**);
+    static int (*get_integer)(const void*, const char*, int, int*);
+    static void (*destroy)(void*);
+    out[0] = '\0';
+    *face_index = 0;
+    if (!tried) {
+        tried = 1;
+        void* lib = dlopen("libfontconfig.so.1", RTLD_LAZY);
+        if (lib) {
+            *(void**)&create = dlsym(lib, "FcPatternCreate");
+            *(void**)&add_string = dlsym(lib, "FcPatternAddString");
+            *(void**)&add_integer = dlsym(lib, "FcPatternAddInteger");
+            *(void**)&substitute = dlsym(lib, "FcConfigSubstitute");
+            *(void**)&defaults = dlsym(lib, "FcDefaultSubstitute");
+            *(void**)&match = dlsym(lib, "FcFontMatch");
+            *(void**)&get_string = dlsym(lib, "FcPatternGetString");
+            *(void**)&get_integer = dlsym(lib, "FcPatternGetInteger");
+            *(void**)&destroy = dlsym(lib, "FcPatternDestroy");
+        }
+    }
+    if (!create || !add_string || !add_integer || !substitute || !defaults ||
+        !match || !get_string || !get_integer || !destroy) return out;
+    void* pat = create();
+    if (!pat) return out;
+    // Each name of the stack, in order, without its quotes.
+    const char* p = (font_family && font_family[0]) ? font_family
+                  : ((font_flags & 1) ? "monospace" : "sans-serif");
+    while (*p) {
+        char name[128];
+        size_t n = 0;
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        for (; *p && *p != ','; p++)
+            if (*p != '"' && *p != '\'' && n < sizeof(name) - 1) name[n++] = *p;
+        while (n > 0 && (name[n - 1] == ' ' || name[n - 1] == '\t')) n--;
+        name[n] = '\0';
+        if (n > 0) add_string(pat, "family", (const unsigned char*)name);
+    }
+    add_integer(pat, "weight", (font_flags & 2) ? 200 : 80);   // FC_WEIGHT_BOLD, _REGULAR
+    add_integer(pat, "slant", (font_flags & 4) ? 100 : 0);     // FC_SLANT_ITALIC, _ROMAN
+    substitute(NULL, pat, 0);                                  // FcMatchPattern
+    defaults(pat);
+    int result = 0;
+    void* got = match(NULL, pat, &result);
+    if (got) {
+        unsigned char* file = NULL;
+        int index = 0;
+        if (get_string(got, "file", 0, &file) == 0 && file &&
+            strlen((const char*)file) < sizeof(out)) {
+            strcpy(out, (const char*)file);
+            // The low half is the face; the high one names a variable font's instance.
+            if (get_integer(got, "index", 0, &index) == 0) *face_index = index & 0xffff;
+        }
+        destroy(got);
+    }
+    destroy(pat);
+    return out;
+}
+
 // Font vertical metrics at `size` (px): ascent, descent, line height. The
 // three are read from one font_extents call; separate getters keep the ABI
 // dumb (no tuple/out-param dance across the Aether extern boundary).
@@ -10584,9 +10730,50 @@ static void aeui_wdrag_tell(GtkGestureDrag* g, gpointer d, int phase, double x, 
     aeui_drag_call((AeClosure*)d, phase, x, y);
     aeui_wdragging = NULL;
 }
-static void on_wdrag_begin(GtkGestureDrag* g, double x, double y, gpointer d) { aeui_wdrag_tell(g, d, 0, x, y); }
-static void on_wdrag_update(GtkGestureDrag* g, double x, double y, gpointer d) { aeui_wdrag_tell(g, d, 1, x, y); }
-static void on_wdrag_end(GtkGestureDrag* g, double x, double y, gpointer d) { aeui_wdrag_tell(g, d, 2, x, y); }
+// Every drag that begins is ended, once: by its release, or called off. GTK
+// ends the gesture when a second finger comes down (it is a one-point
+// gesture), and tells of "cancel" and no "drag-end" when the touch is taken
+// away (GDK_TOUCH_CANCEL, another gesture claiming the sequence, a grab
+// broken). Both are a phase 2 with aether_ui_drag_cancelled() 1, at the last
+// offset the drag had.
+#define AEUI_WDRAG_LIVE "aeui-wdrag-live"
+#define AEUI_WDRAG_X "aeui-wdrag-x"
+#define AEUI_WDRAG_Y "aeui-wdrag-y"
+static void aeui_wdrag_keep(GtkGestureDrag* g, double x, double y) {
+    double* at = g_object_get_data(G_OBJECT(g), AEUI_WDRAG_X);
+    if (!at) {
+        at = g_new0(double, 2);
+        g_object_set_data_full(G_OBJECT(g), AEUI_WDRAG_X, at, g_free);
+    }
+    at[0] = x; at[1] = y;
+}
+static void aeui_wdrag_finish(GtkGestureDrag* g, gpointer d, double x, double y, int called_off) {
+    if (!g_object_get_data(G_OBJECT(g), AEUI_WDRAG_LIVE)) return;
+    g_object_set_data(G_OBJECT(g), AEUI_WDRAG_LIVE, NULL);
+    aether_ui_drag_end_called_off(called_off);
+    aeui_wdrag_tell(g, d, 2, x, y);
+    aether_ui_drag_end_called_off(0);
+}
+static void on_wdrag_begin(GtkGestureDrag* g, double x, double y, gpointer d) {
+    g_object_set_data(G_OBJECT(g), AEUI_WDRAG_LIVE, GINT_TO_POINTER(1));
+    aeui_wdrag_keep(g, 0.0, 0.0);
+    aeui_wdrag_tell(g, d, 0, x, y);
+}
+static void on_wdrag_update(GtkGestureDrag* g, double x, double y, gpointer d) {
+    aeui_wdrag_keep(g, x, y);
+    aeui_wdrag_tell(g, d, 1, x, y);
+}
+static void on_wdrag_end(GtkGestureDrag* g, double x, double y, gpointer d) {
+    /* Ended by a finger coming down, not by one going up: called off. */
+    GdkEvent* ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(g));
+    int called_off = ev && gdk_event_get_event_type(ev) == GDK_TOUCH_BEGIN;
+    aeui_wdrag_finish(g, d, x, y, called_off);
+}
+static void on_wdrag_cancel(GtkGesture* g, GdkEventSequence* seq, gpointer d) {
+    (void)seq;
+    double* at = g_object_get_data(G_OBJECT(g), AEUI_WDRAG_X);
+    aeui_wdrag_finish(GTK_GESTURE_DRAG(g), d, at ? at[0] : 0.0, at ? at[1] : 0.0, 1);
+}
 
 static void on_files_drag_over(GdkDrag* drag, gpointer data) {
     (void)data;
@@ -10721,6 +10908,7 @@ void aether_ui_on_drag_impl(int handle, void* boxed_closure) {
     g_signal_connect(drag, "drag-begin",  G_CALLBACK(on_wdrag_begin), boxed_closure);
     g_signal_connect(drag, "drag-update", G_CALLBACK(on_wdrag_update), boxed_closure);
     g_signal_connect(drag, "drag-end",    G_CALLBACK(on_wdrag_end), boxed_closure);
+    g_signal_connect(drag, "cancel",      G_CALLBACK(on_wdrag_cancel), boxed_closure);
     gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(drag));
     g_object_set_data(G_OBJECT(w), "aeui-wdrag", boxed_closure);
 }
@@ -12956,20 +13144,21 @@ static gboolean screenshot_idle_cb(gpointer data) {
     // is not mapped, so the frame clock does not run, GTK draws nothing, and a
     // paintable of it is empty (a 500 from /screenshot, "screenshot capture
     // failed" from a bus's ui channel). AppKit and Win32 draw a hidden window
-    // on request. Do the same: map the content (not the window, which would
-    // put it on a display) for the length of the capture, so its widgets will
-    // be snapshotted, and take the picture of that.
-    GtkWidget* shot_root = toplevel;
-    GtkWidget* shot_mapped = NULL;
+    // on request. Do the same: map what is in the window (not the window,
+    // which would put it on a display) for the length of the capture, so its
+    // widgets will be snapshotted, and take the picture of that. All that is
+    // in it: the application's menu bar is a child of the window beside the
+    // content, and with the content alone the picture was a blank strip as
+    // high as the bar with as much of the content missing at the bottom.
+    GtkWidget* shot_mapped[8];
+    int shot_mapped_n = 0;
     int unpresented = GTK_IS_WINDOW(toplevel) && !gtk_widget_get_mapped(toplevel);
     if (unpresented) {
-        GtkWidget* content = gtk_window_get_child(GTK_WINDOW(toplevel));
-        if (content && gtk_widget_get_visible(content)) {
-            if (!gtk_widget_get_mapped(content)) {
-                gtk_widget_map(content);
-                shot_mapped = content;
+        for (GtkWidget* c = gtk_widget_get_first_child(toplevel); c; c = gtk_widget_get_next_sibling(c)) {
+            if (gtk_widget_get_visible(c) && !gtk_widget_get_mapped(c) && shot_mapped_n < 8) {
+                gtk_widget_map(c);
+                shot_mapped[shot_mapped_n++] = c;
             }
-            shot_root = content;
         }
     }
     // What the UI is now is in the toplevel's last frame only once a frame
@@ -12982,25 +13171,32 @@ static gboolean screenshot_idle_cb(gpointer data) {
             screenshot_wait_for_paint(toplevel);
         }
         if (paintable) g_object_unref(paintable);
-        paintable = gtk_widget_paintable_new(shot_root);
+        paintable = gtk_widget_paintable_new(toplevel);
         w = gdk_paintable_get_intrinsic_width(paintable);
         h = gdk_paintable_get_intrinsic_height(paintable);
         if (w <= 0 || h <= 0) { w = 400; h = 300; }
 
         GtkSnapshot* snapshot = gtk_snapshot_new();
-        if (unpresented && shot_root != toplevel) {
+        if (unpresented) {
             // A paintable holds the widget's render node from its last frame,
-            // and there was none. Draw the content now: the window's child,
-            // snapshotted by its parent (which does not have to be mapped).
-            w = gtk_widget_get_width(shot_root);
-            h = gtk_widget_get_height(shot_root);
-            gtk_widget_snapshot_child(toplevel, shot_root, snapshot);
+            // and there was none. Draw the window's children now, snapshotted
+            // by their parent (which does not have to be mapped), as far as
+            // they reach.
+            float right = 0, bottom = 0;
+            for (GtkWidget* c = gtk_widget_get_first_child(toplevel); c; c = gtk_widget_get_next_sibling(c)) {
+                graphene_rect_t r;
+                if (!gtk_widget_get_mapped(c) || !gtk_widget_compute_bounds(c, toplevel, &r)) continue;
+                if (r.origin.x + r.size.width > right) right = r.origin.x + r.size.width;
+                if (r.origin.y + r.size.height > bottom) bottom = r.origin.y + r.size.height;
+                gtk_widget_snapshot_child(toplevel, c, snapshot);
+            }
+            if (right >= 1 && bottom >= 1) { w = (int)(right + 0.5f); h = (int)(bottom + 0.5f); }
         } else {
             gdk_paintable_snapshot(paintable, snapshot, (double)w, (double)h);
         }
         node = gtk_snapshot_free_to_node(snapshot);
     }
-    if (shot_mapped) gtk_widget_unmap(shot_mapped);   // the capture is taken: back as it was
+    while (shot_mapped_n > 0) gtk_widget_unmap(shot_mapped[--shot_mapped_n]);   // the capture is taken: back as it was
     if (!node) {
         g_object_unref(paintable);
         screenshot_from_canvas_surface();
@@ -13619,9 +13815,9 @@ static void hook_dispatch_action(AetherDriverActionCtx* ctx) {
                 ctx->result = 3; ctx->done = 1; return;
             }
             aeui_drag_call(c, 0, ctx->dval, ctx->dval2);
-            aeui_drag_call(c, 1, ctx->ival / 2.0, ctx->ival2 / 2.0);
-            aeui_drag_call(c, 1, (double)ctx->ival, (double)ctx->ival2);
-            aeui_drag_call(c, 2, (double)ctx->ival, (double)ctx->ival2);
+            aeui_drag_call(c, 1, ctx->dval3 / 2.0, ctx->dval4 / 2.0);
+            aeui_drag_call(c, 1, ctx->dval3, ctx->dval4);
+            aeui_drag_call(c, 2, ctx->dval3, ctx->dval4);
             ctx->result = 0; ctx->done = 1;
             return;
         }
@@ -13841,6 +14037,9 @@ static const AetherDriverHooks gtk4_driver_hooks = {
 // same way).
 static int test_server_started = 0;
 void aether_ui_enable_test_server_impl(int port, int root_handle) {
+    // A build with no driver in it is not under remote control: no banner,
+    // and nothing to start, whatever the environment says.
+    if (!aether_ui_test_server_linked()) return;
     if (test_server_started) return;
     test_server_started = 1;
     test_server_port = port;
@@ -14457,6 +14656,7 @@ void aether_ui_menu_bar_detach(int app_handle) {
     aether_ui_menu_bar_detach_window(1);
 }
 
+static GtkWidget* aeui_window_drawn_app_bar(GtkWindow* win);
 int aether_ui_menu_bar_shown(int win_handle) {
     GtkWindow* win = aeui_menu_window(win_handle);
     if (!win) return 0;
@@ -14467,9 +14667,44 @@ int aether_ui_menu_bar_shown(int win_handle) {
     if (win_handle != 1 || !app) return 0;
     GMenuModel* m = gtk_application_get_menubar(app);
     if (!m || !gtk_application_window_get_show_menubar(GTK_APPLICATION_WINDOW(win))) return 0;
+    // What is drawn, not what was asked: a realized window with no menubar
+    // widget shows none, whatever the model holds.
+    if (gtk_widget_get_realized(GTK_WIDGET(win)) && !aeui_window_drawn_app_bar(win)) {
+        gboolean by_shell = FALSE;
+        GtkSettings* st = gtk_widget_get_settings(GTK_WIDGET(win));
+        if (st) g_object_get(st, "gtk-shell-shows-menubar", &by_shell, NULL);
+        if (!by_shell) return 0;
+    }
     for (int i = 0; i < gtk_menu_count; i++)
         if (G_MENU_MODEL(gtk_menus[i].model) == m) return i + 1;
     return 0;
+}
+
+// A GtkApplicationWindow copies the application's menubar into its own when
+// it is realized, and again only when the desktop's "the shell shows the
+// menubar" setting changes: a bar given to the application with the window
+// already up, and none before, was in the model and never on the screen
+// (menu_bar_shown said it was; nothing drew). So for a realized window the
+// setting is turned over and back, which is the one thing that makes the
+// window take the application's bar again. Where the shell does show the
+// menubar (the setting already on), the shell has it and nothing is done.
+static void aeui_window_takes_app_menubar(GtkWindow* window) {
+    if (!window || !gtk_widget_get_realized(GTK_WIDGET(window))) return;
+    GtkSettings* st = gtk_widget_get_settings(GTK_WIDGET(window));
+    gboolean by_shell = FALSE;
+    if (!st) return;
+    g_object_get(st, "gtk-shell-shows-menubar", &by_shell, NULL);
+    if (by_shell) return;
+    g_object_set(st, "gtk-shell-shows-menubar", TRUE, NULL);
+    g_object_set(st, "gtk-shell-shows-menubar", FALSE, NULL);
+}
+
+// The menubar the window draws for the application, or NULL: its own
+// GtkPopoverMenuBar child, shown.
+static GtkWidget* aeui_window_drawn_app_bar(GtkWindow* win) {
+    for (GtkWidget* c = gtk_widget_get_first_child(GTK_WIDGET(win)); c; c = gtk_widget_get_next_sibling(c))
+        if (GTK_IS_POPOVER_MENU_BAR(c) && gtk_widget_get_visible(c)) return c;
+    return NULL;
 }
 
 // Register the queued item actions on the app and set the menubar. Called from
@@ -14480,6 +14715,7 @@ static void aeui_attach_pending_menus(GtkApplication* app, GtkWindow* window) {
         gtk_application_set_menubar(app, G_MENU_MODEL(gtk_pending_menubar));
         gtk_application_window_set_show_menubar(
             GTK_APPLICATION_WINDOW(window), TRUE);
+        aeui_window_takes_app_menubar(window);
     }
 }
 
@@ -14532,6 +14768,18 @@ static void on_popup_closed(GtkWidget* pop, gpointer data) {
 
 static void aeui_popup_close(void) {
     if (aeui_popup) gtk_popover_popdown(GTK_POPOVER(aeui_popup));
+}
+
+// Escape for the menu that is open, a popped one or a widget's context menu.
+// 1 if there was one.
+static int aeui_menu_escape(void) {
+    if (aeui_popup && gtk_widget_get_mapped(aeui_popup)) { aeui_popup_close(); return 1; }
+    for (int h = 1; h <= widget_count; h++) {
+        GtkWidget* w = aether_ui_get_widget(h);
+        CtxMenu* cm = w ? g_object_get_data(G_OBJECT(w), "aeui-ctxmenu") : NULL;
+        if (cm && ctx_menu_is_mapped(cm)) { ctx_menu_close(cm); return 1; }
+    }
+    return 0;
 }
 
 // An item chosen by the driver closes its menu, as a person's click does. One
