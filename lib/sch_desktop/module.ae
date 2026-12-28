@@ -29,7 +29,7 @@ exports (
     on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
-    on_release, on_closed, on_look, body, pane_size,
+    on_release, on_closed, on_let_go, on_look, body, pane_size,
     repaint, close_pane, set_title, focus_pane, launch, open_beside,
     look_changed, ring_bell, alone, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
@@ -154,6 +154,8 @@ struct Pane {
     frames: bool
     frame: fn
     closes: bool
+    let_go: fn          // what lies under its drawing gives back what it holds
+    lets_go: bool
     closed: fn
     looks: bool
     look: fn
@@ -1109,6 +1111,7 @@ forget_closed(d: *Desktop) {
             p.frames = false
             p.keys = false
             if p.closes { call(p.closed) }
+            if p.lets_go { call(p.let_go) }
             ui.detach(p.root)
             ui.detach(ui.canvas_widget(p.back))
         }
@@ -1293,6 +1296,14 @@ on_closed(_ctx: ptr, cb: @keep fn) {
     p = _ctx as *Pane
     p.closed = cb
     p.closes = true
+}
+
+// As the window's widgets are about to go, after on_closed: for a paint under
+// it, which an app's own on_closed is not to know of.
+on_let_go(_ctx: ptr, cb: @keep fn) {
+    p = _ctx as *Pane
+    p.let_go = cb
+    p.lets_go = true
 }
 
 // When the palette, a color or a text's size changes: widgets keep the

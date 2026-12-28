@@ -1,6 +1,6 @@
 // sch_gl: a paint of sch_gpu's by OpenGL: ae3d.glpass in aether-ui's gpuview.
 
-exports (GlPaint, gl_here, gl_open, gl_view, gl_goes_with, gl_run, gl_give, gl_draw, gl_failed, gl_drawn, gl_widget, gl_pixel, gl_source)
+exports (GlPaint, gl_here, gl_open, gl_view, gl_goes_with, gl_run, gl_give, gl_draw, gl_failed, gl_drawn, gl_close, gl_widget, gl_pixel, gl_source)
 
 import std.heap
 import ui
@@ -59,11 +59,29 @@ gl_view(_ctx: ptr, v: *GlPaint, sized: @keep fn, ready: @keep fn) {
 // view's OpenGL anew.
 gl_goes_with(p: *GlPaint, v: *GlPaint) { v.with_it.push(p as ptr) }
 
-gl_run(v: *GlPaint, w: int, h: int, out: ptr) -> bool { return glpass.pass_run(v.pass, w, h, out) }
-gl_give(v: *GlPaint, name: string, held: @keep Floats) { _set = glpass.pass_set_floats(v.pass, name, held) }
+// Gives back all that it has on the GPU, and what runs with it: before its
+// widget goes, as its OpenGL goes with that.
+gl_close(v: *GlPaint) {
+    // (reading a pixel has the toolkit make the view's OpenGL the one in use,
+    // for which it has no word of its own)
+    if v.id >= 0 { _p = ui.gpuview_read_pixel(v.id, 0, 0) }
+    there = glapi.glGetString(glapi.VERSION as uint32) != null
+    v.with_it.push(v as ptr)
+    for q in v.with_it {
+        p = q as *GlPaint
+        if p.pass != null {
+            if !there { glpass.pass_lost(p.pass) }
+            glpass.pass_free(p.pass)
+            p.pass = null
+        }
+    }
+}
+
+gl_run(v: *GlPaint, w: int, h: int, out: ptr) -> bool { return v.pass != null && glpass.pass_run(v.pass, w, h, out) }
+gl_give(v: *GlPaint, name: string, held: @keep Floats) { if v.pass != null { _set = glpass.pass_set_floats(v.pass, name, held) } }
 gl_draw(v: *GlPaint) { ui.gpuview_request_render(v.id) }
-gl_failed(v: *GlPaint) -> string { return glpass.pass_error(v.pass) }
-gl_drawn(v: *GlPaint) -> int { return glpass.pass_draws(v.pass) }
+gl_failed(v: *GlPaint) -> string { return if v.pass == null { "it is closed" } else { glpass.pass_error(v.pass) } }
+gl_drawn(v: *GlPaint) -> int { return if v.pass == null { 0 } else { glpass.pass_draws(v.pass) } }
 gl_widget(v: *GlPaint) -> Widget { return ui.gpuview_widget(v.id) }
 // A pixel of what it shows, 0xRRGGBB.
 gl_pixel(v: *GlPaint, x: int, y: int) -> int { return (ui.gpuview_read_pixel(v.id, x, y) >> 8) & 0xffffff }

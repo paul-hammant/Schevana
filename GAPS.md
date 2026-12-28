@@ -13,6 +13,15 @@ at `59d0d0e`. What has been fixed is taken out: the history of this file has it.
   `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
   can't be quoted as it stands.
 
+## aether-ui: bugs
+
+- **A canvas that is taken away keeps its memory, on GTK**: the surface it is
+  painted through, its commands and its input method, 2.4 MB for one of 800 by
+  600, for as long as the program runs. A desktop of windows grew by 7 to 10 MB
+  with each that was opened and closed. Fixed in `vendor/aether-ui` here, in a
+  commit of its own with a spec that fails without it (`canvasgone_demo`), to be
+  taken upstream.
+
 ## aether-ui: missing
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn

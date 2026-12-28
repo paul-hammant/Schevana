@@ -5,7 +5,7 @@
 // Vulkan compiles no shader text, so each paint has its SPIR-V in paints_spirv,
 // which tools/paints.sh writes. One whose shader has changed since is refused.
 
-exports (VkPaint, vk_here, vk_open, vk_view, vk_run, vk_give, vk_draw, vk_failed, vk_drawn, vk_widget, vk_pixel, vk_source, vk_shared,
+exports (VkPaint, vk_here, vk_open, vk_view, vk_run, vk_give, vk_draw, vk_failed, vk_drawn, vk_close, vk_widget, vk_pixel, vk_source, vk_shared,
          spirv_of)
 
 import std.heap
@@ -147,10 +147,23 @@ pixels_read(v: *VkPaint) -> bool {
     return false
 }
 
+// Gives back all that it has on the GPU. (A frame that the toolkit has still is
+// let go when it is done with, by on_frame_view_done.)
+vk_close(v: *VkPaint) {
+    v.failed = "it is closed"
+    if v.pass != null { vkpass.pass_free(v.pass) }
+    v.pass = null
+    if v.frames != null { vkpass.view_free(v.frames) }
+    v.frames = null
+    if v.read != null { free(v.read) }
+    v.read = null
+    v.room = 0
+}
+
 vk_run(v: *VkPaint, w: int, h: int, out: ptr) -> bool { return v.failed == "" && vkpass.pass_run(v.pass, w, h, out) }
-vk_give(v: *VkPaint, name: string, held: @keep Floats) { _set = vkpass.pass_set_floats(v.pass, name, held) }
+vk_give(v: *VkPaint, name: string, held: @keep Floats) { if v.pass != null { _set = vkpass.pass_set_floats(v.pass, name, held) } }
 vk_failed(v: *VkPaint) -> string { return if v.failed != "" { v.failed } else { vkpass.pass_error(v.pass) } }
-vk_drawn(v: *VkPaint) -> int { return vkpass.pass_draws(v.pass) }
+vk_drawn(v: *VkPaint) -> int { return if v.pass == null { 0 } else { vkpass.pass_draws(v.pass) } }
 vk_widget(v: *VkPaint) -> Widget { return ui.frame_view_widget(v.id) }
 vk_shared(v: *VkPaint) -> bool { return v.shared }
 // A pixel of the frame last drawn, 0xRRGGBB. (It copies the frame for each: a

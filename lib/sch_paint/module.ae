@@ -32,6 +32,7 @@ struct Under {
     give: fn
     gives: bool
     was_here: bool      // who painted it last
+    gone: bool          // its window is closed
     number: int         // which of the paints it is, for a record of it
 }
 
@@ -58,6 +59,12 @@ paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
         if !paints_here(u) { note_box("paint#${u.number}", 0.0, 0.0, w, h) }
         call(draw, w, h)
     })
+    on_let_go(_ctx) callback {
+        gone = u.view
+        u.view = null
+        u.gone = true
+        gpu_close(gone)
+    }
     return u
 }
 
@@ -81,6 +88,7 @@ paints_how() -> string {
 paint_source(i: int) -> string {
     if i < 0 || i >= paints.len { return "No such paint" }
     u = paints[i] as *Under
+    if u.gone { return "Its window is closed" }
     if paints_here(u) { return "It is painted here, on the CPU" }
     return gpu_source(u.view)
 }

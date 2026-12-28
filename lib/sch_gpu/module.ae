@@ -20,11 +20,12 @@
 // wrong, and the program paints on the CPU as if this weren't here.
 
 exports (
-    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_size, gpu_source, gpu_pixel, gpu_choose, gpu_how, gpu_words, gpu_said)
+    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_size, gpu_source, gpu_pixel, gpu_choose, gpu_close, gpu_how, gpu_words, gpu_said)
 
 import std.heap
 import std.os
 import ui (Widget)
+import ae3d.gpu
 import ae3d.gpu (GpuShader)
 import ae3d.shaderlib (Floats)
 import sch_gl (*)
@@ -34,6 +35,7 @@ struct GpuView {
     shader: *GpuShader
     gl: *GlPaint        // one of these two
     vk: *VkPaint
+    with_it: ptr[]      // the passes that run while it is drawn
     before: fn
     has_before: bool
     w: int              // its size, in the screen's own pixels
@@ -99,6 +101,7 @@ passes_run() -> int { return passes }
 gpu_pass(shader: @keep *GpuShader) -> *GpuView {
     v = heap.new(GpuView)
     v.shader = shader
+    v.with_it = make([]ptr, 0)
     w = way()
     if w == "vulkan" || w == "vulkan-copied" {
         v.vk = vk_open(shader, w == "vulkan-copied")
@@ -118,8 +121,11 @@ pass_run(v: *GpuView, w: int, h: int, out: ptr) -> bool {
     return good
 }
 
-// Says which view a pass runs in.
-pass_goes_with(p: *GpuView, v: *GpuView) { if v.gl != null && p.gl != null { gl_goes_with(p.gl, v.gl) } }
+// Says which view a pass runs in, and is closed with.
+pass_goes_with(p: *GpuView, v: *GpuView) {
+    v.with_it.push(p as ptr)
+    if v.gl != null && p.gl != null { gl_goes_with(p.gl, v.gl) }
+}
 
 // ---- the view
 
@@ -137,6 +143,20 @@ gpu_view(_ctx: ptr, shader: @keep *GpuShader) -> *GpuView {
     }
     if v.vk != null { vk_view(_ctx, v.vk, sized, ready) } else { gl_view(_ctx, v.gl, sized, ready) }
     return v
+}
+
+// Gives back what it has on the GPU, and what its passes have, just before its
+// widget is taken away. It is not drawn again.
+gpu_close(v: *GpuView) {
+    if v.vk != null { vk_close(v.vk) } else { gl_close(v.gl) }
+    gpu.shader_free(v.shader)
+    v.shader = null
+    for q in v.with_it {
+        p = q as *GpuView
+        if p.vk != null { vk_close(p.vk) }
+        gpu.shader_free(p.shader)
+        p.shader = null
+    }
 }
 
 // Called with the view about to be drawn: the time to set the shader's values.

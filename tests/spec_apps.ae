@@ -602,6 +602,15 @@ main() {
             spec.assert_true(pane("REPL — /") != 0, "and only it")
         }
     }
+    spec.describe(fw, "a window that is closed") {
+        spec.it("gives back what it held") callback {
+            open_ = windows_open()
+            more = grows_by("apps")
+            println("      (${more} MB more)")
+            spec.assert_true(more < 25, "four windows more, and the program is no bigger")
+            spec.assert_eq(windows_open(), open_, "and the others are still here")
+        }
+    }
     return spec.run_summary(fw)
 }
 
