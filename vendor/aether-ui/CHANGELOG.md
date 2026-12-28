@@ -1098,6 +1098,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **GTK4: a canvas that is taken away gives its memory back.** The surface it
+  was painted through, its commands and its input method were kept for as long
+  as the program ran, 2.4 MB for one of 800 by 600, so an app that opens and
+  closes windows of its own grew with each. A call with the id of a canvas that
+  is gone does nothing, as with any id that is none. `examples/canvasgone_demo`.
+  Found by Schevana.
 - **The Android backend compiles again**: a method was declared
   twice in it.
 - **A canvas that has not been painted has its size for the driver on GTK4 and
