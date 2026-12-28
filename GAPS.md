@@ -1,27 +1,9 @@
 # What the port ran into, and is still open
 
-For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself:
-Aether's on 2026-12-27 with 0.1039.0, and ae3d's on 2026-12-28 at `bd4d3e6`.
-What aether-ui lacks was looked for in its API at `5575413`. What has been fixed
-is taken out: the history of this file has it.
-
-## Aether: bugs
-
-- **A slice that `_p` owns fails in the C compiler**: "'_p' redeclared as
-  different kind of symbol". `_p` is the name of a pointer in the function that
-  is written out to free the slice (`_ae_defer_1`), as `_e` and `_env` were in a
-  closure's before 0.1035.0. `_q` is fine.
-
-  ```aether
-  made(n: int) -> int[] {
-      a = make([]int, n)
-      return a
-  }
-  main() {
-      _p = made(3)
-      println("ok")
-  }
-  ```
+For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
+2026-12-28: Aether's with 0.1040.0, which has none of the bugs that were here
+before, and ae3d's at `bd4d3e6`. What aether-ui lacks was looked for in its API
+at `5575413`. What has been fixed is taken out: the history of this file has it.
 
 ## Aether: missing
 
