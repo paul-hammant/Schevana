@@ -13,15 +13,14 @@
 //       each(16) callback { paint_again(u) }
 //   }
 //
-// SCHEVANA_GPU=off has every paint run here, for a GPU that draws them wrong.
+// Which way the GPU draws it, or that it doesn't, is sch_gpu's to know.
 //
 // k is how many of the screen's own pixels one of the window's is.
 
 exports (Under, paint_under, paint_given, paints_here, paint_again, paint_source, paints_made,
-         paints_on_gpu)
+         paints_on_gpu, paints_how)
 
 import std.heap
-import std.os
 import ae3d.gpu (GpuShader)
 import sch_desktop (*)
 import sch_draw (note_box)
@@ -38,17 +37,12 @@ struct Under {
 
 var paints: ptr[] = []
 
-gpu_wanted() -> bool {
-    said = os.getenv("SCHEVANA_GPU")
-    return said == null || said != "off"
-}
-
 paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
     u = heap.new(Under)
     u.pane = _ctx as *Pane
     u.number = paints.len
     paints.push(u as ptr)
-    if !gpu_wanted() || !gpu_here() {
+    if !gpu_here() {
         surface(_ctx, draw)
         return u
     }
@@ -74,6 +68,12 @@ paints_on_gpu() -> int {
     n = 0
     for q in paints { if !paints_here(q as *Under) { n = n + 1 } }
     return n
+}
+
+// How the GPU draws them, for people to read; "" where it draws none.
+paints_how() -> string {
+    for q in paints { if !paints_here(q as *Under) { return gpu_how((q as *Under).view) } }
+    return ""
 }
 
 // The shader that the i-th paint is drawn with, as the GPU has it; or why it

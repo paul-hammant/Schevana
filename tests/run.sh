@@ -51,22 +51,30 @@ gpu() {
   screen=
   [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
     screen="xvfb-run -a -s '-screen 0 400x300x24'"
-  for paint in rings glass evening steer; do
-    eval "$screen timeout 60 $out/gpu $paint" 2>/dev/null >$out/gpu_$paint.said &
-  done
-  wait
-  # a machine with no GPU has nothing to hold: it says so, and that is no failure
-  for paint in rings glass evening steer; do
-    echo "$paint: $(grep "pixels\|numbers" $out/gpu_$paint.said) $(tail -1 $out/gpu_$paint.said)"
-    case $(tail -1 $out/gpu_$paint.said) in
-      same|"no GPU") ;; *) fail "gpu $paint" ;; esac
+  # each way in its turn, as the drivers here may be the processor's
+  for way in opengl vulkan; do
+    for paint in rings glass evening steer; do
+      eval "$screen timeout 60 $out/gpu $paint $way" 2>/dev/null \
+        >$out/gpu_$paint.$way &
+    done
+    wait
+    # a machine with no GPU has nothing to hold: it says so, and that is no
+    # failure; and one with no Vulkan says OpenGL twice
+    for paint in rings glass evening steer; do
+      said=$out/gpu_$paint.$way
+      echo "$way, $paint: $(grep "pixels\|numbers" $said | tail -1)" \
+        "$(tail -2 $said | tr '\n' ' ')"
+      case $(tail -1 $said) in
+        same|"no GPU") ;; *) fail "gpu $way $paint" ;; esac
+    done
   done
 }
 
 desktop() {
   ./build.sh --driver >/dev/null || { fail "building schevana"; return; }
   # each drives a desktop of its own
-  each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) || fail desktop
+  each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) \
+    vulkan:$((port + 3)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -98,6 +106,7 @@ if [ "$1" = --one ]; then
       # the desktop with two apps; or one app alone, as a program of the host's
       starts="Clock REPL"
       [ $name = host ] && starts="--app Tasks --size 1180x700"
+      [ $name = vulkan ] && starts="--gpu vulkan Boids\ 3D"
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \

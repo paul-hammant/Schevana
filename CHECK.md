@@ -25,12 +25,13 @@ From the bottom of the pyramid up:
   functions run here. A byte may be off by three, as a GPU counts in halves of
   our digits, and one pixel in a hundred by more, where a paint changes at once.
   A step of Boids 3D's flock is held to the threads' the same way, number by
-  number.
-  It looks twice, as the toolkit may make a view's OpenGL anew while it runs.
-  Where there is no GPU it says so.
+  number. It does so by OpenGL and then by Vulkan, and looks twice each time, as
+  the toolkit may make a view's OpenGL anew while it runs. Where there is no GPU
+  it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
-  each with a desktop of its own, and one of an app that runs alone, side by
-  side. They have a clipboard of their own too, never the machine's.
+  each with a desktop of its own, one of an app that runs alone, and one of the
+  paints drawn by Vulkan, which wants a driver of Vulkan's (Mesa's software one
+  will do), side by side. They have a clipboard of their own too, never the machine's.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.

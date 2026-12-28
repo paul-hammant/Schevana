@@ -1,0 +1,28 @@
+// spec_vulkan: the desktop with its paints drawn by Vulkan: schevana --gpu
+// vulkan "Boids 3D". What the paints look like is the gpu check's.
+
+import std.spec
+import uidriver
+import driving (*)
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(1500)
+
+    spec.describe(fw, "paints by Vulkan") {
+        spec.it("are shown, and the flock is stepped by the same GPU") callback {
+            if !gpu_paints() {
+                println("      (there is no GPU here)")
+                return
+            }
+            spec.assert_true(named("1000 birds, stepped by the GPU") != 0, "its steps are passes of numbers")
+        }
+        spec.it("are Vulkan's, and none of them OpenGL's") callback {
+            if !gpu_paints() { return }
+            spec.assert_true(paints_in("frameview"), "its frames are shown")
+            spec.assert_true(!paints_in("gpuview"), "and there is no other view")
+        }
+    }
+    return spec.run_summary(fw)
+}

@@ -185,7 +185,7 @@ from, above. The bitmap fonts in `lib/` (`font_cadr`, `font_genera`,
 `font_interlisp`, `font_open_look`, `font_5x5`) carry the notices of the files
 they are made from.
 
-`vendor/ae3d` is four modules of [ae3d](https://github.com/aether-lang-dev/ae3d)
+`vendor/ae3d` is nine modules of [ae3d](https://github.com/aether-lang-dev/ae3d)
 (MIT), with its `LICENSE` and `NOTICE`. `vendor/ae2d` is the package of
 [ae2d](https://github.com/aether-lang-dev/ae2d) (MIT), with its `LICENSE` and
 `THIRD_PARTY_LICENSES.md`.

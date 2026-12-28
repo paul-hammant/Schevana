@@ -12,7 +12,7 @@ exports (
     f, settle, named, pane, windows_open, box, on_spine, at_control, shown,
     named_like, search_field, canvas_named, write_there, tasks_shown, menus_open,
     launch, press, of_type, text_area, field_flag, run_form, said, typed
-, gpu_paints)
+, gpu_paints, paints_in)
 
 import std.spec
 import std.string
@@ -220,11 +220,14 @@ what_was_said() -> int {
     return if canvas_named("What was said") > 0 { named("What was said") } else { text_area(1) }
 }
 
-// Whether the GPU has painted a view of the program's: one of the first few
-// has a pixel to read.
-gpu_paints() -> bool {
+// Whether the GPU has painted a view of the program's, by either way.
+gpu_paints() -> bool { return paints_in("gpuview") || paints_in("frameview") }
+
+// Whether a view of this kind has been painted, OpenGL's gpuview or the
+// frameview that shows Vulkan's: one of the first few has a pixel to read.
+paints_in(kind: string) -> bool {
     for (id = 0; id < 8; id++) {
-        if string.contains(uidriver.get_body("/gpuview/${id}/pixel?x=1&y=1"), ":-1}") != 1 { return true }
+        if string.contains(uidriver.get_body("/${kind}/${id}/pixel?x=1&y=1"), ":-1") != 1 { return true }
     }
     return false
 }

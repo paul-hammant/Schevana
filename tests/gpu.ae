@@ -1,7 +1,7 @@
 // gpu: the paints on the GPU of this machine, held to the same paints run
 // here:
 //
-//   build/gpu rings | glass | evening | steer
+//   build/gpu rings | glass | evening | steer [opengl | vulkan]
 //
 // It opens a window, draws the paint and reads pixels back. A GPU counts in
 // halves of our digits, so a byte may be a little off. steer is no paint but a
@@ -170,7 +170,7 @@ compare(v: *GpuView, c: *Case) -> bool {
     seen = make([]int, 0)
     for (y = 1; y < H; y += 5) {
         for (x = 3; x < W; x += 7) {
-            there = (ui.gpuview_read_pixel(gpu_id(v), x, y) >> 8) & 0xffffff
+            there = gpu_pixel(v, x, y)
             f = c.here
             let here: int = call(f, x, y)
             d = off_by(there, here)
@@ -202,6 +202,7 @@ main() {
     name = if os.args_count() > 1 { os.args_get(1) } else { "rings" }
     window("gpu", W, H) {
         column = vstack(0) {
+            if os.args_count() > 2 { gpu_choose(os.args_get(2)) }
             if !gpu_here() {
                 println("no GPU")
                 exit(0)
@@ -246,6 +247,7 @@ main() {
                 }
                 good = if step != null { step_same(step) } else { compare(v, c) }
                 if !good || look.again {
+                    println(gpu_how(v))
                     println(if good { "same" } else { "differs" })
                     exit(if good { 0 } else { 1 })
                 }

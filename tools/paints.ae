@@ -1,0 +1,18 @@
+// paints: writes the paints' SPIR-V, lib/paints_spirv, which tools/paints.sh runs.
+// What the shaders are given here doesn't matter: their shape does.
+import std.os
+import ae3d.quotegen
+import ae3d.shaderlib (floats_of)
+import boids3d.evening_shader (evening_shader)
+import boids3d.steering_shader (steering_shader)
+import prism_relay.glass_shader (glass_shader)
+import rings.rings_shader (rings_shader)
+main() {
+    f = floats_of(null, 0)
+    g = quotegen.begin("lib/paints_spirv/module.ae", "the paints of Rings, Prism Relay and Boids 3D")
+    quotegen.add_pass(g, "rings", rings_shader(1, 1, 0, 0, -1, 0.0, -1.0, -1.0))
+    quotegen.add_pass(g, "evening", evening_shader(1, f, f, 1, 48, 16, 1, 1, 2, 3, 4, 0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    quotegen.add_pass(g, "glass", glass_shader(1, 0, 0, 0, f, 1, 1, 30.0, 0, 0, 0.0, 0, 0.0, 0.0, 0, 0, 0.0))
+    quotegen.add_pass(g, "steering", steering_shader(f, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    os.exit(quotegen.finish(g))
+}

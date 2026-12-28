@@ -2,8 +2,8 @@
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
 2026-12-28: Aether's with 0.1040.0, which has none of the bugs that were here
-before, and ae3d's at `bd4d3e6`. What aether-ui lacks was looked for in its API
-at `5575413`. What has been fixed is taken out: the history of this file has it.
+before, and ae3d's at `9e68cd6`. What aether-ui lacks was looked for in its API
+at `59d0d0e`. What has been fixed is taken out: the history of this file has it.
 
 ## Aether: missing
 
@@ -22,9 +22,6 @@ at `5575413`. What has been fixed is taken out: the history of this file has it.
 - A press that began on one canvas can't be handed on to another that opens
   under the pointer, so a menu can't be chosen from by letting go of the press
   that opened it (Medley's way, Schevana's `menu-choose release`).
-- An app can't save a picture of its own window: every backend makes one for
-  the driver's `/screenshot`, and no call hands it to the app. Schevana's F12
-  saves the screen as a PNG.
 - An app can't be drawn bigger or smaller than the desktop's own scale, as
   Schevana's Settings lets one choose from 100% to 300%.
 
@@ -45,6 +42,8 @@ what the GPU draws is what the same functions compute here, to one part in 255.
 - **A list of ints can't be read on OpenGL**, and is refused with an error that
   says so. A texture of ints (`isampler2D`) would hold one. `sch_shade` sends an
   int as two floats.
-- **After `glpass.pass_lost` a list is read again from where it was**, though
-  `pass_set_floats` says that its memory may be freed once it is drawn. The
-  lists here are kept as long as their passes. A fix is being written there.
+- **A program that imports `ae3d.quotegen` needs GLFW to link**, though it opens
+  no window: the generator of a paint's SPIR-V does, so `tools/paints.sh` does.
+- **A paint has to be named to be drawn by Vulkan.** Its SPIR-V is made at the
+  program's build, so `sch_vk` finds it by the shader's name, and a paint that
+  `tools/paints.ae` doesn't name can't be drawn. OpenGL takes any.

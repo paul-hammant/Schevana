@@ -1,0 +1,70 @@
+// sch_gl: a paint of sch_gpu's by OpenGL: ae3d.glpass in aether-ui's gpuview.
+
+exports (GlPaint, gl_here, gl_open, gl_view, gl_goes_with, gl_run, gl_give, gl_draw, gl_failed, gl_drawn, gl_widget, gl_pixel, gl_source)
+
+import std.heap
+import ui
+import ui (Widget)
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.glapi
+import ae3d.glpass
+import ae3d.glpass (GlPass)
+import ae3d.shaderlib (Floats)
+
+struct GlPaint {
+    id: int             // the gpuview's, or -1 for a pass
+    pass: *GlPass
+    with_it: ptr[]      // the passes that run while it is drawn
+    w: int              // its size, in the screen's own pixels
+    h: int
+}
+
+gl_here() -> bool { return ui.gpuview_available() == 1 }
+
+gl_open(shader: @keep *GpuShader) -> *GlPaint {
+    v = heap.new(GlPaint)
+    v.pass = glpass.pass_new(shader)
+    v.with_it = make([]ptr, 0)
+    v.id = -1
+    return v
+}
+
+// Puts it in a view: sized(w, h) hears each size it has, and ready() that it is
+// about to be drawn.
+gl_view(_ctx: ptr, v: *GlPaint, sized: @keep fn, ready: @keep fn) {
+    v.id = ui.gpuview_create(_ctx, 64, 64)
+    ui.gpuview_on_realize(v.id) callback {
+        // it may have been shown before, with an OpenGL that is gone now
+        glpass.pass_lost(v.pass)
+        for p in v.with_it { glpass.pass_lost((p as *GlPaint).pass) }
+    }
+    ui.gpuview_on_resize(v.id) callback |w: int, h: int| {
+        // (pixels, not points)
+        v.w = w
+        v.h = h
+        call(sized, w, h)
+    }
+    ui.gpuview_on_render(v.id) callback |_dt: float| {
+        if gl_failed(v) == "" {
+            call(ready)
+            glapi.glViewport(0, 0, v.w, v.h)
+            // (gl_failed says it if it can't)
+            _drawn = glpass.pass_draw(v.pass)
+        }
+    }
+}
+
+// What a pass has on the GPU is a view's, and goes when the toolkit makes the
+// view's OpenGL anew.
+gl_goes_with(p: *GlPaint, v: *GlPaint) { v.with_it.push(p as ptr) }
+
+gl_run(v: *GlPaint, w: int, h: int, out: ptr) -> bool { return glpass.pass_run(v.pass, w, h, out) }
+gl_give(v: *GlPaint, name: string, held: @keep Floats) { _set = glpass.pass_set_floats(v.pass, name, held) }
+gl_draw(v: *GlPaint) { ui.gpuview_request_render(v.id) }
+gl_failed(v: *GlPaint) -> string { return glpass.pass_error(v.pass) }
+gl_drawn(v: *GlPaint) -> int { return glpass.pass_draws(v.pass) }
+gl_widget(v: *GlPaint) -> Widget { return ui.gpuview_widget(v.id) }
+// A pixel of what it shows, 0xRRGGBB.
+gl_pixel(v: *GlPaint, x: int, y: int) -> int { return (ui.gpuview_read_pixel(v.id, x, y) >> 8) & 0xffffff }
+gl_source(shader: *GpuShader) -> string { return gpu.emit_glsl(shader, gpu.GL) }

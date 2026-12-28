@@ -77,7 +77,7 @@ writes Aether. This is a paint that Schevana compiles for the GPU:
 ```
 
 That one function is run by the GPU too: `rings.ae` is `@quotable`, and ae3d
-writes it out in OpenGL's language ([Rings](rings/)).
+writes it out in OpenGL's language, or Vulkan's ([Rings](rings/)).
 
 **The rest is blocks.** What is written by hand is in the style of Aether's
 [closures and builder DSL](vendor/aether/docs/closures-and-builder-dsl.md): an
@@ -113,6 +113,15 @@ F1 opens the launcher. `build/schevana Life "Boids 3D"` opens those apps, and
 `build/schevana --style mac` begins in another style; Settings, or
 `(set-style! 'genera)` at the REPL, changes it at any time. The look is kept in
 `~/.schevana-in-aether`; `SCHEVANA_LOOK` names another file, or `none`.
+
+The paints of Rings, Boids 3D and Prism Relay are drawn by the GPU with OpenGL,
+or with Vulkan if the program is started so. `--gpu off` has the CPU draw them.
+`SCHEVANA_GPU` in the environment says the same. Pipeline's Memory says which it
+is, and whether Vulkan's frames are shared with GTK or copied:
+
+```bash
+build/schevana --gpu vulkan Rings "Boids 3D" Pipeline
+```
 
 An app runs by itself too, as a program of the host's desktop, with no Schevana
 desktop around it: it fills the window, which has the app's title, in Adwaita's

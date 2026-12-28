@@ -1,0 +1,43 @@
+// spec_gpu_way: how the paints are to be drawn, by what is said; and that each
+// paint's SPIR-V is its shader's as it is now.
+import std.spec
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (floats_of)
+import boids3d.evening_shader (evening_shader)
+import boids3d.steering_shader (steering_shader)
+import prism_relay.glass_shader (glass_shader)
+import rings.rings_shader (rings_shader)
+import sch_gpu (gpu_said)
+import sch_vk (spirv_of)
+
+fresh(s: *GpuShader) -> bool {
+    code = spirv_of(s)
+    return code != null && code.hash == gpu.shader_hash(s)
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "which way") {
+        spec.it("is OpenGL where nothing is said, or nothing known") callback {
+            spec.assert_str_eq(gpu_said("", ""), "opengl", "nothing")
+            spec.assert_str_eq(gpu_said("directx", "glide"), "opengl", "nothing known")
+        }
+        spec.it("is what the program was started with, before what its environment says") callback {
+            spec.assert_str_eq(gpu_said("", "vulkan"), "vulkan", "the environment")
+            spec.assert_str_eq(gpu_said("off", "vulkan"), "off", "the flag before it")
+            spec.assert_str_eq(gpu_said("glide", "vulkan"), "vulkan", "a flag that is none of them is passed over")
+        }
+    }
+    spec.describe(fw, "the SPIR-V in paints_spirv") {
+        spec.it("is of the shaders as they are: else run tools/paints.sh") callback {
+            none_ = floats_of(null, 0)
+            spec.assert_true(fresh(rings_shader(1, 1, 0, 0, -1, 0.0, -1.0, -1.0)), "Rings'")
+            spec.assert_true(fresh(glass_shader(1, 0, 0, 0, none_, 1, 1, 30.0, 0, 0, 0.0, 0, 0.0, 0.0, 0, 0, 0.0)), "Prism Relay's")
+            spec.assert_true(fresh(evening_shader(1, none_, none_, 1, 48, 16, 1, 1, 2, 3, 4, 0, 0.0, 0.0, 0.0, 0.0, 0.0)), "Boids 3D's")
+            spec.assert_true(fresh(steering_shader(none_, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                                   0.0, 0.0, 0.0, 0.0, 0.0)), "and its flock's")
+        }
+    }
+    return spec.run_summary(fw)
+}
