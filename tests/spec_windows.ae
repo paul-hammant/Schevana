@@ -1,6 +1,9 @@
 // spec_windows: the windows, the keys and the menus of the running desktop.
 
 import std.spec
+import std.string
+import std.os
+import std.fs
 import std.url
 import uidriver
 import driving (*)
@@ -501,6 +504,20 @@ main() {
             settle()
             spec.assert_true(pane("Rings") != 0, "it opened")
             spec.assert_eq(menus_open(), 0, "and the launcher went")
+        }
+        spec.it("save a picture of the screen on F12, and from the launcher") callback {
+            one = "build/pictures_windows/schevana-1.png"
+            press("F12")
+            for (i = 0; i < 30 && fs.exists(one) != 1; i++) { sleep(100) }
+            settle()
+            spec.assert_true(shown_like("Saved ${one}"), "a notice says where")
+            size, _why = os.exec("od -An -tu1 -j16 -N8 ${one}")
+            // (a PNG has its width and its height there, each four bytes)
+            spec.assert_true(string.starts_with(string.trim(size), "0   0   4 176") == 1, "1200 across: ${string.trim(size)}")
+            launch(["s", "c", "r", "e", "e", "n", "s"])
+            two = "build/pictures_windows/schevana-2.png"
+            for (i = 0; i < 30 && fs.exists(two) != 1; i++) { sleep(100) }
+            spec.assert_eq(fs.exists(two), 1, "another, beside it")
         }
         spec.it("close a menu on Escape, and choose nothing") callback {
             n = windows_open()

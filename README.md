@@ -109,10 +109,12 @@ It needs:
 - GTK 4 on Linux, as [aether-ui's README](vendor/aether-ui/README.md) says.
   Nothing else has been tried yet.
 
-F1 opens the launcher. `build/schevana Life "Boids 3D"` opens those apps, and
-`build/schevana --style mac` begins in another style; Settings, or
-`(set-style! 'genera)` at the REPL, changes it at any time. The look is kept in
-`~/.schevana-in-aether`; `SCHEVANA_LOOK` names another file, or `none`.
+F1 opens the launcher, F11 fills the screen, and F12 saves a picture of it in
+the home folder, or in the one that `SCHEVANA_PICTURES` names. `build/schevana
+Life "Boids 3D"` opens those apps, and `build/schevana --style mac` begins in
+another style; Settings, or `(set-style! 'genera)` at the REPL, changes it at
+any time. The look is kept in `~/.schevana-in-aether`; `SCHEVANA_LOOK` names
+another file, or `none`.
 
 The paints of Rings, Boids 3D and Prism Relay are drawn by the GPU with OpenGL,
 or with Vulkan if the program is started so. `--gpu off` has the CPU draw them.

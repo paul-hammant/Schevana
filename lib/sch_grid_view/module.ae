@@ -60,7 +60,20 @@ open_grid(_ctx: ptr, items: Entry[], w: int, h: int, top: int, whole: int,
 entries(v: *GridView) -> Entry[] {
     m = v.all
     m.typed = v.grid.typed
-    return menu_entries(m)
+    return apps_first(menu_entries(m), m.typed)
+}
+
+// What the grid shows of them: the apps, and, once something is typed, what
+// the desktop does itself too, without its keys.
+apps_first(found: Entry[], typed: string) -> Entry[] {
+    out = make([]Entry, 0)
+    for e in found {
+        if !e.line && (has_icon(e) || typed != "") {
+            e.label = menu_label_text(e.label)
+            out.push(e)
+        }
+    }
+    return out
 }
 
 // The style lays it out on the whole screen; this canvas begins under the bar.

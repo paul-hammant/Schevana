@@ -61,6 +61,7 @@ import sch_look (look, look_text, look_number)
 import sch_style (*)
 import sch_menu (*)
 import sch_menus (*)
+import sch_picture (picture_folder, picture_path)
 import sch_toasts
 import sch_popups
 import sch_toasts (ToastBox)
@@ -463,6 +464,10 @@ desktop_shortcuts(d: *Desktop) {
 desktop_key(d: *Desktop, key: string, mods: int) {
     k = key_name(key)
     held = mods & (SHIFT | CTRL)
+    if k == "f11" || k == "f12" {
+        if held == 0 { if k == "f11" { whole_screen() } else { save_picture(d) } }
+        return
+    }
     if k == "f1" && !d.alone {
         toggle_launcher(d)
     } else if launcher_open(d) {
@@ -1162,6 +1167,19 @@ resize_pane(p: *Pane, w: int, h: int) {
 settle_all(d: *Desktop) {
     for q in d.panes { settle(q as *Pane) }
     show(d)
+}
+
+is_whole_screen() -> bool { return ui.window_state(1) == "fullscreen" }
+whole_screen() { ui.window_fullscreen(1, if is_whole_screen() { 0 } else { 1 }) }
+
+// Saves the screen as a PNG in the home folder, and says where.
+save_picture(d: *Desktop) {
+    // (soon: a menu that it was chosen from is to be gone from the picture)
+    _t = ui.timer_once(80) callback {
+        path = picture_path(picture_folder())
+        wrong = ui.save_window_png(path)
+        note(d, if wrong == "" { "Saved ${path}" } else { "No picture was saved: ${wrong}" }, if wrong == "" { "accent" } else { "red" })
+    }
 }
 
 tile_panes(d: *Desktop) {
@@ -1893,6 +1911,14 @@ open_launcher(d: *Desktop, x: int, y: int) {
         name = a.name
         items.push(entry(a.title, a.name, || { _p = launch(d, name) }))
     }
+    // what the desktop does itself (the grid has these once something is typed)
+    items.push(separator())
+    items.push(entry("Tile windows\tCtrl+Shift+T", "", || { tile_panes(d) }))
+    items.push(entry("Cascade windows", "", || { cascade_panes(d) }))
+    items.push(entry(if is_whole_screen() { "Leave full screen\tF11" } else { "Full screen\tF11" }, "",
+                     || { whole_screen() }))
+    items.push(entry("Screenshot\tF12", "", || { save_picture(d) }))
+    items.push(entry("Quit Schevana", "", || { ui.app_quit() }))
     if look_text("launcher-form") == "grid" {
         show_grid(d, items)
         return

@@ -97,6 +97,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_stalls` | aether-ui's stall journal, read for Monitor | yes |
 | `sch_wire` | the datum that the Debug REPL answers a program outside with | yes |
 | `sch_syntax` | the colors of a line of Scheme, for the REPLs | yes |
+| `sch_picture` | the first free name for a picture of the screen | yes |
 | `sch_steps` | a segmented control's joins and a stepper's typing | yes |
 | `sch_checklist` | the checklist of Schevana's window-demo, as data | yes |
 | `sch_prelude` | the part of that Scheme that is written in Scheme: `sort`, `find`, `fold-right` and the like | by `spec_lisp` |

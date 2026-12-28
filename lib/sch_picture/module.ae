@@ -1,0 +1,22 @@
+// sch_picture: where a picture of the screen goes: schevana-1.png in the home
+// folder, or the first number after it that is not taken. SCHEVANA_PICTURES
+// names another folder.
+
+exports (picture_folder, picture_path)
+
+import std.fs
+import std.os
+
+picture_folder() -> string {
+    for name in ["SCHEVANA_PICTURES", "HOME"] {
+        folder = os.getenv(name)
+        if folder != null && folder != "" { return folder }
+    }
+    return "."
+}
+
+picture_path(folder: string) -> string {
+    i = 1
+    while fs.exists("${folder}/schevana-${i}.png") == 1 { i = i + 1 }
+    return "${folder}/schevana-${i}.png"
+}

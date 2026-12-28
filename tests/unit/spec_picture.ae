@@ -1,0 +1,30 @@
+// spec_picture: where a picture of the screen is saved.
+import std.spec
+import std.fs
+import std.os
+import sch_picture (*)
+
+const HERE: string = "build/pictures_unit"
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a picture of the screen") {
+        spec.it("has the first name that is not taken, and never another's") callback {
+            _m = fs.mkdir_p(HERE)
+            for i in [1, 2, 3, 4] { _d = fs.delete("${HERE}/schevana-${i}.png") }
+            spec.assert_str_eq(picture_path(HERE), "${HERE}/schevana-1.png", "none is there")
+            _a = fs.write("${HERE}/schevana-1.png", "one")
+            _b = fs.write("${HERE}/schevana-3.png", "three")
+            spec.assert_str_eq(picture_path(HERE), "${HERE}/schevana-2.png", "a gap is filled")
+            _c = fs.write("${HERE}/schevana-2.png", "two")
+            spec.assert_str_eq(picture_path(HERE), "${HERE}/schevana-4.png", "and then the next")
+        }
+        spec.it("goes to the folder that is named, or home") callback {
+            _s = os.setenv("SCHEVANA_PICTURES", "/named")
+            spec.assert_str_eq(picture_folder(), "/named", "named")
+            _u = os.setenv("SCHEVANA_PICTURES", "")
+            spec.assert_str_eq(picture_folder(), os.getenv("HOME"), "home")
+        }
+    }
+    return spec.run_summary(fw)
+}

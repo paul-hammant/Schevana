@@ -95,9 +95,9 @@ menu_entries(m: Menu) -> Entry[] {
         return out
     }
     labels = make([]string, 0)
-    for e in m.items { if !e.line { labels.push(e.label) } }
+    for e in m.items { if !e.line { labels.push(menu_label_text(e.label)) } }
     for found in sch_complete.rank(m.typed, labels) {
-        for e in m.items { if e.label == found && !e.line { out.push(e) } }
+        for e in m.items { if !e.line && menu_label_text(e.label) == found { out.push(e) } }
     }
     return out
 }

@@ -102,7 +102,8 @@ if [ "$1" = --one ]; then
       [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
         screen="xvfb-run -a -s '-screen 0 1600x1000x24'"
       rm -f $out/look_$name $out/look_$name.prev   # what a run before kept
-      rm -f $out/debug_$name.sock
+      rm -f $out/debug_$name.sock $out/pictures_$name/schevana-*.png
+      mkdir -p $out/pictures_$name
       # the desktop with two apps; or one app alone, as a program of the host's
       starts="Clock REPL"
       [ $name = host ] && starts="--app Tasks --size 1180x700"
@@ -110,6 +111,7 @@ if [ "$1" = --one ]; then
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
+        SCHEVANA_PICTURES=$out/pictures_$name \
         SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock SCHEVANA_DEBUG_LIMIT_MS=1200 \
         $out/driven $starts" >$out/desktop_$name.log 2>&1 &
       log=$out/spec_$name.log

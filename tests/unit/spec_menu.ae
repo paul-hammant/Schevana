@@ -56,5 +56,15 @@ main() {
             spec.assert_true(!press_chooses(40.0, 3.0, 2, 2), "along the entry that it opened on")
         }
     }
+    spec.describe(fw, "what is typed in a menu") {
+        spec.it("finds an entry by what it says, and not by its key") callback {
+            items = make([]Entry, 0)
+            items.push(entry("Clock", "clock", || { }))
+            items.push(entry("Screenshot\tF12", "", || { }))
+            m = menu_of(0.0, 0.0, items, true)
+            spec.assert_eq(menu_entries(menu_type(menu_type(m, "s"), "c")).len, 1, "sc")
+            spec.assert_eq(menu_entries(menu_type(menu_type(m, "1"), "2")).len, 0, "12")
+        }
+    }
     return spec.run_summary(fw)
 }
