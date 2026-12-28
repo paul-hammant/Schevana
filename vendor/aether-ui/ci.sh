@@ -79,7 +79,7 @@ fi
 # -------------------------------------------------------------------------
 
 # All examples that must compile in Phase 1.
-EXAMPLES=(dragout_demo aecs_dark_demo disclosure_demo icons_demo pills_demo textpath_demo counter form picker styled system canvas testable calculator context_menu overlay_demo vg_tooltip each_demo rebuild_demo fileicon_demo richtext_demo scrollbg_demo dropon_demo markdown_demo scrollwide_demo keyhandler_demo focus_order_demo focusable_demo selfrebuild_demo scrollcanvas_demo imagefill_demo filedrop_demo barfill_demo listbox_demo table_demo transitions_demo split_demo fixed_scene_resize splitreenter_demo bindings_demo tabs_demo tabsfill_demo scrollbar_demo secondary_demo typography_demo menu rbind_demo typo_demo multiselect_demo selmode_demo dblclick_demo tree_demo tabledeleg_demo weightclamp_demo splithold_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo splitpins_demo splitask_demo gridfill_demo flexround_demo shortcut_demo polish_demo vlist_demo wshortcut_demo multiwindow_demo timer_demo settle_demo frametick_demo clock_demo keycontext_demo stall_demo background_demo canvasscroll_demo touch_demo canvasover_demo canvasinput_demo canvasclip_demo canvasresetclip_demo styledbg_demo gpuview_demo gpuscene_demo gameinput_demo gpuanim_demo native_view_demo panelcanvas_demo resizecb_demo splitcanvas_demo quit_demo panelsize_demo pinsize_demo cssbatch_demo insets_demo blitborrow_demo groupalpha_demo offscreen_hud hoverpaint_demo gradspread_demo placeholder_demo button_content_demo textarea_demo multikey_demo sheet_demo winmenu_demo reorder_demo reorderable_demo overlaytr_demo a11y_demo material_demo themes_demo csssem_demo zen_demo states_demo undo_demo roles_demo command_demo palette_demo popover_demo numberfield_demo toolbar_demo clipboard window_title openurl_demo prompt_demo raise_demo glass_demo windowstate_demo vgicon_demo device_demo appearance_demo drawnbar_demo submenu_demo)
+EXAMPLES=(dragout_demo aecs_dark_demo disclosure_demo icons_demo pills_demo textpath_demo counter form picker styled system canvas testable calculator context_menu overlay_demo vg_tooltip each_demo rebuild_demo fileicon_demo richtext_demo scrollbg_demo dropon_demo markdown_demo scrollwide_demo keyhandler_demo focus_order_demo focusable_demo selfrebuild_demo scrollcanvas_demo imagefill_demo filedrop_demo barfill_demo listbox_demo table_demo transitions_demo split_demo fixed_scene_resize splitreenter_demo bindings_demo tabs_demo tabsfill_demo scrollbar_demo secondary_demo typography_demo menu rbind_demo typo_demo multiselect_demo selmode_demo dblclick_demo tree_demo tabledeleg_demo weightclamp_demo splithold_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo splitpins_demo splitask_demo gridfill_demo flexround_demo shortcut_demo polish_demo vlist_demo wshortcut_demo multiwindow_demo timer_demo settle_demo frametick_demo clock_demo keycontext_demo stall_demo background_demo canvasscroll_demo touch_demo canvasover_demo canvasinput_demo canvasclip_demo canvasresetclip_demo styledbg_demo gpuview_demo gpuscene_demo gameinput_demo gpuanim_demo native_view_demo frame_view_demo panelcanvas_demo resizecb_demo splitcanvas_demo quit_demo panelsize_demo pinsize_demo cssbatch_demo insets_demo blitborrow_demo groupalpha_demo offscreen_hud hoverpaint_demo gradspread_demo placeholder_demo button_content_demo textarea_demo multikey_demo sheet_demo winmenu_demo reorder_demo reorderable_demo overlaytr_demo a11y_demo material_demo themes_demo csssem_demo zen_demo states_demo undo_demo roles_demo command_demo palette_demo popover_demo numberfield_demo toolbar_demo clipboard window_title openurl_demo prompt_demo raise_demo glass_demo windowstate_demo vgicon_demo device_demo appearance_demo drawnbar_demo submenu_demo settings_demo)
 # Examples without a test server — Phase 2 smoke-launches each.
 # calculator and testable are exercised through their HTTP drivers in
 # Phases 3-4, so they are not smoke-tested here.
@@ -1176,7 +1176,7 @@ else
     # glass_demo (a blurred backdrop, and a picture masked by a picture).
     # A name with ":own" is that example again with its vg scenes drawn by
     # vg's own rasteriser (AETHER_UI_VG=own), as Phase 5 runs it on the desktop.
-    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo vgpaint_demo:own spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo glass_demo vgicon_demo device_demo; do
+    for SIM_EX in listbox_demo frametick_demo vg_image_demo vgpaint_demo vgpaint_demo:own spacercanvas_demo pixelated_demo submit_demo datagrid_demo a11y_demo vg_chart_demo scrollbar_demo secondary_demo typography_demo canvasinput_demo fillacross_demo fillnest_demo splitfill_demo splitcol_demo gridfill_demo splithold_demo shortcut_demo glass_demo vgicon_demo device_demo settings_demo; do
         [ "$sim_fail" -eq 0 ] || break
         SIM_VG=""
         case "$SIM_EX" in *:own) SIM_VG=own; SIM_EX="${SIM_EX%:own}" ;; esac
@@ -1260,11 +1260,14 @@ else
             else
                 up=0
                 for _ in $(seq 1 200); do
-                    if curl -sf -o /dev/null "http://127.0.0.1:$PORT/widgets"; then up=1; break; fi
+                    # Laid out, not only answering: the server starts before
+                    # the scene has its window, and on a slow machine a spec
+                    # got in between (every size 0, no window to resize).
+                    if curl -sf "http://127.0.0.1:$PORT/widgets" | grep -qE '"w":[1-9]'; then up=1; break; fi
                     sleep 0.2
                 done
                 if [ "$up" -ne 1 ]; then
-                    echo "  FAIL the app's driver server never answered from the simulator"
+                    echo "  FAIL no widget laid out in the simulator (or its driver server never answered)"
                     ios_sim_diagnose
                     sim_fail=1
                 elif AETHER_UI_EXPECT_FRAME_SOURCE="$SIM_FRAME_SOURCE" AETHER_UI_VG="$SIM_VG" \
@@ -2315,6 +2318,16 @@ if [ "$SPEC_OK" -eq 1 ]; then
     UI_SPEC=native_view_demo/spec_native_view_demo \
     run_server_test "$(EX_BIN native_view_demo)" \
                     "$SCRIPT_DIR/tests/run_spec.sh" native_view_demo || FAIL=$((FAIL + 1))
+
+    echo "-- Phase 5e21d: the person's settings, the insets and the window's picture --"
+    UI_SPEC=settings_demo/spec_settings_demo \
+    run_server_test "$(EX_BIN settings_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" settings_demo || FAIL=$((FAIL + 1))
+
+    echo "-- Phase 5e21c: a frame view shows an engine's frames --"
+    UI_SPEC=frame_view_demo/spec_frame_view_demo \
+    run_server_test "$(EX_BIN frame_view_demo)" \
+                    "$SCRIPT_DIR/tests/run_spec.sh" frame_view_demo || FAIL=$((FAIL + 1))
 
     echo "-- Phase 5e22: and redraws when the app asks it to (#137) --"
     UI_SPEC=gpuanim_demo/spec_gpuanim_demo \

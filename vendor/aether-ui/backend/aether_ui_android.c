@@ -3051,7 +3051,6 @@ int aether_ui_image_create(const char* filepath) {
 
 // The Bitmap is shared; each view draws it through a Drawable of its own.
 JCLASS(C_BitmapDrawable, "android/graphics/drawable/BitmapDrawable");
-JMETHOD(M_IV_getDrawable, C_ImageView, "getDrawable", "()Landroid/graphics/drawable/Drawable;");
 JMETHOD(M_BMD_getBitmap, C_BitmapDrawable, "getBitmap", "()Landroid/graphics/Bitmap;");
 int aether_ui_image_copy_impl(int dst, int src) {
     AeuiWidget* d = live_widget(dst);
@@ -6733,6 +6732,27 @@ int aether_ui_os_reduced_motion_check(void) {
     aeui_unframe(env);
     return reduced;
 }
+
+// The person's settings and the insets: AetherSettings.java asks for all of
+// them at once, in the ABI's order, lengths in pixels.
+JCLASS(C_Settings, "dev/aether/ui/AetherSettings");
+JSTATIC(M_Settings_read, C_Settings, "read", "(Landroid/app/Activity;Landroid/view/View;)[I");
+int aether_ui_os_setting_check(int which) {
+    if (which < 0 || which >= AEUI_SET_COUNT) return 0;
+    JNIEnv* env = aeui_frame(8);
+    if (!env) return which == AEUI_SET_TEXT_SCALE ? 100 : 0;
+    jint v[AEUI_SET_COUNT] = { 0 };
+    v[AEUI_SET_TEXT_SCALE] = 100;
+    jobject all = g_activity ? JSO(M_Settings_read, g_activity, view_of(g_root_handle)) : NULL;
+    if (all) (*env)->GetIntArrayRegion(env, (jintArray)all, 0, AEUI_SET_COUNT, v);
+    aeui_check(env, "AetherSettings.read");
+    aeui_unframe(env);
+    if (which < AEUI_SET_INSET_TOP) return v[which];
+    return (int)(v[which] / g_density + 0.5f);
+}
+// AetherActivity tells of a configuration change and of new insets
+// (native_lifecycle), and AetherSettings of a contrast changed.
+void aether_ui_watch_settings_impl(void) { }
 
 int aether_ui_dark_mode_check(void) {
     int ov = aether_ui_appearance_override_get();
@@ -10429,6 +10449,28 @@ static void aeui_gpu_surface(JNIEnv* env, int widget, int w, int h) {
     gpu_frame(g);
 }
 
+/* --- Frame view ---------------------------------------------------------
+ * Not here: an engine presents straight into a native view.
+ */
+int   aether_ui_frame_view_available_impl(void) { return 0; }
+int   aether_ui_frame_view_create_impl(int width, int height) { (void)width; (void)height; return 0; }
+int   aether_ui_frame_view_get_widget(int view_id) { (void)view_id; return 0; }
+void  aether_ui_frame_view_on_realize_impl(int view_id, void* boxed_closure) { (void)view_id; (void)boxed_closure; }
+void  aether_ui_frame_view_on_resize_impl(int view_id, void* boxed_closure) { (void)view_id; (void)boxed_closure; }
+int   aether_ui_frame_view_layouts_impl(int fourcc, void* out, int room) { (void)fourcc; (void)out; (void)room; return 0; }
+int   aether_ui_frame_view_show_impl(int view_id, void* frame, int w, int h, int fourcc,
+                                     long long layout, const int* planes, int count) {
+    (void)view_id; (void)frame; (void)w; (void)h; (void)fourcc; (void)layout; (void)planes; (void)count;
+    return 0;
+}
+void  aether_ui_frame_view_on_done_impl(int view_id, void* boxed_closure) { (void)view_id; (void)boxed_closure; }
+int   aether_ui_frame_view_pixels_impl(int view_id, const void* rgba, int w, int h) {
+    (void)view_id; (void)rgba; (void)w; (void)h;
+    return 0;
+}
+int   aether_ui_frame_view_shared_impl(int view_id) { (void)view_id; return 0; }
+const char* aether_ui_frame_view_error_impl(int view_id) { (void)view_id; return "there are no frame views on this backend"; }
+
 int aether_ui_gpuview_available_impl(void) {
     return gpu_egl_init();
 }
@@ -10923,6 +10965,9 @@ static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
 done:
     (*env)->PopLocalFrame(env, NULL);
     return rc;
+}
+int aether_ui_window_png_impl(unsigned char** out_data, size_t* out_len) {
+    return hook_screenshot_png(out_data, out_len);
 }
 
 JMETHOD(M_View_performClick, C_View, "performClick", "()Z");
@@ -11450,6 +11495,10 @@ static void JNICALL native_lifecycle(JNIEnv* env, jclass cls, jint event, jboole
             AEUI_LOGI("lifecycle: configuration change");
             aeui_report_size_soon();
             aeui_appearance_config_changed();
+            aether_ui_settings_maybe_changed();
+            break;
+        case 5:   // the insets, or the contrast
+            aether_ui_settings_maybe_changed();
             break;
         case 4:
             AEUI_LOGI("lifecycle: destroy (finishing=%d)", finishing ? 1 : 0);
@@ -11737,6 +11786,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     C_A11y.cls = J.A11y;
     C_CellDecor.cls = aeui_find_class(env, "dev/aether/ui/AetherCellDecor");
     C_TextArea.cls = aeui_find_class(env, "dev/aether/ui/AetherTextArea");
+    C_Settings.cls = aeui_find_class(env, "dev/aether/ui/AetherSettings");
 
 #define M(cls, name, sig) (*env)->GetMethodID(env, cls, name, sig)
     J.View_init                = M(J.View, "<init>", "(Landroid/content/Context;)V");

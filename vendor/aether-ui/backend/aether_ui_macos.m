@@ -7582,6 +7582,24 @@ int aether_ui_os_reduced_motion_check(void) {
     return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion] ? 1 : 0;
 }
 
+// The same page's Increase contrast and Reduce transparency. macOS has no size
+// of type for a whole system that an app may ask, and no bars over a window.
+int aether_ui_os_setting_check(int which) {
+    NSWorkspace* ws = [NSWorkspace sharedWorkspace];
+    if (which == AEUI_SET_HIGH_CONTRAST) return [ws accessibilityDisplayShouldIncreaseContrast] ? 1 : 0;
+    if (which == AEUI_SET_REDUCED_TRANSPARENCY) return [ws accessibilityDisplayShouldReduceTransparency] ? 1 : 0;
+    return which == AEUI_SET_TEXT_SCALE ? 100 : 0;
+}
+void aether_ui_watch_settings_impl(void) {
+    static int watched = 0;
+    if (watched) return;
+    watched = 1;
+    [[[NSWorkspace sharedWorkspace] notificationCenter]
+        addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                    object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification* n) { (void)n; aether_ui_settings_maybe_changed(); }];
+}
+
 // Tear an overlay entry's views out of the tree and mark it dead. Shared by the
 // instant path and the animated path's completion.
 static void overlay_finalize_close(int overlay_handle) {
@@ -9893,6 +9911,28 @@ static NativeViewState* native_view_at(int view_id) {
     [self aeui_notify];
 }
 @end
+
+/* --- Frame view ---------------------------------------------------------
+ * Not here: an engine presents straight into a native view.
+ */
+int   aether_ui_frame_view_available_impl(void) { return 0; }
+int   aether_ui_frame_view_create_impl(int width, int height) { (void)width; (void)height; return 0; }
+int   aether_ui_frame_view_get_widget(int view_id) { (void)view_id; return 0; }
+void  aether_ui_frame_view_on_realize_impl(int view_id, void* boxed_closure) { (void)view_id; (void)boxed_closure; }
+void  aether_ui_frame_view_on_resize_impl(int view_id, void* boxed_closure) { (void)view_id; (void)boxed_closure; }
+int   aether_ui_frame_view_layouts_impl(int fourcc, void* out, int room) { (void)fourcc; (void)out; (void)room; return 0; }
+int   aether_ui_frame_view_show_impl(int view_id, void* frame, int w, int h, int fourcc,
+                                     long long layout, const int* planes, int count) {
+    (void)view_id; (void)frame; (void)w; (void)h; (void)fourcc; (void)layout; (void)planes; (void)count;
+    return 0;
+}
+void  aether_ui_frame_view_on_done_impl(int view_id, void* boxed_closure) { (void)view_id; (void)boxed_closure; }
+int   aether_ui_frame_view_pixels_impl(int view_id, const void* rgba, int w, int h) {
+    (void)view_id; (void)rgba; (void)w; (void)h;
+    return 0;
+}
+int   aether_ui_frame_view_shared_impl(int view_id) { (void)view_id; return 0; }
+const char* aether_ui_frame_view_error_impl(int view_id) { (void)view_id; return "there are no frame views on this backend"; }
 
 int aether_ui_native_view_available_impl(void) { return 1; }
 
@@ -13568,6 +13608,9 @@ static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
     memcpy(*out_data, [png bytes], *out_len);
     return 0;
 }
+int aether_ui_window_png_impl(unsigned char** out_data, size_t* out_len) {
+    return hook_screenshot_png(out_data, out_len);
+}
 
 // Last-paint metrics for GET /canvas/{id}/debug. 0 on success, non-zero
 // when the canvas id is unknown (the shared server maps that to 404; a
@@ -13578,8 +13621,16 @@ static int hook_canvas_debug(int canvas_id, int* area, int* commands,
     if (!cs) return 1;
     if (area) *area = cs->last_paint_area;
     if (commands) *commands = cs->last_paint_count;
-    if (w) *w = cs->last_paint_w;
-    if (h) *h = cs->last_paint_h;
+    // Not painted yet: the size it has (made with, until it is laid out), as
+    // the other backends say. The area stays 0: there was no paint.
+    int pw = cs->last_paint_w, ph = cs->last_paint_h;
+    NSView* v = (__bridge NSView*)aether_ui_get_widget(aether_ui_canvas_get_widget(canvas_id));
+    if ((pw <= 0 || ph <= 0) && v) {
+        pw = (int)lround(v.bounds.size.width);
+        ph = (int)lround(v.bounds.size.height);
+    }
+    if (w) *w = pw;
+    if (h) *h = ph;
     return 0;
 }
 

@@ -9,6 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A frame view's pixels over the driver**: `GET /frameview/{id}/pixel?x=&y=`
+  (`uidriver.frame_view_pixel`, `frame_view_size`) reads the frame on show,
+  shared or copied, as `/gpuview/{id}/pixel` does a GPU view's.
+  `examples/frame_view_demo` now lays a canvas over its view, as an app does for
+  its text and the pointer. Asked for by Schevana.
+- **What the person asked of their system**: `high_contrast()`,
+  `reduced_transparency()` and `text_scale()`, and `on_accessibility_change`
+  when one of them, or reduced motion, changes while the app runs. macOS has no
+  text size to ask for (1.0); GTK and Android have no transparency setting (0).
+  Asked for by the moi ports.
+- **What a phone covers**: `safe_insets()` (its bars and cutout; the body is
+  inside them already), `keyboard_inset()` (how much of the body's foot the
+  software keyboard covers) and `on_insets_change`. All 0 on a desktop. Asked
+  for by the moi ports.
+- **An app's picture of its own window**: `save_window_png(path)` and
+  `window_png_base64()`. Asked for by Schevana.
+  New in the backend ABI for the three: `aether_ui_os_setting_check`,
+  `aether_ui_watch_settings_impl` and `aether_ui_window_png_impl`. The driver
+  steers the settings with `POST /settings`; `examples/settings_demo`.
+- **An engine's frames shown on GTK4 with no copy: `ui.frame_view(w, h)`.**
+  GTK4 has no window to give an engine, so `native_view` answers 0 there and a
+  Vulkan renderer read every frame back into a canvas. A frame view takes an
+  image in the GPU's memory, shared as a Linux dmabuf (`frame_view_show`), says
+  which memory layouts it takes (`frame_view_layouts`) and when it has finished
+  with each image (`on_frame_view_done`). Where the two cannot share one, or
+  before GTK 4.14, it takes pixels (`frame_view_pixels`). `frame_view_available()`
+  is 0 on macOS, Windows and Android, where an engine presents into a
+  `native_view`. `/widgets` types it `frame_view`; `examples/frame_view_demo`.
+- **Measuring text in the face it is drawn in, by name.**
+  `ui.canvas_text_width(text, size, flags, family)` is the width of what
+  `canvas_fill_text` draws given the same, and `vg.text_width`, `text_extent`
+  and `ellipsize` take a family and flags after what they took. `ellipsize` no
+  longer cuts inside a UTF-8 character. Asked for by the Slint ports.
 - **The SVG loader draws masks, and clips and blurs on anything**: `mask`,
   `clip-path` and a `filter` that only blurs, on an `<image>`, a `<g>`, a
   `<use>` or a shape, one inside another. They were read for a few shapes and
@@ -1065,6 +1098,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Android backend compiles again**: a method was declared
+  twice in it.
+- **A canvas that has not been painted has its size for the driver on GTK4 and
+  AppKit too.** `/canvas/{id}/debug` said 0 x 0, so in a headless sheet on GTK4,
+  which is never painted, `/canvas/{id}/pixel` needed `w` and `h`. The area
+  stays 0 until there is a paint. Found by Grove.
+- **`build.sh` links SQLite, FFmpeg and OpenGL for a program that reaches them
+  through a module of its own**, in another directory or behind a link. It
+  looked for the import in the program's directory, and now asks the C it has
+  just made. Found by the moi ports.
 - **A textarea can be lower than 80** on GTK4 and AppKit. The 80 it opens at
   was a floor as well, so `set_height(area, 55)` left it 80 high, over what was
   under it; on GTK4 its scrollbar was a second floor, of 46. A height it is
@@ -1109,7 +1152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own family (or a serif face, with none named), so labels stood off centre
   and fitted ones could overrun. The backends have a new function for it,
   `aether_ui_canvas_text_width_impl(size, text, flags, family)`: a program that
-  links stubs of the metrics instead of a backend needs one of it too. The
+  links stubs of the metrics instead of a backend needs one of it too. **This
+  moves labels** that a program draws with `ui.canvas_fill_text` and places by
+  `vg.text_width`: that text is sans-serif when no family is named, vg's serif.
+  Measure it with `ui.canvas_text_width`. The
   driver's `GET /text_extent` takes `family=`.
 - **Trajan's Column has its shading.** 28 blocks were black, their gradients
   never having been brought over, and the opening in the drum's top was filled.
@@ -4105,4 +4151,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The shared registry layer (`aether_ui_system_extras.{h,c}`) is cross-platform C with no platform deps. When real native tray/notification backends land per-platform, the only hook they need is to call `aether_ui_tray_emit_click(id)` / `_menu_activate(id, label)` / `_notif_emit_click(id)` from the OS-delivered event handler — the DSL surface and driver routes don't change.
 - A pre-existing menu-item side-store (`aether_ui_menu_item_record`) was added to the menu paths in all three backends so the AetherUIDriver's `/tray/{id}/menu/activate` route can resolve a label → closure across backends, including the still-stubbed GTK4 menu path.
-- POST tray/notification dispatch fires the Aether closure synchronously on the HTTP server thread (vs. the existing widget-click pattern that marshals to the GTK main thread via `g_idle_add`). Intentional: `app_run_headless` apps have no main loop draining `g_idle_add`, so a marshalling dispatch would silently never fire under headless mode. Tray callbacks must therefore not touch GtkWidgets directly — they mutate reactive state cells or schedule work, matching the AvnSync v2 shape from the asks. When a real native backend lands, the OS callback itself already runs on the GTK thread, so the dispatch model still holds.
