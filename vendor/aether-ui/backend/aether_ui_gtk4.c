@@ -8414,9 +8414,20 @@ static CanvasState* get_canvas_state(int canvas_id) {
     return &canvas_states[canvas_id - 1];
 }
 
+// What one command owns: its text and font stack, its image buffer (unless it
+// is borrowed: #102, that one is the caller's) and its gradient stops.
+static void canvas_cmd_free(CanvasCmd* c) {
+    free(c->text);        c->text = NULL;
+    free(c->font_family); c->font_family = NULL;
+    if (!c->pixels_borrowed) free(c->pixels);
+    c->pixels = NULL;
+    free(c->stop_off);    c->stop_off = NULL;
+    free(c->stop_rgba);   c->stop_rgba = NULL;
+}
+
 static void canvas_add_cmd(int canvas_id, CanvasCmd cmd) {
     CanvasState* cs = get_canvas_state(canvas_id);
-    if (!cs) return;
+    if (!cs) { canvas_cmd_free(&cmd); return; }
     if (cs->count >= cs->capacity) {
         cs->capacity = cs->capacity == 0 ? 64 : cs->capacity * 2;
         cs->cmds = realloc(cs->cmds, sizeof(CanvasCmd) * cs->capacity);
@@ -9430,24 +9441,8 @@ int aether_ui_canvas_last_paint_h_impl(int canvas_id) {
     return cs ? cs->last_paint_h : -1;
 }
 
-// Drops the commands, and the texts, image buffers and gradient stops they own.
 static void canvas_free_cmds(CanvasState* cs) {
-    for (int i = 0; i < cs->count; i++) {
-        CanvasCmd* c = &cs->cmds[i];
-        if (c->font_family) { free(c->font_family); c->font_family = NULL; }
-        if ((c->type == CANVAS_FILL_TEXT || c->type == CANVAS_STROKE_TEXT) && c->text) {
-            free(c->text); c->text = NULL;
-        }
-        if (c->type == CANVAS_DRAW_IMAGE && c->pixels) {
-            /* #102: a borrowed buffer belongs to the caller. */
-            if (!c->pixels_borrowed) free(c->pixels);
-            c->pixels = NULL;
-        }
-        if (c->type == CANVAS_FILL_LINEAR || c->type == CANVAS_FILL_RADIAL) {
-            free(c->stop_off);  c->stop_off = NULL;
-            free(c->stop_rgba); c->stop_rgba = NULL;
-        }
-    }
+    for (int i = 0; i < cs->count; i++) canvas_cmd_free(&cs->cmds[i]);
     cs->count = 0;
 }
 

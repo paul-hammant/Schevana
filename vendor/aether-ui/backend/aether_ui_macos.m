@@ -5345,6 +5345,7 @@ void aether_ui_zstack_place(int handle, int x, int y) {
         lx.constant = x;
         ly.constant = y;
     }
+    [p setNeedsLayout:YES];   // so that widget_rect knows the frames are owed
 }
 
 // zstack_raise: the last subview is the topmost. They are sorted, not added
@@ -8644,6 +8645,7 @@ typedef struct {
     unsigned char* rb_buf;
     int rb_w, rb_h, rb_count;
     unsigned long rb_gen, gen;
+    int gone;              // its view is retired: nothing here is any use
 } CanvasState;
 
 static NSRecursiveLock* canvas_rb_lock(void);   // guards the readback bitmaps (below)
@@ -8656,12 +8658,25 @@ extern double floatarr_get_raw(void* arr, int i);
 
 static CanvasState* get_canvas_state(int canvas_id) {
     if (canvas_id < 1 || canvas_id > canvas_state_count) return NULL;
+    // An app may hold on to the id of a canvas it took away.
+    if (canvas_states[canvas_id - 1].gone) return NULL;
     return &canvas_states[canvas_id - 1];
+}
+
+// What one command owns: its text and font stack, its image buffer (unless it
+// is borrowed: #102, that one is the caller's) and its gradient stops.
+static void canvas_cmd_free(CanvasCmd* c) {
+    free(c->text);        c->text = NULL;
+    free(c->font_family); c->font_family = NULL;
+    if (!c->pixels_borrowed) free(c->pixels);
+    c->pixels = NULL;
+    free(c->stop_off);    c->stop_off = NULL;
+    free(c->stop_rgba);   c->stop_rgba = NULL;
 }
 
 static void canvas_add_cmd(int canvas_id, CanvasCmd cmd) {
     CanvasState* cs = get_canvas_state(canvas_id);
-    if (!cs) return;
+    if (!cs) { canvas_cmd_free(&cmd); return; }
     if (cs->count >= cs->capacity) {
         cs->capacity = cs->capacity == 0 ? 64 : cs->capacity * 2;
         cs->cmds = realloc(cs->cmds, sizeof(CanvasCmd) * cs->capacity);
@@ -10815,24 +10830,26 @@ void aether_ui_canvas_fill_radial_gradient_impl(int canvas_id,
     canvas_add_cmd(canvas_id, cmd);
 }
 
+// The canvas's view is retired: what was kept to paint it goes too, and a
+// pointer it holds is let go. The slot stays, marked, as ids are not reused.
+static void canvas_gone(int canvas_id) {
+    if (aeui_captured_canvas == canvas_id) aeui_release_capture();
+    CanvasState* cs = get_canvas_state(canvas_id);
+    if (!cs) return;
+    [canvas_rb_lock() lock];
+    for (int i = 0; i < cs->count; i++) canvas_cmd_free(&cs->cmds[i]);
+    free(cs->cmds);
+    free(cs->paint_clip_rects);
+    free(cs->rb_buf);
+    memset(cs, 0, sizeof(*cs));
+    cs->gone = 1;
+    [canvas_rb_lock() unlock];
+}
+
 void aether_ui_canvas_clear_impl(int canvas_id) {
     CanvasState* cs = get_canvas_state(canvas_id);
     if (!cs) return;
-    for (int i = 0; i < cs->count; i++) {
-        CanvasCmd* c = &cs->cmds[i];
-        // Filled and stroked text both own their string and font stack.
-        free(c->text);        c->text = NULL;
-        free(c->font_family); c->font_family = NULL;
-        if (c->type == CANVAS_DRAW_IMAGE && c->pixels) {
-            /* #102: a borrowed buffer belongs to the caller. */
-            if (!c->pixels_borrowed) free(c->pixels);
-            c->pixels = NULL;
-        }
-        if (c->type == CANVAS_FILL_LINEAR || c->type == CANVAS_FILL_RADIAL) {
-            free(c->stop_off);  c->stop_off = NULL;
-            free(c->stop_rgba); c->stop_rgba = NULL;
-        }
-    }
+    for (int i = 0; i < cs->count; i++) canvas_cmd_free(&cs->cmds[i]);
     cs->count = 0;
     // The readback bitmap is of the canvas as it was (a reader on another
     // thread may be inside canvas_rb_get: hence the lock).
@@ -11717,6 +11734,7 @@ static void unregister_view_tree(NSView* v) {
     }
     int h = handle_for_view(v);
     if (h < 1) return;
+    if ([v isKindOfClass:[AetherCanvasView class]]) canvas_gone(((AetherCanvasView*)v).canvasId);
     aether_ui_richtext_forget(h); aether_ui_pinch_forget(h);
     widgets[h - 1] = nil;
     free(widget_classes[h - 1]);
@@ -12486,6 +12504,9 @@ int aether_ui_widget_rect_impl(int handle, int part) {
     NSView* v = (__bridge NSView*)aether_ui_get_widget(handle);
     int x = 0, y = 0, w = 0, h = 0;
     if (!v || ![v window] || part < 0 || part > 7) return 0;
+    // What was added or placed this turn counts, as on Win32. Asked of the
+    // parent alone: inside a layout pass there is nothing left to do for it.
+    if ([[v superview] needsLayout]) [[[v window] contentView] layoutSubtreeIfNeeded];
     if (hook_widget_rect(handle, &x, &y, &w, &h) != 0) return 0;
     if (part > 3) {
         if ([v isHiddenOrHasHiddenAncestor]) return 0;
@@ -13494,12 +13515,10 @@ static void aeui_paint_over(CGContextRef cg, NSView* root, int ch, NSView* gv, C
     }
 }
 
-static void aeui_composite_gpu_views(CGContextRef cg, NSView* root, int ch) {
+static void aeui_composite_gpu_view(CGContextRef cg, NSView* root, int ch, NSView* gv) {
     for (int gid = 1; gid <= gpu_state_count; gid++) {
         GpuState* st = get_gpu_state(gid);
-        if (!st) continue;
-        NSView* gv = (__bridge NSView*)aether_ui_get_widget(st->widget_handle);
-        if (!gv || [gv isHiddenOrHasHiddenAncestor] || ![gv isDescendantOf:root]) continue;
+        if (!st || (__bridge NSView*)aether_ui_get_widget(st->widget_handle) != gv) continue;
         int fw = 0, fh = 0;
         unsigned char* px = aeui_gpu_frame_rgba(gid, &fw, &fh);
         if (!px) continue;
@@ -13523,15 +13542,12 @@ static void aeui_composite_gpu_views(CGContextRef cg, NSView* root, int ch) {
 /* A native view's frame is the engine's (#193): asked of the app's
  * on_native_view_pixels closure, painted where the panel lies, and what lies
  * over it painted again. */
-static void aeui_composite_native_views(CGContextRef cg, NSView* root, int ch) {
-    for (int vid = 1; vid <= native_view_count; vid++) {
-        NativeViewState* st = native_view_at(vid);
-        if (!st || !st->realized) continue;
-        NSView* nv = (__bridge NSView*)aether_ui_get_widget(st->widget_handle);
-        if (!nv || [nv isHiddenOrHasHiddenAncestor] || ![nv isDescendantOf:root]) continue;
+static void aeui_composite_native_view(CGContextRef cg, NSView* root, int ch, AetherNativeView* nv) {
+    NativeViewState* st = native_view_at(nv.viewId);
+    if (st && st->realized) {
         int fw = st->width, fh = st->height;
-        const unsigned char* px = aether_ui_native_view_frame(vid, fw, fh);
-        if (!px) continue;
+        const unsigned char* px = aether_ui_native_view_frame(nv.viewId, fw, fh);
+        if (!px) return;
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
         CGDataProviderRef dp = CGDataProviderCreateWithData(NULL, px, (size_t)fw * (size_t)fh * 4, NULL);
         CGImageRef img = CGImageCreate((size_t)fw, (size_t)fh, 8, 32, (size_t)fw * 4, cs,
@@ -13546,6 +13562,15 @@ static void aeui_composite_native_views(CGContextRef cg, NSView* root, int ch) {
         }
         aeui_paint_over(cg, root, ch, nv, at);
     }
+}
+
+/* Every such view under `v`, the furthest back first, so one that lies over
+ * another is painted after it, in whichever order they were made. */
+static void aeui_composite_engine_views(CGContextRef cg, NSView* root, int ch, NSView* v) {
+    if ([v isHidden]) return;
+    if ([v isKindOfClass:[AetherNativeView class]]) aeui_composite_native_view(cg, root, ch, (AetherNativeView*)v);
+    else if ([v isKindOfClass:[NSOpenGLView class]]) aeui_composite_gpu_view(cg, root, ch, v);
+    for (NSView* sub in [v subviews]) aeui_composite_engine_views(cg, root, ch, sub);
 }
 
 static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
@@ -13579,8 +13604,7 @@ static int hook_screenshot_png(unsigned char** out_data, size_t* out_len) {
                     CGContextFillRect(cg, CGRectMake(0, 0, w, h));
                 }
                 [pres renderInContext:cg];
-                aeui_composite_gpu_views(cg, v, h);
-                aeui_composite_native_views(cg, v, h);
+                aeui_composite_engine_views(cg, v, h, v);
                 CGImageRef img = CGBitmapContextCreateImage(cg);
                 CGContextRelease(cg);
                 if (img) {

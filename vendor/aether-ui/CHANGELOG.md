@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A press can be passed on to a canvas that opened under it**:
+  `canvas_pass_press(from, to)`. Its moves and its release then go to `to`, in
+  its own units, so a menu opened by a press is chosen from by letting go.
+  `examples/pressmenu_demo`. Asked for by Schevana.
+- **A canvas over an engine's panel is clear on Windows too.** In a zstack, a
+  canvas over a `native_view` hid the engine's picture behind its own ground; it
+  now lets it through and blends over it, as on macOS, and still takes the
+  pointer. The program's manifest must name Windows 8 or later (Aether's does
+  from 0.1038.0). A headless `/screenshot` there shows the frame that
+  `on_native_view_pixels` gives. `examples/enginepanel_demo` shows overlapping
+  panels, raised and moved, on every desktop. Asked for by Schevana.
 - **A frame view's pixels over the driver**: `GET /frameview/{id}/pixel?x=&y=`
   (`uidriver.frame_view_pixel`, `frame_view_size`) reads the frame on show,
   shared or copied, as `/gpuview/{id}/pixel` does a GPU view's.
@@ -1098,12 +1109,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **GTK4: a canvas that is taken away gives its memory back.** The surface it
-  was painted through, its commands and its input method were kept for as long
-  as the program ran, 2.4 MB for one of 800 by 600, so an app that opens and
-  closes windows of its own grew with each. A call with the id of a canvas that
-  is gone does nothing, as with any id that is none. `examples/canvasgone_demo`.
-  Found by Schevana.
+- **A canvas that is taken away gives its memory back**, on every backend. Its
+  commands and their images, the picture kept for reading pixels, its painted
+  surface (GTK4, Android) and its input method (GTK4) were kept for as long as
+  the program ran, on GTK4 2.4 MB for one of 800 by 600, so an app that opens
+  and closes windows of its own grew with each. A call with the id of a canvas
+  that is gone does nothing, as with any id that is none.
+  `examples/canvasgone_demo`. Found, and mended on GTK4, by Schevana.
+- **A press on a canvas stays the canvas's on Windows**: a drag that left it
+  lost its moves and its release, where GTK4 and AppKit keep both.
+- **`widget_rect` of a child just placed in a zstack is right at once on
+  macOS**, not only after the next layout.
+- **A raised panel stays raised on Windows.** Any later layout, moving the
+  panel among them, put a zstack's children back in the order they were made.
+- **A native view realizes on Windows when it is laid out at just the size asked
+  for.** `on_native_view_realize` never fired then.
+- **A macOS screenshot stacks overlapping engine views as the screen does**: it
+  painted them in the order they were made, not from the back.
 - **The Android backend compiles again**: a method was declared
   twice in it.
 - **A canvas that has not been painted has its size for the driver on GTK4 and

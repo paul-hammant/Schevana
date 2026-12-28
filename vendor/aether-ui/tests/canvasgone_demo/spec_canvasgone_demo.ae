@@ -7,14 +7,23 @@ import std.os
 import std.string
 import uidriver
 
-// KB. A hundred canvases of 800 by 600 were 240 MB while they were kept.
+// KB. A hundred canvases of 800 by 600, each with an image of 400 by 400, were
+// 250 MB and more while they were kept.
 const MOST_GROWTH_KB = 40000
 
-rss_kb() -> int {
-    port = os.getenv("AETHER_UI_TEST_PORT")
-    pid, _e = os.exec("lsof -ti tcp:${port} -sTCP:LISTEN 2>/dev/null | head -1")
-    if string.length(string.trim(pid)) == 0 { return -1 }
-    out, _f = os.exec("ps -o rss= -p ${string.trim(pid)}")
+// What the program has in memory; -1 where nothing here can tell. Windows has
+// no ps: there it is the private memory PowerShell gives.
+size_kb() -> int {
+    says = uidriver.widget_id_by_text("100 gone")
+    uidriver.click_widget(uidriver.widget_id_of("button", "Which process"))
+    sleep(200)
+    pid = uidriver.widget_text_by_id(says)
+    out, _e = os.exec("ps -o rss= -p ${pid} 2>/dev/null")
+    if string.length(string.trim(out)) == 0 {
+        shell = "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        win, _f = os.exec("${shell} -NoProfile -Command \"[int]((Get-Process -Id ${pid}).PrivateMemorySize64 / 1024)\"")
+        out = win
+    }
     n, err = string.to_int(string.trim(out))
     return if err == "" { n } else { -1 }
 }
@@ -33,12 +42,12 @@ main() {
     spec.describe(fw, "a canvas that is taken away") {
         spec.it("gives its memory back") callback {
             many()   // the first ones warm the toolkit up
-            before = rss_kb()
+            before = size_kb()
             many()
-            after = rss_kb()
             spec.assert_gt(uidriver.widget_id_by_text("100 gone"), 0, "a hundred came and went")
+            after = size_kb()
             if before < 0 || after < 0 {
-                println("      (no lsof or ps here: the size is not checked)")
+                println("      (nothing here to ask: the size is not checked)")
                 return
             }
             println("      ${before} KB, then ${after} KB")
@@ -47,7 +56,7 @@ main() {
         spec.it("is drawn on by nobody") callback {
             uidriver.click_widget(uidriver.widget_id_of("button", "Late"))
             sleep(200)
-            spec.assert_gt(uidriver.widget_id_by_text("drew on none"), 0, "the program goes on")
+            spec.assert_gt(uidriver.widget_id_by_text("drew on none, read -1"), 0, "the program goes on")
         }
     }
     return spec.run_summary(fw)
