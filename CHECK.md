@@ -92,11 +92,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
 - Settings' Display has the full screen alone: the toolkit has no scale of its
   own to set, and shows frames as it sees fit. There is no Paths tab, as a
   compiled program loads no libraries. A style that you save is kept with the
-  rest of the look, not in a file of Scheme. Of the fifteen behaviors it has all
-  but one: a menu is chosen from by a click, and not by letting go of the press
-  that opened it, as Medley's is, since a press here stays with the canvas it
-  began on. The bell lays the text's color over what it flashes, where Schevana
-  inverts it.
+  rest of the look, not in a file of Scheme. All fifteen behaviors are there.
+  Where a menu is chosen from by letting go of the press that opened it, a
+  drop-down's still opens once its press is over. The bell lays the text's color
+  over what it flashes, where Schevana inverts it.
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band
   of a tick; its Stalls tab has the toolkit's own journal of what held its

@@ -5,6 +5,12 @@ import std.url
 import uidriver
 import driving (*)
 
+// The taskbar's pointer, a button's edge or a move at a time.
+hold(what: string, x: int, y: int) {
+    uidriver.post_ok("/canvas/3/${what}?x=${x}&y=${y}", what)
+    sleep(40)
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -525,6 +531,37 @@ main() {
             press("Return")
             settle()
             spec.assert_str_eq(box(pane("Rings")), was, "restored")
+        }
+        spec.it("is chosen from by letting go of the press that opened it, where the style says so") callback {
+            run_form("(override! 'menu-choose 'release)")
+            at = 8 + 216 * (windows_open() - 1) + 20
+            was = box(pane("Rings"))
+            hold("rightpress", at, 20)
+            spec.assert_true(named_like("Menu") != 0, "it opens as the button goes down")
+            // up over the menu, whose last entries are the nearest, to the first
+            // (which is marked as it opens, so another has to be first)
+            up = 0
+            while up < 400 && named("Menu: Close") == 0 {
+                up = up + 6
+                hold("move", at + 10, 20 - up)
+            }
+            spec.assert_true(named("Menu: Close") != 0, "the last")
+            while up < 400 && named("Menu: Maximize") == 0 {
+                up = up + 6
+                hold("move", at + 10, 20 - up)
+            }
+            spec.assert_true(named("Menu: Maximize") != 0, "the pointer chooses as it goes, the button held")
+            spec.assert_str_eq(box(pane("Rings")), was, "and nothing is done yet")
+            hold("rightrelease", at + 10, 20 - up)
+            spec.assert_eq(named_like("Menu"), 0, "let go, it closes")
+            spec.assert_eq(f(pane("Rings"), "w"), 1200, "and does what the entry says")
+            hold("rightpress", at, 20)
+            hold("rightrelease", at, 20)
+            spec.assert_true(named_like("Menu") != 0, "a plain click leaves it open")
+            press("Return")
+            settle()
+            spec.assert_str_eq(box(pane("Rings")), was, "to be chosen from as any menu is")
+            run_form("(override! 'menu-choose)")
         }
         spec.it("blinks what was chosen before doing it, where the style is told to") callback {
             run_form("(override! 'menu-blink 8)")

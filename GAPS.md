@@ -3,7 +3,7 @@
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
 2026-12-28: Aether's with 0.1040.0, which has none of the bugs that were here
 before, and ae3d's at `9e68cd6`. What aether-ui lacks was looked for in its API
-at `59d0d0e`. What has been fixed is taken out: the history of this file has it.
+at `6662e95`. What has been fixed is taken out: the history of this file has it.
 
 ## Aether: missing
 
@@ -13,24 +13,15 @@ at `59d0d0e`. What has been fixed is taken out: the history of this file has it.
   `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
   can't be quoted as it stands.
 
-## aether-ui: bugs
-
-- **A canvas that is taken away keeps its memory, on GTK**: the surface it is
-  painted through, its commands and its input method, 2.4 MB for one of 800 by
-  600, for as long as the program runs. A desktop of windows grew by 7 to 10 MB
-  with each that was opened and closed. Fixed in `vendor/aether-ui` here, in a
-  commit of its own with a spec that fails without it (`canvasgone_demo`), to be
-  taken upstream.
-
 ## aether-ui: missing
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn
   field can't be read aloud or edited by a screen reader's keys.
 - A canvas can't invert what is under it, or blend with it in any way but
   laying a color over: Schevana's bell flashes by inverting the screen.
-- A press that began on one canvas can't be handed on to another that opens
-  under the pointer, so a menu can't be chosen from by letting go of the press
-  that opened it (Medley's way, Schevana's `menu-choose release`).
+- A `gpuview` has no way to make its OpenGL the one in use, for an app to delete
+  what it made there before the widget goes. `sch_gl` reads a pixel, which does
+  so on the way.
 - An app can't be drawn bigger or smaller than the desktop's own scale, as
   Schevana's Settings lets one choose from 100% to 300%.
 

@@ -84,6 +84,10 @@ struct Desktop {
     launcher: Widget
     menu: Menu          // what is open, on the launcher's canvas
     menu_cid: int
+    menu_fresh: bool    // the press that opened it is held, and chooses nothing yet;
+    menu_x: float       // where that was, in the menu's canvas,
+    menu_y: float
+    menu_under: int     // and the entry there, or -1
     menu_held: bool
     blink_from: long    // when the entry that blinks was chosen, in ms; or 0
     menu_at: string     // the box that its canvas was last given
@@ -331,7 +335,7 @@ listen(d: *Desktop) {
         sch_wm.focus_win(d.desk, 0)
         paint_all(d)
     }
-    ui.canvas_on_right_click(d.wall) callback |x: float, y: float| {
+    opens_menu(d, d.wall) callback |x: float, y: float| {
         open_launcher(d, x as int, y as int)
     }
     listen_bar(d, "topbar", d.top)
@@ -838,7 +842,7 @@ open_icon(d: *Desktop, p: *Pane) {
     ui.on_middle_click(i.face) callback |_x: float, _y: float| {
         if middle { expand_icon(d, i) }
     }
-    ui.canvas_on_right_click(i.cid) callback |x: float, y: float| {
+    opens_menu(d, i.cid) callback |x: float, y: float| {
         open_window_menu(p, i.x + x as int, i.y + y as int)
     }
     paint_icon(i)
@@ -950,7 +954,7 @@ wire_frame(p: *Pane) {
     _h = ui.on_hover(ui.canvas_widget(p.face)) callback |inside: int| {
         if inside == 0 { hover_at(p, "") }
     }
-    ui.canvas_on_right_click(p.face) callback |x: float, y: float| {
+    opens_menu(p.shell, p.face) callback |x: float, y: float| {
         open_window_menu(p, p.win.x + x as int, p.win.y + y as int)
     }
     ui.canvas_on_double_click(p.face) callback |x: float, y: float| {
@@ -1571,6 +1575,7 @@ listen_bar(d: *Desktop, bar: string, cid: int) {
         what = bar_area(d, bar, x, y)
         if what == "launcher" {
             toggle_launcher(d)
+            menu_takes_press(d, cid, x, y)
         } else if what == "windows" {
             next_pane(d)
         } else if string.starts_with(what, "#") == 1 {
@@ -1579,7 +1584,7 @@ listen_bar(d: *Desktop, bar: string, cid: int) {
             show(d)
         }
     }
-    ui.canvas_on_right_click(cid) callback |x: float, y: float| {
+    opens_menu(d, cid) callback |x: float, y: float| {
         what = bar_area(d, bar, x, y)
         if string.starts_with(what, "#") == 1 {
             id, _bad = string.to_int(string.substring(what, 1, string.length(what)))
@@ -1965,11 +1970,45 @@ show_grid(d: *Desktop, items: Entry[]) {
     paint_bars(d)
 }
 
+// A canvas on which the right button opens a menu: when it is let go, or, where
+// the style has menus chosen from by letting go (menu-choose), when it goes
+// down, and the menu has the press from there on.
+opens_menu(d: *Desktop, cid: int, open: @keep fn) {
+    ui.canvas_on_right_press(cid) callback |x: float, y: float| {
+        if by_release() {
+            call(open, x, y)
+            menu_takes_press(d, cid, x, y)
+        }
+    }
+    ui.canvas_on_right_click(cid) callback |x: float, y: float| {
+        if !by_release() { call(open, x, y) }
+    }
+}
+
+by_release() -> bool { return look_text("menu-choose") == "release" }
+
+// Hands the press that is held at (x, y) of a canvas to the menu that it has
+// opened, if it has and the style chooses so.
+menu_takes_press(d: *Desktop, from: int, x: float, y: float) {
+    if !by_release() || !launcher_open(d) || d.menu_is == "" || d.launcher != ui.canvas_widget(d.menu_cid) { return }
+    fx, fy, _fw, _fh = ui.widget_rect(ui.canvas_widget(from))
+    lx, ly, _lw, _lh = ui.widget_rect(d.layer)
+    box = menu_laid(d)[0]
+    d.menu_x = x + (fx - lx) as float - box.x + REACH
+    d.menu_y = y + (fy - ly) as float - box.y + REACH
+    d.menu_under = entry_under(d, d.menu_x, d.menu_y)
+    d.menu_fresh = true
+    d.menu_held = true
+    ui.canvas_pass_press(from, d.menu_cid)
+    paint_menu(d)
+}
+
 show_menu(d: *Desktop, m: Menu, what: string) {
     close_launcher(d)
     d.menu = m
     d.menu_is = what
     d.menu_held = false
+    d.menu_fresh = false
     d.blink_from = 0
     d.menu_at = ""
     d.menu_cid = ui.canvas_create(d.layer as int, 10, 10)
@@ -1985,10 +2024,19 @@ show_menu(d: *Desktop, m: Menu, what: string) {
     }
     ui.canvas_on_release(cid) callback |x: float, y: float| {
         d.menu_held = false
+        if d.menu_fresh {
+            // (the end of the press that opened it, which has gone nowhere)
+            d.menu_fresh = false
+            paint_menu(d)
+            return
+        }
         if point_menu(d, x, y) { choose(d) }
     }
     ui.canvas_on_move(cid) callback |x: float, y: float| {
         _p = point_menu(d, x, y)
+        if d.menu_fresh && press_chooses(x - d.menu_x, y - d.menu_y, d.menu_under, entry_under(d, x, y)) {
+            d.menu_fresh = false
+        }
     }
     paint_menu(d)
     raise_over(d)
@@ -2029,31 +2077,32 @@ paint_menu(d: *Desktop) {
         "Menu: ${menu_label_text(es[d.menu.chosen].label)}" } else { "Menu" })
 }
 
-// Chooses the entry at (x, y) of the menu's canvas, if one that can be is
-// there; else none is, and it says so.
-point_menu(d: *Desktop, x: float, y: float) -> bool {
-    if !launcher_open(d) || d.blink_from != 0 { return false }
+// The entry at (x, y) of the menu's canvas that can be chosen, or -1.
+entry_under(d: *Desktop, x: float, y: float) -> int {
     areas = menu_laid(d)
     px = x - REACH + areas[0].x
     py = y - REACH + areas[0].y
-    m = d.menu
-    was = m.chosen
-    found = false
     for a in areas {
         if is_entry_name(a.kind) && px >= a.x && px < a.x + a.w &&
                 py >= a.y && py < a.y + a.h {
             i, _bad = string.to_int(string.substring(a.kind, 1, string.length(a.kind)))
-            if menu_entries(m)[i].ready {
-                m.chosen = i
-                found = true
-            }
+            if menu_entries(d.menu)[i].ready { return i }
         }
     }
-    if m.chosen != was {
-        d.menu = m
+    return -1
+}
+
+// Chooses the entry at (x, y) of the menu's canvas, if one that can be is
+// there; else none is, and it says so.
+point_menu(d: *Desktop, x: float, y: float) -> bool {
+    if !launcher_open(d) || d.blink_from != 0 { return false }
+    i = entry_under(d, x, y)
+    if i < 0 { return false }
+    if d.menu.chosen != i {
+        d.menu.chosen = i
         paint_menu(d)
     }
-    return found
+    return true
 }
 
 choose(d: *Desktop) {

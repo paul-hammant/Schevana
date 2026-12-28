@@ -45,5 +45,16 @@ main() {
             spec.assert_eq(blink_wait(60), 60, "the next one's all")
         }
     }
+    spec.describe(fw, "a press that opened a menu") {
+        spec.it("chooses when it is let go, once it has gone to another entry") callback {
+            spec.assert_true(press_chooses(0.0, 30.0, 0, 1), "down to the next")
+            spec.assert_true(press_chooses(6.0, 0.0, -1, 0), "from beside the menu, into it")
+        }
+        spec.it("is a plain click where it hardly moved, or is on the same entry still") callback {
+            spec.assert_true(!press_chooses(0.0, 0.0, 0, 0), "it didn't move")
+            spec.assert_true(!press_chooses(2.0, -2.0, 0, 1), "a hand shook")
+            spec.assert_true(!press_chooses(40.0, 3.0, 2, 2), "along the entry that it opened on")
+        }
+    }
     return spec.run_summary(fw)
 }
