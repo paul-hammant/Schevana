@@ -108,10 +108,10 @@ exports (
     params_count, params_name, params_type, params_offset, params_size, params_write,
     params_write_by_name, capture_field, capture_element_field, capture_struct, set_field_words, field_slot, set_slot_words, uniforms_count, uniforms_name, uniforms_type, uniforms_offset,
     uniforms_set, uses_layouts, read_in_place, hand_on, GpuLayout, layout_new, layout_free, layout_struct, layout_field, layout_element_field, layout_size,
-    layout_offset, layout_stride, layout_part_offset, use_layout, capture_binding, fixed_sampler, block_size, block_write,
+    layout_offset, layout_stride, layout_part_offset, use_layout, capture_binding, place_lists, pass_unfit, fixed_sampler, block_size, block_write,
     set_float, set_int, set_vec2, set_vec3, set_vec4, set_mat4, set_m4, set_mat4_f32, set_float_f32, set_vec2_f32, set_vec3_f32, set_vec4_f32,
     call_glsl, call_glsl_for, call_args, cpu_set_dialect,
-    names_found, sampler_index, samplers_count, samplers_name, samplers_type, sampler_placed, buffers_count, buffers_data, buffers_name, buffers_type, vertex_set, buffers_set, set_base,
+    names_found, sampler_index, samplers_count, samplers_name, samplers_type, sampler_placed, buffers_count, buffers_data, buffers_length, buffers_capture, buffers_name, buffers_type, vertex_set, buffers_set, set_base,
     cpu_set_vertex_index, cpu_set_instance_index, vmat4,
     v1, v2, v3, v4, vstruct, val_set, val_field, val_free, val_is_struct, val_n, val_x, val_y, val_z, val_w, val_bool,
     cpu_new, cpu_run, cpu_free, cpu_set_viewport, cpu_set_frag_coord, cpu_discarded, last_error,
@@ -342,7 +342,7 @@ shader_free(s: *GpuShader) {
     s.leaves = null
     places_free(s.blocks)
     s.blocks = null
-    places_free(s.bindings)
+    named_places_free(s.bindings)
     s.bindings = null
     handed_free(s.handed)
     s.handed = null
@@ -350,7 +350,7 @@ shader_free(s: *GpuShader) {
     s.hooks = null
     fields_free(s.gl_shared)
     s.gl_shared = null
-    places_free(s.fixed)
+    named_places_free(s.fixed)
     s.fixed = null
     slots_free(s.slots)
     s.slots = null
@@ -410,6 +410,17 @@ fn places_free(l: ptr) {
         k = k + 1
     }
     list.free(l)
+}
+
+// A list of *GpuPlace, and each one's name, its own copy.
+fn named_places_free(l: ptr) {
+    if l == null { return }
+    k = 0
+    while k < list.size(l) {
+        (list.get_raw(l, k) as *GpuPlace).name = ""
+        k = k + 1
+    }
+    places_free(l)
 }
 
 // An empty layout of the block `block`.
@@ -651,6 +662,37 @@ capture_binding(s: *GpuShader, capture: string, set: int, binding: int) -> bool 
     p.binding = binding
     list.add_raw(s.bindings, p as ptr)
     return true
+}
+
+// The buffers a pass of its own reads (ae3d.glpass, ae3d.vkpass,
+// ae3d.mtlpass), placed: the k-th at binding 1 + k of set 0, after the shader's
+// block, each read in place by the helpers it is handed to, since neither
+// OpenGL's sampler nor Vulkan's block is a value to hand on. Placed once,
+// however often it is asked.
+place_lists(s: *GpuShader) {
+    read_in_place(s)
+    k = 0
+    while k < buffers_count(s) {
+        name = buffers_capture(s, k)
+        if place_of(s, name) == null { _placed = capture_binding(s, name, 0, 1 + k) }
+        k = k + 1
+    }
+}
+
+// Why a pass of its own cannot draw `s`, "" where it can, and its lists placed.
+// Asked by all three (ae3d.glpass, ae3d.vkpass, ae3d.mtlpass); what OpenGL alone
+// has no form of (gl_unread) is refused as its GLSL is written.
+pass_unfit(s: *GpuShader) -> string {
+    if s == null { return "no shader" }
+    if samplers_count(s) > 0 { return "${s.name} samples a texture (${samplers_name(s, 0)}); a pass reads values and lists" }
+    if outputs_count(s) != 1 { return "${s.name} does not return one colour" }
+    k = 0
+    while k < buffers_count(s) {
+        if buffers_type(s, k) == "accel" { return "${s.name} traces rays; a pass reads values and lists" }
+        k = k + 1
+    }
+    place_lists(s)
+    return ""
 }
 
 // On OpenGL, the texture `capture` read through the texture `onto`, of its
@@ -1246,7 +1288,7 @@ const CALL_AETHER[] = ["vec2", "vec3", "vec4", "texture", "rgb",
                        "ray_query_candidate_triangle", "ray_query_candidate_custom_index", "ray_query_candidate_primitive",
                        "ray_query_candidate_barycentrics", "ray_query_confirm", "texture_layer_lod",
                        "ray_hit_index", "ray_hit_triangle", "ray_hit_distance", "ray_hit_normal", "camera_far_depth", "reverse_bits",
-                       "ray_hit_barycentrics"]
+                       "ray_hit_barycentrics", "merged_index"]
 const CALL_GLSL[] = ["vec2", "vec3", "vec4", "texture", "$0.rgb",
                      "dot", "min", "max", "abs", "sign",
                      "clamp", "smoothstep", "mix", "fract", "floor",
@@ -1284,7 +1326,7 @@ const CALL_GLSL[] = ["vec2", "vec3", "vec4", "texture", "$0.rgb",
                      "textureLod($0, vec3($1, $2), $3)",
                      "rayQueryGetIntersectionInstanceCustomIndexEXT($0, true)", "rayQueryGetIntersectionPrimitiveIndexEXT($0, true)",
                      "rayQueryGetIntersectionTEXT($0, true)", "normalize($1 * mat3(rayQueryGetIntersectionWorldToObjectEXT($0, true)))", "(0.0)", "bitfieldReverse",
-                     "rayQueryGetIntersectionBarycentricsEXT($0, true)"]
+                     "rayQueryGetIntersectionBarycentricsEXT($0, true)", "int(gl_InstanceIndex)"]
 const CALL_GL[] = ["", "", "", "", "",
                    "", "", "", "", "",
                    "", "", "", "", "",
@@ -1316,7 +1358,7 @@ const CALL_GL[] = ["", "", "", "", "",
                    "int(gl_InstanceID)", "", "",
                    "", "", "", "",
                    "", "", "", "", "",
-                   "", "", "", "", "", "(1.0)", "", ""]
+                   "", "", "", "", "", "(1.0)", "", "", "0"]
 // CALL_MSL is Metal's form where it is not Vulkan's GLSL (""): a texture
 // is sampled through the sampler beside it (`ae_smp_$0`, ae_smp_ and the
 // texture's name), read with .read() where GLSL fetches, and a mat3 of a mat4 is the
@@ -1359,7 +1401,7 @@ const CALL_MSL[] = ["float2", "float3", "float4", "$0.sample(ae_smp_$0, $1)", ""
                     "$0.sample(ae_smp_$0, $1, uint(rint($2)), level($3))",
                     "int($0.get_committed_user_instance_id())", "int($0.get_committed_primitive_id())",
                     "$0.get_committed_distance()", "normalize(($1 * $0.get_committed_world_to_object_transform()).xyz)", "(0.0)", "reverse_bits",
-                    "$0.get_committed_triangle_barycentric_coord()"]
+                    "$0.get_committed_triangle_barycentric_coord()", "int(ae_instance_id)"]
 const CALL_ARGS: int[] = [-1, -1, -1, 2, 1,
                           2, 2, 2, 1, 1,
                           3, 3, 3, 1, 1,
@@ -1391,8 +1433,8 @@ const CALL_ARGS: int[] = [-1, -1, -1, 2, 1,
                           0, 3, 5,
                           1, 3, 2, 3,
                           1, 1, 1, 1, 1,
-                          4, 1, 1, 1, 2, 0, 1, 1]
-const CALL_COUNT = 148
+                          4, 1, 1, 1, 2, 0, 1, 1, 0]
+const CALL_COUNT = 149
 
 fn call_index(name: string) -> int {
     i = 0
@@ -1432,6 +1474,18 @@ fn call_refused(n: quote.Node) -> string {
     if want == -2 { return "${quote.name(n)}() is not a function a shader can call: not an ae3d.shaderlib function in ae3d.gpu's call table, nor @quotable" }
     got = quote.child_count(n)
     if want >= 0 && got != want { return "${name}() takes ${want} arguments in a shader, not ${got}" }
+    return ""
+}
+
+// Why OpenGL has no form of a buffer's read or write, "" where it has one. A
+// buffer there is a texture of its values in rows (emit_placed_buffers),
+// which floats_at_i and vec4s_at_i read; the others are an array's element,
+// which that texture is not, and the driver would refuse the GLSL.
+fn gl_unread(name: string) -> string {
+    if name == "ints_at_i" { return "ints_at_i() has no form on OpenGL, whose buffers are textures of floats; capture a Floats and read it with int_of(floats_at_i())" }
+    if name == "floats_at" { return "floats_at() has no form on OpenGL, whose buffers are textures; read it with floats_at_i()" }
+    if name == "vec4s_at" { return "vec4s_at() has no form on OpenGL, whose buffers are textures; read it with vec4s_at_i()" }
+    if name == "floats_set" || name == "ints_set" { return "${name}() writes a buffer, which only a kernel does" }
     return ""
 }
 
@@ -2936,6 +2990,13 @@ buffers_data(s: *GpuShader, k: int) -> ptr {
     return f.data
 }
 
+// How many elements it holds: its values, or its vec4s.
+buffers_length(s: *GpuShader, k: int) -> int {
+    f = quote.cell(buffer_capture(s, k)) as *Floats
+    if f == null { return 0 }
+    return f.count
+}
+
 fn buffer_capture(s: *GpuShader, k: int) -> quote.Capture {
     n = 0
     i = 0
@@ -2950,6 +3011,8 @@ fn buffer_capture(s: *GpuShader, k: int) -> quote.Capture {
     return null as quote.Capture
 }
 buffers_name(s: *GpuShader, k: int) -> string { return glsl_name(quote.capture_name(buffer_capture(s, k))) }
+// The capture's own name (buffers_name is GLSL's): what capture_binding takes.
+buffers_capture(s: *GpuShader, k: int) -> string { return quote.capture_name(buffer_capture(s, k)) }
 // Its element in GLSL: float (Floats) or vec4 (Vec4s).
 buffers_type(s: *GpuShader, k: int) -> string {
     if quote.capture_type(buffer_capture(s, k)) == "Vec4s" { return "vec4" }
@@ -3055,6 +3118,11 @@ fn glsl_expr(t: quote.Tree, n: quote.Node, outer: int, right: int) -> string {
         why = call_refused(n)
         if why != "" {
             refuse(t, n, why)
+            return ""
+        }
+        unread = if g_dialect == GL { gl_unread(bare_call(quote.name(n))) } else { "" }
+        if unread != "" {
+            refuse(t, n, unread)
             return ""
         }
         g = call_glsl_for(bare_call(quote.name(n)), g_dialect)
@@ -4921,7 +4989,7 @@ fn msl_needs_find(t: quote.Tree) {
         }
         if calls_builtin(quote.body(h), "frag_coord") { need_add(nd, "ae_frag_coord") }
         if calls_builtin(quote.body(h), "vertex_index") { need_add(nd, "ae_vertex_id") }
-        if calls_builtin(quote.body(h), "instance_index") { need_add(nd, "ae_instance_id") }
+        if calls_builtin(quote.body(h), "instance_index") || calls_builtin(quote.body(h), "merged_index") { need_add(nd, "ae_instance_id") }
         need_callees(t, quote.body(h), h, nd)
         // Each is a parameter of that name: one of the helper's own, kept,
         // or a local of it would be a second.
@@ -5454,6 +5522,7 @@ fn msl_resources(s: *GpuShader, args: ptr, lines: ptr, own: int, own_name: strin
     while k < buffers_count(s) {
         ty = "float"
         if buffers_type(s, k) == "vec4" { ty = "float4" }
+        if buffers_type(s, k) == "int" { ty = "int" }
         at = MSL_STORAGE_BASE + k
         if pixel {
             p = place_of(s, quote.capture_name(buffer_capture(s, k)))
@@ -5606,7 +5675,7 @@ fn emit_msl_vertex(s: *GpuShader, from: string, to: string) -> string {
     if has_in { strbuilder.append(args, "\n    ${entry}_in ae_in [[stage_in]]") }
     msl_resources(s, args, lines, vertex_set(s), "ae_VertexParams", false)
     if tree_calls(t, "vertex_index") { strbuilder.append(args, ",\n    uint ae_vertex_id [[vertex_id]]") }
-    if tree_calls(t, "instance_index") { strbuilder.append(args, ",\n    uint ae_instance_id [[instance_id]]") }
+    if tree_calls(t, "instance_index") || tree_calls(t, "merged_index") { strbuilder.append(args, ",\n    uint ae_instance_id [[instance_id]]") }
     args_text = strbuilder.finish(args)
     if !has_in && string.length(args_text) > 2 { args_text = string.substring(args_text, 1, string.length(args_text)) }
     lines_text = strbuilder.finish(lines)
@@ -7630,7 +7699,7 @@ fn cpu_call(cx: *GpuRun, n: quote.Node) -> *GpuVal {
     // int(x): truncated toward zero, as GLSL's int() is.
     if name == "int_of" && argc == 1 { return scalar(cx, (cpu_expr(cx, quote.child(n, 0)).x as int) * 1.0) }
     if name == "vertex_index" && argc == 0 { return scalar(cx, cx.vertex_index * 1.0) }
-    if name == "instance_index" && argc == 0 { return scalar(cx, cx.instance_index * 1.0) }
+    if (name == "instance_index" || name == "merged_index") && argc == 0 { return scalar(cx, cx.instance_index * 1.0) }
     // A kernel's ints: an element read, or written, of the buffer captured.
     if (name == "ints_at_i" || name == "ints_set") && argc >= 2 {
         bn = quote.child(n, 0)

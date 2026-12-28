@@ -1,0 +1,678 @@
+// ae3d.glpass -- a pixel shader written with `quote`, drawn by OpenGL with
+// nothing else of the engine: no scene, no renderer, no window of ae3d's.
+// All it needs is an OpenGL 4.1 context current on the calling thread, which
+// may be a toolkit's (a GtkGLArea, aether-ui's gpuview:
+// examples/ui/shader_view.ae) or ae3d.offscreen's.
+//
+//   p = glpass.pass_new(rings(0.0))              // the program's quoted shader
+//   ...
+//   _t = gpu.set_float(shader, "time", now)      // its inputs, by name
+//   if !glpass.pass_draw(p) { println(glpass.pass_error(p)) }
+//   ...
+//   glpass.pass_free(p)                          // the context current still
+//   gpu.shader_free(shader)
+//
+// pass_draw draws it over the whole viewport, into the framebuffer that is
+// bound. pass_run draws it into a picture of floats nobody sees and reads that
+// back: the red of what the shader returns, a number a pixel. That is the
+// work a compute shader would do, on OpenGL 4.1, which has none (ae3d.vkcompute
+// is Vulkan's). Its uv runs 0 to 1 across and up, so the pixel (x, y) is at
+// uv ((x + 0.5) / w, (y + 0.5) / h), and y = 0 is the first row of `out`.
+//
+// The shader's values are read from its captures at every draw. A list it
+// reads is a Floats or a Vec4s it captures and reads with floats_at_i or
+// vec4s_at_i; it is sent when it is first drawn with, and again after
+// pass_set_floats or pass_set_vec4s hands it a new one. An index past the end
+// of a list is undefined, as it is of any texture's; on the CPU it is 0.
+//
+// What the caller had set in OpenGL is as it was after either call: the
+// program, the framebuffers, the viewport, the textures of the units it uses,
+// the pixel store, and the tests and masks that would change what is written,
+// each of which is set aside while it draws. A toolkit's own renderer shares
+// the context, and trusts what it set there.
+//
+// A pass belongs to the context it was first drawn in. Where a toolkit makes
+// its context again (a view taken off its window and put back), pass_lost
+// forgets what was in the old one and the next draw makes it anew.
+//
+// Contributed by the Schevana port (its sch_gpu).
+
+import std.heap
+import std.list
+import std.mem
+import std.string
+import ae3d.glapi
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (Floats, Vec4s)
+
+exports (GlPass, pass_new, pass_free, pass_lost, pass_draw, pass_run, pass_set_floats, pass_set_vec4s, pass_error, pass_draws)
+
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+
+// A list the shader reads, as the texture OpenGL reads it from: `across`
+// texels of `lanes` floats a row, as ae3d.gpu's GLSL divides an index.
+struct GlList {
+    name: string     // the capture's
+    glsl: string     // and as the GLSL has it
+    lanes: int       // 1 for a Floats, 4 for a Vec4s
+    across: int
+    data: ptr        // the program's; read when it is sent
+    count: int
+    waits: bool      // to be sent
+    texture: int
+    rows: int        // the texture's now
+    place: int
+}
+
+struct GlPass {
+    shader: *GpuShader   // the program's
+    error: string
+    broken: bool         // the shader cannot be drawn, and is not tried again
+    program: int         // 0 until it is made
+    vao: int
+    quad: int
+    places: ptr          // int[uniforms_count], where each goes in the program
+    values: ptr          // the shader's block, filled at each draw
+    lists: ptr           // of *GlList
+    frame: int           // pass_run's framebuffer and the picture it draws
+    picture: int
+    picture_w: int
+    picture_h: int
+    draws: int
+}
+
+const FLOATS_ACROSS = 4096
+const VEC4S_ACROSS = 1024
+
+// What glapi does not name, being nobody else's.
+const CURRENT_PROGRAM = 35725
+const VERTEX_ARRAY_BINDING = 34229
+const ACTIVE_TEXTURE = 34016
+const ARRAY_BUFFER_BINDING = 34964
+const READ_FRAMEBUFFER_BINDING = 36010
+const TEXTURE_BINDING_2D = 32873
+const TEXTURE_MAX_LEVEL = 33085
+const PIXEL_PACK_BUFFER_BINDING = 35053
+const PIXEL_UNPACK_BUFFER = 35052
+const PIXEL_UNPACK_BUFFER_BINDING = 35055
+const COLOR_WRITEMASK = 3107
+const POLYGON_MODE = 2880
+
+// The switches that change what a draw writes: each off while a pass draws.
+const SWITCHES[] = [3042, 2929, 3089, 2884, 2960, 35977, 3058, 32926]
+//                  BLEND, DEPTH_TEST, SCISSOR_TEST, CULL_FACE, STENCIL_TEST,
+//                  RASTERIZER_DISCARD, COLOR_LOGIC_OP, SAMPLE_ALPHA_TO_COVERAGE
+const SWITCH_COUNT = 8
+// How the caller's memory is laid out for a picture sent, then for one read:
+// alignment, row length, skipped rows, skipped pixels.
+const STORES[] = [3317, 3314, 3315, 3316, 3333, 3330, 3331, 3332]
+const STORE_COUNT = 8
+
+// ── Making and freeing ────────────────────────────────────────────────
+
+// A pass that draws `shader`, which stays the program's and must outlive it.
+// Nothing of OpenGL is touched until the first draw, so this needs no context.
+// A shader it cannot draw is said by pass_error, and every draw is refused.
+pass_new(shader: @keep *GpuShader) -> *GlPass {
+    p = heap.new(GlPass)
+    p.shader = shader
+    p.error = ""
+    p.broken = true
+    p.program = 0
+    p.vao = 0
+    p.quad = 0
+    p.places = null
+    p.values = null
+    p.lists = list.new()
+    p.frame = 0
+    p.picture = 0
+    p.picture_w = 0
+    p.picture_h = 0
+    p.draws = 0
+    why = gpu.pass_unfit(shader)
+    if why != "" {
+        p.error = "glpass: ${why}"
+        return p
+    }
+    p.broken = false
+    k = 0
+    while k < gpu.buffers_count(shader) {
+        l = heap.new(GlList)
+        l.name = gpu.buffers_capture(shader, k)
+        l.glsl = gpu.buffers_name(shader, k)
+        vec4s = gpu.buffers_type(shader, k) == "vec4"
+        l.lanes = if vec4s { 4 } else { 1 }
+        l.across = if vec4s { VEC4S_ACROSS } else { FLOATS_ACROSS }
+        l.data = gpu.buffers_data(shader, k)
+        l.count = gpu.buffers_length(shader, k)
+        l.waits = true
+        l.texture = 0
+        l.rows = 0
+        l.place = 0 - 1
+        list.add_raw(p.lists, l as ptr)
+        k = k + 1
+    }
+    return p
+}
+
+fn list_at(p: *GlPass, k: int) -> *GlList { return list.get_raw(p.lists, k) as *GlList }
+
+// The pass and what it made in its context, which must be current unless
+// nothing was ever drawn or pass_lost was called.
+pass_free(p: *GlPass) {
+    if p == null { return }
+    drop_names(p)
+    pass_lost(p)
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        l.name = ""
+        l.glsl = ""
+        heap.free(l)
+        k = k + 1
+    }
+    list.free(p.lists)
+    p.error = ""
+    heap.free(p)
+}
+
+// Its context is gone, and what it had there with it: nothing is deleted, and
+// the next draw makes it all again in the context then current.
+pass_lost(p: *GlPass) {
+    p.program = 0
+    p.vao = 0
+    p.quad = 0
+    p.frame = 0
+    p.picture = 0
+    p.picture_w = 0
+    p.picture_h = 0
+    if p.places != null { free(p.places) }
+    if p.values != null { free(p.values) }
+    p.places = null
+    p.values = null
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        l.texture = 0
+        l.rows = 0
+        l.waits = true
+        k = k + 1
+    }
+}
+
+fn drop_names(p: *GlPass) {
+    if p.program != 0 { glapi.glDeleteProgram(p.program as uint32) }
+    cell = calloc(1, 4)
+    name = (cell as int[])[0..1]
+    if p.vao != 0 {
+        name[0] = p.vao
+        glapi.glDeleteVertexArrays(1, cell)
+    }
+    if p.quad != 0 {
+        name[0] = p.quad
+        glapi.glDeleteBuffers(1, cell)
+    }
+    if p.frame != 0 {
+        name[0] = p.frame
+        glapi.glDeleteFramebuffers(1, cell)
+    }
+    if p.picture != 0 {
+        name[0] = p.picture
+        glapi.glDeleteTextures(1, cell)
+    }
+    k = 0
+    while k < list.size(p.lists) {
+        if list_at(p, k).texture != 0 {
+            name[0] = list_at(p, k).texture
+            glapi.glDeleteTextures(1, cell)
+        }
+        k = k + 1
+    }
+    free(cell)
+}
+
+// Why the last draw, or the pass itself, was refused; "" when it was not.
+pass_error(p: *GlPass) -> string { return p.error }
+// How many times it has been drawn, by either call.
+pass_draws(p: *GlPass) -> int { return p.draws }
+
+// ── The lists it reads ────────────────────────────────────────────────
+
+// What the captured list `name` holds from the next draw on. Its values are
+// read at that draw and not again, so they are the program's to change or free
+// after it. False where the shader captures no such list of that type.
+pass_set_floats(p: *GlPass, name: string, held: @keep Floats) -> bool { return set_list(p, name, 1, held.data, held.count) }
+pass_set_vec4s(p: *GlPass, name: string, held: @keep Vec4s) -> bool { return set_list(p, name, 4, held.data, held.count) }
+
+fn set_list(p: *GlPass, name: string, lanes: int, data: @keep ptr, count: int) -> bool {
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.name == name && l.lanes == lanes {
+            l.data = data
+            l.count = count
+            l.waits = true
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// ── Making it in a context ────────────────────────────────────────────
+
+fn integer(what: int) -> int {
+    cell = calloc(4, 4)
+    glapi.glGetIntegerv(what as uint32, cell)
+    v = (cell as int[])[0..4][0]
+    free(cell)
+    return v
+}
+
+// A stage compiled, or 0 and the driver's words in p.error.
+fn stage(p: *GlPass, kind: int, text: string) -> int {
+    s = glapi.glCreateShader(kind as uint32)
+    from = calloc(1, 8)
+    (from as ptr[])[0..1][0] = glapi.cstr(text)
+    glapi.glShaderSource(s, 1, from, null)
+    free(from)
+    glapi.glCompileShader(s)
+    cell = calloc(1, 4)
+    glapi.glGetShaderiv(s, glapi.COMPILE_STATUS as uint32, cell)
+    good = (cell as int[])[0..1][0] != 0
+    free(cell)
+    if good { return s as int }
+    said = calloc(1, 2048)
+    glapi.glGetShaderInfoLog(s, 2047, null, said)
+    why, _bad = string.from_ptr(said)
+    p.error = "glpass: ${gpu.shader_name(p.shader)} was not compiled: ${why}"
+    free(said)
+    glapi.glDeleteShader(s)
+    return 0
+}
+
+fn make_program(p: *GlPass) -> bool {
+    pixel = gpu.emit_glsl(p.shader, gpu.GL)
+    if pixel == "" {
+        p.error = gpu.last_error()
+        return false
+    }
+    vertex = gpu.emit_screen_vertex(p.shader, gpu.GL)
+    if vertex == "" {
+        p.error = gpu.last_error()
+        return false
+    }
+    top = stage(p, glapi.VERTEX_SHADER, vertex)
+    if top == 0 { return false }
+    bottom = stage(p, glapi.FRAGMENT_SHADER, pixel)
+    if bottom == 0 {
+        glapi.glDeleteShader(top as uint32)
+        return false
+    }
+    program = glapi.glCreateProgram()
+    glapi.glAttachShader(program, top as uint32)
+    glapi.glAttachShader(program, bottom as uint32)
+    glapi.glLinkProgram(program)
+    glapi.glDetachShader(program, top as uint32)
+    glapi.glDetachShader(program, bottom as uint32)
+    glapi.glDeleteShader(top as uint32)
+    glapi.glDeleteShader(bottom as uint32)
+    cell = calloc(1, 4)
+    glapi.glGetProgramiv(program, glapi.LINK_STATUS as uint32, cell)
+    good = (cell as int[])[0..1][0] != 0
+    free(cell)
+    if !good {
+        said = calloc(1, 2048)
+        glapi.glGetProgramInfoLog(program, 2047, null, said)
+        why, _bad = string.from_ptr(said)
+        p.error = "glpass: ${gpu.shader_name(p.shader)} was not linked: ${why}"
+        free(said)
+        glapi.glDeleteProgram(program)
+        return false
+    }
+    p.program = program as int
+    return true
+}
+
+// The program, the triangle and where each value and list goes: made once.
+// The caller's state is set aside already.
+fn made(p: *GlPass) -> bool {
+    if p.program != 0 { return true }
+    if list.size(p.lists) > integer(glapi.MAX_TEXTURE_IMAGE_UNITS) {
+        p.error = "glpass: ${gpu.shader_name(p.shader)} reads more lists than this OpenGL has texture units"
+        return false
+    }
+    if !make_program(p) {
+        p.broken = true
+        return false
+    }
+    count = gpu.uniforms_count(p.shader)
+    p.places = calloc(count + 1, 4)
+    places = (p.places as int[])[0..count + 1]
+    k = 0
+    while k < count {
+        places[k] = glapi.glGetUniformLocation(p.program as uint32, gpu.uniforms_name(p.shader, k))
+        k = k + 1
+    }
+    p.values = calloc(1, gpu.params_size(p.shader) + 16)
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        l.place = glapi.glGetUniformLocation(p.program as uint32, l.glsl)
+        k = k + 1
+    }
+    // One triangle that covers the viewport: the corner's position and uv,
+    // at the locations ae3d.gpu's screen vertex shader has them.
+    corners = calloc(15, 4)
+    c = (corners as f32[])[0..15]
+    c[0] = 0.0 - 1.0
+    c[1] = 0.0 - 1.0
+    c[5] = 3.0
+    c[6] = 0.0 - 1.0
+    c[8] = 2.0
+    c[10] = 0.0 - 1.0
+    c[11] = 3.0
+    c[14] = 2.0
+    cell = calloc(1, 4)
+    glapi.glGenVertexArrays(1, cell)
+    p.vao = (cell as int[])[0..1][0]
+    glapi.glGenBuffers(1, cell)
+    p.quad = (cell as int[])[0..1][0]
+    free(cell)
+    glapi.glBindVertexArray(p.vao as uint32)
+    glapi.glBindBuffer(glapi.ARRAY_BUFFER as uint32, p.quad as uint32)
+    glapi.glBufferData(glapi.ARRAY_BUFFER as uint32, 60, corners, glapi.STATIC_DRAW as uint32)
+    glapi.glEnableVertexAttribArray(0)
+    glapi.glVertexAttribPointer(0, 3, glapi.FLOAT as uint32, 0, 20, null)
+    glapi.glEnableVertexAttribArray(1)
+    glapi.glVertexAttribPointer(1, 2, glapi.FLOAT as uint32, 0, 20, mem.long_to_ptr(12))
+    free(corners)
+    return true
+}
+
+// A texture that is read a texel at a time, bound to the active unit. Its one
+// level is all it has, so that it can be read whatever filter a sampler object
+// left on the unit asks for.
+fn new_texture() -> int {
+    cell = calloc(1, 4)
+    glapi.glGenTextures(1, cell)
+    id = (cell as int[])[0..1][0]
+    free(cell)
+    t = glapi.TEXTURE_2D as uint32
+    glapi.glBindTexture(t, id as uint32)
+    glapi.glTexParameteri(t, glapi.TEXTURE_MIN_FILTER as uint32, glapi.NEAREST)
+    glapi.glTexParameteri(t, glapi.TEXTURE_MAG_FILTER as uint32, glapi.NEAREST)
+    glapi.glTexParameteri(t, TEXTURE_MAX_LEVEL as uint32, 0)
+    return id
+}
+
+// ── A draw ────────────────────────────────────────────────────────────
+
+fn give_values(p: *GlPass) {
+    gpu.params_write(p.shader, p.values)
+    count = gpu.uniforms_count(p.shader)
+    places = (p.places as int[])[0..count + 1]
+    k = 0
+    while k < count {
+        at = p.values + gpu.uniforms_offset(p.shader, k)
+        t = gpu.uniforms_type(p.shader, k)
+        loc = places[k]
+        if t == "float" {
+            glapi.glUniform1fv(loc, 1, at)
+        } else if t == "vec2" {
+            f = (at as f32[])[0..2]
+            glapi.glUniform2f(loc, f[0], f[1])
+        } else if t == "vec3" {
+            glapi.glUniform3fv(loc, 1, at)
+        } else if t == "vec4" {
+            glapi.glUniform4fv(loc, 1, at)
+        } else if t == "mat4" {
+            glapi.glUniformMatrix4fv(loc, 1, 0, at)
+        } else {
+            glapi.glUniform1i(loc, (at as int[])[0..1][0])
+        }
+        k = k + 1
+    }
+}
+
+// Each list on the unit of its own number, sent if it is new. The last row is
+// sent whole, its end zeros.
+fn give_lists(p: *GlPass) -> bool {
+    t = glapi.TEXTURE_2D as uint32
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        glapi.glActiveTexture((glapi.TEXTURE0 + k) as uint32)
+        if l.texture == 0 { l.texture = new_texture() } else { glapi.glBindTexture(t, l.texture as uint32) }
+        glapi.glUniform1i(l.place, k)
+        if l.waits {
+            count = if l.data == null || l.count < 0 { 0 } else { l.count }
+            whole = count / l.across
+            rest = count % l.across
+            rows = if rest > 0 || whole == 0 { whole + 1 } else { whole }
+            if rows > integer(glapi.MAX_TEXTURE_SIZE) {
+                p.error = "glpass: ${l.name} is longer than this OpenGL's textures hold"
+                return false
+            }
+            format = if l.lanes == 4 { glapi.RGBA } else { glapi.RED }
+            if rows != l.rows {
+                inside = if l.lanes == 4 { glapi.RGBA32F } else { glapi.R32F }
+                glapi.glTexImage2D(t, 0, inside, l.across, rows, 0, format as uint32, glapi.FLOAT as uint32, null)
+                l.rows = rows
+            }
+            if whole > 0 { glapi.glTexSubImage2D(t, 0, 0, 0, l.across, whole, format as uint32, glapi.FLOAT as uint32, l.data) }
+            if rows > whole {
+                line = calloc(l.across * l.lanes, 4)
+                if rest > 0 {
+                    from = ((l.data + (whole as long) * l.across * l.lanes * 4) as f32[])[0..rest * l.lanes]
+                    to = (line as f32[])[0..rest * l.lanes]
+                    i = 0
+                    while i < rest * l.lanes {
+                        to[i] = from[i]
+                        i = i + 1
+                    }
+                }
+                glapi.glTexSubImage2D(t, 0, 0, whole, l.across, 1, format as uint32, glapi.FLOAT as uint32, line)
+                free(line)
+            }
+            l.waits = false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn draw(p: *GlPass) -> bool {
+    glapi.glUseProgram(p.program as uint32)
+    glapi.glBindVertexArray(p.vao as uint32)
+    give_values(p)
+    if !give_lists(p) { return false }
+    glapi.glDrawArrays(glapi.TRIANGLES as uint32, 0, 3)
+    p.draws = p.draws + 1
+    return true
+}
+
+// Whether macOS has a context current, whose every call crashes where it has
+// not; elsewhere glGetString answers null.
+fn current() -> bool {
+    when target.os == "darwin" {
+        ask = glapi.proc("CGLGetCurrentContext")
+        if ask == null { return false }
+        f = ask as fn() -> ptr
+        return f() != null
+    } else {
+        return true
+    }
+}
+
+// Whether there is anything to draw it with. An error that a draw of its own
+// met is past; the shader's own stays, and it is not compiled again.
+fn ready(p: *GlPass) -> bool {
+    if p == null || p.broken { return false }
+    p.error = ""
+    if !current() || !glapi.has("glGenVertexArrays") || !glapi.has("glUniform1i") || glapi.glGetString(glapi.VERSION as uint32) == null {
+        p.error = "glpass: no OpenGL context is current"
+        return false
+    }
+    return true
+}
+
+// Draws it over the whole viewport of the framebuffer that is bound, opaque.
+// False where it was not drawn (pass_error).
+pass_draw(p: *GlPass) -> bool {
+    if !ready(p) { return false }
+    held = set_aside(p)
+    good = made(p) && draw(p)
+    put_back(p, held)
+    return good
+}
+
+// Draws it `w` by `h` into a picture of its own and reads the red of each
+// pixel into `out`, w * h f32s, a row at a time from uv's y 0. It waits for the
+// GPU. False where it was not (pass_error), and `out` is as it was.
+pass_run(p: *GlPass, w: int, h: int, out: ptr) -> bool {
+    if !ready(p) { return false }
+    most = integer(glapi.MAX_TEXTURE_SIZE)
+    if w < 1 || h < 1 || w > most || h > most || out == null {
+        p.error = "glpass: a run of ${w} by ${h}; each is 1 to ${most} here, and there is somewhere to put them"
+        return false
+    }
+    held = set_aside(p)
+    good = made(p) && frame_ready(p, w, h)
+    if good {
+        glapi.glViewport(0, 0, w, h)
+        good = draw(p)
+    }
+    if good { glapi.glReadPixels(0, 0, w, h, glapi.RED as uint32, glapi.FLOAT as uint32, out) }
+    put_back(p, held)
+    return good
+}
+
+// The framebuffer pass_run draws into, bound, its picture `w` by `h`.
+fn frame_ready(p: *GlPass, w: int, h: int) -> bool {
+    t = glapi.TEXTURE_2D as uint32
+    f = glapi.FRAMEBUFFER as uint32
+    if p.frame == 0 {
+        cell = calloc(1, 4)
+        glapi.glGenFramebuffers(1, cell)
+        p.frame = (cell as int[])[0..1][0]
+        free(cell)
+    }
+    glapi.glBindFramebuffer(f, p.frame as uint32)
+    if p.picture_w == w && p.picture_h == h { return true }
+    glapi.glActiveTexture(glapi.TEXTURE0 as uint32)
+    if p.picture == 0 { p.picture = new_texture() } else { glapi.glBindTexture(t, p.picture as uint32) }
+    glapi.glTexImage2D(t, 0, glapi.R32F, w, h, 0, glapi.RED as uint32, glapi.FLOAT as uint32, null)
+    glapi.glFramebufferTexture2D(f, glapi.COLOR_ATTACHMENT0 as uint32, t, p.picture as uint32, 0)
+    p.picture_w = 0
+    p.picture_h = 0
+    if glapi.glCheckFramebufferStatus(f) != glapi.FRAMEBUFFER_COMPLETE as uint32 {
+        p.error = "glpass: this OpenGL does not draw into a picture of floats"
+        return false
+    }
+    p.picture_w = w
+    p.picture_h = h
+    return true
+}
+
+// ── The caller's state ────────────────────────────────────────────────
+
+// Where each is in what set_aside returns, an int each.
+const H_PROGRAM = 0
+const H_VAO = 1
+const H_UNIT = 2
+const H_ARRAY = 3
+const H_DRAW_FRAME = 4
+const H_READ_FRAME = 5
+const H_PACK = 6
+const H_UNPACK = 7
+const H_POLYGON = 8          // two: what an old driver answers for each face
+const H_VIEWPORT = 10        // four
+const H_MASK = 14            // four
+const H_SWITCHES = 18
+const H_STORES = 26
+const H_TEXTURES = 34        // one for each unit it uses
+
+// The units a pass binds a texture on: its lists', and the first for the
+// picture it draws.
+fn units(p: *GlPass) -> int {
+    n = list.size(p.lists)
+    return if n < 1 { 1 } else { n }
+}
+
+// The caller's state, held, and OpenGL set to draw as a pass does.
+fn set_aside(p: *GlPass) -> ptr {
+    n = units(p)
+    // (room past the last, should a driver answer more than was asked)
+    block = calloc(H_TEXTURES + n + 4, 4)
+    h = (block as int[])[0..H_TEXTURES + n]
+    h[H_PROGRAM] = integer(CURRENT_PROGRAM)
+    h[H_VAO] = integer(VERTEX_ARRAY_BINDING)
+    h[H_UNIT] = integer(ACTIVE_TEXTURE)
+    h[H_ARRAY] = integer(ARRAY_BUFFER_BINDING)
+    h[H_DRAW_FRAME] = integer(glapi.DRAW_FRAMEBUFFER_BINDING)
+    h[H_READ_FRAME] = integer(READ_FRAMEBUFFER_BINDING)
+    h[H_PACK] = integer(PIXEL_PACK_BUFFER_BINDING)
+    h[H_UNPACK] = integer(PIXEL_UNPACK_BUFFER_BINDING)
+    h[H_POLYGON] = integer(POLYGON_MODE)
+    glapi.glGetIntegerv(glapi.VIEWPORT as uint32, block + H_VIEWPORT * 4)
+    glapi.glGetIntegerv(COLOR_WRITEMASK as uint32, block + H_MASK * 4)
+    k = 0
+    while k < SWITCH_COUNT {
+        h[H_SWITCHES + k] = integer(SWITCHES[k])
+        if h[H_SWITCHES + k] != 0 { glapi.glDisable(SWITCHES[k] as uint32) }
+        k = k + 1
+    }
+    k = 0
+    while k < STORE_COUNT {
+        h[H_STORES + k] = integer(STORES[k])
+        glapi.glPixelStorei(STORES[k] as uint32, if k % 4 == 0 { 4 } else { 0 })
+        k = k + 1
+    }
+    k = 0
+    while k < n {
+        glapi.glActiveTexture((glapi.TEXTURE0 + k) as uint32)
+        h[H_TEXTURES + k] = integer(TEXTURE_BINDING_2D)
+        k = k + 1
+    }
+    glapi.glBindBuffer(glapi.PIXEL_PACK_BUFFER as uint32, 0)
+    glapi.glBindBuffer(PIXEL_UNPACK_BUFFER as uint32, 0)
+    glapi.glColorMask(1, 1, 1, 1)
+    glapi.glPolygonMode(glapi.FRONT_AND_BACK as uint32, glapi.FILL as uint32)
+    return block
+}
+
+fn put_back(p: *GlPass, block: ptr) {
+    n = units(p)
+    h = (block as int[])[0..H_TEXTURES + n]
+    k = 0
+    while k < n {
+        glapi.glActiveTexture((glapi.TEXTURE0 + k) as uint32)
+        glapi.glBindTexture(glapi.TEXTURE_2D as uint32, h[H_TEXTURES + k] as uint32)
+        k = k + 1
+    }
+    glapi.glActiveTexture(h[H_UNIT] as uint32)
+    k = 0
+    while k < STORE_COUNT {
+        glapi.glPixelStorei(STORES[k] as uint32, h[H_STORES + k])
+        k = k + 1
+    }
+    k = 0
+    while k < SWITCH_COUNT {
+        if h[H_SWITCHES + k] != 0 { glapi.glEnable(SWITCHES[k] as uint32) }
+        k = k + 1
+    }
+    glapi.glPolygonMode(glapi.FRONT_AND_BACK as uint32, h[H_POLYGON] as uint32)
+    glapi.glColorMask(h[H_MASK], h[H_MASK + 1], h[H_MASK + 2], h[H_MASK + 3])
+    glapi.glBindBuffer(glapi.PIXEL_PACK_BUFFER as uint32, h[H_PACK] as uint32)
+    glapi.glBindBuffer(PIXEL_UNPACK_BUFFER as uint32, h[H_UNPACK] as uint32)
+    glapi.glBindFramebuffer(glapi.DRAW_FRAMEBUFFER as uint32, h[H_DRAW_FRAME] as uint32)
+    glapi.glBindFramebuffer(glapi.READ_FRAMEBUFFER as uint32, h[H_READ_FRAME] as uint32)
+    glapi.glViewport(h[H_VIEWPORT], h[H_VIEWPORT + 1], h[H_VIEWPORT + 2], h[H_VIEWPORT + 3])
+    glapi.glBindVertexArray(h[H_VAO] as uint32)
+    glapi.glBindBuffer(glapi.ARRAY_BUFFER as uint32, h[H_ARRAY] as uint32)
+    glapi.glUseProgram(h[H_PROGRAM] as uint32)
+    free(block)
+}

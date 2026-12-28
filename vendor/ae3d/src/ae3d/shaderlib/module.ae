@@ -76,7 +76,7 @@ exports (
     image3d_new, image3d_set, image3d_channel, image3d_free, texture3d_of, texture_3d,
     exp, acos, asin, atan2, tan, floor_v3, splat2, splat3, splat4, mix_v4, mul_m4, m4_at, mul_transpose3,
     normalize_v2, xz, mat2, mat2_of, mul_m2, fract_v3, vec3_xv,
-    mul_fm4, mul_m4f, add_m4, mat4_cols, mat4_floats, m4_col, mul_m3, texel_fetch_at, int_of, vertex_index, instance_index, set_instance_index,
+    mul_fm4, mul_m4f, add_m4, mat4_cols, mat4_floats, m4_col, mul_m3, texel_fetch_at, int_of, vertex_index, instance_index, merged_index, set_instance_index,
     set_vertex_index, Floats, Vec4s, floats_of, vec4s_of, floats_at, vec4s_at,
     discard, discarded, clear_discarded, dfdx, dfdy, dfdx_v2, dfdy_v2, dfdx_v3, dfdy_v3, fwidth_v3, texture_grad,
     abs_int, uint_of_int, sin_v2, sin_v3, pow_v3, abs_v3, step, mod, mod_v2, ceil, exp2, log, inversesqrt,
@@ -871,6 +871,11 @@ vertex_index() -> int { return g_vertex_index }
 var g_instance_index = 0
 set_instance_index(i: int) { g_instance_index = i }
 instance_index() -> int { return g_instance_index }
+
+// The same for a merged draw's copies, which only Vulkan and Metal draw: 0
+// in OpenGL's GLSL. There gl_InstanceID counts as a vertex input on macOS,
+// and the lit vertex already has the sixteen a program may.
+merged_index() -> int { return g_instance_index }
 
 struct Floats {
     data: ptr        // f32[count]
