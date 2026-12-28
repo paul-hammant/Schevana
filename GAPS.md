@@ -1,11 +1,38 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
-2026-12-28: Aether's with 0.1040.0, which has none of the bugs that were here
-before, and ae3d's at `9e68cd6`. What aether-ui lacks was looked for in its API
+2026-12-28: Aether's with 0.1040.0, and ae3d's at `9e68cd6`. What aether-ui lacks was looked for in its API
 at `6662e95`. What has been fixed is taken out: the history of this file has it.
 
+## Aether: bugs
+
+- **A panic that is caught may crash the program**, where a function that has
+  returned had a statement such as `x = wide(ink("a"))`, and `ink` returns a
+  struct that owns a string. The statement destroys its temporary and leaves it
+  in the unwind journal while a `try` is live, so the panic destroys it again.
+  This prints 1, and should print 0. Fixed in `vendor/aether` here, in a commit
+  of its own with a test that fails without it, to be taken upstream.
+
+  ```aether
+  import std.string
+  extern aether_unwind_journal_size() -> int
+  struct Ink { r: float, key: string }
+  ink(key: string) -> Ink { return Ink { r: 0.5, key: string.concat(key, "!") } }
+  wide(i: Ink) -> float { return i.r }
+  widens(on: bool) { if on { _x = wide(ink("a")) } }
+  main() {
+      try {
+          was = aether_unwind_journal_size()
+          widens(true)
+          println("${aether_unwind_journal_size() - was}")
+      } catch why { println(why) }
+  }
+  ```
+
 ## Aether: missing
+
+- **A read through a null pointer is no panic**, so `try` doesn't see it: it ends
+  the program by SIGSEGV. A window here that does so takes the desktop with it.
 
 - **A quote doesn't take a cast.** `x as float` in one is E0800, "can't be
   quoted", and its guide says so: the tree has no node for it. A shader written

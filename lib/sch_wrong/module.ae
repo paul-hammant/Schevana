@@ -1,0 +1,48 @@
+// sch_wrong: what a window that has failed shows in place of its content: in
+// what it failed, and why. From Schevana's desktop/crash.sls.
+
+exports (draw_wrong, wrong_name, wrap_lines)
+
+import sch_core (*)
+import sch_draw (*)
+
+// What a window was at, as Schevana names its handlers.
+wrong_name(kind: string) -> string { return "in its '${kind} handler" }
+
+draw_wrong(w: float, h: float, kind: string, why: string) {
+    bold = font("ui-bold")
+    small = font("ui-small")
+    mono = font("mono-small")
+    y1 = round_even(14.0 + font_line_height(bold) + 5.0)
+    y2 = round_even(y1 + font_line_height(font("ui")) + 9.0)
+    foot = round_even(font_line_height(small) + 13.0)
+    has_foot = h > y2 + foot + 66.0
+    fill_box(0.0, 0.0, w, h, blend(ink("bg-1"), ink("red"), 0.10))
+    draw_text(16.0, 14.0, "This app crashed", ink("red"), bold)
+    draw_text(16.0, y1, "${wrong_name(kind)}:", ink("text-dim"), font("ui"))
+    line = 2.0 + font_line_height(mono)
+    cols = imax(1, ((w - 32.0) / text_width("0", mono)) as int)
+    low = h - (if has_foot { foot + 4.0 } else { 4.0 })
+    y = y2
+    for row in wrap_lines(why, cols) {
+        if y + line > low { break }
+        draw_text(16.0, y, row, ink("text"), mono)
+        y = y + line
+    }
+    if has_foot { draw_text(16.0, h - foot, "Click to try again", ink("text-faint"), small) }
+}
+
+// The lines of a text, none longer than cols characters.
+wrap_lines(text: string, cols: int) -> string[] {
+    out = make([]string, 0)
+    row = make([]int, 0)
+    for c in letters_of(text) {
+        if c == 10 || row.len == cols {
+            out.push(utf8(row))
+            row = make([]int, 0)
+        }
+        if c != 10 { row.push(c) }
+    }
+    out.push(utf8(row))
+    return out
+}

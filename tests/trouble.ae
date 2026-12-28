@@ -1,0 +1,80 @@
+// trouble: a desktop of apps that fail, each at something of its own, and one
+// that counts on: what spec_trouble drives.
+import std.heap
+import sch_desktop (*)
+import sch_draw (*)
+import sch_kit (*)
+import sch_ears
+import sch_label (*)
+
+struct Tally { n: int, bad: bool, pane: *Pane }
+
+var opened: int = 0
+
+// What fails: an index past the end.
+fails(at: int) -> int {
+    xs = [1, 2, 3]
+    return xs[at]
+}
+
+main() {
+    desktop("Trouble", 1200, 800) {
+        app("Counts", 300, 200) callback |p: *Pane| {
+            t = heap.new(Tally)
+            panel(body(p)) {
+                line = says("0")
+                // (the window's, not the panel's)
+                each(p as ptr, 50) callback {
+                    t.n = t.n + 1
+                    label_set(line, "count ${t.n}")
+                }
+            }
+        }
+        app("Draws", 300, 200) callback |p: *Pane| {
+            t = heap.new(Tally)
+            content(p) {
+                surface() callback |w: float, h: float| {
+                    push_shift(5.0, 5.0)
+                    fill_box(0.0, 0.0, w, h, ink("bg-1"))
+                    draw_text(10.0, 10.0, "presses ${t.n}", ink("text"), font("ui"))
+                    // (with a frame open, which the next to draw must not be in)
+                    if t.bad { t.n = fails(t.n + 10) }
+                    pop_frame()
+                }
+                drawing_says(p, "The drawing")
+                on_press() callback |_x: float, _y: float| {
+                    t.n = t.n + 1
+                    t.bad = t.n == 2
+                    repaint(p)
+                }
+            }
+        }
+        app("Presses", 300, 200) callback |p: *Pane| {
+            panel(body(p)) {
+                press("Break") callback { _n = fails(7) }
+                press("Later") callback { _t = sch_ears.timer_once(50) callback { _n = fails(8) } }
+            }
+        }
+        app("Keys", 300, 200) callback |p: *Pane| {
+            content(p) {
+                surface() callback |w: float, h: float| { fill_box(0.0, 0.0, w, h, ink("bg-2")) }
+                on_keys() callback |k: string| { if k == "x" { _n = fails(9) } }
+            }
+        }
+        app("Opens", 300, 200) callback |p: *Pane| {
+            opened = opened + 1
+            panel(body(p)) {
+                _l = says("opened ${opened}")
+                if opened == 1 { _n = fails(6) }
+                _m = says("whole")
+            }
+        }
+        app("Closes", 300, 200) callback |p: *Pane| {
+            content(p) {
+                surface() callback |w: float, h: float| { fill_box(0.0, 0.0, w, h, ink("bg-2")) }
+                on_closed() callback { _n = fails(5) }
+            }
+        }
+        starts("Counts", 860, 60)
+    }
+}

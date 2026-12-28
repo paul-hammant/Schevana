@@ -7,6 +7,7 @@ exports (scroll_page)
 
 import std.heap
 import ui
+import sch_ears
 import ui (Widget, hstack, scrollview, weight)
 import sch_core (*)
 import sch_draw (*)
@@ -36,8 +37,8 @@ scroll_page(_ctx: ptr) -> Widget {
     ui.style_weight(g.all, 1)
     ui.scrollview_bar(g.all, 0)
     if !left { add_bar(g, row as int) }
-    ui.scrollview_on_scroll(g.all) callback |_pos: int, _range: int| { look(g) }
-    _h = ui.on_hover(row) callback |inside: int| {
+    sch_ears.scrollview_on_scroll(g.all) callback |_pos: int, _range: int| { look(g) }
+    _h = sch_ears.on_hover(row) callback |inside: int| {
         g.over = inside != 0
         if !g.over { g.x = -1.0 }
         paint(g)
@@ -59,11 +60,11 @@ add_bar(g: *Page, _ctx: ptr) {
     face = ui.canvas_widget(g.cid)
     ui.style_width(face, wide)
     ui.a11y_label(face, "Scroll bar")
-    ui.canvas_on_resize(g.cid) callback |_w: float, _h: float| { look(g) }
-    ui.canvas_on_click(g.cid) callback |x: float, y: float| { press(g, x, y, "left") }
-    ui.canvas_on_right_click(g.cid) callback |x: float, y: float| { press(g, x, y, "right") }
-    ui.on_middle_click(face) callback |x: float, y: float| { press(g, x, y, "middle") }
-    ui.canvas_on_move(g.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_resize(g.cid) callback |_w: float, _h: float| { look(g) }
+    sch_ears.canvas_on_click(g.cid) callback |x: float, y: float| { press(g, x, y, "left") }
+    sch_ears.canvas_on_right_click(g.cid) callback |x: float, y: float| { press(g, x, y, "right") }
+    sch_ears.on_middle_click(face) callback |x: float, y: float| { press(g, x, y, "middle") }
+    sch_ears.canvas_on_move(g.cid) callback |x: float, y: float| {
         g.x = x
         g.y = y
         if g.bar.held {
@@ -73,7 +74,7 @@ add_bar(g: *Page, _ctx: ptr) {
             paint(g)
         }
     }
-    ui.canvas_on_release(g.cid) callback |_x: float, _y: float| {
+    sch_ears.canvas_on_release(g.cid) callback |_x: float, _y: float| {
         g.bar = bar_release(g.bar)
         paint(g)
     }

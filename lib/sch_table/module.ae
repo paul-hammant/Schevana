@@ -16,6 +16,7 @@ exports (
 
 import std.heap
 import ui
+import sch_ears
 import ui (Widget)
 import sch_core (*)
 import sch_draw (*)
@@ -84,42 +85,42 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
     t.fit = || { nothing_yet() }
     t.menu = || { nothing_yet() }
     t.cid = ui.canvas_create(_ctx, LEAST, LEAST)
-    ui.canvas_on_resize(t.cid) callback |w: float, h: float| {
+    sch_ears.canvas_on_resize(t.cid) callback |w: float, h: float| {
         t.w = w
         t.h = h
         call(t.fit)
         paint(t)
     }
-    _h = ui.on_hover(ui.canvas_widget(t.cid)) callback |inside: int| {
+    _h = sch_ears.on_hover(ui.canvas_widget(t.cid)) callback |inside: int| {
         t.over = inside != 0
         // The pointer leaves a table that is being taken away too, when what
         // its rows tell of may be gone: it is painted if it is still there.
-        _t = ui.timer_once(1) callback {
+        _t = sch_ears.timer_once(1) callback {
             _x, _y, w, _h2 = ui.widget_rect(ui.canvas_widget(t.cid))
             if w > 0 { paint(t) }
         }
     }
-    ui.canvas_on_move(t.cid) callback |x: float, y: float| { move(t, x, y) }
-    ui.canvas_on_click(t.cid) callback |x: float, y: float| { press(t, x, y) }
-    ui.canvas_on_release(t.cid) callback |_x: float, _y: float| {
+    sch_ears.canvas_on_move(t.cid) callback |x: float, y: float| { move(t, x, y) }
+    sch_ears.canvas_on_click(t.cid) callback |x: float, y: float| { press(t, x, y) }
+    sch_ears.canvas_on_release(t.cid) callback |_x: float, _y: float| {
         if t.bar.held {
             t.bar = bar_release(t.bar)
             paint(t)
         }
     }
-    ui.canvas_on_double_click(t.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_double_click(t.cid) callback |x: float, y: float| {
         i = row_at(t, x, y)
         if i >= 0 { call(t.open, t.rows[i].id) }
     }
-    ui.on_middle_click(ui.canvas_widget(t.cid)) callback |x: float, y: float| {
+    sch_ears.on_middle_click(ui.canvas_widget(t.cid)) callback |x: float, y: float| {
         _b = bar_took(t, x, y, "middle")
     }
-    ui.canvas_on_right_click(t.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_right_click(t.cid) callback |x: float, y: float| {
         if bar_took(t, x, y, "right") { return }
         i = row_at(t, x, y)
         if i >= 0 { call(t.menu, t.rows[i].id, x, y) }
     }
-    ui.canvas_on_scroll(t.cid) callback |_dx: float, dy: float| {
+    sch_ears.canvas_on_scroll(t.cid) callback |_dx: float, dy: float| {
         step = if ui.scroll_in_points() { 1.0 } else {
             3.0 * font_line_height(font("ui")) }
         t.bar.top = held_top(t.bar, t.bar.top + dy * step)

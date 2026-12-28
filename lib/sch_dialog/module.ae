@@ -9,6 +9,7 @@ exports (ask, sheet, pick_date, NO_DAY)
 
 import std.heap
 import ui
+import sch_ears
 import ui (Widget)
 import ui.civildate (date_day)
 import sch_core (*)
@@ -107,24 +108,24 @@ asked(over: Widget, title: string, says: string, labels: string[], danger: int, 
         }
     }
     a.cid = open_over("${title} ${says}") callback |k: string| { ask_key(a, k) }
-    ui.canvas_on_move(a.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(a.cid) callback |x: float, y: float| {
         i = spot_at(a.spots, x, y)
         if i != a.hover {
             a.hover = i
             paint_asked(a)
         }
     }
-    ui.canvas_on_click(a.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(a.cid) callback |x: float, y: float| {
         a.held = spot_at(a.spots, x, y)
         paint_asked(a)
     }
-    ui.canvas_on_release(a.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_release(a.cid) callback |x: float, y: float| {
         i = spot_at(a.spots, x, y)
         was = a.held
         a.held = -1
         if i >= 0 && i == was { finish(a, i) } else { paint_asked(a) }
     }
-    ui.canvas_on_resize(a.cid) callback |_w: float, _h: float| { paint_asked(a) }
+    sch_ears.canvas_on_resize(a.cid) callback |_w: float, _h: float| { paint_asked(a) }
     paint_asked(a)
     return a
 }
@@ -200,18 +201,18 @@ pick_date(under: Widget, day: int, answer: @keep fn) {
     c.w, c.h = sch_popups.calendar_size()
     fx, fy, _fw, fh = rect_in_layer(under)
     c.cid = open_over("Choose a date") callback |k: string| { calendar_key(c, k) }
-    ui.canvas_on_resize(c.cid) callback |w: float, h: float| {
+    sch_ears.canvas_on_resize(c.cid) callback |w: float, h: float| {
         // under the field, or over it where there is no room
         c.x = fmax(0.0, fmin(fx, w - c.w))
         c.y = fmax(0.0, if fy + fh + 4.0 + c.h <= h { fy + fh + 4.0 } else { fy - 4.0 - c.h })
         paint_calendar(c)
     }
-    ui.canvas_on_move(c.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(c.cid) callback |x: float, y: float| {
         c.at_x = x
         c.at_y = y
         paint_calendar(c)
     }
-    ui.canvas_on_click(c.cid) callback |x: float, y: float| { press_calendar(c, x, y) }
+    sch_ears.canvas_on_click(c.cid) callback |x: float, y: float| { press_calendar(c, x, y) }
 }
 
 area(c: *Calendar, name: string) -> Region {

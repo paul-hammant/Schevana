@@ -14,7 +14,7 @@ exports (
     ink, rgb, faint, icon_ink, blend, linear_gradient, radial_gradient, stop,
     readable_on, points,
     font, font_of, font_css, font_line_height, text_width, text_fit, font_ascent,
-    painting, paint_on, push_shift, push_scale, push_turn, pop_frame, push_clip,
+    painting, paint_on, push_shift, push_scale, push_turn, pop_frame, frames_open, frames_back, push_clip,
     fill_box, stroke_box, fill_circle, stroke_circle, draw_line,
     draw_polyline, fill_polygon, draw_text,
     text_draw_centered, fill_glow, draw_picture,
@@ -466,6 +466,11 @@ push_clip(x: float, y: float, w: float, h: float, r: float = 0.0) {
     box_path(x, y, w, h, r)
     ui.canvas_clip_path(canvas, 0)
 }
+
+// How many frames are open, and leaving those that were opened since: a
+// drawing that failed left them so.
+frames_open() -> int { return frames.len }
+frames_back(n: int) { while frames.len > n { pop_frame() } }
 
 pop_frame() {
     n = frames.len - 5

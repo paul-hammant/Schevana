@@ -29,9 +29,10 @@ From the bottom of the pyramid up:
   the toolkit may make a view's OpenGL anew while it runs. Where there is no GPU
   it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
-  each with a desktop of its own, one of an app that runs alone, and one of the
-  paints drawn by Vulkan, which wants a driver of Vulkan's (Mesa's software one
-  will do), side by side. They have a clipboard of their own too, never the machine's.
+  each with a desktop of its own, one of an app that runs alone, one of apps
+  that fail (`tests/trouble.ae`), and one of the paints drawn by Vulkan, which
+  wants a driver of Vulkan's (Mesa's software one will do), side by side. They
+  have a clipboard of their own too, never the machine's.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.
@@ -111,8 +112,12 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   none. The window may be made smaller than the app needs.
 - A file is picked in the toolkit's own dialog, not in Schevana's, which the
   styles draw. The launcher has all that Schevana's does but "Reload sources",
-  as a compiled program has none to load. A window whose handler fails takes the
-  program with it, where Schevana shows what failed in the window's place.
+  as a compiled program has none to load.
+- A window whose code fails says so in place of its content, and a press has it
+  try again, as Schevana's do; one that failed as it opened is opened anew. What
+  is caught is a panic: a bad index, a missing value, a call of nothing. A read
+  through a null pointer still ends the program, and a handler that never ends
+  holds up the desktop, where Schevana stops one that takes too long.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.
 

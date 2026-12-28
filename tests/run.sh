@@ -72,9 +72,13 @@ gpu() {
 
 desktop() {
   ./build.sh --driver >/dev/null || { fail "building schevana"; return; }
+  # a desktop of apps that fail
+  ae build tests/trouble.ae $libs --units=auto -DAETHER_UI_WITH_DRIVER \
+    -o $out/trouble >$out/trouble.log 2>&1 ||
+    { cat $out/trouble.log; fail "building trouble"; return; }
   # each drives a desktop of its own
   each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) \
-    vulkan:$((port + 3)) || fail desktop
+    vulkan:$((port + 3)) trouble:$((port + 4)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -105,15 +109,17 @@ if [ "$1" = --one ]; then
       rm -f $out/debug_$name.sock $out/pictures_$name/schevana-*.png
       mkdir -p $out/pictures_$name
       # the desktop with two apps; or one app alone, as a program of the host's
+      runs=driven
       starts="Clock REPL"
       [ $name = host ] && starts="--app Tasks --size 1180x700"
+      [ $name = trouble ] && { runs=trouble; starts=; }
       [ $name = vulkan ] && starts="--gpu vulkan Boids\ 3D"
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
         SCHEVANA_PICTURES=$out/pictures_$name \
         SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock SCHEVANA_DEBUG_LIMIT_MS=1200 \
-        $out/driven $starts" >$out/desktop_$name.log 2>&1 &
+        $out/$runs $starts" >$out/desktop_$name.log 2>&1 &
       log=$out/spec_$name.log
       SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock \
       AETHER_UI_TEST_PORT=$port ae run tests/spec_$name.ae \

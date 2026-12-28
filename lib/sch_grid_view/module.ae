@@ -7,6 +7,7 @@ exports (GridView, open_grid, grid_key)
 import std.heap
 import std.string
 import ui
+import sch_ears
 import ui (Widget)
 import grid_gnome (app_grid_areas, draw_app_grid)
 import sch_core (*)
@@ -43,15 +44,15 @@ open_grid(_ctx: ptr, items: Entry[], w: int, h: int, top: int, whole: int,
     face = ui.canvas_widget(v.cid)
     ui.a11y_role(face, "menu")
     ui.set_focusable(face, 1)
-    ui.canvas_on_move(v.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(v.cid) callback |x: float, y: float| {
         what = at(v, x, y)
         if !is_under_pointer(what) {
             grid_pointer(what)
             paint(v)
         }
     }
-    ui.canvas_on_click(v.cid) callback |x: float, y: float| { press(v, at(v, x, y)) }
-    ui.canvas_on_scroll(v.cid) callback |_dx: float, dy: float| { turn(v, if dy > 0.0 { 1 } else { -1 }) }
+    sch_ears.canvas_on_click(v.cid) callback |x: float, y: float| { press(v, at(v, x, y)) }
+    sch_ears.canvas_on_scroll(v.cid) callback |_dx: float, dy: float| { turn(v, if dy > 0.0 { 1 } else { -1 }) }
     grid_pointer("")
     paint(v)
     return v

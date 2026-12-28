@@ -10,6 +10,7 @@ exports (open)
 import std.heap
 import std.string
 import ui
+import sch_ears
 import ui (Widget, vstack, hstack, height, weight)
 import sch_core (*)
 import sch_draw (Ink, ink, font)
@@ -103,7 +104,7 @@ build(s: *Session) {
     on_written_key(s.typed) callback |key: string, mods: int| {
         // (the caret may move by this key, and the mark with it, once the text
         // has taken it)
-        _m = ui.timer_once(1) callback { color_typed(s) }
+        _m = sch_ears.timer_once(1) callback { color_typed(s) }
         return press_key(s, key, mods)
     }
     on_written(s.typed) callback |_text: string| { color_typed(s) }
@@ -250,7 +251,7 @@ go_on(s: *Session) {
         show(s)
         tell_pending(s)
         // not from in here, where this one isn't over yet
-        if s.waiting.len > 0 { _t = ui.timer_once(1) callback { go_on(s) } }
+        if s.waiting.len > 0 { _t = sch_ears.timer_once(1) callback { go_on(s) } }
     }
 }
 

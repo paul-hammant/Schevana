@@ -1,0 +1,61 @@
+// spec_guard: a window's code that fails, and what goes on.
+import std.spec
+import std.heap
+import sch_guard (*)
+
+struct Log { ones: bool, says: string, runs: int }
+
+main() {
+    fw = spec.init()
+    log = heap.new(Log)
+    log.says = ""
+    one = heap.new(Log) as ptr
+    two = heap.new(Log) as ptr
+    when_wrong(|who: ptr, kind: string, why: string| {
+        log.ones = who == one
+        log.says = "${kind}: ${why}"
+    })
+    spec.describe(fw, "a window's code") {
+        spec.it("runs as that window's, and says that it ran") callback {
+            spec.assert_true(run_as(one, "key", || { log.ones = running() == one }), "to its end")
+            spec.assert_true(log.ones, "as its own")
+            spec.assert_true(running() == null, "and no longer")
+        }
+        spec.it("fails by itself: the desktop hears where and why") callback {
+            xs = [1, 2, 3]
+            log.runs = 5
+            spec.assert_true(!run_as(one, "draw", || { log.runs = xs[log.runs] }), "it didn't run to its end")
+            spec.assert_true(log.ones, "whose")
+            spec.assert_contains(log.says, "draw: ", "in what")
+            spec.assert_contains(log.says, "array index 5 out of range for length 3", "and why")
+            spec.assert_true(running() == null, "and it runs no more")
+        }
+        spec.it("does nothing once it has failed, until it is let") callback {
+            log.runs = 0
+            spec.assert_true(is_stopped(one) && !run_as(one, "key", || { log.runs = 1 }), "it is stopped")
+            spec.assert_true(run_as(two, "key", || { log.runs = log.runs + 10 }), "another is not")
+            spec.assert_eq(log.runs, 10, "only that one ran")
+            start_again(one)
+            spec.assert_true(run_as(one, "key", || { log.runs = log.runs + 1 }), "let again, it runs")
+            spec.assert_eq(log.runs, 11, "as before")
+        }
+        spec.it("stops nothing but itself where it runs inside another's") callback {
+            log.runs = 0
+            ran = run_as(two, "press", || {
+                _r = run_as(one, "draw", || { panic("no") })
+                log.runs = if running() == two { 1 } else { -1 }
+            })
+            spec.assert_true(ran && log.runs == 1, "the outer one goes on as itself")
+            spec.assert_true(is_stopped(one) && !is_stopped(two), "and only the inner has failed")
+            start_again(one)
+        }
+    }
+    spec.describe(fw, "the desktop's own code") {
+        spec.it("is told of too, but never stopped") callback {
+            spec.assert_true(!run_as(null, "timer", || { panic("oh") }), "it failed")
+            spec.assert_str_eq(log.says, "timer: oh", "as is said")
+            spec.assert_true(run_as(null, "timer", || { }), "and it runs the next time")
+        }
+    }
+    return spec.run_summary(fw)
+}

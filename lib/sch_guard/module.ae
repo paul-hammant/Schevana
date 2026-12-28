@@ -1,0 +1,61 @@
+// sch_guard: runs a window's code so that a failure in it is that window's and
+// not the program's, as Schevana's safe-call does. What fails is a panic: a bad
+// index, `x!` of none, a call through an empty closure, a panic of its own. (A
+// read through a null pointer is no panic, and ends the program still; and one
+// that never ends is not stopped.)
+//
+// The desktop says what is done with a failure (when_wrong). A window that has
+// failed runs nothing more until it is let (start_again).
+
+exports (run_as, running, when_wrong, is_stopped, start_again)
+
+import std.string
+
+// Whose code is running, a window's, or null for the desktop's own.
+var now_running: ptr = null
+running() -> ptr { return now_running }
+
+var stopped: ptr[] = []
+is_stopped(who: ptr) -> bool {
+    for s in stopped { if s == who { return true } }
+    return false
+}
+
+start_again(who: ptr) {
+    kept = make([]ptr, 0)
+    for s in stopped { if s != who { kept.push(s) } }
+    stopped = kept
+}
+
+struct Heard { wrong: fn, any: bool }
+var hears: Heard = Heard { wrong: null, any: false }
+
+// wrong(who, kind, why): the code of `who`, in what it does at `kind`.
+when_wrong(wrong: @keep fn) { hears = Heard { wrong: wrong, any: true } }
+
+// Runs does() as who's, unless who has failed: whether it ran to its end.
+run_as(who: @keep ptr, kind: string, does: fn) -> bool {
+    if who != null && is_stopped(who) { return false }
+    was = now_running
+    now_running = who
+    why = ""
+    failed = false
+    try {
+        call(does)
+    } catch reason {
+        failed = true
+        why = string.copy(reason)
+    }
+    now_running = was
+    if !failed { return true }
+    if who != null { stopped.push(who) }
+    // (what is done about it is the desktop's, and may be asked for from
+    // inside of another's code)
+    if hears.any {
+        wrong = hears.wrong
+        now_running = null
+        call(wrong, who, kind, why)
+        now_running = was
+    }
+    return false
+}

@@ -18,6 +18,7 @@ import std.heap
 import std.os
 import std.string
 import ui
+import sch_ears
 import ui (Widget)
 import sch_core (*)
 import sch_draw (*)
@@ -421,41 +422,41 @@ open_text_menu(b: *TextBox, x: float, y: float) {
 listen(b: *TextBox) {
     // several may be in a window: only one that is asked for has the keyboard
     ui.canvas_waits_for_focus(b.cid)
-    ui.canvas_on_text(b.cid) callback |s: string| { put(b, s) }
+    sch_ears.canvas_on_text(b.cid) callback |s: string| { put(b, s) }
     takes_keys(b.face) callback |k: string, mods: int| {
         return if take_key(b, k, mods) { 1 } else { 0 }
     }
-    ui.canvas_on_resize(b.cid) callback |w: float, h: float| {
+    sch_ears.canvas_on_resize(b.cid) callback |w: float, h: float| {
         b.w = w
         b.h = h
         paint(b)
     }
-    ui.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
-    ui.on_middle_click(b.face) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
+    sch_ears.on_middle_click(b.face) callback |x: float, y: float| {
         _t = bar_took(b, x, y, "middle")
     }
-    ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_right_click(b.cid) callback |x: float, y: float| {
         if bar_took(b, x, y, "right") { return }
         if b.menus { call(b.menu, x, y) } else { open_text_menu(b, x, y) }
     }
-    ui.canvas_on_move(b.cid) callback |x: float, y: float| { drag(b, x, y) }
-    ui.canvas_on_release(b.cid) callback |_x: float, _y: float| {
+    sch_ears.canvas_on_move(b.cid) callback |x: float, y: float| { drag(b, x, y) }
+    sch_ears.canvas_on_release(b.cid) callback |_x: float, _y: float| {
         b.selecting = false
         b.bar = bar_release(b.bar)
         paint(b)
     }
-    ui.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
+    sch_ears.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
         if has_lines(b) {
             step = if ui.scroll_in_points() { 1.0 } else { 3.0 * line_height(b) }
             b.top = b.top + dy * step
             paint(b)
         }
     }
-    _h = ui.on_hover(b.face) callback |inside: int| {
+    _h = sch_ears.on_hover(b.face) callback |inside: int| {
         b.over = inside != 0
         paint(b)
     }
-    _f = ui.on_focus_change(b.face) callback |inside: int| { focus_changed(b, inside != 0) }
+    _f = sch_ears.on_focus_change(b.face) callback |inside: int| { focus_changed(b, inside != 0) }
 }
 
 focus_changed(b: *TextBox, inside: bool) {
@@ -466,7 +467,7 @@ focus_changed(b: *TextBox, inside: bool) {
         b.blinks = 0
     }
     if inside && b.how != "said" {
-        b.blinks = ui.timer(BLINK_MS) callback {
+        b.blinks = sch_ears.timer(BLINK_MS) callback {
             b.lit = !b.lit
             paint(b)
         }

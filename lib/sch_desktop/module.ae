@@ -44,8 +44,12 @@ import std.heap
 import std.math
 import std.string
 import std.fs
+import std.io
 import std.os
 import ui
+import sch_ears
+import sch_guard (run_as, running, when_wrong, is_stopped, start_again)
+import sch_wrong (draw_wrong, wrong_name)
 import ui (Widget, NO_WIDGET, vstack, hstack, zstack, text, btn, spacer, width,
     height, weight, bg_color, corner_radius, window)
 import sch_core (*)
@@ -106,6 +110,8 @@ struct Desktop {
     over: Widget        // what has every press and key until it is done
     over_body: Widget   // a sheet's own widgets over it, or none
     over_key: fn
+    over_who: ptr       // whose it is
+    menu_who: ptr       // and whose the menu is that is open
     toasts: Widget      // what the notices are drawn on, over everything
     toasts_cid: int
     outline: Widget     // where a drag would put a window, over everything
@@ -165,6 +171,9 @@ struct Pane {
     looks: bool
     look: fn
     dirty: bool
+    panel: int          // what a window that has failed shows for its content:
+    wrong_kind: string  // in what, and why
+    wrong_why: string
 }
 
 // ---- what a program says of its desktop
@@ -192,6 +201,7 @@ new_desktop() -> ptr {
     d.tip = NO_WIDGET
     d.second = -1
     the_shell = d as ptr
+    when_wrong(|who: ptr, kind: string, why: string| { pane_fails(d, who, kind, why) })
     return d as ptr
 }
 
@@ -289,7 +299,7 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
         if os.getenv("AETHER_UI_TEST_PORT") != null {
             ui.enable_test_server(root as int, 9222)
         }
-        _t = ui.timer_once(1) callback { begin(d) }
+        _t = sch_ears.timer_once(1) callback { begin(d) }
     }
 }
 
@@ -316,7 +326,7 @@ begin(d: *Desktop) {
 
 // The desktop's own events: its size, its bars, its keys and its frames.
 listen(d: *Desktop) {
-    ui.canvas_on_resize(d.wall) callback |w: float, h: float| {
+    sch_ears.canvas_on_resize(d.wall) callback |w: float, h: float| {
         sch_wm.resize_desk(d.desk, 0, 0, w as int, h as int)
         paint_wall(d)
         for p in d.panes { settle(p as *Pane) }
@@ -329,9 +339,9 @@ listen(d: *Desktop) {
             for p in d.panes { settle(p as *Pane) }
         }
     }
-    ui.canvas_on_resize(d.top) callback |_w: float, _h: float| { paint_top(d) }
-    ui.canvas_on_resize(d.bar) callback |_w: float, _h: float| { paint_bar(d) }
-    ui.canvas_on_click(d.wall) callback |_x: float, _y: float| {
+    sch_ears.canvas_on_resize(d.top) callback |_w: float, _h: float| { paint_top(d) }
+    sch_ears.canvas_on_resize(d.bar) callback |_w: float, _h: float| { paint_bar(d) }
+    sch_ears.canvas_on_click(d.wall) callback |_x: float, _y: float| {
         close_launcher(d)
         sch_wm.focus_win(d.desk, 0)
         paint_all(d)
@@ -390,11 +400,11 @@ typing(w: Widget) -> Widget {
 // A control that has keys of its own while it has the keyboard: they are the
 // first to be asked about Space and Return. The arrows are the window's,
 // unless the control has a use for them, as a slider has.
-struct Worked { face: int, key: fn }
+struct Worked { face: int, key: fn, who: ptr }
 var worked: Worked[] = []
 var by_arrows: int[] = []
 works_by_key(face: Widget, key: @keep fn) {
-    worked.push(Worked { face: face as int, key: key })
+    worked.push(Worked { face: face as int, key: key, who: running() })
 }
 works_by_arrows(face: Widget) { by_arrows.push(face as int) }
 
@@ -403,14 +413,18 @@ works_by_arrows(face: Widget) { by_arrows.push(face as int) }
 var typed_in: Worked[] = []
 takes_keys(face: Widget, key: @keep fn) {
     _t = typing(face)
-    typed_in.push(Worked { face: face as int, key: key })
+    typed_in.push(Worked { face: face as int, key: key, who: running() })
 }
 text_takes(k: string, held: int) -> bool {
     at = ui.focused_widget() as int
     for w in typed_in {
         if w.face == at {
             key = w.key
-            let taken: int = call(key, k, held)
+            taken = 0
+            _r = run_as(w.who, "key", || {
+                let said: int = call(key, k, held)
+                taken = said
+            })
             return taken != 0
         }
     }
@@ -425,7 +439,7 @@ control_takes(k: string) -> bool {
     for w in worked {
         if w.face == at {
             key = w.key
-            call(key, k)
+            _r = run_as(w.who, "key", || { call(key, k) })
             return true
         }
     }
@@ -475,14 +489,14 @@ desktop_key(d: *Desktop, key: string, mods: int) {
         if d.grid != null { grid_key(d.grid, k) } else { menu_key(d, k) }
     } else if d.over != NO_WIDGET {
         key_ = d.over_key
-        call(key_, k)
+        _r = run_as(d.over_who, "key", || { call(key_, k) })
     } else if text_takes(k, held) {
         return
     } else if (held & CTRL) == 0 && !control_takes(k) {
         p = focused_pane(d)
         if p != null && p.keys && !(is_typing() && k != "escape") {
             began = os.now_monotonic_ns()
-            call(p.key, k)
+            _r = run_as(p as ptr, "key", || { call(p.key, k) })
             spent_by(p, EVENT, began)
         }
     }
@@ -497,7 +511,7 @@ frame(d: *Desktop) {
         p = q as *Pane
         if p.frames && sch_wm.is_visible(p.win) {
             began = os.now_monotonic_ns()
-            call(p.frame)
+            _r = run_as(p as ptr, "frame", p.frame)
             spent_by(p, FRAME, began)
         }
     }
@@ -581,6 +595,7 @@ panes_stacked(d: *Desktop) -> ptr[] {
 pane_title(p: *Pane) -> string { return p.win.title }
 pane_app(p: *Pane) -> string { return p.win.app }
 pane_state(p: *Pane) -> string {
+    if has_failed(p) { return "crashed" }
     return match p.win.state {
         1 -> "minimized"
         2 -> "maximized"
@@ -592,16 +607,30 @@ pane_box(p: *Pane) -> (int, int, int, int) {
 }
 
 // Opens the app named, in a window of its own; null if there is none.
+// Fills the window with its app.
+opens(p: *Pane) {
+    for a in p.shell.apps {
+        if a.name == p.win.app {
+            open = a.open
+            _r = run_as(p as ptr, "open", || { call(open, p) })
+        }
+    }
+}
+
 launch(d: *Desktop, name: string) -> *Pane {
     close_launcher(d)
     for a in d.apps {
         if a.name == name {
-            p = new_pane(d, a.name, a.title, a.w, a.h)
-            open = a.open
-            call(open, p)
-            show(d)
-            settle(p)
-            take_keyboard(d)
+            // (whoever asked for it, the window is made by the desktop)
+            let p: *Pane = null
+            _m = run_as(null, "open", || { p = new_pane(d, a.name, a.title, a.w, a.h) })
+            if p == null { return null }
+            opens(p)
+            _s = run_as(null, "open", || {
+                show(d)
+                settle(p)
+                take_keyboard(d)
+            })
             return p
         }
     }
@@ -659,14 +688,23 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     p.timers = make([]int, 0)
     p.hover = ""
     p.pressed = ""
+    p.wrong_kind = ""
+    p.wrong_why = ""
     p.back = ui.canvas_create(d.layer as int, w, h)
     _b = ui.click_through(ui.canvas_widget(p.back), 1)
     p.root = zstack(d.layer as int) {
         p.face = ui.canvas_create(w, h)
         p.hold = vstack(0) { weight(1) }
+        p.panel = ui.canvas_create(w, h)
         p.over = ui.canvas_create(w, h)
     }
     _o = ui.click_through(ui.canvas_widget(p.over), 1)
+    ui.set_hidden(ui.canvas_widget(p.panel), 1)
+    sch_ears.canvas_on_resize(p.panel) callback |_w: float, _h: float| { paint_wrong(p) }
+    sch_ears.canvas_on_click(p.panel) callback |_x: float, _y: float| {
+        focus_pane(p)
+        try_again(p)
+    }
     p.right = edge_strip(p, "ew-resize", 1, 0)
     p.bottom = edge_strip(p, "ns-resize", 0, 1)
     p.corner = edge_strip(p, "nwse-resize", 1, 1)
@@ -676,10 +714,10 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     }
     wire_frame(p)
     name_pane(p)
-    _r = ui.on_click(p.root) callback { focus_inside(p) }
+    _r = sch_ears.on_click(p.root) callback { focus_inside(p) }
     // typing in a window, or a press that a widget of its own takes, brings
     // it forward as a press on it does
-    _k = ui.on_focus_change(p.root) callback |inside: int| {
+    _k = sch_ears.on_focus_change(p.root) callback |inside: int| {
         if inside != 0 && still_open(d, p) { focus_inside(p) }
     }
     d.panes.push(p as ptr)
@@ -696,7 +734,7 @@ name_pane(p: *Pane) {
     ui.a11y_label(p.corner, "Corner of ${p.win.title}")
     ui.a11y_label(p.hold, "Content of ${p.win.title}")
     p.last = NO_WIDGET
-    _k = ui.on_focus_change(p.hold) callback |inside: int| {
+    _k = sch_ears.on_focus_change(p.hold) callback |inside: int| {
         p.inside = inside != 0
         if p.inside { p.last = ui.focused_widget() }
     }
@@ -707,7 +745,7 @@ edge_strip(p: *Pane, cursor: string, dx: int, dy: int) -> Widget {
     cid = ui.canvas_create(p.root as int, EDGE, EDGE)
     strip = ui.canvas_widget(cid)
     ui.pointer_cursor(strip, cursor)
-    _d = ui.on_drag(strip) callback |phase: int, x: float, y: float| {
+    _d = sch_ears.on_drag(strip) callback |phase: int, x: float, y: float| {
         if phase == 0 {
             focus_pane(p)
             p.drag_x = p.win.w
@@ -829,7 +867,7 @@ open_icon(d: *Desktop, p: *Pane) {
     _z = ui.zstack_place(i.face, i.x, i.y)
     d.icons.push(i as ptr)
     middle = look_text("desk-icon-expand") == "middle"
-    _d = ui.on_drag(i.face) callback |phase: int, x: float, y: float| {
+    _d = sch_ears.on_drag(i.face) callback |phase: int, x: float, y: float| {
         if phase == 0 {
             i.from_x = i.x
             i.from_y = i.y
@@ -841,10 +879,10 @@ open_icon(d: *Desktop, p: *Pane) {
         _m = ui.zstack_place(i.face, i.x, i.y)
         if phase == 2 && (i.x != i.from_x || i.y != i.from_y) { sch_wm.icon_put(p.win, i.x, i.y) }
     }
-    ui.canvas_on_double_click(i.cid) callback |_x: float, _y: float| {
+    sch_ears.canvas_on_double_click(i.cid) callback |_x: float, _y: float| {
         if !middle { expand_icon(d, i) }
     }
-    ui.on_middle_click(i.face) callback |_x: float, _y: float| {
+    sch_ears.on_middle_click(i.face) callback |_x: float, _y: float| {
         if middle { expand_icon(d, i) }
     }
     opens_menu(d, i.cid) callback |x: float, y: float| {
@@ -882,7 +920,7 @@ ring_bell() {
         fill_box(0.0, 0.0, w as float, h as float, faint(ink("text"), 0.5))
         ui.canvas_redraw(cid)
     }
-    _t = ui.timer_once(sch_wm.BELL_MS + 5) callback { bell_ends(d) }
+    _t = sch_ears.timer_once(sch_wm.BELL_MS + 5) callback { bell_ends(d) }
 }
 
 bell_ends(d: *Desktop) {
@@ -928,7 +966,7 @@ is_button(kind: string) -> bool {
 
 wire_frame(p: *Pane) {
     face = ui.canvas_widget(p.face)
-    _d = ui.on_drag(face) callback |phase: int, x: float, y: float| {
+    _d = sch_ears.on_drag(face) callback |phase: int, x: float, y: float| {
         if phase == 0 {
             p.pressed = region_at(frame_of(p), x, y)
             if p.pressed == "title" { p.pressed = "move" }
@@ -953,16 +991,16 @@ wire_frame(p: *Pane) {
             }
         }
     }
-    ui.canvas_on_move(p.face) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(p.face) callback |x: float, y: float| {
         hover_at(p, region_at(frame_of(p), x, y))
     }
-    _h = ui.on_hover(ui.canvas_widget(p.face)) callback |inside: int| {
+    _h = sch_ears.on_hover(ui.canvas_widget(p.face)) callback |inside: int| {
         if inside == 0 { hover_at(p, "") }
     }
     opens_menu(p.shell, p.face) callback |x: float, y: float| {
         open_window_menu(p, p.win.x + x as int, p.win.y + y as int)
     }
-    ui.canvas_on_double_click(p.face) callback |x: float, y: float| {
+    sch_ears.canvas_on_double_click(p.face) callback |x: float, y: float| {
         if region_at(frame_of(p), x, y) == "title" {
             match look_text("title-double-click") {
                 "shade" -> { shade_pane(p) }
@@ -972,7 +1010,7 @@ wire_frame(p: *Pane) {
             }
         }
     }
-    ui.canvas_on_scroll(p.face) callback |_dx: float, dy: float| {
+    sch_ears.canvas_on_scroll(p.face) callback |_dx: float, dy: float| {
         // on a title that the wheel shades, up rolls the window up
         if look_text("title-wheel") == "shade" && p.hover == "title" &&
                 (dy < 0.0) != sch_wm.is_shaded(p.win) { shade_pane(p) }
@@ -1016,12 +1054,19 @@ settle(p: *Pane) {
     ui.canvas_size(p.over, w, h)
     // what a shaded one holds keeps its size, out of sight
     shaded = sch_wm.is_shaded(p.win)
-    for part in [p.hold, p.right, p.bottom, p.corner] { ui.set_hidden(part, if shaded { 1 } else { 0 }) }
+    for part in [p.right, p.bottom, p.corner] { ui.set_hidden(part, if shaded { 1 } else { 0 }) }
+    ui.set_hidden(p.hold, if shaded || has_failed(p) { 1 } else { 0 })
+    ui.set_hidden(ui.canvas_widget(p.panel), if shaded || !has_failed(p) { 1 } else { 0 })
     if !shaded {
         _c = ui.zstack_place(p.hold, l as int, t as int)
         _sw = ui.set_width(p.hold, cw)
         _sh = ui.set_height(p.hold, ch)
         if p.canvas != 0 { ui.canvas_size(p.canvas, cw, ch) }
+        if has_failed(p) {
+            _pp = ui.zstack_place(ui.canvas_widget(p.panel), l as int, t as int)
+            ui.canvas_size(p.panel, cw, ch)
+            paint_wrong(p)
+        }
     }
     put_pane(p)
     place_edge(p.right, w - EDGE, title_height(), EDGE,
@@ -1119,8 +1164,10 @@ forget_closed(d: *Desktop) {
             for t in p.timers { ui.timer_cancel(t) }
             p.frames = false
             p.keys = false
-            if p.closes { call(p.closed) }
-            if p.lets_go { call(p.let_go) }
+            if p.closes { _c = run_as(p as ptr, "close", p.closed) }
+            // (what it holds is given back even if it has failed)
+            if p.lets_go { _g = run_as(null, "close", p.let_go) }
+            start_again(p as ptr)
             ui.detach(p.root)
             ui.detach(ui.canvas_widget(p.back))
         }
@@ -1175,7 +1222,7 @@ whole_screen() { ui.window_fullscreen(1, if is_whole_screen() { 0 } else { 1 }) 
 // Saves the screen as a PNG in the home folder, and says where.
 save_picture(d: *Desktop) {
     // (soon: a menu that it was chosen from is to be gone from the picture)
-    _t = ui.timer_once(80) callback {
+    _t = sch_ears.timer_once(80) callback {
         path = picture_path(picture_folder())
         wrong = ui.save_window_png(path)
         note(d, if wrong == "" { "Saved ${path}" } else { "No picture was saved: ${wrong}" }, if wrong == "" { "accent" } else { "red" })
@@ -1249,26 +1296,26 @@ surface_in(p: *Pane, _ctx: ptr, paint: @keep fn) {
     p.paint = paint
     p.paints = true
     p.dirty = true
-    ui.canvas_on_resize(p.canvas) callback |cw: float, ch: float| {
+    sch_ears.canvas_on_resize(p.canvas) callback |cw: float, ch: float| {
         p.cw = cw
         p.ch = ch
         paint_pane(p)
     }
-    ui.canvas_on_click(p.canvas) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(p.canvas) callback |x: float, y: float| {
         focus_pane(p)
-        if p.presses { event_at(p, p.press, x, y) }
+        if p.presses { event_at(p, "mouse-down", p.press, x, y) }
     }
-    ui.canvas_on_move(p.canvas) callback |x: float, y: float| {
-        if p.moves { event_at(p, p.move, x, y) }
+    sch_ears.canvas_on_move(p.canvas) callback |x: float, y: float| {
+        if p.moves { event_at(p, "mouse-move", p.move, x, y) }
     }
-    ui.canvas_on_release(p.canvas) callback |x: float, y: float| {
-        if p.releases { event_at(p, p.release, x, y) }
+    sch_ears.canvas_on_release(p.canvas) callback |x: float, y: float| {
+        if p.releases { event_at(p, "mouse-up", p.release, x, y) }
     }
 }
 
-event_at(p: *Pane, does: fn, x: float, y: float) {
+event_at(p: *Pane, kind: string, does: fn, x: float, y: float) {
     began = os.now_monotonic_ns()
-    call(does, x, y)
+    _r = run_as(p as ptr, kind, || { call(does, x, y) })
     spent_by(p, EVENT, began)
 }
 
@@ -1298,11 +1345,11 @@ on_keys(_ctx: ptr, cb: @keep fn) {
 }
 
 // Every ms milliseconds, until the window closes.
-each(_ctx: ptr, ms: int, cb: @keep fn) {
+each(_ctx: @keep ptr, ms: int, cb: @keep fn) {
     p = _ctx as *Pane
-    p.timers.push(ui.timer(ms, || {
+    p.timers.push(sch_ears.timer(ms, || {
         began = os.now_monotonic_ns()
-        call(cb)
+        _r = run_as(p as ptr, "timer", cb)
         spent_by(p, TIMERS, began)
     }))
 }
@@ -1341,16 +1388,85 @@ repaint(p: *Pane) { p.dirty = true }
 // ---- painting
 
 paint_pane(p: *Pane) {
-    if !p.paints { return }
+    if !p.paints || has_failed(p) { return }
     _c = painting(p.canvas)
     // a window's corners may be round, and what it draws is not
     win = frame_of(p)
     l, t, _r, _b = insets_of(p.shell, win)
     push_clip(-l, -t, win.w, win.h, if p.shell.alone { 0.0 } else { frame_radius(win) })
-    draw = p.paint
-    call(draw, p.cw, p.ch)
+    draws(p)
     pop_frame()
     ui.canvas_redraw(p.canvas)
+}
+
+// Has the window draw what it shows, wherever that goes.
+draws(p: *Pane) {
+    open_ = frames_open()
+    draw = p.paint
+    if !run_as(p as ptr, "draw", || { call(draw, p.cw, p.ch) }) { frames_back(open_) }
+}
+
+// ---- a window that has failed: it shows what went wrong for its content, and
+// runs nothing more until a press on that has it try again
+
+has_failed(p: *Pane) -> bool { return p.wrong_kind != "" }
+
+// Told of each failure, by sch_guard.
+pane_fails(d: *Desktop, who: ptr, kind: string, why: string) {
+    let p: *Pane = null
+    for q in d.panes { if q == who { p = q as *Pane } }
+    _e = io.stderr_write("schevana: ${if p == null { "the desktop" } else { p.win.title }}, ${wrong_name(kind)}: ${why}\n")
+    if p == null {
+        note(d, "${kind}: ${why}", "red")
+        return
+    }
+    p.wrong_kind = kind
+    p.wrong_why = why
+    // (soon: it may be the toolkit that is being drawn or laid out)
+    _t = sch_ears.timer_once(1) callback {
+        if still_open(d, p) && has_failed(p) {
+            settle(p)
+            paint_bars(d)
+        }
+    }
+}
+
+paint_wrong(p: *Pane) {
+    if !has_failed(p) { return }
+    l, t, r, b = insets_of(p.shell, frame_of(p))
+    _c = painting(p.panel)
+    draw_wrong(p.win.w - l - r, p.win.h - t - b, p.wrong_kind, p.wrong_why)
+    ui.canvas_redraw(p.panel)
+    ui.a11y_role(ui.canvas_widget(p.panel), "button")
+    ui.a11y_label(ui.canvas_widget(p.panel), "This app crashed ${wrong_name(p.wrong_kind)}: ${p.wrong_why}. Try again")
+}
+
+// Lets it run again: from where it was, as nothing says how much of that is
+// wrong; or from the start, if it failed there.
+try_again(p: *Pane) {
+    if !has_failed(p) { return }
+    anew = p.wrong_kind == "open"
+    p.wrong_kind = ""
+    p.wrong_why = ""
+    start_again(p as ptr)
+    ui.a11y_label(ui.canvas_widget(p.panel), "")
+    if anew {
+        for t in p.timers { ui.timer_cancel(t) }
+        p.timers = make([]int, 0)
+        p.canvas = 0
+        p.paints = false
+        p.keys = false
+        p.presses = false
+        p.moves = false
+        p.releases = false
+        p.frames = false
+        p.closes = false
+        p.looks = false
+        ui.clear_children(p.hold)
+        opens(p)
+    }
+    settle(p)
+    repaint(p)
 }
 
 pane_id(p: *Pane) -> int { return p.win.id }
@@ -1423,8 +1539,7 @@ draw_screen_part(d: *Desktop, i: int) {
             l, t, _r, _b = insets_of(d, win)
             push_shift(p.win.x as float + l, top + p.win.y + t)
             push_clip(-l, -t, win.w, win.h, frame_radius(win))
-            draw = p.paint
-            call(draw, p.cw, p.ch)
+            draws(p)
             pop_frame()
             pop_frame()
         }
@@ -1493,8 +1608,7 @@ records_of(p: *Pane) -> string[] {
     if !p.paints { return out }
     paint_on(p.canvas)
     record_drawing()
-    draw = p.paint
-    call(draw, p.cw, p.ch)
+    draws(p)
     for s in recorded() { out.push(s) }
     recording_done()
     return out
@@ -1506,8 +1620,7 @@ paint_first(p: *Pane, canvas: int, w: float, k: int) {
     if !p.paints { return }
     push_scale(w / p.cw)
     only_first(k)
-    draw = p.paint
-    call(draw, p.cw, p.ch)
+    draws(p)
     only_first(-1)
     pop_frame()
     ui.canvas_redraw(canvas)
@@ -1531,7 +1644,7 @@ look_changed(d: *Desktop) {
     for q in d.panes {
         p = q as *Pane
         settle(p)
-        if p.looks { call(p.look) }
+        if p.looks { _r = run_as(p as ptr, "look", p.look) }
         repaint(p)
     }
     close_launcher(d)
@@ -1589,7 +1702,7 @@ const HINT: string = "F1 apps  ·  Ctrl+Tab switch  ·  right-click desktop"
 // A bar's areas work as its style has them: the launcher, a window's button,
 // and a who line's count of the windows, which goes round them.
 listen_bar(d: *Desktop, bar: string, cid: int) {
-    ui.canvas_on_click(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(cid) callback |x: float, y: float| {
         what = bar_area(d, bar, x, y)
         if what == "launcher" {
             toggle_launcher(d)
@@ -1610,10 +1723,10 @@ listen_bar(d: *Desktop, bar: string, cid: int) {
             if p != null { open_window_menu(p, x as int, d.desk.h) }
         }
     }
-    ui.canvas_on_move(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(cid) callback |x: float, y: float| {
         over(d, bar, bar_area(d, bar, x, y))
     }
-    _h = ui.on_hover(ui.canvas_widget(cid)) callback |inside: int| {
+    _h = sch_ears.on_hover(ui.canvas_widget(cid)) callback |inside: int| {
         if inside == 0 { over(d, "", "") }
     }
 }
@@ -1735,7 +1848,7 @@ paint_bar(d: *Desktop) {
 note(d: *Desktop, says: string, color: string) {
     sch_toasts.notify(now_ms(), says, color)
     show_toasts(d)
-    _t = ui.timer_once(sch_toasts.TOAST_MS + 10) callback {
+    _t = sch_ears.timer_once(sch_toasts.TOAST_MS + 10) callback {
         if sch_toasts.expire(now_ms()) { show_toasts(d) }
     }
 }
@@ -1802,6 +1915,7 @@ open_over(label: string, key: @keep fn) -> int {
     cid = ui.canvas_create(d.layer as int, d.desk.w, d.desk.h)
     d.over = ui.canvas_widget(cid)
     d.over_key = key
+    d.over_who = running()
     ui.a11y_role(d.over, "dialog")
     ui.a11y_label(d.over, label)
     ui.set_focusable(d.over, 1)
@@ -1818,7 +1932,7 @@ close_over() {
     d.over = NO_WIDGET
     d.over_body = NO_WIDGET
     // the press that ended it is still its own
-    _t = ui.timer_once(1) callback {
+    _t = sch_ears.timer_once(1) callback {
         ui.detach(gone)
         if body_ != NO_WIDGET { ui.detach(body_) }
     }
@@ -1900,7 +2014,7 @@ close_launcher(d: *Desktop) {
     d.grid = null
     d.blink_from = 0
     // the press that chose from it is still its own
-    _t = ui.timer_once(1) callback { ui.detach(gone) }
+    _t = sch_ears.timer_once(1) callback { ui.detach(gone) }
     take_keyboard(d)
     paint_bars(d)
 }
@@ -1965,7 +2079,7 @@ open_found(under: Widget, dx: int, dy: int, items: Entry[]) {
     lx, ly, _lw, _lh = ui.widget_rect(d.layer)
     m = menu_of((x - lx + dx) as float, (y - ly + dy) as float, items, true)
     m.shell = false
-    _t = ui.timer_once(1) callback { show_menu(d, m, "choices") }
+    _t = sch_ears.timer_once(1) callback { show_menu(d, m, "choices") }
 }
 // A widget's menu at a place in it.
 open_menu_over(under: Widget, dx: int, dy: int, items: Entry[]) {
@@ -1981,7 +2095,7 @@ menu_at(under: Widget, dx: int, dy: int, items: Entry[], now: int) {
     m.chosen = if now >= 0 && now < items.len { now } else { 0 }
     // (the press that asks for it is the window's too, which closes a menu
     // that is open: this one opens when that is over)
-    _t = ui.timer_once(1) callback { show_menu(d, m, "choices") }
+    _t = sch_ears.timer_once(1) callback { show_menu(d, m, "choices") }
 }
 
 show_grid(d: *Desktop, items: Entry[]) {
@@ -2000,13 +2114,13 @@ show_grid(d: *Desktop, items: Entry[]) {
 // the style has menus chosen from by letting go (menu-choose), when it goes
 // down, and the menu has the press from there on.
 opens_menu(d: *Desktop, cid: int, open: @keep fn) {
-    ui.canvas_on_right_press(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_right_press(cid) callback |x: float, y: float| {
         if by_release() {
             call(open, x, y)
             menu_takes_press(d, cid, x, y)
         }
     }
-    ui.canvas_on_right_click(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_right_click(cid) callback |x: float, y: float| {
         if !by_release() { call(open, x, y) }
     }
 }
@@ -2032,6 +2146,7 @@ menu_takes_press(d: *Desktop, from: int, x: float, y: float) {
 show_menu(d: *Desktop, m: Menu, what: string) {
     close_launcher(d)
     d.menu = m
+    d.menu_who = running()
     d.menu_is = what
     d.menu_held = false
     d.menu_fresh = false
@@ -2043,12 +2158,12 @@ show_menu(d: *Desktop, m: Menu, what: string) {
     ui.a11y_role(d.launcher, "menu")
     ui.set_focusable(d.launcher, 1)
     keeps_keys(cid)
-    ui.canvas_on_click(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(cid) callback |x: float, y: float| {
         d.menu_held = true
         _p = point_menu(d, x, y)
         paint_menu(d)
     }
-    ui.canvas_on_release(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_release(cid) callback |x: float, y: float| {
         d.menu_held = false
         if d.menu_fresh {
             // (the end of the press that opened it, which has gone nowhere)
@@ -2058,7 +2173,7 @@ show_menu(d: *Desktop, m: Menu, what: string) {
         }
         if point_menu(d, x, y) { choose(d) }
     }
-    ui.canvas_on_move(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(cid) callback |x: float, y: float| {
         _p = point_menu(d, x, y)
         if d.menu_fresh && press_chooses(x - d.menu_x, y - d.menu_y, d.menu_under, entry_under(d, x, y)) {
             d.menu_fresh = false
@@ -2142,7 +2257,7 @@ choose(d: *Desktop) {
         return
     }
     close_launcher(d)
-    call(act)
+    _r = run_as(d.menu_who, "menu", act)
 }
 
 // Shows the blink's phase, and comes back for the next, until it has blinked
@@ -2154,11 +2269,11 @@ blink(d: *Desktop, menu: Widget, act: @keep fn) {
     if blink_is_over(ms, look_number("menu-blink") as int) {
         d.blink_from = 0
         close_launcher(d)
-        call(act)
+        _r = run_as(d.menu_who, "menu", act)
         return
     }
     paint_menu(d)
-    _t = ui.timer_once(blink_wait(ms)) callback { blink(d, menu, act) }
+    _t = sch_ears.timer_once(blink_wait(ms)) callback { blink(d, menu, act) }
 }
 
 // The keys while a menu is open are all the menu's.

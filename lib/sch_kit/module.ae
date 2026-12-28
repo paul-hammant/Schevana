@@ -18,6 +18,7 @@ exports (
 
 import std.heap
 import ui
+import sch_ears
 import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
@@ -218,16 +219,16 @@ new_control(_ctx: ptr, kind: int, label: string, w: float, h: float,
     ui.set_focusable(c.face, 1)
     works_by_key(c.face) callback |k: string| { control_key(c, k) }
     if kind == SLIDER { works_by_arrows(c.face) }
-    ui.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_control(c) }
-    _h = ui.on_hover(ui.canvas_widget(c.cid)) callback |inside: int| {
+    sch_ears.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_control(c) }
+    _h = sch_ears.on_hover(ui.canvas_widget(c.cid)) callback |inside: int| {
         c.hover = inside != 0
         paint_control(c)
     }
-    _f = ui.on_focus_change(c.face) callback |inside: int| {
+    _f = sch_ears.on_focus_change(c.face) callback |inside: int| {
         c.focused = inside != 0
         paint_control(c)
     }
-    _d = ui.on_drag(c.face) callback |phase: int, x: float, y: float| {
+    _d = sch_ears.on_drag(c.face) callback |phase: int, x: float, y: float| {
         if !c.off { drag_control(c, phase, x, y) }
     }
     paint_control(c)
@@ -348,10 +349,10 @@ banner(_ctx: ptr, says_: string, button: string, cb: @keep fn) -> Widget {
     ui.a11y_label(face, "${says_} ${button}")
     ui.style_height(face, high as int)
     hot = heap.new(Rested)
-    ui.canvas_on_resize(cid) callback |w: float, _h: float| {
+    sch_ears.canvas_on_resize(cid) callback |w: float, _h: float| {
         paint_banner(cid, w, high, says_, button, hot.inside)
     }
-    ui.canvas_on_move(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(cid) callback |x: float, y: float| {
         w = ui.get_width(face) as float
         now = is_on_button(w, high, says_, button, x, y)
         if now != hot.inside {
@@ -359,7 +360,7 @@ banner(_ctx: ptr, says_: string, button: string, cb: @keep fn) -> Widget {
             paint_banner(cid, w, high, says_, button, now)
         }
     }
-    ui.canvas_on_click(cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(cid) callback |x: float, y: float| {
         if is_on_button(ui.get_width(face) as float, high, says_, button, x, y) { call(cb) }
     }
     return face
@@ -382,12 +383,12 @@ struct Rested { inside: bool, times: int }
 
 tip(w: Widget, says_: string) -> Widget {
     r = heap.new(Rested)
-    _h = ui.on_hover(w) callback |inside: int| {
+    _h = sch_ears.on_hover(w) callback |inside: int| {
         r.inside = inside != 0
         r.times = r.times + 1
         this_time = r.times
         if r.inside {
-            _t = ui.timer_once(TIP_MS) callback {
+            _t = sch_ears.timer_once(TIP_MS) callback {
                 if r.inside && this_time == r.times { tip_shows(w, says_) }
             }
         } else {
@@ -508,7 +509,7 @@ meter(_ctx: ptr, v: float) -> *Meter {
     m.value = v
     m.cid = ui.canvas_create(_ctx, 120, theme("progress-height") as int)
     ui.a11y_role(ui.canvas_widget(m.cid), "progressbar")
-    ui.canvas_on_resize(m.cid) callback |_w: float, _h: float| { paint_meter(m) }
+    sch_ears.canvas_on_resize(m.cid) callback |_w: float, _h: float| { paint_meter(m) }
     return m
 }
 meter_set(m: *Meter, v: float) {
@@ -558,8 +559,8 @@ field(_ctx: ptr, hint: string, how: string, cb: @keep fn) -> Widget {
     if font_css(font("ui")) != "" { ui.style_font_family(e, font_css(font("ui"))) }
     ui.edge_insets(e, 0.0, 0.0, 0.0, 0.0)
     _t = tint(e, ink("text"))
-    ui.canvas_on_resize(f.cid) callback |_w: float, _h: float| { paint_field(f) }
-    _f = ui.on_focus_change(e) callback |inside: int| {
+    sch_ears.canvas_on_resize(f.cid) callback |_w: float, _h: float| { paint_field(f) }
+    _f = sch_ears.on_focus_change(e) callback |inside: int| {
         f.focused = inside != 0
         paint_field(f)
     }
@@ -741,15 +742,15 @@ chips_in(row: Widget, labels: string[], goes: bool, cb: @keep fn) {
         ui.a11y_role(face, "button")
         ui.a11y_label(face, if goes { "Remove ${c.words}" } else { c.words })
         ui.set_focusable(face, 1)
-        ui.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_chip(c) }
+        sch_ears.canvas_on_resize(c.cid) callback |_w: float, _h: float| { paint_chip(c) }
         works_by_key(face) callback |k: string| {
             if k == "space" || k == "return" || goes && (k == "delete" || k == "backspace") { call(cb, which) }
         }
-        _o = ui.on_hover(face) callback |inside: int| {
+        _o = sch_ears.on_hover(face) callback |inside: int| {
             c.hover = inside != 0
             paint_chip(c)
         }
-        _d = ui.on_drag(face) callback |phase: int, x: float, y: float| {
+        _d = sch_ears.on_drag(face) callback |phase: int, x: float, y: float| {
             if phase != 2 || fabs_of(x) >= 12.0 || fabs_of(y) >= 12.0 { return }
             // (a tag that goes is removed by its ×, wherever on it the press was:
             // the × is small, and nothing else on it is pressed)
@@ -794,7 +795,7 @@ take_tags(t: *TagField, typed: string) {
     if more.len == 0 { return }
     t.tags = with_tags(t.tags, more)
     // (not from inside the field's own change)
-    _l = ui.timer_once(1) callback {
+    _l = sch_ears.timer_once(1) callback {
         field_set(t.box, "")
         fill_tags(t)
         tell_tags(t)
@@ -806,7 +807,7 @@ fill_tags(t: *TagField) {
         kept = make([]string, 0)
         for (k = 0; k < t.tags.len; k++) { if k != i { kept.push(t.tags[k]) } }
         t.tags = kept
-        _l = ui.timer_once(1) callback {
+        _l = sch_ears.timer_once(1) callback {
             fill_tags(t)
             tell_tags(t)
         }
@@ -844,7 +845,7 @@ status_page(_ctx: ptr, glyph: string, title: string, about: string, compact: boo
     cid = ui.canvas_create(row as int, side, side)
     _r = spacer(row as int)
     ui.a11y_label(ui.canvas_widget(cid), title)
-    ui.canvas_on_resize(cid) callback |_w: float, _h: float| { paint_glyph(cid, side, glyph) }
+    sch_ears.canvas_on_resize(cid) callback |_w: float, _h: float| { paint_glyph(cid, side, glyph) }
     paint_glyph(cid, side, glyph)
     for words in [title, about] {
         if words == "" { continue }

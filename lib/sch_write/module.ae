@@ -19,6 +19,7 @@ exports (
 import std.heap
 import std.string
 import ui
+import sch_ears
 import ui (Widget, NO_WIDGET)
 import sch_core (*)
 import sch_draw (font_css, ink, font)
@@ -57,13 +58,13 @@ writing(_ctx: ptr, how: string, hint: string, role: string) -> *Writing {
         return t
     }
     if t.lines {
-        t.native = ui.textarea(_ctx, hint) callback |s: string| { call(t.text, s) }
+        t.native = sch_ears.textarea(_ctx, hint) callback |s: string| { call(t.text, s) }
         _f = ui.textarea_font(t.native, font_css(font(role)), 0.75 * font(role).size)
         if how == "said" { _r = ui.textarea_read_only(t.native, true) }
     } else if how == "secret" {
-        t.native = ui.securefield(_ctx, hint) callback |s: string| { call(t.text, s) }
+        t.native = sch_ears.securefield(_ctx, hint) callback |s: string| { call(t.text, s) }
     } else {
-        t.native = ui.textfield(_ctx, hint) callback |s: string| { call(t.text, s) }
+        t.native = sch_ears.textfield(_ctx, hint) callback |s: string| { call(t.text, s) }
     }
     _t = typing(t.native)
     ui.a11y_label(t.native, hint)
@@ -82,7 +83,7 @@ on_entered(t: *Writing, cb: @keep fn) {
         }
         return
     }
-    _s = ui.on_submit(t.native) callback |_text: string| { call(cb) }
+    _s = sch_ears.on_submit(t.native) callback |_text: string| { call(cb) }
 }
 
 // The keys of lines, by Schevana's names, before the text has them: 1 for
@@ -101,7 +102,7 @@ on_written_key(t: *Writing, cb: @keep fn) {
 hear_keys(t: *Writing) {
     if t.heard { return }
     t.heard = true
-    ui.textarea_on_key(t.native) callback |key: string, mods: int| {
+    sch_ears.textarea_on_key(t.native) callback |key: string, mods: int| {
         k = key_name(key)
         if t.keys {
             ask = t.key
@@ -129,7 +130,7 @@ on_written_menu(t: *Writing, cb: @keep fn) {
         on_box_menu(t.box, cb)
         return
     }
-    ui.on_secondary_click(t.native) callback |x: float, y: float| { call(cb, x, y) }
+    sch_ears.on_secondary_click(t.native) callback |x: float, y: float| { call(cb, x, y) }
 }
 
 // What is typed or pasted while a text that is only read has the keyboard.

@@ -1,0 +1,101 @@
+// spec_trouble: an app that fails is that window's trouble: it says what went
+// wrong, and the rest of the desktop goes on. The program is tests/trouble.ae.
+
+import std.spec
+import std.string
+import uidriver
+import driving (*)
+
+// The panel of the window that has failed, or 0.
+wrong() -> int { return named_like("This app crashed") }
+
+// Presses the middle of a drawing.
+middle(w: int) {
+    uidriver.post_ok("/canvas/${f(w, "canvas")}/click?x=${f(w, "w") / 2}&y=${f(w, "h") / 2}", "press")
+    settle()
+}
+
+// Whether the app beside still counts.
+counts() -> bool {
+    was = named_like("count ")
+    label_ = uidriver.get_body("/widgets")
+    sleep(300)
+    return was != 0 && uidriver.get_body("/widgets") != label_
+}
+
+shut(title: string) {
+    on_spine(title, CLOSE, 0, 0)
+    settle()
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(700)
+
+    spec.describe(fw, "an app that fails") {
+        spec.it("says so in its window, and the others go on") callback {
+            launch(["d", "r", "a", "w", "s"])
+            middle(named("The drawing"))
+            spec.assert_eq(wrong(), 0, "one press is well")
+            middle(named("The drawing"))
+            spec.assert_true(named_like("in its 'draw handler") != 0, "the second fails, as it draws")
+            spec.assert_true(shown_like("array index 12 out of range for length 3"), "and it says why")
+            spec.assert_true(counts(), "another app counts on")
+            launch(["k", "e", "y", "s"])
+            spec.assert_true(named("Content of Keys") != 0, "and one can be opened")
+            shut("Keys")
+        }
+        spec.it("tries again at a press, from where it was") callback {
+            middle(wrong())
+            // (it is as bad as it was, so it fails again)
+            spec.assert_true(wrong() != 0, "it draws, and fails once more")
+            shut("Draws")
+            spec.assert_eq(wrong(), 0, "closed, it is gone")
+            spec.assert_true(counts(), "and the other is still well")
+        }
+        spec.it("may be at a button of the kit's, or a timer that one set") callback {
+            launch(["p", "r", "e", "s", "s", "e", "s"])
+            at_control("Break", 0, 0)
+            spec.assert_true(named_like("in its 'drag handler") != 0, "a button")
+            spec.assert_true(shown_like("array index 7"), "why")
+            middle(wrong())
+            spec.assert_eq(wrong(), 0, "tried again, it is as it was")
+            at_control("Later", 0, 0)
+            sleep(200)
+            settle()
+            spec.assert_true(named_like("in its 'timer handler") != 0, "a timer")
+            shut("Presses")
+        }
+        spec.it("may be at a key") callback {
+            launch(["k", "e", "y", "s"])
+            press("a")
+            spec.assert_eq(wrong(), 0, "not this one")
+            press("x")
+            settle()
+            spec.assert_true(named_like("in its 'key handler") != 0, "this one")
+            middle(wrong())
+            press("a")
+            settle()
+            spec.assert_eq(wrong(), 0, "and it takes keys again")
+            shut("Keys")
+        }
+        spec.it("may be as it opens, and then it is opened anew") callback {
+            launch(["o", "p", "e", "n", "s"])
+            settle()
+            spec.assert_true(named_like("in its 'open handler") != 0, "it never got to its end")
+            middle(wrong())
+            spec.assert_true(shown("opened 2") && shown("whole"), "from the start, and whole")
+            spec.assert_true(!shown("opened 1"), "with nothing left of the first")
+            shut("Opens")
+        }
+        spec.it("may be as it closes, and it closes") callback {
+            launch(["c", "l", "o", "s", "e", "s"])
+            open_ = windows_open()
+            shut("Closes")
+            spec.assert_eq(windows_open(), open_ - 1, "it is gone")
+            spec.assert_true(counts(), "and all is well")
+        }
+    }
+    return spec.run_summary(fw)
+}

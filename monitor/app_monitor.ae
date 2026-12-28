@@ -11,6 +11,7 @@ import std.heap
 import std.os
 import std.string
 import ui
+import sch_ears
 import ui (Widget, vstack, hstack, spacer, weight)
 import sch_charts (Bar, Rule, Part, Series, part, draw_bars, bars_areas, bar_place,
                    draw_lines, draw_sparkline, draw_legend, legend_size)
@@ -367,12 +368,12 @@ build_ticks(w: *Watch) {
     w.chart = ui.canvas_create(w.page as int, 600, 120)
     ui.style_height(ui.canvas_widget(w.chart), 120)
     ui.a11y_label(ui.canvas_widget(w.chart), "Ticks")
-    ui.canvas_on_resize(w.chart) callback |cw: float, ch: float| {
+    sch_ears.canvas_on_resize(w.chart) callback |cw: float, ch: float| {
         w.chart_w = cw
         w.chart_h = ch
         draw_ticks(w)
     }
-    ui.canvas_on_click(w.chart) callback |x: float, _y: float| {
+    sch_ears.canvas_on_click(w.chart) callback |x: float, _y: float| {
         w.held = if w.held >= 0 { -1 } else { tick_under(w, x) }
         draw_ticks(w)
     }
@@ -394,7 +395,7 @@ build_ticks(w: *Watch) {
     w.lines = ui.canvas_create(w.page as int, 600, 70)
     ui.style_height(ui.canvas_widget(w.lines), 70)
     ui.a11y_label(ui.canvas_widget(w.lines), "Memory")
-    ui.canvas_on_resize(w.lines) callback |cw: float, ch: float| {
+    sch_ears.canvas_on_resize(w.lines) callback |cw: float, ch: float| {
         w.lines_w = cw
         w.lines_h = ch
         draw_memory(w)

@@ -29,6 +29,7 @@ import std.math
 import std.os
 import std.string
 import ui
+import sch_ears
 import ui (Widget, vstack, hstack, weight, width, spacer)
 import sch_core (*)
 import sch_draw (*)
@@ -187,7 +188,7 @@ rebuild(t: *Tape) {
     ui.clear_children(body(t.pane) as Widget)
     build(t)
 }
-rebuild_soon(t: *Tape) { _l = ui.timer_once(1) callback { rebuild(t) } }
+rebuild_soon(t: *Tape) { _l = sch_ears.timer_once(1) callback { rebuild(t) } }
 
 build(t: *Tape) {
     t.list = null
@@ -225,22 +226,22 @@ build(t: *Tape) {
         ui.style_height(ui.canvas_widget(t.river), RIVER_H as int)
         ui.a11y_label(ui.canvas_widget(t.river), "River")
     }
-    ui.canvas_on_resize(t.river) callback |_w: float, _h: float| { paint_river(t) }
-    ui.canvas_on_click(t.river) callback |x: float, _y: float| {
+    sch_ears.canvas_on_resize(t.river) callback |_w: float, _h: float| { paint_river(t) }
+    sch_ears.canvas_on_click(t.river) callback |x: float, _y: float| {
         t.tick = tick_at_x(t, x)
         show(t)
     }
     ui.style_weight(t.side, 1)
     build_stage(t, t.side as int)
-    ui.canvas_on_resize(t.tape) callback |w: float, _h: float| {
+    sch_ears.canvas_on_resize(t.tape) callback |w: float, _h: float| {
         t.tape_w = w
         paint_tape(t)
     }
-    ui.canvas_on_click(t.tape) callback |x: float, _y: float| { play_to(t, x) }
-    _d = ui.on_drag(ui.canvas_widget(t.tape)) callback |phase: int, x: float, _y: float| {
+    sch_ears.canvas_on_click(t.tape) callback |x: float, _y: float| { play_to(t, x) }
+    _d = sch_ears.on_drag(ui.canvas_widget(t.tape)) callback |phase: int, x: float, _y: float| {
         if phase == 1 { play_to(t, x) }
     }
-    ui.canvas_on_click(t.preview) callback |x: float, y: float| { ask_at(t, x, y) }
+    sch_ears.canvas_on_click(t.preview) callback |x: float, y: float| { ask_at(t, x, y) }
     take(t)
 }
 
@@ -260,7 +261,7 @@ build_stage(t: *Tape, _ctx: ptr) {
             t.course = ui.canvas_create(_ctx, 200, 200)
             ui.style_weight(ui.canvas_widget(t.course), 1)
             ui.a11y_label(ui.canvas_widget(t.course), "The course of a tick")
-            ui.canvas_on_resize(t.course) callback |_w: float, _h: float| { paint_course(t) }
+            sch_ears.canvas_on_resize(t.course) callback |_w: float, _h: float| { paint_course(t) }
         }
         3 -> { build_table(t, _ctx, "The record") }
         _ -> { build_table(t, _ctx, "What is held") }

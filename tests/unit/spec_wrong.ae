@@ -1,0 +1,21 @@
+// spec_wrong: what a window that has failed says.
+import std.spec
+import sch_wrong (*)
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a window that has failed") {
+        spec.it("names what it was at as Schevana does") callback {
+            spec.assert_str_eq(wrong_name("mouse-down"), "in its 'mouse-down handler", "a handler")
+        }
+        spec.it("breaks what went wrong into lines that fit") callback {
+            rows = wrap_lines("abcdefgh\nij", 3)
+            spec.assert_eq(rows.len, 4, "three for the first line, and the second's")
+            spec.assert_str_eq("${rows[0]}|${rows[1]}|${rows[2]}|${rows[3]}", "abc|def|gh|ij", "each as long as may be")
+            spec.assert_str_eq(wrap_lines("λμν", 2)[0], "λμ", "by characters, not bytes")
+            spec.assert_eq(wrap_lines("", 5).len, 1, "nothing is one empty line")
+            spec.assert_eq(wrap_lines("abc", 3).len, 1, "and one that just fits is one")
+        }
+    }
+    return spec.run_summary(fw)
+}

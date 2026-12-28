@@ -16,6 +16,7 @@ exports (
 import std.string
 import std.fs
 import ui
+import sch_guard (run_as)
 import sch_core (*)
 import sch_desktop (*)
 import sch_lisp (*)
@@ -208,7 +209,7 @@ keep_going() {
     if rounds != 0 { return }
     on_turn_taken() callback |id: int, ns: long| { charge(shell().profile, -id, PROCESS, ns) }
     rounds = ui.timer(EVERY) callback {
-        run_procs(ROUND)
+        _r = run_as(null, "processes", || { run_procs(ROUND) })
         if procs().len == 0 {
             ui.timer_cancel(rounds)
             rounds = 0

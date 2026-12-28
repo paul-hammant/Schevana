@@ -16,6 +16,7 @@ exports (
 import std.heap
 import std.string
 import ui
+import sch_ears
 import ui (Widget)
 import sch_core (*)
 import sch_draw (*)
@@ -75,33 +76,33 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
     b.drop = || { nothing_yet() }
     b.menu = || { nothing_yet() }
     b.cid = ui.canvas_create(_ctx, LEAST, LEAST)
-    ui.canvas_on_resize(b.cid) callback |cw: float, ch: float| {
+    sch_ears.canvas_on_resize(b.cid) callback |cw: float, ch: float| {
         b.w = cw
         b.h = ch
         paint(b)
     }
-    ui.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
-    ui.canvas_on_double_click(b.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_click(b.cid) callback |x: float, y: float| { press(b, x, y) }
+    sch_ears.canvas_on_double_click(b.cid) callback |x: float, y: float| {
         id = card_under(b, x, y)
         if id != 0 { call(b.edit, id) }
     }
-    ui.on_middle_click(ui.canvas_widget(b.cid)) callback |x: float, y: float| {
+    sch_ears.on_middle_click(ui.canvas_widget(b.cid)) callback |x: float, y: float| {
         _b = bar_took(b, x, y, "middle")
     }
-    ui.canvas_on_right_click(b.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_right_click(b.cid) callback |x: float, y: float| {
         if bar_took(b, x, y, "right") { return }
         id = card_under(b, x, y)
         if id != 0 { call(b.menu, id, x, y) }
     }
-    ui.canvas_on_move(b.cid) callback |x: float, y: float| { move(b, x, y) }
-    ui.canvas_on_release(b.cid) callback |x: float, y: float| {
+    sch_ears.canvas_on_move(b.cid) callback |x: float, y: float| { move(b, x, y) }
+    sch_ears.canvas_on_release(b.cid) callback |x: float, y: float| {
         release(b, x, y)
     }
-    _h = ui.on_hover(ui.canvas_widget(b.cid)) callback |inside: int| {
+    _h = sch_ears.on_hover(ui.canvas_widget(b.cid)) callback |inside: int| {
         b.over = inside != 0
         paint(b)
     }
-    ui.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
+    sch_ears.canvas_on_scroll(b.cid) callback |_dx: float, dy: float| {
         step = if ui.scroll_in_points() { 1.0 } else {
             3.0 * font_line_height(font("ui")) }
         i = lane_index(b, b.at_x)

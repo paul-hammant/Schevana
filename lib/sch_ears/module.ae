@@ -1,0 +1,115 @@
+// sch_ears: the toolkit's calls that take something to be called later, by the
+// same names. What is called back is the code of the window that asked for it,
+// and runs under sch_guard: a failure in it is that window's alone.
+
+exports (
+    canvas_on_resize, canvas_on_scroll, canvas_on_text, on_hover, on_focus_change, on_drag, on_click, on_middle_click,
+    on_secondary_click, on_submit, timer, timer_once, textfield, securefield, textarea, textarea_on_key,
+    scrollview_on_scroll, canvas_on_click, canvas_on_right_click, canvas_on_right_press, canvas_on_double_click, canvas_on_move, canvas_on_release)
+
+import ui
+import ui (Widget)
+import sch_guard (run_as, running)
+
+canvas_on_click(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_click(cid) callback |x: float, y: float| { _r = run_as(who, "mouse-down", || { call(cb, x, y) }) }
+}
+canvas_on_right_click(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_right_click(cid) callback |x: float, y: float| { _r = run_as(who, "right-click", || { call(cb, x, y) }) }
+}
+canvas_on_right_press(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_right_press(cid) callback |x: float, y: float| { _r = run_as(who, "right-press", || { call(cb, x, y) }) }
+}
+canvas_on_double_click(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_double_click(cid) callback |x: float, y: float| { _r = run_as(who, "double-click", || { call(cb, x, y) }) }
+}
+canvas_on_move(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_move(cid) callback |x: float, y: float| { _r = run_as(who, "mouse-move", || { call(cb, x, y) }) }
+}
+canvas_on_release(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_release(cid) callback |x: float, y: float| { _r = run_as(who, "mouse-up", || { call(cb, x, y) }) }
+}
+canvas_on_resize(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_resize(cid) callback |w: float, h: float| { _r = run_as(who, "resize", || { call(cb, w, h) }) }
+}
+canvas_on_scroll(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_scroll(cid) callback |dx: float, dy: float| { _r = run_as(who, "wheel", || { call(cb, dx, dy) }) }
+}
+canvas_on_text(cid: int, cb: @keep fn) {
+    who = running()
+    ui.canvas_on_text(cid) callback |s: string| { _r = run_as(who, "text", || { call(cb, s) }) }
+}
+on_hover(w: Widget, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.on_hover(w) callback |inside: int| { _r = run_as(who, "mouse-move", || { call(cb, inside) }) }
+}
+on_focus_change(w: Widget, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.on_focus_change(w) callback |inside: int| { _r = run_as(who, "focus", || { call(cb, inside) }) }
+}
+on_drag(w: Widget, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.on_drag(w) callback |phase: int, x: float, y: float| {
+        _r = run_as(who, "drag", || { call(cb, phase, x, y) })
+    }
+}
+on_click(w: Widget, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.on_click(w) callback { _r = run_as(who, "mouse-down", cb) }
+}
+on_middle_click(w: Widget, cb: @keep fn) {
+    who = running()
+    ui.on_middle_click(w) callback |x: float, y: float| { _r = run_as(who, "mouse-down", || { call(cb, x, y) }) }
+}
+on_secondary_click(w: Widget, cb: @keep fn) {
+    who = running()
+    ui.on_secondary_click(w) callback |x: float, y: float| { _r = run_as(who, "right-click", || { call(cb, x, y) }) }
+}
+on_submit(w: Widget, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.on_submit(w) callback |s: string| { _r = run_as(who, "text", || { call(cb, s) }) }
+}
+timer(ms: int, cb: @keep fn) -> int {
+    who = running()
+    return ui.timer(ms, || { _r = run_as(who, "timer", cb) })
+}
+timer_once(ms: int, cb: @keep fn) -> int {
+    who = running()
+    return ui.timer_once(ms) callback { _r = run_as(who, "timer", cb) }
+}
+scrollview_on_scroll(w: Widget, cb: @keep fn) {
+    who = running()
+    ui.scrollview_on_scroll(w) callback |pos: int, range: int| { _r = run_as(who, "wheel", || { call(cb, pos, range) }) }
+}
+textfield(_ctx: ptr, hint: string, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.textfield(_ctx, hint) callback |s: string| { _r = run_as(who, "text", || { call(cb, s) }) }
+}
+securefield(_ctx: ptr, hint: string, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.securefield(_ctx, hint) callback |s: string| { _r = run_as(who, "text", || { call(cb, s) }) }
+}
+textarea(_ctx: ptr, hint: string, cb: @keep fn) -> Widget {
+    who = running()
+    return ui.textarea(_ctx, hint) callback |s: string| { _r = run_as(who, "text", || { call(cb, s) }) }
+}
+// cb(key, mods) says 1 for a key that it takes; one that fails takes none.
+textarea_on_key(w: Widget, cb: @keep fn) {
+    who = running()
+    _w = ui.textarea_on_key(w) callback |key: string, mods: int| {
+        taken = 0
+        _r = run_as(who, "key", || {
+            let said: int = call(cb, key, mods)
+            taken = said
+        })
+        return taken
+    }
+}

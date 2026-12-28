@@ -25,6 +25,7 @@ import ae3d.gpu (GpuShader)
 import sch_desktop (*)
 import sch_draw (note_box)
 import sch_gpu (*)
+import sch_guard (run_as)
 
 struct Under {
     pane: *Pane
@@ -52,7 +53,8 @@ paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
         before_each(u.view) callback {
             wide, _h = gpu_size(u.view)
             width, _g = pane_size(u.pane)
-            if u.gives { call(u.give, wide as float / (if width > 1.0 { width } else { 1.0 })) }
+            k = wide as float / (if width > 1.0 { width } else { 1.0 })
+            if u.gives { _r = run_as(u.pane as ptr, "draw", || { call(u.give, k) }) }
         }
     }, |w: float, h: float| {
         // where the drawing is recorded, the GPU's paint is a record too
