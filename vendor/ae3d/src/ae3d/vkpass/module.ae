@@ -1,0 +1,1645 @@
+// ae3d.vkpass -- a pixel shader written with `quote`, drawn by Vulkan with
+// nothing else of the engine: no scene, no renderer, no window of ae3d's.
+// It is ae3d.glpass's twin, its calls named alike, for a program that has a
+// toolkit's panel to draw in or numbers for the GPU to work out.
+//
+//   v = vkpass.view_new(kind, display, handle, w, h)  // a panel of a toolkit's
+//   p = vkpass.pass_new(rings(0.0), rings_spirv.rings())
+//   ...
+//   _t = gpu.set_float(shader, "time", now)           // its inputs, by name
+//   if !vkpass.pass_draw(p, v) { println(vkpass.pass_error(p)) }
+//   ...
+//   vkpass.pass_free(p)
+//   gpu.shader_free(shader)
+//   vkpass.view_free(v)                               // before the panel goes
+//   vkpass.close()
+//
+// pass_draw draws it over the whole of a view and shows it. A view is a window
+// the toolkit owns (view_new: aether-ui's native_view), or a picture with no
+// window (picture_new), read back with view_pixels, or an image the toolkit
+// draws from where it lies (shared_new, on Linux: aether-ui's frame_view), for
+// a toolkit that has no panel to give. pass_run draws it into a picture of floats nobody sees and
+// reads that back, the red of what the shader returns: a number a pixel, the
+// pixel (x, y) at uv ((x + 0.5) / w, (y + 0.5) / h), y = 0 the first row.
+//
+// What differs from OpenGL's: Vulkan compiles no GLSL, so a pass is given its
+// shader's SPIR-V, made at the program's build by ae3d.quotegen's add_pass and
+// refused when the shader has changed since. There is no state of the caller's
+// to keep. Whatever ae3d.glpass draws this does; a list may be an Ints
+// too, and be read by floats_at and vec4s_at, which OpenGL has no form of.
+//
+// As in OpenGL uv's y runs up, and so do frag_coord()'s and dfdy()'s: a view is
+// drawn into an image of its own whose first row is the lowest, and turned
+// over as it is copied to the window.
+//
+// A list is copied when it is first drawn with, and again after pass_set_floats
+// (or its fellows) hands it a new one. A draw waits for the one before it to
+// finish, so what a pass reads is never written while it is read.
+//
+// The device is ae3d's when a renderer has one open, and otherwise one of its
+// own, opened by the first draw and given back by close(). Whatever was made on
+// it is made again when it is next needed, so a draw after close() is a draw.
+// All of it is one thread's: the toolkit's.
+
+import std.heap
+import std.list
+import std.string
+import contrib.vulkan.vk
+import ae3d.gpu
+import ae3d.gpu (GpuShader, QuotedSpirv)
+import ae3d.shaderlib (Floats, Ints, Vec4s)
+import ae3d.vkdevice
+import ae3d.vkhost
+import ae3d.vkhost (HostBuffer)
+
+@source("../../../native/platform/shared_image.c")
+
+exports (VkPass, VkView, pass_new, pass_free, pass_draw, pass_run, pass_set_floats, pass_set_ints, pass_set_vec4s, pass_error, pass_draws,
+         view_new, picture_new, shared_new, view_resize, view_free, view_pixels, view_width, view_height, view_shown, view_error,
+         view_frame, frame_done, frame_width, frame_height, frame_format, frame_layout, frame_planes,
+         open, close, close_borrowed)
+
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+extern memcpy(dst: ptr, src: ptr, n: long) -> ptr
+extern ae3d_shared_new(instance_proc: ptr, device_proc: ptr, instance: @keep ptr, physical: @keep ptr, device: @keep ptr, format: int, w: int, h: int, asked: ptr, count: int) -> ptr
+extern ae3d_shared_error() -> string
+extern ae3d_shared_drop(shared: ptr)
+extern ae3d_shared_close()
+extern ae3d_shared_before(shared: ptr) -> ptr
+extern ae3d_shared_signal(shared: ptr) -> ptr
+extern ae3d_shared_after(shared: ptr) -> int
+extern ae3d_shared_image(shared: ptr) -> ptr
+extern ae3d_shared_width(shared: ptr) -> int
+extern ae3d_shared_height(shared: ptr) -> int
+extern ae3d_shared_layout(shared: ptr) -> long
+extern ae3d_shared_planes(shared: ptr, out: ptr) -> int
+extern ae3d_shared_held(shared: ptr) -> int
+extern ae3d_shared_hold(shared: ptr, held: int)
+
+// A list the shader reads, and the device's copy of it.
+struct VkList {
+    name: string     // the capture's
+    kind: string     // its element in GLSL: float, int or vec4
+    data: ptr        // the program's; read when it is copied
+    count: int
+    waits: bool      // to be copied
+    held: ptr        // *HostBuffer
+    kept: ptr        // its values while there is no device to hold them
+}
+
+// An image drawn into, and where it is read back.
+struct VkTarget {
+    image: ptr
+    memory: ptr
+    seen: ptr            // its VkImageView
+    framebuffer: ptr
+    back: ptr            // *HostBuffer
+    w: int
+    h: int
+}
+
+struct VkPass {
+    shader: *GpuShader   // the program's
+    spirv: *QuotedSpirv
+    error: string
+    broken: bool         // the shader cannot be drawn, and is not tried again
+    lists: ptr           // of *VkList
+    set_layout: ptr      // null until it is made
+    layout: ptr
+    pool: ptr
+    set: ptr
+    values: ptr          // *HostBuffer: the shader's block, filled at each draw
+    onto_view: ptr       // its pipeline into a view's image
+    onto_run: ptr        // and into a run's
+    run: *VkTarget
+    draws: int
+}
+
+struct VkView {
+    kind: int            // the window's, 0 for a picture
+    display: ptr
+    handle: ptr
+    w: int               // as it was asked for
+    h: int
+    error: string
+    surface: ptr
+    chain: ptr           // VkSwapchainKHR
+    chain_w: int
+    chain_h: int
+    images: ptr          // VkImage[count]
+    count: int
+    free_now: ptr        // the semaphore an image is waited for with
+    painted: ptr         // VkSemaphore[count], signalled when each is drawn
+    stale: bool          // its window may have another size
+    lost: bool           // its swapchain is of no more use
+    target: *VkTarget
+    drawn: bool
+    shown: int
+    layouts: ptr         // a shared view's: the toolkit's, long[layout_count]
+    layout_count: int
+    ring: ptr            // and its images, ptr[RING], null until each is needed
+    latest: ptr          // the last drawn, until view_frame hands it over
+}
+
+// A shared view's images: one on show, one the toolkit may still be reading
+// for the frame before, one drawn next and one to spare.
+const RING = 4
+// DRM's XB24: a byte each of red, green and blue, and one nobody reads.
+const XB24 = 0x34324258
+// VK_QUEUE_FAMILY_FOREIGN_EXT: whoever has the image that is not Vulkan's.
+const FOREIGN = 0xFFFFFFFD
+
+// How long a frame waits for a window's image, in ns. A window that is wholly
+// covered may give none, and a toolkit's thread is not to stand still for it.
+const IMAGE_WAIT = 100000000
+
+var g_open = false
+var g_own = false              // the device was opened here
+var g_windowed = false         // and for a window
+var g_error = ""
+var g_passes: ptr = null       // of *VkPass, every one there is
+var g_views: ptr = null        // of *VkView
+var g_commands: ptr = null
+var g_fence: ptr = null
+var g_sent = false             // g_fence is to be waited for
+var g_corners: ptr = null      // *HostBuffer
+var g_onto_view: ptr = null    // the render passes
+var g_onto_run: ptr = null
+
+fn one() -> ptr { return calloc(1, 8) }
+fn taken(c: ptr) -> ptr {
+    v = (c as ptr[])[0..1][0]
+    free(c)
+    return v
+}
+
+fn no(why: string) -> bool {
+    g_error = why
+    return false
+}
+
+fn pass_at(k: int) -> *VkPass { return list.get_raw(g_passes, k) as *VkPass }
+fn view_at(k: int) -> *VkView { return list.get_raw(g_views, k) as *VkView }
+fn list_at(p: *VkPass, k: int) -> *VkList { return list.get_raw(p.lists, k) as *VkList }
+
+fn dropped(l: ptr, what: ptr) {
+    k = 0
+    while k < list.size(l) {
+        if list.get_raw(l, k) == what {
+            list.remove(l, k)
+            return
+        }
+        k = k + 1
+    }
+}
+
+// ── The device ────────────────────────────────────────────────────────
+
+// Opens the device with no window, or finds the one that is open. A draw does
+// it too; this asks whether there is Vulkan at all. "" where there is, or why
+// there is none. A program that will have a view makes that first: a device
+// opened with no window is closed and opened again for one.
+open() -> string {
+    if opened(null) { return "" }
+    return g_error
+}
+
+fn opened(v: *VkView) -> bool {
+    windowed = v != null && v.kind != 0
+    if g_open && g_own && windowed && !g_windowed { close() }
+    if g_open { return true }
+    if vkdevice.device() == null {
+        if windowed && !vkdevice.use_native(v.kind, v.display, v.handle) { return no("vkpass: ${vkdevice.last_error()}") }
+        if !vkdevice.open(null) {
+            why = vkdevice.last_error()
+            _n = vkdevice.use_native(0, null, null)
+            return no("vkpass: no Vulkan device: ${why}")
+        }
+        g_own = true
+        g_windowed = windowed
+        // The surface it was chosen with is the view's from here on.
+        if windowed { v.surface = vkdevice.surface_taken() }
+        if !vkhost.start() {
+            why = vkdevice.last_error()
+            g_open = true
+            close()
+            return no("vkpass: ${why}")
+        }
+    }
+    g_open = true
+    if !made_common() {
+        close()
+        return false
+    }
+    return true
+}
+
+// The device given back, with all that was made on it: a pass or a view that
+// is still there is made again when it is next drawn. Before the renderer's
+// end where the device is the renderer's (which does it itself).
+close() {
+    if !g_open { return }
+    d = vkdevice.device()
+    vkdevice.wait_idle(d)
+    g_sent = false
+    if g_passes != null {
+        k = 0
+        while k < list.size(g_passes) {
+            pass_drop(pass_at(k))
+            k = k + 1
+        }
+    }
+    if g_views != null {
+        k = 0
+        while k < list.size(g_views) {
+            view_drop(view_at(k))
+            k = k + 1
+        }
+    }
+    ae3d_shared_close()
+    if g_corners != null { vkhost.host_buffer_free(g_corners as *HostBuffer) }
+    if g_onto_view != null { vk.vkDestroyRenderPass(d, g_onto_view, null) }
+    if g_onto_run != null { vk.vkDestroyRenderPass(d, g_onto_run, null) }
+    if g_fence != null { vk.vkDestroyFence(d, g_fence, null) }
+    if g_commands != null {
+        c = one()
+        (c as ptr[])[0..1][0] = g_commands
+        vk.vkFreeCommandBuffers(d, vkhost.command_pool(), 1, c)
+        free(c)
+    }
+    g_corners = null
+    g_onto_view = null
+    g_onto_run = null
+    g_fence = null
+    g_commands = null
+    if g_own {
+        vkhost.stop()
+        vkdevice.close()
+        _n = vkdevice.use_native(0, null, null)
+    }
+    g_own = false
+    g_windowed = false
+    g_open = false
+}
+
+// The renderer's device is about to go.
+close_borrowed() {
+    if !g_own { close() }
+}
+
+// What every pass shares: the command buffer, the fence, the triangle and the
+// two render passes.
+fn made_common() -> bool {
+    d = vkdevice.device()
+    alloc = calloc(1, sizeof(VkCommandBufferAllocateInfo)) as *VkCommandBufferAllocateInfo
+    alloc.sType = vk.STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
+    alloc.commandPool = vkhost.command_pool()
+    alloc.level = vk.COMMAND_BUFFER_LEVEL_PRIMARY
+    alloc.commandBufferCount = 1
+    c = one()
+    r = vk.vkAllocateCommandBuffers(d, alloc as ptr, c)
+    free(alloc as ptr)
+    g_commands = taken(c)
+    if r != vk.SUCCESS {
+        g_commands = null
+        return no("vkpass: no command buffer (VkResult ${r})")
+    }
+    info = calloc(1, sizeof(VkFenceCreateInfo)) as *VkFenceCreateInfo
+    info.sType = vk.STRUCTURE_TYPE_FENCE_CREATE_INFO
+    c = one()
+    r = vk.vkCreateFence(d, info as ptr, null, c)
+    free(info as ptr)
+    g_fence = taken(c)
+    if r != vk.SUCCESS {
+        g_fence = null
+        return no("vkpass: no fence (VkResult ${r})")
+    }
+    // One triangle that covers the image, a position and a uv a corner, at the
+    // locations ae3d.gpu's screen vertex shader has them. The image's first
+    // row is at y -1, and uv's 0.
+    b = vkhost.mapped_buffer(60, vk.BUFFER_USAGE_VERTEX_BUFFER_BIT)
+    if b == null { return no("vkpass: no buffer for its triangle") }
+    g_corners = b as ptr
+    f = (b.mapped as f32[])[0..15]
+    i = 0
+    while i < 15 {
+        f[i] = 0.0 as f32
+        i = i + 1
+    }
+    f[0] = 0.0 - 1.0
+    f[1] = 0.0 - 1.0
+    f[5] = 3.0
+    f[6] = 0.0 - 1.0
+    f[8] = 2.0
+    f[10] = 0.0 - 1.0
+    f[11] = 3.0
+    f[14] = 2.0
+    g_onto_view = render_pass(vk.FORMAT_R8G8B8A8_UNORM)
+    g_onto_run = render_pass(vk.FORMAT_R32_SFLOAT)
+    if g_onto_view == null || g_onto_run == null { return no("vkpass: vkCreateRenderPass failed") }
+    return true
+}
+
+// Onto one image of `format`, cleared, and left to be copied from.
+fn render_pass(format: int) -> ptr {
+    a = calloc(1, sizeof(VkAttachmentDescription)) as *VkAttachmentDescription
+    a.format = format
+    a.samples = vk.SAMPLE_COUNT_1_BIT
+    a.loadOp = vk.ATTACHMENT_LOAD_OP_CLEAR
+    a.storeOp = vk.ATTACHMENT_STORE_OP_STORE
+    a.stencilLoadOp = vk.ATTACHMENT_LOAD_OP_DONT_CARE
+    a.stencilStoreOp = vk.ATTACHMENT_STORE_OP_DONT_CARE
+    a.initialLayout = vk.IMAGE_LAYOUT_UNDEFINED
+    a.finalLayout = vk.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+    ref = calloc(1, sizeof(VkAttachmentReference)) as *VkAttachmentReference
+    ref.attachment = 0
+    ref.layout = vk.IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+    sub = calloc(1, sizeof(VkSubpassDescription)) as *VkSubpassDescription
+    sub.pipelineBindPoint = vk.PIPELINE_BIND_POINT_GRAPHICS
+    sub.colorAttachmentCount = 1
+    sub.pColorAttachments = ref as ptr
+    deps = calloc(2, sizeof(VkSubpassDependency))
+    before = deps as *VkSubpassDependency
+    before.srcSubpass = vk.SUBPASS_EXTERNAL
+    before.dstSubpass = 0
+    before.srcStageMask = vk.PIPELINE_STAGE_TRANSFER_BIT
+    before.dstStageMask = vk.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    before.srcAccessMask = vk.ACCESS_TRANSFER_READ_BIT
+    before.dstAccessMask = vk.ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+    after = (deps + sizeof(VkSubpassDependency)) as *VkSubpassDependency
+    after.srcSubpass = 0
+    after.dstSubpass = vk.SUBPASS_EXTERNAL
+    after.srcStageMask = vk.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    after.dstStageMask = vk.PIPELINE_STAGE_TRANSFER_BIT
+    after.srcAccessMask = vk.ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+    after.dstAccessMask = vk.ACCESS_TRANSFER_READ_BIT
+    info = calloc(1, sizeof(VkRenderPassCreateInfo)) as *VkRenderPassCreateInfo
+    info.sType = vk.STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO
+    info.attachmentCount = 1
+    info.pAttachments = a as ptr
+    info.subpassCount = 1
+    info.pSubpasses = sub as ptr
+    info.dependencyCount = 2
+    info.pDependencies = deps
+    c = one()
+    r = vk.vkCreateRenderPass(vkdevice.device(), info as ptr, null, c)
+    free(info as ptr)
+    free(deps)
+    free(sub as ptr)
+    free(ref as ptr)
+    free(a as ptr)
+    made = taken(c)
+    if r != vk.SUCCESS { return null }
+    return made
+}
+
+// Waits for what was last sent, if anything was.
+fn settled() -> bool {
+    if !g_sent { return true }
+    c = one()
+    (c as ptr[])[0..1][0] = g_fence
+    r = vk.vkWaitForFences(vkdevice.device(), 1, c, 1, 0 - 1)
+    free(c)
+    if r != vk.SUCCESS { return no("vkpass: the GPU did not finish a draw (VkResult ${r}) on ${vkdevice.describe()}") }
+    g_sent = false
+    return true
+}
+
+fn begun() -> bool {
+    _r = vk.vkResetCommandBuffer(g_commands, 0)
+    info = calloc(1, sizeof(VkCommandBufferBeginInfo)) as *VkCommandBufferBeginInfo
+    info.sType = vk.STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
+    info.flags = vk.COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    r = vk.vkBeginCommandBuffer(g_commands, info as ptr)
+    free(info as ptr)
+    if r != vk.SUCCESS { return no("vkpass: vkBeginCommandBuffer failed (VkResult ${r})") }
+    return true
+}
+
+// What was recorded, sent: after `waits` and signalling `signals`, semaphores,
+// where they are given.
+fn sent(waits: @keep ptr, signals: @keep ptr) -> bool {
+    r = vk.vkEndCommandBuffer(g_commands)
+    if r != vk.SUCCESS { return no("vkpass: vkEndCommandBuffer failed (VkResult ${r})") }
+    cells = calloc(5, 8)
+    h = (cells as ptr[])[0..5]
+    h[0] = g_commands
+    h[1] = g_fence
+    h[2] = waits
+    h[3] = signals
+    ((cells + 32) as uint32[])[0..1][0] = vk.PIPELINE_STAGE_TRANSFER_BIT
+    submit = calloc(1, sizeof(VkSubmitInfo)) as *VkSubmitInfo
+    submit.sType = vk.STRUCTURE_TYPE_SUBMIT_INFO
+    submit.commandBufferCount = 1
+    submit.pCommandBuffers = cells
+    if waits != null {
+        submit.waitSemaphoreCount = 1
+        submit.pWaitSemaphores = cells + 16
+        submit.pWaitDstStageMask = cells + 32
+    }
+    if signals != null {
+        submit.signalSemaphoreCount = 1
+        submit.pSignalSemaphores = cells + 24
+    }
+    // A renderer's uploads, recorded and not yet sent, are in order before it.
+    vkhost.flush()
+    r = vk.vkResetFences(vkdevice.device(), 1, cells + 8)
+    if r == vk.SUCCESS { r = vk.vkQueueSubmit(vkdevice.graphics_queue(), 1, submit as ptr, g_fence) }
+    free(submit as ptr)
+    free(cells)
+    if r != vk.SUCCESS { return no("vkpass: vkQueueSubmit failed (VkResult ${r}) on ${vkdevice.describe()}") }
+    g_sent = true
+    return true
+}
+
+// ── Making and freeing a pass ─────────────────────────────────────────
+
+// A pass that draws `shader`, which stays the program's and must outlive it,
+// with the SPIR-V ae3d.quotegen's add_pass made of it. Nothing of Vulkan is
+// touched until the first draw. A shader it cannot draw is said by pass_error,
+// and every draw is refused.
+pass_new(shader: @keep *GpuShader, spirv: @keep *QuotedSpirv) -> *VkPass {
+    p = heap.new(VkPass)
+    p.shader = shader
+    p.spirv = spirv
+    p.error = ""
+    p.broken = true
+    p.lists = list.new()
+    p.set_layout = null
+    p.layout = null
+    p.pool = null
+    p.set = null
+    p.values = null
+    p.onto_view = null
+    p.onto_run = null
+    p.run = target_new()
+    p.draws = 0
+    if g_passes == null { g_passes = list.new() }
+    list.add_raw(g_passes, p as ptr)
+    why = gpu.pass_unfit(shader)
+    if why != "" {
+        p.error = "vkpass: ${why}"
+        return p
+    }
+    if spirv == null || spirv.hash != gpu.shader_hash(shader) {
+        p.error = "vkpass: ${gpu.shader_name(shader)}: its SPIR-V is not of its tree as it is now: run its generator (ae3d.quotegen's add_pass) again"
+        return p
+    }
+    p.broken = false
+    k = 0
+    while k < gpu.buffers_count(shader) {
+        l = heap.new(VkList)
+        l.name = gpu.buffers_capture(shader, k)
+        l.kind = gpu.buffers_type(shader, k)
+        l.data = gpu.buffers_data(shader, k)
+        l.count = gpu.buffers_length(shader, k)
+        l.waits = true
+        l.held = null
+        l.kept = null
+        list.add_raw(p.lists, l as ptr)
+        k = k + 1
+    }
+    return p
+}
+
+// The pass and what it made on the device.
+pass_free(p: *VkPass) {
+    if p == null { return }
+    if g_open {
+        _s = settled()
+        pass_drop(p)
+    }
+    dropped(g_passes, p as ptr)
+    if list.size(g_passes) == 0 {
+        list.free(g_passes)
+        g_passes = null
+    }
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        let_go(l)
+        l.name = ""
+        l.kind = ""
+        heap.free(l)
+        k = k + 1
+    }
+    list.free(p.lists)
+    heap.free(p.run)
+    p.error = ""
+    heap.free(p)
+}
+
+// What it has on the device, let go: made again at its next draw.
+fn pass_drop(p: *VkPass) {
+    d = vkdevice.device()
+    if p.onto_view != null { vk.vkDestroyPipeline(d, p.onto_view, null) }
+    if p.onto_run != null { vk.vkDestroyPipeline(d, p.onto_run, null) }
+    if p.pool != null { vk.vkDestroyDescriptorPool(d, p.pool, null) }
+    if p.layout != null { vk.vkDestroyPipelineLayout(d, p.layout, null) }
+    if p.set_layout != null { vk.vkDestroyDescriptorSetLayout(d, p.set_layout, null) }
+    if p.values != null { vkhost.host_buffer_free(p.values as *HostBuffer) }
+    p.onto_view = null
+    p.onto_run = null
+    p.pool = null
+    p.set = null
+    p.layout = null
+    p.set_layout = null
+    p.values = null
+    target_drop(p.run)
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.held != null {
+            // The program's own may be gone since it was copied, so what the
+            // device had of it is kept for the next one.
+            if !l.waits && l.count > 0 {
+                bytes = l.count * each_of(l)
+                l.kept = calloc(1, bytes)
+                _c = memcpy(l.kept, (l.held as *HostBuffer).mapped, bytes as long)
+                l.data = l.kept
+            }
+            vkhost.host_buffer_free(l.held as *HostBuffer)
+        }
+        l.held = null
+        l.waits = true
+        k = k + 1
+    }
+}
+
+// Why the last draw, or the pass itself, was refused; "" when it was not.
+pass_error(p: *VkPass) -> string { return p.error }
+// How many times it has been drawn, by either call.
+pass_draws(p: *VkPass) -> int { return p.draws }
+
+// ── The lists it reads ────────────────────────────────────────────────
+
+// What the captured list `name` holds from the next draw on. Its values are
+// read at that draw and not again, so they are the program's to change or free
+// after it. False where the shader captures no such list of that type.
+pass_set_floats(p: *VkPass, name: string, held: @keep Floats) -> bool { return set_list(p, name, "float", held.data, held.count) }
+pass_set_ints(p: *VkPass, name: string, held: @keep Ints) -> bool { return set_list(p, name, "int", held.data, held.count) }
+pass_set_vec4s(p: *VkPass, name: string, held: @keep Vec4s) -> bool { return set_list(p, name, "vec4", held.data, held.count) }
+
+fn each_of(l: *VkList) -> int { return if l.kind == "vec4" { 16 } else { 4 } }
+
+fn let_go(l: *VkList) {
+    if l.kept != null { free(l.kept) }
+    l.kept = null
+}
+
+fn set_list(p: *VkPass, name: string, kind: string, data: @keep ptr, count: int) -> bool {
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.name == name && l.kind == kind {
+            let_go(l)
+            l.data = data
+            l.count = count
+            l.waits = true
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// ── Making it on the device ───────────────────────────────────────────
+
+// Its layouts and its one descriptor set, whose block is bound for good: 0 the
+// block, 1 on its lists, as gpu.place_lists has them.
+fn made_sets(p: *VkPass) -> bool {
+    if p.set != null { return true }
+    d = vkdevice.device()
+    label = gpu.shader_name(p.shader)
+    n = list.size(p.lists)
+    props = calloc(1, sizeof(VkPhysicalDeviceProperties)) as *VkPhysicalDeviceProperties
+    vk.vkGetPhysicalDeviceProperties(vkdevice.physical(), props as ptr)
+    most = (props.limits.maxPerStageDescriptorStorageBuffers) as int
+    free(props as ptr)
+    // (a driver with no limit says 0xFFFFFFFF)
+    if most >= 0 && n > most { return no("vkpass: ${label} reads ${n} lists, and this device ${most} at most") }
+    bindings = calloc(n + 1, sizeof(VkDescriptorSetLayoutBinding))
+    i = 0
+    while i <= n {
+        b = (bindings + i * sizeof(VkDescriptorSetLayoutBinding)) as *VkDescriptorSetLayoutBinding
+        b.binding = i
+        b.descriptorCount = 1
+        b.stageFlags = vk.SHADER_STAGE_FRAGMENT_BIT
+        b.descriptorType = if i == 0 { vk.DESCRIPTOR_TYPE_UNIFORM_BUFFER } else { vk.DESCRIPTOR_TYPE_STORAGE_BUFFER }
+        i = i + 1
+    }
+    info = calloc(1, sizeof(VkDescriptorSetLayoutCreateInfo)) as *VkDescriptorSetLayoutCreateInfo
+    info.sType = vk.STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
+    info.bindingCount = n + 1
+    info.pBindings = bindings
+    c = one()
+    r = vk.vkCreateDescriptorSetLayout(d, info as ptr, null, c)
+    free(info as ptr)
+    free(bindings)
+    p.set_layout = taken(c)
+    if r != vk.SUCCESS {
+        p.set_layout = null
+        return no("vkpass: ${label}: vkCreateDescriptorSetLayout failed (VkResult ${r})")
+    }
+    sets = one()
+    (sets as ptr[])[0..1][0] = p.set_layout
+    pl = calloc(1, sizeof(VkPipelineLayoutCreateInfo)) as *VkPipelineLayoutCreateInfo
+    pl.sType = vk.STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
+    pl.setLayoutCount = 1
+    pl.pSetLayouts = sets
+    c = one()
+    r = vk.vkCreatePipelineLayout(d, pl as ptr, null, c)
+    free(pl as ptr)
+    p.layout = taken(c)
+    if r != vk.SUCCESS {
+        p.layout = null
+        free(sets)
+        pass_drop(p)
+        return no("vkpass: ${label}: vkCreatePipelineLayout failed (VkResult ${r})")
+    }
+    sizes = calloc(2, sizeof(VkDescriptorPoolSize))
+    s0 = sizes as *VkDescriptorPoolSize
+    s0.`type` = vk.DESCRIPTOR_TYPE_UNIFORM_BUFFER
+    s0.descriptorCount = 1
+    s1 = (sizes + sizeof(VkDescriptorPoolSize)) as *VkDescriptorPoolSize
+    s1.`type` = vk.DESCRIPTOR_TYPE_STORAGE_BUFFER
+    s1.descriptorCount = n
+    pool = calloc(1, sizeof(VkDescriptorPoolCreateInfo)) as *VkDescriptorPoolCreateInfo
+    pool.sType = vk.STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO
+    pool.maxSets = 1
+    pool.poolSizeCount = if n > 0 { 2 } else { 1 }
+    pool.pPoolSizes = sizes
+    c = one()
+    r = vk.vkCreateDescriptorPool(d, pool as ptr, null, c)
+    free(pool as ptr)
+    free(sizes)
+    p.pool = taken(c)
+    if r != vk.SUCCESS {
+        p.pool = null
+        free(sets)
+        pass_drop(p)
+        return no("vkpass: ${label}: vkCreateDescriptorPool failed (VkResult ${r})")
+    }
+    alloc = calloc(1, sizeof(VkDescriptorSetAllocateInfo)) as *VkDescriptorSetAllocateInfo
+    alloc.sType = vk.STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
+    alloc.descriptorPool = p.pool
+    alloc.descriptorSetCount = 1
+    alloc.pSetLayouts = sets
+    c = one()
+    r = vk.vkAllocateDescriptorSets(d, alloc as ptr, c)
+    free(alloc as ptr)
+    free(sets)
+    p.set = taken(c)
+    size = gpu.params_size(p.shader)
+    if size < 16 { size = 16 }
+    if r == vk.SUCCESS { p.values = vkhost.mapped_buffer(size, vk.BUFFER_USAGE_UNIFORM_BUFFER_BIT) as ptr }
+    if r != vk.SUCCESS || p.values == null {
+        pass_drop(p)
+        return no("vkpass: ${label}: no descriptor set or no buffer for its values (VkResult ${r})")
+    }
+    points(p, 0, p.values as *HostBuffer, vk.DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+    return true
+}
+
+// Its set's `binding` is `b`, all of it.
+fn points(p: *VkPass, binding: int, b: *HostBuffer, kind: int) {
+    info = calloc(1, sizeof(VkDescriptorBufferInfo)) as *VkDescriptorBufferInfo
+    info.buffer = b.buffer
+    info.range = b.bytes
+    w = calloc(1, sizeof(VkWriteDescriptorSet)) as *VkWriteDescriptorSet
+    w.sType = vk.STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+    w.dstSet = p.set
+    w.dstBinding = binding
+    w.descriptorCount = 1
+    w.descriptorType = kind
+    w.pBufferInfo = info as ptr
+    vk.vkUpdateDescriptorSets(vkdevice.device(), 1, w as ptr, 0, null)
+    free(w as ptr)
+    free(info as ptr)
+}
+
+fn shader_module(words: @keep ptr, bytes: int) -> ptr {
+    info = calloc(1, sizeof(VkShaderModuleCreateInfo)) as *VkShaderModuleCreateInfo
+    info.sType = vk.STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
+    info.codeSize = bytes
+    info.pCode = words
+    c = one()
+    r = vk.vkCreateShaderModule(vkdevice.device(), info as ptr, null, c)
+    free(info as ptr)
+    made = taken(c)
+    if r != vk.SUCCESS { return null }
+    return made
+}
+
+fn stage(stages: ptr, i: int, which: int, code: @keep ptr) {
+    s = (stages + i * sizeof(VkPipelineShaderStageCreateInfo)) as *VkPipelineShaderStageCreateInfo
+    s.sType = vk.STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
+    s.stage = which
+    s.`module` = code
+    s.pName = "main"
+}
+
+fn attribute(attributes: ptr, i: int, format: int, offset: int) {
+    a = (attributes + i * sizeof(VkVertexInputAttributeDescription)) as *VkVertexInputAttributeDescription
+    a.location = i
+    a.format = format
+    a.offset = offset
+}
+
+// Its pipeline into an image of `onto`: opaque, with no test and no mask.
+fn pipeline(p: *VkPass, onto: @keep ptr) -> ptr {
+    d = vkdevice.device()
+    vert = shader_module(p.spirv.vert, p.spirv.vert_bytes)
+    frag = shader_module(p.spirv.frag, p.spirv.frag_bytes)
+    r = vk.ERROR_INITIALIZATION_FAILED
+    made = null as ptr
+    if vert != null && frag != null {
+        stages = calloc(2, sizeof(VkPipelineShaderStageCreateInfo))
+        stage(stages, 0, vk.SHADER_STAGE_VERTEX_BIT, vert)
+        stage(stages, 1, vk.SHADER_STAGE_FRAGMENT_BIT, frag)
+        binding = calloc(1, sizeof(VkVertexInputBindingDescription)) as *VkVertexInputBindingDescription
+        binding.stride = 20
+        binding.inputRate = vk.VERTEX_INPUT_RATE_VERTEX
+        attributes = calloc(2, sizeof(VkVertexInputAttributeDescription))
+        attribute(attributes, 0, vk.FORMAT_R32G32B32_SFLOAT, 0)
+        attribute(attributes, 1, vk.FORMAT_R32G32_SFLOAT, 12)
+        input = calloc(1, sizeof(VkPipelineVertexInputStateCreateInfo)) as *VkPipelineVertexInputStateCreateInfo
+        input.sType = vk.STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO
+        input.vertexBindingDescriptionCount = 1
+        input.pVertexBindingDescriptions = binding as ptr
+        input.vertexAttributeDescriptionCount = 2
+        input.pVertexAttributeDescriptions = attributes
+        assembly = calloc(1, sizeof(VkPipelineInputAssemblyStateCreateInfo)) as *VkPipelineInputAssemblyStateCreateInfo
+        assembly.sType = vk.STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO
+        assembly.topology = vk.PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+        viewport = calloc(1, sizeof(VkPipelineViewportStateCreateInfo)) as *VkPipelineViewportStateCreateInfo
+        viewport.sType = vk.STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO
+        viewport.viewportCount = 1
+        viewport.scissorCount = 1
+        raster = calloc(1, sizeof(VkPipelineRasterizationStateCreateInfo)) as *VkPipelineRasterizationStateCreateInfo
+        raster.sType = vk.STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO
+        raster.polygonMode = vk.POLYGON_MODE_FILL
+        raster.cullMode = vk.CULL_MODE_NONE
+        raster.frontFace = vk.FRONT_FACE_COUNTER_CLOCKWISE
+        raster.lineWidth = 1.0 as f32
+        samples = calloc(1, sizeof(VkPipelineMultisampleStateCreateInfo)) as *VkPipelineMultisampleStateCreateInfo
+        samples.sType = vk.STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO
+        samples.rasterizationSamples = vk.SAMPLE_COUNT_1_BIT
+        written = calloc(1, sizeof(VkPipelineColorBlendAttachmentState)) as *VkPipelineColorBlendAttachmentState
+        written.colorWriteMask = vk.COLOR_COMPONENT_R_BIT | vk.COLOR_COMPONENT_G_BIT | vk.COLOR_COMPONENT_B_BIT | vk.COLOR_COMPONENT_A_BIT
+        blend = calloc(1, sizeof(VkPipelineColorBlendStateCreateInfo)) as *VkPipelineColorBlendStateCreateInfo
+        blend.sType = vk.STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
+        blend.attachmentCount = 1
+        blend.pAttachments = written as ptr
+        states = calloc(2, 4)
+        (states as int[])[0..2][0] = vk.DYNAMIC_STATE_VIEWPORT
+        (states as int[])[0..2][1] = vk.DYNAMIC_STATE_SCISSOR
+        dynamic = calloc(1, sizeof(VkPipelineDynamicStateCreateInfo)) as *VkPipelineDynamicStateCreateInfo
+        dynamic.sType = vk.STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO
+        dynamic.dynamicStateCount = 2
+        dynamic.pDynamicStates = states
+        info = calloc(1, sizeof(VkGraphicsPipelineCreateInfo)) as *VkGraphicsPipelineCreateInfo
+        info.sType = vk.STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO
+        info.stageCount = 2
+        info.pStages = stages
+        info.pVertexInputState = input as ptr
+        info.pInputAssemblyState = assembly as ptr
+        info.pViewportState = viewport as ptr
+        info.pRasterizationState = raster as ptr
+        info.pMultisampleState = samples as ptr
+        info.pColorBlendState = blend as ptr
+        info.pDynamicState = dynamic as ptr
+        info.layout = p.layout
+        info.renderPass = onto
+        c = one()
+        r = vkdevice.graphics_pipelines(d, 1, info as ptr, null, c)
+        made = taken(c)
+        free(info as ptr)
+        free(dynamic as ptr)
+        free(states)
+        free(blend as ptr)
+        free(written as ptr)
+        free(samples as ptr)
+        free(raster as ptr)
+        free(viewport as ptr)
+        free(assembly as ptr)
+        free(input as ptr)
+        free(attributes)
+        free(binding as ptr)
+        free(stages)
+    }
+    if vert != null { vk.vkDestroyShaderModule(d, vert, null) }
+    if frag != null { vk.vkDestroyShaderModule(d, frag, null) }
+    if r != vk.SUCCESS {
+        g_error = "vkpass: ${gpu.shader_name(p.shader)}: its pipeline was not made (VkResult ${r}) on ${vkdevice.describe()}"
+        return null
+    }
+    return made
+}
+
+// ── What it draws into ────────────────────────────────────────────────
+
+fn target_new() -> *VkTarget {
+    t = heap.new(VkTarget)
+    t.image = null
+    t.memory = null
+    t.seen = null
+    t.framebuffer = null
+    t.back = null
+    t.w = 0
+    t.h = 0
+    return t
+}
+
+fn target_drop(t: *VkTarget) {
+    if t.framebuffer != null { vk.vkDestroyFramebuffer(vkdevice.device(), t.framebuffer, null) }
+    if t.image != null { vkhost.image_free(vkhost.VKImage { image: t.image, memory: t.memory, view: t.seen }) }
+    if t.back != null { vkhost.host_buffer_free(t.back as *HostBuffer) }
+    t.framebuffer = null
+    t.image = null
+    t.memory = null
+    t.seen = null
+    t.back = null
+    t.w = 0
+    t.h = 0
+}
+
+// `t` an image `w` by `h` of `format`, drawn into by `onto`.
+fn target_ready(t: *VkTarget, w: int, h: int, format: int, onto: @keep ptr) -> bool {
+    if t.framebuffer != null && t.w == w && t.h == h { return true }
+    target_drop(t)
+    made = vkhost.image(w, h, 1, format, vk.SAMPLE_COUNT_1_BIT, vk.IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.IMAGE_USAGE_TRANSFER_SRC_BIT,
+                        vk.IMAGE_ASPECT_COLOR_BIT)
+    if made.image == null { return no("vkpass: no image ${w} by ${h}: ${vkdevice.last_error()}") }
+    t.image = made.image
+    t.memory = made.memory
+    t.seen = made.view
+    c = one()
+    (c as ptr[])[0..1][0] = t.seen
+    info = calloc(1, sizeof(VkFramebufferCreateInfo)) as *VkFramebufferCreateInfo
+    info.sType = vk.STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO
+    info.renderPass = onto
+    info.attachmentCount = 1
+    info.pAttachments = c
+    info.width = w
+    info.height = h
+    info.layers = 1
+    out = one()
+    r = vk.vkCreateFramebuffer(vkdevice.device(), info as ptr, null, out)
+    free(info as ptr)
+    free(c)
+    t.framebuffer = taken(out)
+    if r != vk.SUCCESS {
+        t.framebuffer = null
+        target_drop(t)
+        return no("vkpass: vkCreateFramebuffer failed (VkResult ${r})")
+    }
+    t.w = w
+    t.h = h
+    return true
+}
+
+// Where `t` is read back, four bytes a pixel.
+fn back_ready(t: *VkTarget) -> bool {
+    if t.back != null { return true }
+    t.back = vkhost.host_buffer(t.w * t.h * 4) as ptr
+    if t.back == null { return no("vkpass: no memory to read ${t.w} by ${t.h} back into") }
+    return true
+}
+
+// `t`, which was drawn, copied to where the program reads it.
+fn record_back(t: *VkTarget) {
+    to = t.back as *HostBuffer
+    r = calloc(1, sizeof(VkBufferImageCopy)) as *VkBufferImageCopy
+    r.imageSubresource.aspectMask = vk.IMAGE_ASPECT_COLOR_BIT
+    r.imageSubresource.layerCount = 1
+    r.imageExtent.width = t.w
+    r.imageExtent.height = t.h
+    r.imageExtent.depth = 1
+    vk.vkCmdCopyImageToBuffer(g_commands, t.image, vk.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.buffer, 1, r as ptr)
+    free(r as ptr)
+    b = calloc(1, sizeof(VkMemoryBarrier)) as *VkMemoryBarrier
+    b.sType = vk.STRUCTURE_TYPE_MEMORY_BARRIER
+    b.srcAccessMask = vk.ACCESS_TRANSFER_WRITE_BIT
+    b.dstAccessMask = vk.ACCESS_HOST_READ_BIT
+    vk.vkCmdPipelineBarrier(g_commands, vk.PIPELINE_STAGE_TRANSFER_BIT, vk.PIPELINE_STAGE_HOST_BIT, 0, 1, b as ptr, 0, null, 0, null)
+    free(b as ptr)
+}
+
+// ── A draw ────────────────────────────────────────────────────────────
+
+// Its values as they are now, and each list that is new.
+fn given(p: *VkPass) -> bool {
+    gpu.params_write(p.shader, (p.values as *HostBuffer).mapped)
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.waits {
+            each = each_of(l)
+            count = if l.data == null || l.count < 0 { 0 } else { l.count }
+            if count > 2147483647 / each { return no("vkpass: ${l.name} is longer than a buffer here holds") }
+            bytes = if count == 0 { 16 } else { count * each }
+            held = l.held as *HostBuffer
+            if held == null || held.bytes < bytes {
+                made = vkhost.mapped_buffer(bytes, vk.BUFFER_USAGE_STORAGE_BUFFER_BIT)
+                if made == null { return no("vkpass: no buffer for ${l.name}'s ${count}") }
+                if held != null { vkhost.host_buffer_free(held) }
+                l.held = made as ptr
+                points(p, 1 + k, made, vk.DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                held = made
+            }
+            if count > 0 { _c = memcpy(held.mapped, l.data, bytes as long) }
+            let_go(l)
+            l.waits = false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn record_draw(p: *VkPass, with: @keep ptr, onto: @keep ptr, t: *VkTarget) {
+    clear = calloc(1, 16)            // a VkClearValue, zeros
+    begin = calloc(1, sizeof(VkRenderPassBeginInfo)) as *VkRenderPassBeginInfo
+    begin.sType = vk.STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO
+    begin.renderPass = onto
+    begin.framebuffer = t.framebuffer
+    begin.renderArea.extent.width = t.w
+    begin.renderArea.extent.height = t.h
+    begin.clearValueCount = 1
+    begin.pClearValues = clear
+    vk.vkCmdBeginRenderPass(g_commands, begin as ptr, vk.SUBPASS_CONTENTS_INLINE)
+    port = calloc(1, sizeof(VkViewport)) as *VkViewport
+    port.width = (t.w * 1.0) as f32
+    port.height = (t.h * 1.0) as f32
+    port.maxDepth = 1.0 as f32
+    vk.vkCmdSetViewport(g_commands, 0, 1, port as ptr)
+    area = calloc(1, sizeof(VkRect2D)) as *VkRect2D
+    area.extent.width = t.w
+    area.extent.height = t.h
+    vk.vkCmdSetScissor(g_commands, 0, 1, area as ptr)
+    vk.vkCmdBindPipeline(g_commands, vk.PIPELINE_BIND_POINT_GRAPHICS, with)
+    cells = calloc(2, 8)
+    (cells as ptr[])[0..2][0] = p.set
+    vk.vkCmdBindDescriptorSets(g_commands, vk.PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, cells, 0, null)
+    (cells as ptr[])[0..2][0] = (g_corners as *HostBuffer).buffer
+    vk.vkCmdBindVertexBuffers(g_commands, 0, 1, cells, cells + 8)
+    vk.vkCmdDraw(g_commands, 3, 1, 0, 0)
+    vk.vkCmdEndRenderPass(g_commands)
+    free(cells)
+    free(area as ptr)
+    free(port as ptr)
+    free(begin as ptr)
+    free(clear)
+}
+
+// Whether there is anything to draw it with. An error that a draw of its own
+// met is past; the shader's own stays, and it is not tried again.
+fn ready(p: *VkPass, v: *VkView) -> bool {
+    if p == null || p.broken { return false }
+    p.error = ""
+    return opened(v) && settled() && made_sets(p)
+}
+
+fn refused(p: *VkPass) -> bool {
+    if p != null && !p.broken { p.error = g_error }
+    return false
+}
+
+// Draws it over the whole of `v`, opaque, and shows it. False where it was not
+// drawn (pass_error). A window with nothing to draw on for now -- minimised, or
+// covered so that it has no image to give -- is no error: view_shown says how
+// many frames have been shown.
+pass_draw(p: *VkPass, v: *VkView) -> bool {
+    if v == null {
+        g_error = "vkpass: no view"
+        return refused(p)
+    }
+    if !ready(p, v) { return refused(p) }
+    if p.onto_view == null { p.onto_view = pipeline(p, g_onto_view) }
+    if p.onto_view == null { return refused(p) }
+    w = v.w
+    h = v.h
+    at = 0 - 1
+    if v.kind != 0 {
+        if !surface_ready(v) { return refused(p) }
+        got = image_next(v)
+        if got == FAILED { return refused(p) }
+        if got < 0 { return true }
+        at = got
+        w = v.chain_w
+        h = v.chain_h
+    }
+    share = null as ptr
+    if v.ring != null {
+        got = share_next(v)
+        if got == FAILED { return refused(p) }
+        if got < 0 { return true }
+        share = (v.ring as ptr[])[0..RING][got]
+    }
+    good = target_ready(v.target, w, h, vk.FORMAT_R8G8B8A8_UNORM, g_onto_view) && given(p) && begun()
+    if good {
+        record_draw(p, p.onto_view, g_onto_view, v.target)
+        if at >= 0 { record_onto(v, (v.images as ptr[])[0..v.count][at], w, h) }
+        if share != null { record_onto(v, ae3d_shared_image(share), w, h) }
+        good = if at >= 0 {
+            sent(v.free_now, (v.painted as ptr[])[0..v.count][at])
+        } else if share != null {
+            sent(ae3d_shared_before(share), ae3d_shared_signal(share))
+        } else {
+            sent(null, null)
+        }
+        // No fence on the image itself: it is waited for before it is given.
+        if good && share != null && ae3d_shared_after(share) == 0 { good = settled() }
+    }
+    if !good {
+        // The image it was given is never shown: its swapchain goes.
+        if at >= 0 { v.lost = true }
+        if share != null { ring_lost(v) }
+        return refused(p)
+    }
+    v.drawn = true
+    if share != null { v.latest = share }
+    p.draws = p.draws + 1
+    if at >= 0 && !shown(v, at) { return refused(p) }
+    if at < 0 { v.shown = v.shown + 1 }
+    return true
+}
+
+// Draws it `w` by `h` into a picture of its own and reads the red of each
+// pixel into `out`, w * h f32s, a row at a time from uv's y 0. It waits for the
+// GPU. False where it was not (pass_error), and `out` is as it was.
+pass_run(p: *VkPass, w: int, h: int, out: ptr) -> bool {
+    if !ready(p, null) { return refused(p) }
+    most = vkdevice.max_image_2d()
+    if w < 1 || h < 1 || w > most || h > most || h > 536870911 / w || out == null {
+        g_error = "vkpass: a run of ${w} by ${h}; each is 1 to ${most} here, and there is somewhere to put them"
+        return refused(p)
+    }
+    if p.onto_run == null { p.onto_run = pipeline(p, g_onto_run) }
+    if p.onto_run == null { return refused(p) }
+    if !target_ready(p.run, w, h, vk.FORMAT_R32_SFLOAT, g_onto_run) || !back_ready(p.run) || !given(p) || !begun() { return refused(p) }
+    record_draw(p, p.onto_run, g_onto_run, p.run)
+    record_back(p.run)
+    if !sent(null, null) || !settled() { return refused(p) }
+    _c = memcpy(out, (p.run.back as *HostBuffer).mapped, (w * h * 4) as long)
+    p.draws = p.draws + 1
+    return true
+}
+
+// ── Views ─────────────────────────────────────────────────────────────
+
+fn made_view(kind: int, display: @keep ptr, handle: @keep ptr, w: int, h: int) -> *VkView {
+    v = heap.new(VkView)
+    v.kind = kind
+    v.display = display
+    v.handle = handle
+    v.w = w
+    v.h = h
+    v.error = ""
+    v.surface = null
+    v.chain = null
+    v.chain_w = 0
+    v.chain_h = 0
+    v.images = null
+    v.count = 0
+    v.free_now = null
+    v.painted = null
+    v.stale = true
+    v.lost = false
+    v.target = target_new()
+    v.drawn = false
+    v.shown = 0
+    v.layouts = null
+    v.layout_count = 0
+    v.ring = null
+    v.latest = null
+    if g_views == null { g_views = list.new() }
+    list.add_raw(g_views, v as ptr)
+    return v
+}
+
+// A window of a toolkit's to draw in, `w` by `h` pixels: its handle, `kind`
+// what that is (1 an HWND, 2 an NSView, 3 an X11 Window, 4 a wl_surface, 5 a
+// CAMetalLayer: aether-ui's native_view_kind()), and `display` the connection
+// an X11 or a Wayland one belongs to, null for the others. The window must
+// outlive the view. Null, with view_error(null), where it cannot be drawn in.
+view_new(kind: int, display: @keep ptr, handle: @keep ptr, w: int, h: int) -> *VkView {
+    if kind <= 0 || handle == null {
+        g_error = "vkpass: a view needs a window's handle; picture_new makes one with no window"
+        return null
+    }
+    v = made_view(kind, display, handle, w, h)
+    if !opened(v) || !surface_ready(v) {
+        why = g_error
+        view_free(v)
+        g_error = why
+        return null
+    }
+    return v
+}
+
+// A picture `w` by `h` to draw in, with no window: what view_pixels reads.
+// Null, with view_error(null), where there is no such size.
+picture_new(w: int, h: int) -> *VkView {
+    if w < 1 || h < 1 || h > 536870911 / w {
+        g_error = "vkpass: no picture is ${w} by ${h}"
+        return null
+    }
+    return made_view(0, null, null, w, h)
+}
+
+// A view shown by a toolkit that draws from the GPU's memory: each pass_draw
+// draws into the next of a few images, which are shared with it as Linux
+// dmabufs. `layouts` are the memory layouts the toolkit takes an "XB24" image
+// in, `count` of them, a long each (aether-ui's frame_view_layouts). Null where
+// this device shares none in any of them, and view_error(null) says why:
+// picture_new and view_pixels are for there.
+//
+//   v = vkpass.shared_new(layouts, n, w, h)
+//   ...
+//   if vkpass.pass_draw(p, v) {
+//       f = vkpass.view_frame(v)       // null: they are all still with the toolkit
+//       if f != null { ... }           // frame_planes() and its fellows say what to hand it
+//   }
+//   ...
+//   vkpass.frame_done(f)               // when the toolkit has finished with it
+//
+// A draw is not waited for: its dmabuf says when the GPU has finished it, to
+// whoever reads it next.
+shared_new(layouts: ptr, count: int, w: int, h: int) -> *VkView {
+    if w < 1 || h < 1 || h > 536870911 / w {
+        g_error = "vkpass: no picture is ${w} by ${h}"
+        return null
+    }
+    if layouts == null || count < 1 {
+        g_error = "vkpass: the toolkit takes no shared image"
+        return null
+    }
+    v = made_view(0, null, null, w, h)
+    v.layouts = calloc(count, 8)
+    v.layout_count = count
+    v.ring = calloc(RING, 8)
+    _c = memcpy(v.layouts, layouts, (count as long) * 8)
+    if !opened(v) || share_next(v) < 0 {
+        why = g_error
+        view_free(v)
+        g_error = why
+        return null
+    }
+    return v
+}
+
+// The frame a shared view drew last, for the toolkit: from here on nothing is
+// drawn into it until frame_done. Null where there is no new one.
+view_frame(v: *VkView) -> ptr {
+    if v == null || v.latest == null { return null }
+    f = v.latest
+    v.latest = null
+    ae3d_shared_hold(f, 1)
+    return f
+}
+
+// The toolkit has finished with a frame, or would not take it. Once for each
+// view_frame, whether or not the view, or the device, is still there.
+frame_done(f: ptr) {
+    if f != null { ae3d_shared_hold(f, 0) }
+}
+
+frame_width(f: ptr) -> int { return ae3d_shared_width(f) }
+frame_height(f: ptr) -> int { return ae3d_shared_height(f) }
+// Its pixels as DRM names them, always "XB24", and how they are laid out.
+frame_format(f: ptr) -> int { return XB24 }
+frame_layout(f: ptr) -> long { return ae3d_shared_layout(f) }
+// Three ints for each of its planes into `out`, which has room for 12: the
+// dmabuf's fd, which stays the frame's, the stride and the offset. How many
+// planes.
+frame_planes(f: ptr, out: ptr) -> int { return ae3d_shared_planes(f, out) }
+
+// The view's window, or the picture, has another size, in pixels.
+view_resize(v: *VkView, w: int, h: int) {
+    if v == null { return }
+    if v.kind == 0 && (w < 1 || h < 1 || h > 536870911 / w) { return }
+    if v.kind == 0 && (w != v.w || h != v.h) { v.drawn = false }
+    v.w = w
+    v.h = h
+    v.stale = true
+}
+
+// The view gone, its window left to its owner; before that is.
+view_free(v: *VkView) {
+    if v == null { return }
+    if g_open { view_drop(v) }
+    dropped(g_views, v as ptr)
+    if list.size(g_views) == 0 {
+        list.free(g_views)
+        g_views = null
+    }
+    heap.free(v.target)
+    if v.layouts != null { free(v.layouts) }
+    if v.ring != null { free(v.ring) }
+    v.error = ""
+    heap.free(v)
+}
+
+fn view_drop(v: *VkView) {
+    d = vkdevice.device()
+    vkdevice.wait_idle(d)
+    g_sent = false
+    chain_drop(v)
+    ring_drop(v)
+    target_drop(v.target)
+    v.drawn = false
+    if v.surface != null { vk.vkDestroySurfaceKHR(vkdevice.instance(), v.surface, null) }
+    v.surface = null
+}
+
+// Its size as it was last drawn: a window's own, which may not be what was
+// asked for.
+view_width(v: *VkView) -> int { return if v.kind != 0 && v.target.w > 0 { v.target.w } else { v.w } }
+view_height(v: *VkView) -> int { return if v.kind != 0 && v.target.h > 0 { v.target.h } else { v.h } }
+// How many frames of it have been shown (for a picture, drawn).
+view_shown(v: *VkView) -> int { return v.shown }
+// Why view_pixels gave nothing, or, of null, why there is no view.
+view_error(v: *VkView) -> string { return if v == null { g_error } else { v.error } }
+
+// What was last drawn in the view, into `out`: view_width by view_height
+// pixels of four bytes, red first, the top row first, as a toolkit's pictures
+// are. It waits for the GPU. False where nothing was (view_error).
+view_pixels(v: *VkView, out: ptr) -> bool {
+    v.error = ""
+    if !g_open || !v.drawn || out == null {
+        v.error = "vkpass: nothing has been drawn in the view"
+        return false
+    }
+    t = v.target
+    good = settled() && back_ready(t) && begun()
+    if good {
+        record_back(t)
+        good = sent(null, null) && settled()
+    }
+    if !good {
+        v.error = g_error
+        return false
+    }
+    row = t.w * 4
+    from = (t.back as *HostBuffer).mapped
+    y = 0
+    while y < t.h {
+        _c = memcpy(out + (y as long) * row, from + ((t.h - 1 - y) as long) * row, row as long)
+        y = y + 1
+    }
+    return true
+}
+
+// ── A view's window ───────────────────────────────────────────────────
+
+const FAILED = -2
+const NONE_NOW = -1
+
+// Its surface, which the device's present queue must be able to show on.
+fn surface_ready(v: *VkView) -> bool {
+    if v.surface != null { return true }
+    s = vk.surface_create(vkdevice.instance(), v.kind, v.display, v.handle)
+    if s == null { return no("vkpass: no surface over the window: ${vk.last_error()}") }
+    v.surface = s
+    c = calloc(1, 4)
+    r = vk.vkGetPhysicalDeviceSurfaceSupportKHR(vkdevice.physical(), vkdevice.present_family(), s, c)
+    can = (c as int[])[0..1][0] != 0
+    free(c)
+    if r != vk.SUCCESS || !can {
+        vk.vkDestroySurfaceKHR(vkdevice.instance(), s, null)
+        v.surface = null
+        return no("vkpass: ${vkdevice.name()} does not show on this window (VkResult ${r})")
+    }
+    return true
+}
+
+fn chain_drop(v: *VkView) {
+    d = vkdevice.device()
+    if v.painted != null {
+        each = (v.painted as ptr[])[0..v.count]
+        k = 0
+        while k < v.count {
+            if each[k] != null { vk.vkDestroySemaphore(d, each[k], null) }
+            k = k + 1
+        }
+        free(v.painted)
+    }
+    if v.free_now != null { vk.vkDestroySemaphore(d, v.free_now, null) }
+    if v.chain != null { vk.vkDestroySwapchainKHR(d, v.chain, null) }
+    if v.images != null { vk.array_free(v.images) }
+    v.painted = null
+    v.free_now = null
+    v.chain = null
+    v.images = null
+    v.count = 0
+    v.chain_w = 0
+    v.chain_h = 0
+    v.lost = false
+    v.stale = true
+}
+
+fn semaphore() -> ptr {
+    info = calloc(1, sizeof(VkSemaphoreCreateInfo)) as *VkSemaphoreCreateInfo
+    info.sType = vk.STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    c = one()
+    r = vk.vkCreateSemaphore(vkdevice.device(), info as ptr, null, c)
+    free(info as ptr)
+    made = taken(c)
+    if r != vk.SUCCESS { return null }
+    return made
+}
+
+// The window's format: eight bits a channel, written as the shader has it (not
+// encoded again as sRGB), as the pixels of an OpenGL view are. (0, 0) where it
+// has none.
+fn chain_format(v: *VkView) -> (int, int) {
+    formats, count, r = vk.vkGetPhysicalDeviceSurfaceFormatsKHR_all(vkdevice.physical(), v.surface)
+    format = 0
+    space = 0
+    if r == vk.SUCCESS {
+        i = 0
+        while i < count {
+            f = (formats + i * sizeof(VkSurfaceFormatKHR)) as *VkSurfaceFormatKHR
+            plain = f.format == vk.FORMAT_B8G8R8A8_UNORM || f.format == vk.FORMAT_R8G8B8A8_UNORM
+            if format == 0 && plain && f.colorSpace == vk.COLOR_SPACE_SRGB_NONLINEAR_KHR {
+                format = f.format
+                space = f.colorSpace
+            }
+            i = i + 1
+        }
+    }
+    if formats != null { vk.array_free(formats) }
+    return format, space
+}
+
+// Its swapchain, at the window's size: 1, 0 where the window has none for now
+// (minimised), FAILED where it was not made.
+fn chain_ready(v: *VkView) -> int {
+    if v.chain != null && !v.stale && !v.lost { return 1 }
+    caps = calloc(1, sizeof(VkSurfaceCapabilitiesKHR)) as *VkSurfaceCapabilitiesKHR
+    r = vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkdevice.physical(), v.surface, caps as ptr)
+    if r != vk.SUCCESS {
+        free(caps as ptr)
+        _n = no("vkpass: the window's surface is not to be had (VkResult ${r})")
+        return FAILED
+    }
+    // 0xFFFFFFFF, -1 here: the window is whatever size it is drawn.
+    w = (caps.currentExtent.width) as int
+    h = (caps.currentExtent.height) as int
+    if w == 0 - 1 {
+        w = within(v.w, (caps.minImageExtent.width) as int, (caps.maxImageExtent.width) as int)
+        h = within(v.h, (caps.minImageExtent.height) as int, (caps.maxImageExtent.height) as int)
+    }
+    if w <= 0 || h <= 0 {
+        free(caps as ptr)
+        return 0
+    }
+    if v.chain != null && !v.lost && w == v.chain_w && h == v.chain_h {
+        free(caps as ptr)
+        v.stale = false
+        return 1
+    }
+    count = (caps.minImageCount) as int + 1
+    most = (caps.maxImageCount) as int
+    if most > 0 && count > most { count = most }
+    turned = caps.currentTransform
+    alpha = if ((caps.supportedCompositeAlpha) as int & vk.COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 {
+        vk.COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    } else {
+        vk.COMPOSITE_ALPHA_INHERIT_BIT_KHR
+    }
+    copied = ((caps.supportedUsageFlags) as int & vk.IMAGE_USAGE_TRANSFER_DST_BIT) != 0
+    free(caps as ptr)
+    format, space = chain_format(v)
+    if !copied || format == 0 {
+        _n = no("vkpass: the window's images are not ones a picture is copied to on ${vkdevice.describe()}")
+        return FAILED
+    }
+    d = vkdevice.device()
+    vkdevice.wait_idle(d)
+    g_sent = false
+    chain_drop(v)
+    info = calloc(1, sizeof(VkSwapchainCreateInfoKHR)) as *VkSwapchainCreateInfoKHR
+    info.sType = vk.STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
+    info.surface = v.surface
+    info.minImageCount = count
+    info.imageFormat = format
+    info.imageColorSpace = space
+    info.imageExtent.width = w
+    info.imageExtent.height = h
+    info.imageArrayLayers = 1
+    info.imageUsage = vk.IMAGE_USAGE_TRANSFER_DST_BIT
+    info.preTransform = turned
+    info.compositeAlpha = alpha
+    info.presentMode = vk.PRESENT_MODE_FIFO_KHR
+    info.clipped = 1
+    families = calloc(2, 4)
+    if vkdevice.graphics_family() != vkdevice.present_family() {
+        (families as int[])[0..2][0] = vkdevice.graphics_family()
+        (families as int[])[0..2][1] = vkdevice.present_family()
+        info.imageSharingMode = vk.SHARING_MODE_CONCURRENT
+        info.queueFamilyIndexCount = 2
+        info.pQueueFamilyIndices = families
+    } else {
+        info.imageSharingMode = vk.SHARING_MODE_EXCLUSIVE
+    }
+    c = one()
+    r = vk.vkCreateSwapchainKHR(d, info as ptr, null, c)
+    free(families)
+    free(info as ptr)
+    v.chain = taken(c)
+    if r != vk.SUCCESS {
+        v.chain = null
+        _n = no("vkpass: vkCreateSwapchainKHR failed (VkResult ${r}) on ${vkdevice.describe()}")
+        return FAILED
+    }
+    images, n, got = vk.vkGetSwapchainImagesKHR_all(d, v.chain)
+    v.images = images
+    v.count = n
+    v.free_now = semaphore()
+    good = got == vk.SUCCESS && n > 0 && v.free_now != null
+    if good {
+        v.painted = calloc(n, 8)
+        k = 0
+        while k < n {
+            (v.painted as ptr[])[0..n][k] = semaphore()
+            if (v.painted as ptr[])[0..n][k] == null { good = false }
+            k = k + 1
+        }
+    }
+    if !good {
+        chain_drop(v)
+        _n = no("vkpass: the window's swapchain has no images, or no semaphores for them (VkResult ${got})")
+        return FAILED
+    }
+    v.chain_w = w
+    v.chain_h = h
+    v.stale = false
+    return 1
+}
+
+fn within(a: int, low: int, high: int) -> int {
+    if a > high { return high }
+    if a < low { return low }
+    return a
+}
+
+// After a draw that was not sent: what its images' semaphores are is not known.
+fn ring_lost(v: *VkView) {
+    vkdevice.wait_idle(vkdevice.device())
+    ring_drop(v)
+}
+
+fn ring_drop(v: *VkView) {
+    v.latest = null
+    if v.ring == null { return }
+    each = (v.ring as ptr[])[0..RING]
+    k = 0
+    while k < RING {
+        if each[k] != null { ae3d_shared_drop(each[k]) }
+        each[k] = null
+        k = k + 1
+    }
+}
+
+// A shared view's next image to draw into, at its size: one the toolkit has
+// finished with. NONE_NOW where it has them all, or FAILED. The draw before
+// has finished, so an image of another size is dropped here.
+fn share_next(v: *VkView) -> int {
+    if !vkdevice.shares_images() {
+        _n = no("vkpass: ${vkdevice.describe()} shares no images")
+        return FAILED
+    }
+    if !settled() { return FAILED }
+    each = (v.ring as ptr[])[0..RING]
+    k = 0
+    while k < RING {
+        s = each[k]
+        if s != null && (ae3d_shared_width(s) != v.w || ae3d_shared_height(s) != v.h) {
+            if v.latest == s { v.latest = null }
+            ae3d_shared_drop(s)
+            each[k] = null
+        }
+        k = k + 1
+    }
+    k = 0
+    while k < RING {
+        if each[k] != null && ae3d_shared_held(each[k]) == 0 && each[k] != v.latest { return k }
+        k = k + 1
+    }
+    k = 0
+    while k < RING {
+        if each[k] == null {
+            by_instance = vk.aevk_ae_instance_proc(vkdevice.instance(), "vkGetInstanceProcAddr")
+            by_device = vk.aevk_ae_instance_proc(vkdevice.instance(), "vkGetDeviceProcAddr")
+            each[k] = ae3d_shared_new(by_instance, by_device, vkdevice.instance(), vkdevice.physical(), vkdevice.device(), vk.FORMAT_R8G8B8A8_UNORM, v.w, v.h, v.layouts, v.layout_count)
+            if each[k] != null { return k }
+            _n = no("vkpass: no image to share on ${vkdevice.describe()}: ${ae3d_shared_error()}")
+            return FAILED
+        }
+        k = k + 1
+    }
+    return NONE_NOW
+}
+
+// The window's next image to draw on, or NONE_NOW, or FAILED.
+fn image_next(v: *VkView) -> int {
+    tries = 0
+    while tries < 2 {
+        is = chain_ready(v)
+        if is == FAILED { return FAILED }
+        if is == 0 { return NONE_NOW }
+        c = one()
+        r = vk.vkAcquireNextImageKHR(vkdevice.device(), v.chain, IMAGE_WAIT, v.free_now, null, c)
+        at = (c as int[])[0..2][0]
+        free(c)
+        if r == vk.SUBOPTIMAL_KHR { v.stale = true }
+        if r == vk.SUCCESS || r == vk.SUBOPTIMAL_KHR { return at }
+        if r == vk.TIMEOUT || r == vk.NOT_READY { return NONE_NOW }
+        v.lost = true
+        if r != vk.ERROR_OUT_OF_DATE_KHR {
+            _n = no("vkpass: vkAcquireNextImageKHR failed (VkResult ${r}) on ${vkdevice.describe()}")
+            return FAILED
+        }
+        tries = tries + 1
+    }
+    return NONE_NOW
+}
+
+fn image_barrier(image: @keep ptr, from: int, to: int, reads: int, writes: int, before: int, after: int, given: bool = false) {
+    b = calloc(1, sizeof(VkImageMemoryBarrier)) as *VkImageMemoryBarrier
+    b.sType = vk.STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
+    b.srcAccessMask = reads
+    b.dstAccessMask = writes
+    b.oldLayout = from
+    b.newLayout = to
+    b.srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED
+    b.dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED
+    if given {
+        b.srcQueueFamilyIndex = vkdevice.graphics_family()
+        b.dstQueueFamilyIndex = FOREIGN
+    }
+    b.image = image
+    b.subresourceRange.aspectMask = vk.IMAGE_ASPECT_COLOR_BIT
+    b.subresourceRange.levelCount = 1
+    b.subresourceRange.layerCount = 1
+    vk.vkCmdPipelineBarrier(g_commands, before, after, 0, 0, null, 0, null, 1, b as ptr)
+    free(b as ptr)
+}
+
+// The view's picture onto `image`, w by h, turned over: its window's, to be
+// presented, or one it shares, given to whoever has the other end.
+fn record_onto(v: *VkView, image: @keep ptr, w: int, h: int) {
+    transfer = vk.PIPELINE_STAGE_TRANSFER_BIT
+    image_barrier(image, vk.IMAGE_LAYOUT_UNDEFINED, vk.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, vk.ACCESS_TRANSFER_WRITE_BIT, transfer, transfer)
+    // VkImageBlit: the layers and the two corners of what is read, then of
+    // what is written: aspect, level, first layer, layers, x0 y0 z0, x1 y1 z1.
+    blit = calloc(1, sizeof(VkImageBlit))
+    b = (blit as int[])[0..20]
+    b[0] = vk.IMAGE_ASPECT_COLOR_BIT
+    b[3] = 1
+    b[5] = v.target.h
+    b[7] = v.target.w
+    b[9] = 1
+    b[10] = vk.IMAGE_ASPECT_COLOR_BIT
+    b[13] = 1
+    b[17] = w
+    b[18] = h
+    b[19] = 1
+    vk.vkCmdBlitImage(g_commands, v.target.image, vk.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, vk.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, blit,
+                      vk.FILTER_NEAREST)
+    free(blit)
+    shares = v.ring != null
+    then = if shares { vk.IMAGE_LAYOUT_GENERAL } else { vk.IMAGE_LAYOUT_PRESENT_SRC_KHR }
+    image_barrier(image, vk.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, then, vk.ACCESS_TRANSFER_WRITE_BIT, 0, transfer,
+                  vk.PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, shares)
+}
+
+fn shown(v: *VkView, at: int) -> bool {
+    cells = calloc(3, 8)
+    h = (cells as ptr[])[0..3]
+    h[0] = v.chain
+    h[1] = (v.painted as ptr[])[0..v.count][at]
+    ((cells + 16) as int[])[0..2][0] = at
+    info = calloc(1, sizeof(VkPresentInfoKHR)) as *VkPresentInfoKHR
+    info.sType = vk.STRUCTURE_TYPE_PRESENT_INFO_KHR
+    info.waitSemaphoreCount = 1
+    info.pWaitSemaphores = cells + 8
+    info.swapchainCount = 1
+    info.pSwapchains = cells
+    info.pImageIndices = cells + 16
+    r = vk.vkQueuePresentKHR(vkdevice.present_queue(), info as ptr)
+    free(info as ptr)
+    free(cells)
+    if r == vk.SUCCESS || r == vk.SUBOPTIMAL_KHR {
+        if r == vk.SUBOPTIMAL_KHR { v.stale = true }
+        v.shown = v.shown + 1
+        return true
+    }
+    v.lost = true
+    // Its window changed under it: the next draw makes it anew.
+    if r == vk.ERROR_OUT_OF_DATE_KHR { return true }
+    return no("vkpass: vkQueuePresentKHR failed (VkResult ${r}) on ${vkdevice.describe()}")
+}

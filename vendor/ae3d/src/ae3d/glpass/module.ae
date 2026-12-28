@@ -50,6 +50,7 @@ exports (GlPass, pass_new, pass_free, pass_lost, pass_draw, pass_run, pass_set_f
 
 extern calloc(count: int, size: int) -> ptr
 extern free(p: ptr)
+extern memcpy(dst: ptr, src: ptr, n: long) -> ptr
 
 // A list the shader reads, as the texture OpenGL reads it from: `across`
 // texels of `lanes` floats a row, as ae3d.gpu's GLSL divides an index.
@@ -58,7 +59,9 @@ struct GlList {
     glsl: string     // and as the GLSL has it
     lanes: int       // 1 for a Floats, 4 for a Vec4s
     across: int
-    data: ptr        // the program's; read when it is sent
+    data: ptr        // the program's until it is sent, then `kept`
+    kept: ptr        // what was sent, for a context made again
+    room: int        // the floats `kept` has room for
     count: int
     waits: bool      // to be sent
     texture: int
@@ -146,6 +149,8 @@ pass_new(shader: @keep *GpuShader) -> *GlPass {
         l.lanes = if vec4s { 4 } else { 1 }
         l.across = if vec4s { VEC4S_ACROSS } else { FLOATS_ACROSS }
         l.data = gpu.buffers_data(shader, k)
+        l.kept = null
+        l.room = 0
         l.count = gpu.buffers_length(shader, k)
         l.waits = true
         l.texture = 0
@@ -170,6 +175,7 @@ pass_free(p: *GlPass) {
         l = list_at(p, k)
         l.name = ""
         l.glsl = ""
+        if l.kept != null { free(l.kept) }
         heap.free(l)
         k = k + 1
     }
@@ -179,7 +185,8 @@ pass_free(p: *GlPass) {
 }
 
 // Its context is gone, and what it had there with it: nothing is deleted, and
-// the next draw makes it all again in the context then current.
+// the next draw makes it all again in the context then current, its lists from
+// the pass's own copies.
 pass_lost(p: *GlPass) {
     p.program = 0
     p.vao = 0
@@ -437,6 +444,20 @@ fn give_values(p: *GlPass) {
     }
 }
 
+// The pass's own copy of what was just sent: the program may free its list now,
+// and a context made again needs it sent again.
+fn keep(l: *GlList, count: int) {
+    if l.data == l.kept { return }
+    floats = count * l.lanes
+    if floats > l.room {
+        if l.kept != null { free(l.kept) }
+        l.kept = calloc(floats, 4)
+        l.room = floats
+    }
+    if floats > 0 { _c = memcpy(l.kept, l.data, (floats as long) * 4) }
+    l.data = l.kept
+}
+
 // Each list on the unit of its own number, sent if it is new. The last row is
 // sent whole, its end zeros.
 fn give_lists(p: *GlPass) -> bool {
@@ -477,6 +498,7 @@ fn give_lists(p: *GlPass) -> bool {
                 glapi.glTexSubImage2D(t, 0, 0, whole, l.across, 1, format as uint32, glapi.FLOAT as uint32, line)
                 free(line)
             }
+            keep(l, count)
             l.waits = false
         }
         k = k + 1

@@ -1,0 +1,116 @@
+// How the system runs this process on a processor with fast and slow cores
+// (#1699). Windows 11 puts a process whose window is hidden or covered, or
+// that has none, on the slow cores after a while with no input, and a frame
+// timed there says nothing of the machine's speed: a hidden race took over 22
+// minutes in place of 12 with 16 fast threads idle.
+//
+// full_speed(true) tells Windows this process wants its speed whatever its
+// window does; engine.run asks for it as it starts (AE3D_POWER=system leaves
+// it to Windows). slow_core() says where the calling thread is running, which
+// the profiler counts. Elsewhere both answer that nothing is known.
+
+exports ( full_speed, slow_core, slow_cores )
+
+when target.os == "windows" {
+    extern GetCurrentProcess() -> ptr
+    extern SetProcessInformation(process: ptr, kind: int, info: ptr, size: int) -> int
+    extern GetCurrentProcessorNumberEx(out: ptr)
+    extern GetSystemCpuSetInformation(info: ptr, size: int, needed: ptr, process: ptr, flags: int) -> int
+}
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+
+// Processors told apart: a group of 64 each, four groups.
+const PROCESSORS_MOST = 256
+var g_read = false
+var g_slow: ptr = null      // int[PROCESSORS_MOST]: 1 for a processor of a slower core
+var g_slow_count = 0
+var g_number: ptr = null    // PROCESSOR_NUMBER
+
+// Whether the system took it. `on` false hands the choice back to it.
+full_speed(on: bool) -> bool {
+    when target.os == "windows" {
+        // PROCESS_POWER_THROTTLING_STATE: its version, which of the
+        // throttles this sets (1: execution speed), and to what (0: off).
+        // None set is the system's own choice.
+        state = calloc(3, 4)
+        words = (state as int[])[0..3]
+        words[0] = 1
+        words[1] = 0
+        if on { words[1] = 1 }
+        words[2] = 0
+        // ProcessPowerThrottling is 4.
+        done = SetProcessInformation(GetCurrentProcess(), 4, state, 12) != 0
+        free(state)
+        return done
+    } else {
+        return false
+    }
+}
+
+// Each processor's class read once: slow where its core is of a lower
+// efficiency class than the fastest there is.
+read_cores() {
+    if g_read { return }
+    g_read = true
+    g_slow = calloc(PROCESSORS_MOST, 4)
+    g_number = calloc(1, 4)
+    when target.os == "windows" {
+        needed = calloc(1, 4)
+        _none = GetSystemCpuSetInformation(null, 0, needed, GetCurrentProcess(), 0)
+        size = (needed as int[])[0..1][0]
+        if size > 0 {
+            info = calloc(size, 1)
+            if GetSystemCpuSetInformation(info, size, needed, GetCurrentProcess(), 0) != 0 {
+                b = (info as uint8[])[0..size]
+                // SYSTEM_CPU_SET_INFORMATION, each its own size long: the
+                // group at 12, the processor in it at 14, its core's
+                // efficiency class at 18, higher the faster.
+                pass = 0
+                fastest = 0
+                while pass < 2 {
+                    at = 0
+                    while at + 20 <= size {
+                        step = (b[at] as int) + (b[at + 1] as int) * 256
+                        if step < 20 { break }
+                        class = b[at + 18] as int
+                        if pass == 0 {
+                            if class > fastest { fastest = class }
+                        } else if class < fastest {
+                            n = ((b[at + 12] as int) + (b[at + 13] as int) * 256) * 64 + (b[at + 14] as int)
+                            if n < PROCESSORS_MOST {
+                                (g_slow as int[])[0..PROCESSORS_MOST][n] = 1
+                                g_slow_count = g_slow_count + 1
+                            }
+                        }
+                        at = at + step
+                    }
+                    pass = pass + 1
+                }
+            }
+            free(info)
+        }
+        free(needed)
+    }
+}
+
+// How many processors are a slower core's; 0 where all are alike, or where
+// the system does not say.
+slow_cores() -> int {
+    read_cores()
+    return g_slow_count
+}
+
+// Whether the calling thread is on a slower core now; false where there are
+// none.
+slow_core() -> bool {
+    if slow_cores() == 0 { return false }
+    when target.os == "windows" {
+        GetCurrentProcessorNumberEx(g_number)
+        b = (g_number as uint8[])[0..4]
+        n = ((b[0] as int) + (b[1] as int) * 256) * 64 + (b[2] as int)
+        return n < PROCESSORS_MOST && (g_slow as int[])[0..PROCESSORS_MOST][n] == 1
+    } else {
+        return false
+    }
+}

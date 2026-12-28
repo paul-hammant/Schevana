@@ -1,0 +1,630 @@
+// A frame's cost by system (#1182), as UE's stat groups and Unity's
+// profiler markers split it: named sections, each a span of code timed by
+// the monotonic clock while the profiler is on, summed over a frame; over
+// the run, each section's mean a frame, its worst frame and which frame
+// that was, and how many times a frame it ran. Off (the default), a
+// section costs a branch on a global and reads no clock.
+//
+//   AE3D_PROFILE=1           on from the engine's start, the table said as it shuts down
+//   AE3D_PROFILE_FROM=n      frames left out before the table counts (60: the loading's)
+//
+//   id = profiler.section("physics: world step")   // once; the same name gives the same id
+//   t = profiler.now()
+//   ...
+//   t = profiler.add(id, t)                         // the span since t into the section; the clock now
+//   profiler.frame_end()                            // the engine's: a frame's last thing
+//
+// The GPU's stages are sections too, `gpu: <stage>` (Vulkan, where the
+// device keeps time), each frame's from its timestamps, at the frame the CPU
+// recorded it in, so a worst frame is told apart as the CPU's or the GPU's.
+//
+// Sections nest: a section's time is the whole span it was given, so one
+// inside another is counted in both (the table says each by its own name).
+// Read and written on one thread: a span timed on a worker is not added
+// here.
+import std.string
+import std.os
+import std.sort
+import ae3d.power
+
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+
+exports (
+    section, on, set_on, now, add, add_span, add_spans, add_finished, frame_number, frame_ns, frame_end, hold_frame, reset, frames, sections, name, mean_ms,
+    worst_ms, worst_frame, watch_peak, peak_frame, peak_ns, peak_calls, over_budget, watch_samples, percentile_ns, WATCH_WINDOW,
+    set_budget, budget_frames, missed_frames, excess_ns,
+    calls_per_frame, total_seconds, say, SECTIONS_MOST, slow_frames,
+    keep_slowest, slowest, slowest_frame, slowest_ns, slowest_calls, SLOWEST_MOST
+)
+
+// The most sections: the engine's phases, its systems', a game's own.
+const SECTIONS_MOST = 96
+
+var g_on = false
+var g_count = 0
+var g_names: ptr = null            // string[SECTIONS_MOST], kept
+var g_frame: ptr = null            // long[]: this frame's nanoseconds
+var g_frame_calls: ptr = null      // int[]: and spans
+var g_total: ptr = null            // long[]: every counted frame's
+var g_calls: ptr = null            // long[]: and spans
+var g_worst: ptr = null            // long[]: the worst frame's
+var g_worst_at: ptr = null         // int[]: and which frame it was (frame_end's count)
+var g_held = false
+var g_frames = 0                   // frames ended
+var g_counted = 0                  // of them counted (past g_from)
+var g_from = 0
+var g_watch = 0 - 1
+var g_limit: long = 0
+var g_over = 0
+// Optional budgets for synchronous CPU sections. Allocate once when
+// requested. Delayed GPU work is attributed by add_finished separately.
+var g_budgets: ptr = null
+struct Budget {
+    limit: long
+    measured: int
+    missed: int
+    excess: long
+}
+
+var g_peak_frame = 0
+var g_peak_ns: ptr = null
+var g_peak_calls: ptr = null
+var g_discard_through = 0
+// Bounded history for the watched CPU section. Only queries sort a copy.
+// Keep the peak and over-budget count over the entire measured run.
+const WATCH_WINDOW = 4096
+var g_history: ptr = null
+var g_sorted: ptr = null
+var g_samples = 0
+var g_write = 0
+var g_dirty = false
+
+clear_samples() {
+    g_samples = 0
+    g_write = 0
+    g_dirty = false
+}
+
+watch_samples() -> int { return g_samples }
+
+// Nearest rank, in nanoseconds. No samples or an invalid rank gives zero.
+percentile_ns(percent: int) -> long {
+    if g_samples == 0 || percent < 1 || percent > 100 { return 0 }
+    sorted = (g_sorted as long[])[0..WATCH_WINDOW]
+    if g_dirty {
+        history = (g_history as long[])[0..WATCH_WINDOW]
+        i = 0
+        while i < g_samples {
+            sorted[i] = history[i]
+            i = i + 1
+        }
+        sort.longs(sorted[0..g_samples])
+        g_dirty = false
+    }
+    return sorted[(percent * g_samples - 1) / 100]
+}
+
+made() {
+    if g_names != null { return }
+    g_names = calloc(SECTIONS_MOST, 8)
+    g_frame = calloc(SECTIONS_MOST, 8)
+    g_frame_calls = calloc(SECTIONS_MOST, 4)
+    g_total = calloc(SECTIONS_MOST, 8)
+    g_calls = calloc(SECTIONS_MOST, 8)
+    g_worst = calloc(SECTIONS_MOST, 8)
+    g_worst_at = calloc(SECTIONS_MOST, 4)
+}
+
+// The section called `title`, made the first time it is asked for: its id.
+// Past SECTIONS_MOST, -1, which add ignores.
+section(title: string) -> int {
+    made()
+    names = (g_names as ptr[])[0..SECTIONS_MOST]
+    k = 0
+    while k < g_count {
+        if string.equals(name(k), title) == 1 { return k }
+        k = k + 1
+    }
+    if g_count >= SECTIONS_MOST { return 0 - 1 }
+    names[g_count] = string.keep(title)
+    g_count = g_count + 1
+    return g_count - 1
+}
+
+on() -> bool { return g_on }
+
+// On, counting from `from` frames on (the frames before are left out: a
+// scene's loading, its first uploads).
+set_on(enabled: bool, from: int) {
+    made()
+    g_on = enabled
+    g_from = from
+}
+
+// The clock when profiling, 0 when not: where a span starts.
+now() -> long {
+    if !g_on { return 0 }
+    return os.now_monotonic_ns()
+}
+
+// The span since `began` (now) added to section `id`; the clock now, the
+// next span's start.
+add(id: int, began: long) -> long {
+    if !g_on { return 0 }
+    t = os.now_monotonic_ns()
+    if id < 0 || id >= g_count { return t }
+    accumulate(id, t - began, 1)
+    return t
+}
+
+// `ns` nanoseconds timed elsewhere added to section `id` as one span.
+add_span(id: int, ns: long) {
+    add_spans(id, ns, 1)
+}
+
+// Publish summed CPU work on the caller after joining a parallel pass.
+// Keep the number of original spans, including those shorter than a tick.
+add_spans(id: int, ns: long, count: int) {
+    if !g_on || id < 0 || id >= g_count || count <= 0 { return }
+    accumulate(id, ns, count)
+}
+
+accumulate(id: int, ns: long, count: int) {
+    times = (g_frame as long[])[0..SECTIONS_MOST]
+    spans = (g_frame_calls as int[])[0..SECTIONS_MOST]
+    times[id] = times[id] + ns
+    spans[id] = spans[id] + count
+}
+
+// The frame being made now, as worst_frame counts them (1 on): a span timed
+// later than its frame (the GPU's, read back a frame or two on) is given it.
+frame_number() -> int {
+    if g_held { return 0 }
+    return g_frames + 1
+}
+
+// A paused agent can redraw the window many times without a simulation
+// frame. Mark those submissions with zero so delayed timings are ignored.
+// Earlier measured GPU frames can still finish while the agent is paused.
+hold_frame() { g_held = true }
+
+// `ns` nanoseconds of frame `frame` (frame_number when it was made), timed
+// after that frame ended: summed into the run and held against its worst as
+// that frame's, as frame_end does a frame's own. The GPU's stages (#1275),
+// which the device finishes a frame or two after the CPU recorded them.
+add_finished(id: int, ns: long, frame: int) {
+    if !g_on || id < 0 || id >= g_count || frame <= g_from || frame <= g_discard_through { return }
+    if frame == g_peak_frame {
+        peak_times = (g_peak_ns as long[])[0..SECTIONS_MOST]
+        peak_counts = (g_peak_calls as int[])[0..SECTIONS_MOST]
+        peak_times[id] = peak_times[id] + ns
+        peak_counts[id] = peak_counts[id] + 1
+    }
+    i = 0
+    while i < g_slow_count {
+        if (g_slow_frames as int[])[0..g_slow_most][i] == frame {
+            slow_ns = (g_slow_ns as long[])[0..g_slow_most * SECTIONS_MOST]
+            slow_calls = (g_slow_calls as int[])[0..g_slow_most * SECTIONS_MOST]
+            slow_ns[i * SECTIONS_MOST + id] = slow_ns[i * SECTIONS_MOST + id] + ns
+            slow_calls[i * SECTIONS_MOST + id] = slow_calls[i * SECTIONS_MOST + id] + 1
+        }
+        i = i + 1
+    }
+    totals = (g_total as long[])[0..SECTIONS_MOST]
+    counts = (g_calls as long[])[0..SECTIONS_MOST]
+    maxima = (g_worst as long[])[0..SECTIONS_MOST]
+    totals[id] = totals[id] + ns
+    counts[id] = counts[id] + 1
+    if ns > maxima[id] {
+        maxima[id] = ns
+        (g_worst_at as int[])[0..SECTIONS_MOST][id] = frame
+    }
+}
+
+// --- the slowest frames, whole (#1695) ----------------------------------------------------------------------------
+
+// The most frames kept whole.
+const SLOWEST_MOST = 256
+
+var g_slow_core = 0                // the measured frames that ended on a slow core (slow_frames)
+var g_slow_most = 0                // the slowest frames kept, by the watched section; 0: none
+var g_slow_count = 0
+var g_slow_frames: ptr = null      // int[g_slow_most]: their numbers
+var g_slow_ns: ptr = null          // long[g_slow_most * SECTIONS_MOST]
+var g_slow_calls: ptr = null       // int[g_slow_most * SECTIONS_MOST]
+var g_slow_least = 0               // the row of the fastest of them, the next to go
+
+// The `count` slowest frames by the watched section (watch_peak) kept with
+// every section's time and calls, from here on: a 1 percent low is many
+// frames, and each section's own worst falls in a different one. 0 keeps
+// none. Said by say(), the slowest first.
+keep_slowest(count: int) {
+    made()
+    n = count
+    if n < 0 { n = 0 }
+    if n > SLOWEST_MOST { n = SLOWEST_MOST }
+    if g_slow_frames != null {
+        free(g_slow_frames)
+        free(g_slow_ns)
+        free(g_slow_calls)
+        g_slow_frames = null
+        g_slow_ns = null
+        g_slow_calls = null
+    }
+    g_slow_most = n
+    g_slow_count = 0
+    g_slow_least = 0
+    if n == 0 { return }
+    g_slow_frames = calloc(n, 4)
+    g_slow_ns = calloc(n * SECTIONS_MOST, 8)
+    g_slow_calls = calloc(n * SECTIONS_MOST, 4)
+}
+
+// The frame ending, kept if it is among the slowest: in a free row, or in
+// the fastest kept one's place when it is slower. Ties keep the first.
+slow_take() {
+    ns = (g_slow_ns as long[])[0..g_slow_most * SECTIONS_MOST]
+    calls = (g_slow_calls as int[])[0..g_slow_most * SECTIONS_MOST]
+    numbers = (g_slow_frames as int[])[0..g_slow_most]
+    fr = (g_frame as long[])[0..SECTIONS_MOST]
+    fc = (g_frame_calls as int[])[0..SECTIONS_MOST]
+    row = g_slow_count
+    if row == g_slow_most {
+        row = g_slow_least
+        if fr[g_watch] <= ns[row * SECTIONS_MOST + g_watch] { return }
+    } else {
+        g_slow_count = g_slow_count + 1
+    }
+    numbers[row] = g_frames
+    k = 0
+    while k < SECTIONS_MOST {
+        ns[row * SECTIONS_MOST + k] = fr[k]
+        calls[row * SECTIONS_MOST + k] = fc[k]
+        k = k + 1
+    }
+    g_slow_least = 0
+    i = 1
+    while i < g_slow_count {
+        if ns[i * SECTIONS_MOST + g_watch] < ns[g_slow_least * SECTIONS_MOST + g_watch] { g_slow_least = i }
+        i = i + 1
+    }
+}
+
+// The frames kept, and the row of the `rank`th slowest (0 the slowest; the
+// earlier of two as slow first), -1 past them.
+slowest() -> int { return g_slow_count }
+fn slow_row(rank: int) -> int {
+    if rank < 0 || rank >= g_slow_count || g_watch < 0 { return 0 - 1 }
+    ns = (g_slow_ns as long[])[0..g_slow_most * SECTIONS_MOST]
+    numbers = (g_slow_frames as int[])[0..g_slow_most]
+    i = 0
+    while i < g_slow_count {
+        mine = ns[i * SECTIONS_MOST + g_watch]
+        ahead = 0
+        j = 0
+        while j < g_slow_count {
+            other = ns[j * SECTIONS_MOST + g_watch]
+            if other > mine || (other == mine && numbers[j] < numbers[i]) { ahead = ahead + 1 }
+            j = j + 1
+        }
+        if ahead == rank { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// The `rank`th slowest frame's number, and section `id`'s nanoseconds and
+// calls in it; 0 past the frames kept.
+slowest_frame(rank: int) -> int {
+    row = slow_row(rank)
+    if row < 0 { return 0 }
+    return (g_slow_frames as int[])[0..g_slow_most][row]
+}
+slowest_ns(rank: int, id: int) -> long {
+    row = slow_row(rank)
+    if row < 0 || id < 0 || id >= g_count { return 0 }
+    return (g_slow_ns as long[])[0..g_slow_most * SECTIONS_MOST][row * SECTIONS_MOST + id]
+}
+slowest_calls(rank: int, id: int) -> int {
+    row = slow_row(rank)
+    if row < 0 || id < 0 || id >= g_count { return 0 }
+    return (g_slow_calls as int[])[0..g_slow_most * SECTIONS_MOST][row * SECTIONS_MOST + id]
+}
+
+// A section is said in a slow frame where it took SLOW_SAID nanoseconds or
+// more, or where most frames do not run it at all.
+const SLOW_SAID = 50000
+const SLOW_RARE = 0.5
+
+say_slowest() {
+    rank = 0
+    while rank < g_slow_count {
+        println("slow ${rank + 1} frame=${slowest_frame(rank)} ${name(g_watch)}=${(slowest_ns(rank, g_watch) as float) / 1000000.0} mean=${mean_ms(g_watch)}")
+        // What stands out most over its own mean first.
+        said = calloc(SECTIONS_MOST, 4)
+        done = (said as int[])[0..SECTIONS_MOST]
+        while true {
+            best = 0 - 1
+            most = 0.0
+            k = 0
+            while k < g_count {
+                ns = slowest_ns(rank, k)
+                if done[k] == 0 && slowest_calls(rank, k) > 0 && (ns >= SLOW_SAID || calls_per_frame(k) < SLOW_RARE) {
+                    over = (ns as float) / 1000000.0 - mean_ms(k)
+                    if best < 0 || over > most {
+                        best = k
+                        most = over
+                    }
+                }
+                k = k + 1
+            }
+            if best < 0 { break }
+            done[best] = 1
+            println("slow ${rank + 1} ${name(best)}: ms=${(slowest_ns(rank, best) as float) / 1000000.0} mean=${mean_ms(best)} over=${most} calls=${slowest_calls(rank, best)}")
+        }
+        free(said)
+        rank = rank + 1
+    }
+}
+
+// Section `id`'s nanoseconds so far this frame: a section made of others
+// (one less another) is added from them before the frame ends.
+frame_ns(id: int) -> long {
+    if !g_on || id < 0 || id >= g_count { return 0 }
+    return (g_frame as long[])[0..SECTIONS_MOST][id]
+}
+
+// Retain one complete frame, selected by a synchronous section. A
+// negative id stops recording. Ties keep the first peak. A nonpositive
+// budget disables the overrun counter without disabling capture.
+watch_peak(id: int, budget_ns: long) {
+    g_watch = 0 - 1
+    g_peak_frame = 0
+    g_over = 0
+    g_limit = budget_ns
+    g_slow_count = 0
+    g_slow_least = 0
+    clear_samples()
+    if id < 0 || id >= g_count { return }
+    if g_peak_ns == null {
+        g_peak_ns = calloc(SECTIONS_MOST, 8)
+        g_peak_calls = calloc(SECTIONS_MOST, 4)
+        g_history = calloc(WATCH_WINDOW, 8)
+        g_sorted = calloc(WATCH_WINDOW, 8)
+    }
+    g_watch = id
+}
+
+// A new limit starts a new interval for this section alone. A zero
+// limit disables the budget. Preserve counts on an identical request.
+set_budget(id: int, ns: long) -> bool {
+    if id < 0 || id >= g_count || ns < 0 { return false }
+    if g_budgets == null {
+        if ns == 0 { return true }
+        g_budgets = calloc(SECTIONS_MOST, sizeof(Budget))
+        if g_budgets == null { return false }
+    }
+    budgets = (g_budgets as Budget[])[0..SECTIONS_MOST]
+    if budgets[id].limit != ns {
+        budgets[id] = Budget { limit: ns, measured: 0, missed: 0, excess: 0 }
+    }
+    return true
+}
+
+budget_frames(id: int) -> int {
+    if id < 0 || id >= g_count || g_budgets == null { return 0 }
+    return (g_budgets as Budget[])[0..SECTIONS_MOST][id].measured
+}
+
+missed_frames(id: int) -> int {
+    if id < 0 || id >= g_count || g_budgets == null { return 0 }
+    return (g_budgets as Budget[])[0..SECTIONS_MOST][id].missed
+}
+
+excess_ns(id: int) -> long {
+    if id < 0 || id >= g_count || g_budgets == null { return 0 }
+    return (g_budgets as Budget[])[0..SECTIONS_MOST][id].excess
+}
+
+peak_frame() -> int { return g_peak_frame }
+over_budget() -> int { return g_over }
+
+peak_ns(id: int) -> long {
+    if g_peak_frame == 0 || id < 0 || id >= g_count { return 0 }
+    return (g_peak_ns as long[])[0..SECTIONS_MOST][id]
+}
+
+peak_calls(id: int) -> int {
+    if g_peak_frame == 0 || id < 0 || id >= g_count { return 0 }
+    return (g_peak_calls as int[])[0..SECTIONS_MOST][id]
+}
+
+// A frame ended: each section's frame summed into the run, its worst kept,
+// and the frame's started again.
+frame_end() {
+    if g_held {
+        g_held = false
+        if g_names != null {
+            times = (g_frame as long[])[0..SECTIONS_MOST]
+            spans = (g_frame_calls as int[])[0..SECTIONS_MOST]
+            k = 0
+            while k < g_count {
+                times[k] = 0
+                spans[k] = 0
+                k = k + 1
+            }
+        }
+        return
+    }
+    if !g_on { return }
+    g_frames = g_frames + 1
+    fr = (g_frame as long[])[0..SECTIONS_MOST]
+    fc = (g_frame_calls as int[])[0..SECTIONS_MOST]
+    counting = g_frames > g_from
+    if counting {
+        g_counted = g_counted + 1
+        if power.slow_core() { g_slow_core = g_slow_core + 1 }
+        if g_watch >= 0 && fc[g_watch] > 0 {
+            (g_history as long[])[0..WATCH_WINDOW][g_write] = fr[g_watch]
+            g_write = (g_write + 1) % WATCH_WINDOW
+            if g_samples < WATCH_WINDOW { g_samples = g_samples + 1 }
+            g_dirty = true
+            if g_limit > 0 && fr[g_watch] > g_limit { g_over = g_over + 1 }
+            if g_slow_most > 0 { slow_take() }
+            if g_peak_frame == 0 || fr[g_watch] > peak_ns(g_watch) {
+                g_peak_frame = g_frames
+                peak_times = (g_peak_ns as long[])[0..SECTIONS_MOST]
+                peak_counts = (g_peak_calls as int[])[0..SECTIONS_MOST]
+                k = 0
+                while k < g_count {
+                    peak_times[k] = fr[k]
+                    peak_counts[k] = fc[k]
+                    k = k + 1
+                }
+            }
+        }
+    }
+    totals = (g_total as long[])[0..SECTIONS_MOST]
+    counts = (g_calls as long[])[0..SECTIONS_MOST]
+    maxima = (g_worst as long[])[0..SECTIONS_MOST]
+    peak_frames = (g_worst_at as int[])[0..SECTIONS_MOST]
+    k = 0
+    while k < g_count {
+        if counting {
+            // Sum spans first. A request that did no work has no
+            // sample, so sporadic systems retain a meaningful denominator.
+            if g_budgets != null && fc[k] > 0 {
+                rows = (g_budgets as Budget[])[0..SECTIONS_MOST]
+                if rows[k].limit > 0 {
+                    rows[k].measured = rows[k].measured + 1
+                    if fr[k] > rows[k].limit {
+                        rows[k].missed = rows[k].missed + 1
+                        rows[k].excess = rows[k].excess + (fr[k] - rows[k].limit)
+                    }
+                }
+            }
+            totals[k] = totals[k] + fr[k]
+            counts[k] = counts[k] + (fc[k] as long)
+            if fr[k] > maxima[k] {
+                maxima[k] = fr[k]
+                peak_frames[k] = g_frames
+            }
+        }
+        fr[k] = 0
+        fc[k] = 0
+        k = k + 1
+    }
+}
+
+// Every section's run counted again from nothing.
+reset() {
+    g_slow_core = 0
+    if g_names == null { return }
+    times = (g_frame as long[])[0..SECTIONS_MOST]
+    spans = (g_frame_calls as int[])[0..SECTIONS_MOST]
+    totals = (g_total as long[])[0..SECTIONS_MOST]
+    counts = (g_calls as long[])[0..SECTIONS_MOST]
+    maxima = (g_worst as long[])[0..SECTIONS_MOST]
+    peak_frames = (g_worst_at as int[])[0..SECTIONS_MOST]
+    k = 0
+    while k < g_count {
+        times[k] = 0
+        spans[k] = 0
+        totals[k] = 0
+        counts[k] = 0
+        maxima[k] = 0
+        peak_frames[k] = 0
+        if g_budgets != null {
+            rows = (g_budgets as Budget[])[0..SECTIONS_MOST]
+            rows[k].measured = 0
+            rows[k].missed = 0
+            rows[k].excess = 0
+        }
+        k = k + 1
+    }
+    g_counted = 0
+    clear_samples()
+    g_peak_frame = 0
+    g_over = 0
+    g_slow_count = 0
+    g_slow_least = 0
+    // A delayed GPU read from the previous interval must not enter this one.
+    g_discard_through = g_frames
+}
+
+frames() -> int { return g_counted }
+
+// Of those, the ones that ended with the main thread on a slow core
+// (ae3d.power): their times are that core's, not the machine's (#1699).
+slow_frames() -> int { return g_slow_core }
+sections() -> int { return g_count }
+
+name(id: int) -> string {
+    if id < 0 || id >= g_count { return "" }
+    text, _why = string.from_ptr((g_names as ptr[])[0..SECTIONS_MOST][id])
+    return text
+}
+
+total_seconds(id: int) -> float {
+    if id < 0 || id >= g_count { return 0.0 }
+    return ((g_total as long[])[0..SECTIONS_MOST][id] as float) * 0.000000001
+}
+
+mean_ms(id: int) -> float {
+    if id < 0 || id >= g_count || g_counted <= 0 { return 0.0 }
+    return ((g_total as long[])[0..SECTIONS_MOST][id] as float) * 0.000001 / (g_counted as float)
+}
+
+worst_ms(id: int) -> float {
+    if id < 0 || id >= g_count { return 0.0 }
+    return ((g_worst as long[])[0..SECTIONS_MOST][id] as float) * 0.000001
+}
+
+// The frame (counted from the first ended, 1 on) section `id` was worst in.
+worst_frame(id: int) -> int {
+    if id < 0 || id >= g_count { return 0 }
+    return (g_worst_at as int[])[0..SECTIONS_MOST][id]
+}
+
+calls_per_frame(id: int) -> float {
+    if id < 0 || id >= g_count || g_counted <= 0 { return 0.0 }
+    return ((g_calls as long[])[0..SECTIONS_MOST][id] as float) / (g_counted as float)
+}
+
+// The table, one section a line in the order they were made: its mean
+// milliseconds a frame, its worst frame's and which frame, its spans a
+// frame. Machine-readable: `profile <name>: mean=<ms> worst=<ms> at=<frame> calls=<n>`.
+say() {
+    if !g_on || g_counted <= 0 { return }
+    println("profile frames=${g_counted} (from frame ${g_from + 1})")
+    if power.slow_cores() > 0 { println("profile slow core: frames=${g_slow_core} of ${g_counted}") }
+    k = 0
+    while k < g_count {
+        println("profile ${name(k)}: mean=${mean_ms(k)} worst=${worst_ms(k)} at=${worst_frame(k)} calls=${calls_per_frame(k)}")
+        k = k + 1
+    }
+    if g_budgets != null {
+        rows = (g_budgets as Budget[])[0..SECTIONS_MOST]
+        k = 0
+        while k < g_count {
+            if rows[k].limit > 0 {
+                println("budget ${name(k)}: limit_ns=${rows[k].limit} frames=${rows[k].measured} missed=${rows[k].missed} excess_ns=${rows[k].excess}")
+            }
+            k = k + 1
+        }
+    }
+    if g_watch < 0 { return }
+    if g_samples > 0 {
+        println("percentiles samples=${g_samples} p50_ns=${percentile_ns(50)} p95_ns=${percentile_ns(95)} p99_ns=${percentile_ns(99)}")
+    }
+    println("peak watch=${name(g_watch)} frame=${g_peak_frame} budget_ns=${g_limit} over=${g_over}")
+    k = 0
+    while k < g_count {
+        if peak_calls(k) > 0 {
+            println("peak ${name(k)}: ns=${peak_ns(k)} calls=${peak_calls(k)}")
+        }
+        k = k + 1
+    }
+    say_slowest()
+}
