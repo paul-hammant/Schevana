@@ -2,7 +2,7 @@
 // compute shader; beside a view there is none, so this is a pixel shader whose
 // picture is the next flock: a bird a row, eight numbers across.
 
-exports (steering_shader, Steering, steering_pass, step_there, step_failed)
+exports (steering_shader, Steering, steering_pass, steering_in, step_there, step_failed)
 
 import ae3d.gpu
 import ae3d.gpu (GpuShader)
@@ -12,7 +12,7 @@ import boids3d.boids3d
 import std.heap
 import std.mem
 import sch_core (Plist)
-import sch_gpu (GpuView, gpu_pass, pass_run, gpu_buffer, gpu_failed)
+import sch_gpu (GpuView, gpu_pass, pass_run, pass_goes_with, gpu_buffer, gpu_failed)
 import sch_shade (Held, held, numbers_held)
 
 // a bird's numbers, as boids3d.words
@@ -47,6 +47,9 @@ steering_pass() -> *Steering {
                                       0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     return s
 }
+
+// The view that it steps in, each time.
+steering_in(s: *Steering, v: *GpuView) { pass_goes_with(s.pass, v) }
 
 // Why it can't, or "".
 step_failed(s: *Steering) -> string { return gpu_failed(s.pass) }

@@ -7,6 +7,9 @@
 // halves of our digits, so a byte may be a little off. steer is no paint but a
 // step of Boids 3D's flock, whose numbers are held to the crew's. Its last line is "same",
 // "differs" or "no GPU".
+//
+// It compares twice: between them the toolkit gives up the view's OpenGL and
+// makes it anew, and nothing of the old one is any good.
 import std.heap
 import std.os
 import std.string
@@ -17,16 +20,16 @@ import boids3d.boids3d
 import boids3d.evening
 import boids3d.evening_shader (evening_shader)
 import boids3d.flight
-import boids3d.steering_shader (Steering, steering_pass, step_there, step_failed)
+import boids3d.steering_shader (Steering, steering_pass, steering_in, step_there, step_failed)
 import prism_relay.glass_shader (glass_shader)
 import prism_relay.prism_glass
 import prism_relay.prism_relay
 import rings.rings_shader (*)
-import sch_core (seed_random, random_float)
+import sch_core (seed_random, random_float, floats)
 import sch_gpu (*)
 import sch_shade (held, words_held, numbers_held)
 import ui
-import ui (window, vstack)
+import ui (window, vstack, Widget)
 
 // How far a byte may be off, and how many of a thousand pixels may be further:
 // where a paint changes at once, a rounding is another cell.
@@ -182,57 +185,83 @@ compare(v: *GpuView, c: *Case) -> bool {
     return seen.len == COLORS && odd * 1000 <= ODD * asked
 }
 
+// GTK's own words, as aether-ui has none for this
+extern aether_ui_get_widget(handle: Widget) -> ptr
+extern gtk_widget_set_visible(widget: ptr, on: int)
+extern gtk_widget_unrealize(widget: ptr)
+
+// Has the toolkit give up the view's OpenGL and make it anew.
+made_anew(v: *GpuView) {
+    seen = aether_ui_get_widget(gpu_widget(v))
+    gtk_widget_set_visible(seen, 0)
+    gtk_widget_unrealize(seen)
+    gtk_widget_set_visible(seen, 1)
+}
+
 main() {
     name = if os.args_count() > 1 { os.args_get(1) } else { "rings" }
     window("gpu", W, H) {
-        vstack(0) {
+        column = vstack(0) {
             if !gpu_here() {
                 println("no GPU")
                 exit(0)
             }
-            c = match name {
-                "glass" -> glass_case()
-                "evening" -> evening_case()
-                _ -> rings_case()
-            }
-            v = gpu_view(c.shader)
-            for (i = 0; i < c.names.len; i++) { gpu_buffer(v, c.names[i], c.lists[i]) }
-            let step: *Step = null
-            if name == "steer" {
-                // (a pass runs while a view is drawn: any view)
-                step = step_case()
-                before_each(v) callback {
-                    if !step.ran {
-                        step.next = step_there(step.by, step.birds, boids3d.default_rules(), 0.7)
-                        step.ran = step.next.len > 0
-                    }
+        }
+        c = match name {
+            "glass" -> glass_case()
+            "evening" -> evening_case()
+            _ -> rings_case()
+        }
+        v = gpu_view(column as int, c.shader)
+        for (i = 0; i < c.names.len; i++) { gpu_buffer(v, c.names[i], c.lists[i]) }
+        let step: *Step = null
+        if name == "steer" {
+            // (a pass runs while a view is drawn: any view)
+            step = step_case()
+            steering_in(step.by, v)
+            before_each(v) callback {
+                if !step.ran {
+                    step.next = step_there(step.by, step.birds, boids3d.default_rules(), 0.7)
+                    step.ran = step.next.len > 0
                 }
             }
-            ui.style_weight(gpu_widget(v), 1)
-            _k = ui.timer(120) callback {
-                if gpu_failed(v) != "" {
-                    println("${gpu_failed(v)}\ndiffers")
+        }
+        ui.style_weight(gpu_widget(v), 1)
+        look = heap.new(Look)
+        look.until = 2
+        _k = ui.timer(120) callback {
+            if gpu_failed(v) != "" {
+                println("${gpu_failed(v)}\ndiffers")
+                exit(1)
+            }
+            if step != null && step_failed(step.by) != "" {
+                println("${step_failed(step.by)}\ndiffers")
+                exit(1)
+            }
+            if gpu_drawn(v) > look.until && (step == null || step.ran) {
+                // what the Pipeline shows of a paint: the shader's own text
+                if string.contains(gpu_source(v), "void main") != 1 {
+                    println("the shader has no text to show\ndiffers")
                     exit(1)
                 }
-                if step != null && step_failed(step.by) != "" {
-                    println("${step_failed(step.by)}\ndiffers")
-                    exit(1)
+                good = if step != null { step_same(step) } else { compare(v, c) }
+                if !good || look.again {
+                    println(if good { "same" } else { "differs" })
+                    exit(if good { 0 } else { 1 })
                 }
-                if step != null && step.ran && gpu_drawn(v) > 2 {
-                    println(if step_same(step) { "same" } else { "differs" })
-                    exit(0)
+                look.again = true
+                look.until = gpu_drawn(v) + 2
+                if step != null {
+                    // on from there: the first answer again would be wrong
+                    step.birds = floats(step.next)
+                    step.ran = false
                 }
-                if step == null && gpu_drawn(v) > 2 {
-                    // what the Pipeline shows of a paint: the shader's own text
-                    if string.contains(gpu_source(v), "void main") != 1 {
-                        println("the shader has no text to show\ndiffers")
-                        exit(1)
-                    }
-                    println(if compare(v, c) { "same" } else { "differs" })
-                    exit(0)
-                }
-                gpu_draw(v)
+                made_anew(v)
             }
+            gpu_draw(v)
         }
     }
 }
+
+// How many drawings to wait for, and whether this is the second look.
+struct Look { until: int, again: bool }

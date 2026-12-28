@@ -1,10 +1,9 @@
 # What the port ran into, and is still open
 
-For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself, and
-again on 2026-12-27: Aether's with 0.1039.0, which has none of the bugs that
-were here before, and ae3d's at `215d863`. What aether-ui lacks was looked for
-in its API at `5575413`. What has been fixed is taken out: the history of this
-file has it.
+For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself:
+Aether's on 2026-12-27 with 0.1039.0, and ae3d's on 2026-12-28 at `bd4d3e6`.
+What aether-ui lacks was looked for in its API at `5575413`. What has been fixed
+is taken out: the history of this file has it.
 
 ## Aether: bugs
 
@@ -59,8 +58,11 @@ what the GPU draws is what the same functions compute here, to one part in 255.
 - **A kernel can't run beside a `gpuview`.** `gpu.kernel` is written out for
   Vulkan only ("OpenGL 4.1 has no compute"), and aether-ui's view is OpenGL 4.1.
   So Boids 3D's step is a pixel shader that paints the next flock into a
-  picture of floats, which is read back (`sch_gpu.pass_run`). A view that asked for OpenGL 4.3, and
-  a kernel written for it, would do on Linux and Windows.
-- **A list of ints can't be read on OpenGL.** An `Ints` that a pixel shader
-  captures is written as `cells[i]` on a `sampler2D`, which is no GLSL, and no
-  error is given. `Floats` are right. `sch_shade` sends an int as two floats.
+  picture of floats, which is read back (`glpass.pass_run`). A view that asked
+  for OpenGL 4.3, and a kernel written for it, would do on Linux and Windows.
+- **A list of ints can't be read on OpenGL**, and is refused with an error that
+  says so. A texture of ints (`isampler2D`) would hold one. `sch_shade` sends an
+  int as two floats.
+- **After `glpass.pass_lost` a list is read again from where it was**, though
+  `pass_set_floats` says that its memory may be freed once it is drawn. The
+  lists here are kept as long as their passes. A fix is being written there.

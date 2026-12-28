@@ -26,6 +26,7 @@ From the bottom of the pyramid up:
   our digits, and one pixel in a hundred by more, where a paint changes at once.
   A step of Boids 3D's flock is held to the threads' the same way, number by
   number.
+  It looks twice, as the toolkit may make a view's OpenGL anew while it runs.
   Where there is no GPU it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
   each with a desktop of its own, and one of an app that runs alone, side by

@@ -22,7 +22,7 @@ import boids3d.boids3d
 import boids3d.flight
 import boids3d.evening
 import boids3d.evening_shader (evening_shader)
-import boids3d.steering_shader (Steering, steering_pass, step_there, step_failed)
+import boids3d.steering_shader (Steering, steering_pass, steering_in, step_there, step_failed)
 import ae3d.gpu
 import sch_gpu (gpu_size, gpu_buffer)
 import sch_paint (*)
@@ -289,6 +289,7 @@ open(p: *Pane) {
                       font("ui-small"))
         }
         f.under = u
+        if !paints_here(u) { steering_in(f.steering, u.view) }
         paint_given(u) callback |k: float| { give(f, u, k) }
         each_frame() callback { if !f.on_timer { fly(f) } }
         each(15) callback { if f.on_timer { fly(f) } }

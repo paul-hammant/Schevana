@@ -1,6 +1,6 @@
 // sch_gpu: a shader over a box of a window, drawn by the GPU. The shader is
-// Aether's own code in a quote, which ae3d.gpu writes out in OpenGL's language,
-// and aether-ui's gpuview is where it shows. It has no paints of its own.
+// Aether's own code in a quote, which ae3d.glpass draws with OpenGL, and
+// aether-ui's gpuview is where it shows. It has no paints of its own.
 //
 //   if gpu_here() {
 //       v = gpu_view(column, rings_shader())
@@ -11,235 +11,35 @@
 // A list that the shader reads is a Floats that it captures; gpu_buffer gives
 // it what it holds now.
 //
-// Where there is no GPU, no OpenGL or no shader that it takes, gpu_failed says
+// Where there is no GPU, no OpenGL or a shader that it can't take, gpu_failed says
 // what is wrong, and the program paints on the CPU as if this weren't here.
 
 exports (
-    gpu_buffer, gpu_pass, pass_run, passes_run, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size, gpu_source)
+    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_id, gpu_size, gpu_source)
 
 import std.heap
-import std.mem
-import std.string
 import ui
 import ui (Widget)
 import ae3d.gpu
 import ae3d.gpu (GpuShader)
+import ae3d.glapi
+import ae3d.glpass
+import ae3d.glpass (GlPass)
 import ae3d.shaderlib (Floats)
-import sch_shade (lists_of)
-
-// A buffer as OpenGL 4.1 has it, a texture ACROSS floats wide: its number and
-// place, and what is still to be sent.
-struct List { name: string, texture: int, place: int, data: ptr, count: int, waits: bool }
 
 struct GpuView {
-    id: int
+    id: int             // the gpuview's, or -1 for a pass
     shader: *GpuShader
+    pass: *GlPass
+    with_it: ptr[]      // the passes that run while it is drawn
     before: fn
     has_before: bool
-    program: int        // 0 until it is made
-    block: ptr          // the values of the shader, as it would read them
-    places: int[]       // where each goes in the program
-    lists: List[]       // the buffers it reads
-    failed: string
-    drawn: int
     w: int              // its size, in the screen's own pixels
     h: int
-    frame: int          // a pass's own frame and the texture it paints into,
-    target: int         // which is so many numbers across and down
-    tw: int
-    th: int
 }
 
-// ---- OpenGL, looked up when it is first called, so that a machine without it
-// can still run the program
-
-extern malloc(size: int) -> ptr
-extern calloc(count: int, size: int) -> ptr
-extern free(p: ptr)
-extern dlopen(path: ptr, flags: int) -> ptr
-extern dlsym(handle: ptr, name: string) -> ptr
-extern aether_string_data(s: string) -> ptr @c_import
-
-const RTLD_LAZY: int = 1
-var library: ptr = null
-
-entry(name: string) -> ptr {
-    found = dlsym(null, name)
-    if found != null { return found }
-    if library == null {
-        library = dlopen(aether_string_data("libGL.so.1"), RTLD_LAZY)
-        if library == null { return null }
-    }
-    return dlsym(library, name)
-}
-
-const VERTEX: int = 0x8B31
-const FRAGMENT: int = 0x8B30
-const COMPILED: int = 0x8B81
-const LINKED: int = 0x8B82
-const TRIANGLES: int = 4
-const TEXTURE_2D: int = 0x0DE1
-const TEXTURE0: int = 0x84C0
-const R32F: int = 0x822E
-const RED: int = 0x1903
-const FLOAT: int = 0x1406
-const NEAREST: int = 0x2600
-const MIN_FILTER: int = 0x2801
-const MAG_FILTER: int = 0x2800
-// how wide ae3d.gpu has such a texture
-const ACROSS: int = 4096
-
-// One triangle that covers the view, with no buffers to make: the corners come
-// from their numbers.
-const CORNERS: string = "#version 410 core\nout vec2 uv;\nvoid main() {\n    uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n}\n"
-
-// Compiles one half of a program: its number, or 0 and what is wrong.
-half(kind: int, text: string) -> (int, string) {
-    create = entry("glCreateShader") as fn(int) -> int
-    source = entry("glShaderSource") as fn(int, int, ptr, ptr)
-    compile = entry("glCompileShader") as fn(int)
-    ask = entry("glGetShaderiv") as fn(int, int, ptr)
-    log = entry("glGetShaderInfoLog") as fn(int, int, ptr, ptr)
-    s = create(kind)
-    at = malloc(8)
-    mem.set_ptr(at, 0, aether_string_data(text))
-    source(s, 1, at, null)
-    free(at)
-    compile(s)
-    ok = malloc(4)
-    ask(s, COMPILED, ok)
-    good = mem.get_int(ok, 0)
-    free(ok)
-    if good != 0 { return (s, "") }
-    said = calloc(1, 2048)
-    log(s, 2047, null, said)
-    why, _bad = string.from_ptr(said)
-    free(said)
-    return (0, "the shader isn't taken: ${why}")
-}
-
-// The shader as the GPU is given it: the text that ae3d writes of the quote.
+// The shader's text, as the GPU has it.
 gpu_source(v: *GpuView) -> string { return gpu.emit_glsl(v.shader, gpu.GL) }
-
-make_program(v: *GpuView) {
-    if entry("glCreateShader") == null || entry("glGenVertexArrays") == null {
-        v.failed = "there is no OpenGL"
-        return
-    }
-    text = gpu.emit_glsl(v.shader, gpu.GL)
-    if text == "" {
-        v.failed = gpu.last_error()
-        return
-    }
-    top, bad = half(VERTEX, CORNERS)
-    bottom, worse = half(FRAGMENT, text)
-    if top == 0 || bottom == 0 {
-        v.failed = "${bad}${worse}"
-        return
-    }
-    create = entry("glCreateProgram") as fn() -> int
-    attach = entry("glAttachShader") as fn(int, int)
-    link = entry("glLinkProgram") as fn(int)
-    ask = entry("glGetProgramiv") as fn(int, int, ptr)
-    program = create()
-    attach(program, top)
-    attach(program, bottom)
-    link(program)
-    ok = malloc(4)
-    ask(program, LINKED, ok)
-    if mem.get_int(ok, 0) == 0 { v.failed = "the shader doesn't link" }
-    // the core profile draws nothing without one of these, though it is empty
-    arrays = entry("glGenVertexArrays") as fn(int, ptr)
-    bind = entry("glBindVertexArray") as fn(int)
-    arrays(1, ok)
-    bind(mem.get_int(ok, 0))
-    free(ok)
-    place = entry("glGetUniformLocation") as fn(int, ptr) -> int
-    v.places = make([]int, 0)
-    for (i = 0; i < gpu.uniforms_count(v.shader); i++) {
-        v.places.push(place(program, aether_string_data(gpu.uniforms_name(v.shader, i))))
-    }
-    for (i = 0; i < v.lists.len; i++) {
-        l = v.lists[i]
-        l.place = place(program, aether_string_data(l.name))
-        l.texture = new_texture()
-        v.lists[i] = l
-    }
-    v.block = calloc(1, imax(16, gpu.params_size(v.shader)))
-    if v.failed == "" { v.program = program }
-}
-
-new_texture() -> int {
-    names = entry("glGenTextures") as fn(int, ptr)
-    bind = entry("glBindTexture") as fn(int, int)
-    set = entry("glTexParameteri") as fn(int, int, int)
-    at = malloc(4)
-    names(1, at)
-    n = mem.get_int(at, 0)
-    free(at)
-    bind(TEXTURE_2D, n)
-    set(TEXTURE_2D, MIN_FILTER, NEAREST)
-    set(TEXTURE_2D, MAG_FILTER, NEAREST)
-    return n
-}
-
-// Sends what the buffers hold, if it is new, and puts each where the shader
-// looks for it.
-give_lists(v: *GpuView) {
-    unit = entry("glActiveTexture") as fn(int)
-    bind = entry("glBindTexture") as fn(int, int)
-    whole = entry("glUniform1i") as fn(int, int)
-    image = entry("glTexImage2D") as fn(int, int, int, int, int, int, int, int, ptr)
-    part = entry("glTexSubImage2D") as fn(int, int, int, int, int, int, int, int, ptr)
-    for (i = 0; i < v.lists.len; i++) {
-        l = v.lists[i]
-        unit(TEXTURE0 + i)
-        bind(TEXTURE_2D, l.texture)
-        whole(l.place, i)
-        if l.waits {
-            rows = l.count / ACROSS
-            rest = l.count % ACROSS
-            image(TEXTURE_2D, 0, R32F, ACROSS, rows + 1, 0, RED, FLOAT, null)
-            if rows > 0 { part(TEXTURE_2D, 0, 0, 0, ACROSS, rows, RED, FLOAT, l.data) }
-            if rest > 0 {
-                part(TEXTURE_2D, 0, 0, rows, rest, 1, RED, FLOAT, mem.long_to_ptr(mem.ptr_to_long(l.data) + 4 * rows * ACROSS))
-            }
-            l.waits = false
-            v.lists[i] = l
-        }
-    }
-}
-
-// Hands the shader's values over, whatever they are now.
-give_values(v: *GpuView) {
-    one = entry("glUniform1f") as fn(int, f32)
-    whole = entry("glUniform1i") as fn(int, int)
-    gpu.params_write(v.shader, v.block)
-    for (i = 0; i < v.places.len; i++) {
-        at = gpu.uniforms_offset(v.shader, i)
-        if gpu.uniforms_type(v.shader, i) == "float" {
-            one(v.places[i], mem.get_float32(v.block, at))
-        } else {
-            whole(v.places[i], mem.get_int(v.block, at))
-        }
-    }
-}
-
-render(v: *GpuView) {
-    if v.failed != "" { return }
-    if v.program == 0 { make_program(v) }
-    if v.program == 0 { return }
-    if v.has_before { call(v.before) }
-    use = entry("glUseProgram") as fn(int)
-    draw = entry("glDrawArrays") as fn(int, int, int)
-    use(v.program)
-    give_values(v)
-    give_lists(v)
-    draw(TRIANGLES, 0, 3)
-    v.drawn = v.drawn + 1
-}
-
-imax(a: int, b: int) -> int { return if a > b { a } else { b } }
 
 // ---- a pass: a shader whose pixels are numbers to have back, not to see
 
@@ -247,107 +47,58 @@ var passes: int = 0
 // How many passes the program has run.
 passes_run() -> int { return passes }
 
-const FRAME: int = 0x8D40
-const FRAME_NOW: int = 0x8CA6
-const FIRST_COLOR: int = 0x8CE0
-const WHOLE: int = 0x8CD5
-const PORT_NOW: int = 0x0BA2
-
 // OpenGL 4.1 has no compute shaders, so what one would work out, a pixel
 // shader does: each pixel of a picture nobody sees is one number (its red),
 // and the picture is read back. The shader's buffers and values are given as
 // a view's are.
-gpu_pass(shader: *GpuShader) -> *GpuView {
+gpu_pass(shader: @keep *GpuShader) -> *GpuView {
     v = heap.new(GpuView)
     v.shader = shader
-    v.failed = ""
+    v.pass = glpass.pass_new(shader)
+    v.with_it = make([]ptr, 0)
     v.id = -1
-    v.lists = make([]List, 0)
-    for name in lists_of(shader) {
-        v.lists.push(List { name: name, texture: 0, place: -1, data: null, count: 0, waits: false })
-    }
     return v
 }
 
 // Runs it for w numbers across and h down, into `out`, 4 bytes a number, row
-// by row from y = 0: only while a view is being drawn (its before_each), as
-// OpenGL is the view's then. What the view draws into is put back after.
-// False, and gpu_failed says why, when it can't.
+// by row from y = 0: while a view is being drawn (its before_each), always the
+// same one, as OpenGL is that view's then. False, and gpu_failed says why, when
+// it can't.
 pass_run(v: *GpuView, w: int, h: int, out: ptr) -> bool {
-    if v.failed != "" || w < 1 || h < 1 { return false }
-    if v.program == 0 { make_program(v) }
-    if v.program == 0 { return false }
-    asks = entry("glGetIntegerv") as fn(int, ptr)
-    frames = entry("glGenFramebuffers") as fn(int, ptr)
-    frame = entry("glBindFramebuffer") as fn(int, int)
-    onto = entry("glFramebufferTexture2D") as fn(int, int, int, int, int)
-    state = entry("glCheckFramebufferStatus") as fn(int) -> int
-    bind = entry("glBindTexture") as fn(int, int)
-    image = entry("glTexImage2D") as fn(int, int, int, int, int, int, int, int, ptr)
-    port = entry("glViewport") as fn(int, int, int, int)
-    read = entry("glReadPixels") as fn(int, int, int, int, int, int, ptr)
-    use = entry("glUseProgram") as fn(int)
-    draw = entry("glDrawArrays") as fn(int, int, int)
-    was = calloc(1, 20)
-    asks(FRAME_NOW, was)
-    asks(PORT_NOW, mem.long_to_ptr(mem.ptr_to_long(was) + 4))
-    if v.frame == 0 {
-        at = malloc(4)
-        frames(1, at)
-        v.frame = mem.get_int(at, 0)
-        free(at)
-        v.target = new_texture()
-    }
-    frame(FRAME, v.frame)
-    if v.tw != w || v.th != h {
-        bind(TEXTURE_2D, v.target)
-        image(TEXTURE_2D, 0, R32F, w, h, 0, RED, FLOAT, null)
-        onto(FRAME, FIRST_COLOR, TEXTURE_2D, v.target, 0)
-        v.tw = w
-        v.th = h
-    }
-    good = state(FRAME) == WHOLE
-    if good {
-        port(0, 0, w, h)
-        use(v.program)
-        give_values(v)
-        give_lists(v)
-        draw(TRIANGLES, 0, 3)
-        read(0, 0, w, h, RED, FLOAT, out)
-        v.drawn = v.drawn + 1
-        passes = passes + 1
-    } else {
-        v.failed = "the GPU can't paint into numbers"
-    }
-    frame(FRAME, mem.get_int(was, 0))
-    port(mem.get_int(was, 4), mem.get_int(was, 8), mem.get_int(was, 12), mem.get_int(was, 16))
-    free(was)
-    return good
+    if !glpass.pass_run(v.pass, w, h, out) { return false }
+    passes = passes + 1
+    return true
 }
+
+// Says which view a pass runs in: what it has on the GPU is that view's, and
+// goes when the toolkit makes the view's OpenGL anew.
+pass_goes_with(p: *GpuView, v: *GpuView) { v.with_it.push(p as ptr) }
 
 // ---- the view
 
 gpu_here() -> bool { return ui.gpuview_available() == 1 }
 
-gpu_view(_ctx: ptr, shader: *GpuShader) -> *GpuView {
-    v = heap.new(GpuView)
-    v.shader = shader
-    v.failed = ""
-    v.lists = make([]List, 0)
-    for name in lists_of(shader) {
-        v.lists.push(List { name: name, texture: 0, place: -1, data: null, count: 0, waits: false })
-    }
+gpu_view(_ctx: ptr, shader: @keep *GpuShader) -> *GpuView {
+    v = gpu_pass(shader)
     v.id = ui.gpuview_create(_ctx, 64, 64)
+    ui.gpuview_on_realize(v.id) callback {
+        // it may have been shown before, with an OpenGL that is gone now
+        glpass.pass_lost(v.pass)
+        for p in v.with_it { glpass.pass_lost((p as *GpuView).pass) }
+    }
     ui.gpuview_on_resize(v.id) callback |w: int, h: int| {
         // (pixels, not points)
         v.w = w
         v.h = h
-        if entry("glViewport") != null {
-            port = entry("glViewport") as fn(int, int, int, int)
-            port(0, 0, w, h)
+    }
+    ui.gpuview_on_render(v.id) callback |_dt: float| {
+        if gpu_failed(v) == "" {
+            if v.has_before { call(v.before) }
+            glapi.glViewport(0, 0, v.w, v.h)
+            // (gpu_failed says it if it can't)
+            _drawn = glpass.pass_draw(v.pass)
         }
     }
-    ui.gpuview_on_render(v.id) callback |_dt: float| { render(v) }
     return v
 }
 
@@ -358,24 +109,15 @@ before_each(v: *GpuView, cb: @keep fn) {
 }
 
 // What a buffer that the shader reads holds from now on. The block is read when
-// the view is next drawn, and is the program's still.
-gpu_buffer(v: *GpuView, name: string, held: @keep Floats) {
-    for (i = 0; i < v.lists.len; i++) {
-        l = v.lists[i]
-        if l.name == name {
-            l.data = held.data
-            l.count = held.count
-            l.waits = true
-            v.lists[i] = l
-        }
-    }
-}
+// the view is next drawn, and again if its OpenGL is made anew, so it stays the
+// program's to keep.
+gpu_buffer(v: *GpuView, name: string, held: @keep Floats) { _set = glpass.pass_set_floats(v.pass, name, held) }
 
 gpu_draw(v: *GpuView) { ui.gpuview_request_render(v.id) }
 gpu_size(v: *GpuView) -> (int, int) { return (v.w, v.h) }
 gpu_id(v: *GpuView) -> int { return v.id }
 gpu_widget(v: *GpuView) -> Widget { return ui.gpuview_widget(v.id) }
 // What went wrong, or "".
-gpu_failed(v: *GpuView) -> string { return v.failed }
+gpu_failed(v: *GpuView) -> string { return glpass.pass_error(v.pass) }
 // How many times it has been drawn.
-gpu_drawn(v: *GpuView) -> int { return v.drawn }
+gpu_drawn(v: *GpuView) -> int { return glpass.pass_draws(v.pass) }

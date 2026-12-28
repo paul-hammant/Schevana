@@ -3,6 +3,7 @@
 import std.spec
 import std.string
 import ae3d.gpu
+import ae3d.gpu (GpuShader)
 import rings.rings
 import rings.rings_shader (*)
 import boids3d.evening_shader (evening_shader)
@@ -51,12 +52,12 @@ main() {
         spec.it("reads a list as a texture, in the function that uses it") callback {
             cells = words_held(held(), [1, 2, 3])
             glass = glass_shader(9, 0, 0, 0, cells, 1, 1, 1.0, -1, -1, 0.0, -1, 0.0, -1.0, 0, 0, -1.0)
-            spec.assert_eq(lists_of(glass).len, 1, "the glass reads one")
+            spec.assert_eq(lists_in(glass), 1, "the glass reads one")
             text = gpu.emit_glsl(glass, gpu.GL)
             spec.assert_str_eq(gpu.last_error(), "", "the glass")
             spec.assert_contains(text, "uniform sampler2D cells;", "its cells")
             evening = evening_shader(9, cells, cells, 1, 48, 16, 9, 1, 2, 3, 4, 5, 0.0, 1.0, 0.0, 0.0, 0.5)
-            spec.assert_eq(lists_of(evening).len, 2, "the evening reads two")
+            spec.assert_eq(lists_in(evening), 2, "the evening reads two")
             text2 = gpu.emit_glsl(evening, gpu.GL)
             spec.assert_str_eq(gpu.last_error(), "", "the evening")
             spec.assert_contains(text2, "uniform sampler2D shapes;", "its birds")
@@ -118,7 +119,7 @@ main() {
         spec.it("is a pixel shader, as OpenGL 4.1 has no other for it") callback {
             shader = steering_shader(flock_of_none(), 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                                      0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-            spec.assert_eq(lists_of(shader).len, 1, "that reads the flock")
+            spec.assert_eq(lists_in(shader), 1, "that reads the flock")
             text = gpu.emit_glsl(shader, gpu.GL)
             spec.assert_true(string.contains(text, "void main") == 1, gpu.last_error())
         }
@@ -129,3 +130,8 @@ import std.math
 cos_of(v: float) -> float { return math.cos(v) }
 sin_of(v: float) -> float { return math.sin(v) }
 flock_of_none() -> Floats { return numbers_held(held(), make([]float, 0)) }
+// How many lists a shader reads, each read as OpenGL can: from a texture, where
+// it is used. ae3d.glpass makes a shader ready the same way.
+lists_in(shader: *GpuShader) -> int {
+    return if gpu.pass_unfit(shader) == "" { gpu.buffers_count(shader) } else { -1 }
+}
