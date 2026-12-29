@@ -14,7 +14,10 @@
 // used again: with GTK drawing in OpenGL in the same process, freeing it leaves
 // two owners for its GPU addresses, and a later allocation fails or crashes
 // inside the driver (Mesa 26.2.4; neither ae3d nor GTK's Vulkan is needed to
-// see it, and Intel's does not have it).
+// see it, and Intel's does not have it). Vulkan's validation says two things of
+// that there, both so: the memory is not dedicated to the image, as RADV asks
+// (vkBindImageMemory-image-01445), for then no other could use it again; and it
+// outlives the device (vkDestroyDevice-device-05137).
 //
 // Linux only; elsewhere every function says no.
 

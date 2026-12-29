@@ -76,9 +76,9 @@ exports (
     image3d_new, image3d_set, image3d_channel, image3d_free, texture3d_of, texture_3d,
     exp, acos, asin, atan2, tan, floor_v3, splat2, splat3, splat4, mix_v4, mul_m4, m4_at, mul_transpose3,
     normalize_v2, xz, mat2, mat2_of, mul_m2, fract_v3, vec3_xv,
-    mul_fm4, mul_m4f, add_m4, mat4_cols, mat4_floats, m4_col, mul_m3, texel_fetch_at, int_of, vertex_index, instance_index, merged_index, set_instance_index,
+    mul_fm4, mul_m4f, add_m4, mat4_cols, mat4_floats, m4_col, mul_m3, texel_fetch_at, int_of, vertex_index, moved_index, instance_index, merged_index, set_instance_index,
     set_vertex_index, Floats, Vec4s, floats_of, vec4s_of, floats_at, vec4s_at,
-    discard, discarded, clear_discarded, dfdx, dfdy, dfdx_v2, dfdy_v2, dfdx_v3, dfdy_v3, fwidth_v3, texture_grad,
+    discard, discarded, clear_discarded, dfdx, dfdy, dfdx_fine, dfdy_fine, dfdx_v2, dfdy_v2, dfdx_v3, dfdy_v3, fwidth_v3, texture_grad,
     abs_int, uint_of_int, sin_v2, sin_v3, pow_v3, abs_v3, step, mod, mod_v2, ceil, exp2, log, inversesqrt,
     mul_cols3, mat4_rows, mul_transpose_m2, vec4s_at_i, floats_at_i, clamp_int, min_int, max_int, lane_at,
     lane_at_v3, clip_depth, yzx, zy, zyx, xzy, xy_v3, vec3_of_v2,
@@ -866,6 +866,11 @@ var g_vertex_index = 0
 set_vertex_index(i: int) { g_vertex_index = i }
 vertex_index() -> int { return g_vertex_index }
 
+// The same for a mesh whose vertices moved, which looks up by it where each
+// was last frame: 0 in OpenGL's GLSL, which holds no such rows. There
+// gl_VertexID counts as a vertex input on macOS, as merged_index's does.
+moved_index() -> int { return g_vertex_index }
+
 // The instance's index (gl_InstanceIndex; 0 when run as plain Aether, until
 // set_instance_index): which copy of a model's mesh a vertex belongs to.
 var g_instance_index = 0
@@ -929,6 +934,9 @@ vec4s_at(b: Vec4s, i: uint32) -> vec4 {
 //   - dfdx, dfdy and fwidth are GLSL's dFdx, dFdy and fwidth: how a value
 //     changes to the next pixel across and down. There is no next pixel when
 //     one is run alone, so they are zero here, as on ae3d.gpu's CPU;
+//     dfdx_fine and dfdy_fine are dFdxFine and dFdyFine, each row's and each
+//     column's own difference where dFdx may give the four pixels drawn
+//     together one between them (Vulkan and Metal; OpenGL 4.1 has none);
 //   - texture_grad(t, uv, dx, dy) is textureGrad, the texture read at uv
 //     with the derivatives given rather than the pixel's (here level 0);
 //   - abs_int, clamp_int, min_int and max_int are GLSL's abs, clamp, min and
@@ -950,6 +958,8 @@ clear_discarded() { g_discarded = false }
 
 dfdx(x: float) -> float { return 0.0 * x }
 dfdy(x: float) -> float { return 0.0 * x }
+dfdx_fine(x: float) -> float { return 0.0 * x }
+dfdy_fine(x: float) -> float { return 0.0 * x }
 dfdx_v2(v: vec2) -> vec2 { return splat2(0.0) }
 dfdy_v2(v: vec2) -> vec2 { return splat2(0.0) }
 dfdx_v3(v: vec3) -> vec3 { return splat3(0.0) }

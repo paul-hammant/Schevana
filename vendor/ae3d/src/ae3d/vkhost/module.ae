@@ -22,9 +22,9 @@ import std.os
 exports (
     HostBuffer, DeviceBuffer, device, memory_type, device_local_megabytes, allocate, host_buffer, upload_buffer, mapped_buffer,
     host_buffer_free, device_buffer, buffer_of, upload, device_buffer_free,
-    VKImage, image, image_free, image_retire, host_buffer_retire, buffer_retire, frame_begun, retired, retired_meshes, retired_free, sampler, sampler_anisotropic, start, stop, command_pool, once_begin, once_end,
+    VKImage, image, image_free, image_retire, host_buffer_retire, buffer_retire, frame_begun, frames_begun, frames_done, set_frames_done, settle, set_settle, retired, retired_meshes, retired_free, sampler, sampler_anisotropic, start, stop, command_pool, once_begin, once_end,
     batch_commands, batch_keep, batch_serial, flush, flush_wait, batches_sent, batches_done, waits,
-    frame_commands, frame_slot, recording, pass_open, set_frame, set_recording, set_pass_open
+    frame_commands, frame_slot, scene_slot, recording, pass_open, set_frame, set_recording, set_pass_open
 )
 
 extern calloc(count: int, size: int) -> ptr
@@ -350,10 +350,9 @@ image_free(img: VKImage) {
 // them. It was destroyed behind vkDeviceWaitIdle: a game changing a car or
 // putting a picture on its HUD drained the device inside the frame, up to
 // 215 ms on a busy one (#1759). It waits here instead, as a mesh's buffers
-// do (ae3d.vkmesh), and goes once IN_FLIGHT more frames have begun (the
-// start of a frame waits for the fence of the one IN_FLIGHT before it) and
-// the upload batches recorded by then have run.
-const IN_FLIGHT = 2                  // ae3d.vkframe's FRAMES
+// do (ae3d.vkmesh), and goes once the last frame begun before it was let go
+// of is done on the device (frames_done) and the upload batches recorded by
+// then have run.
 
 struct RetiredImage {
     image: ptr
@@ -363,13 +362,34 @@ struct RetiredImage {
     staging: ptr                   // *HostBuffer, a copy's source, instead of an image
     structure: ptr                 // an acceleration structure over `buffer`, or null
     buffer: ptr                    // a buffer in `memory`, instead of an image
-    after: long                    // destroyed once this many frames have begun
+    after: long                    // destroyed once this frame is done on the device
     batch: int                     // and the upload batches to this serial have run
     mesh: bool                     // a mesh's (retired_meshes)
 }
 
 var g_retired: ptr = null          // list of *RetiredImage, oldest first
 var g_frames_begun: long = 0
+var g_frames_done: long = 0
+var g_settle: ptr = null
+
+// How many frames have begun, the last of them the one being recorded, and
+// the last of them known to be done on the device: a frame's fence passes
+// after every frame given to the queue before it, so all up to it are.
+frames_begun() -> long { return g_frames_begun }
+frames_done() -> long { return g_frames_done }
+
+// Frame `serial` done on the device, waited for when it is not yet known to
+// be: what a module asks before it writes a buffer that frame last read. A
+// view drawn beside the window has frame slots of its own (ae3d.vkframe), so
+// two frames back is not always done when a frame begins (#1746).
+settle(serial: long) {
+    if serial <= g_frames_done || g_settle == null { return }
+    wait = g_settle as fn(long)
+    wait(serial)
+}
+
+// The frame's own wait, which settle asks (ae3d.vkframe).
+set_settle(wait: @keep ptr) { g_settle = wait }
 
 // An image, with its view, its memory and its sampler (null for a shared
 // one), destroyed once no frame in flight reads it. What bound it is told
@@ -405,7 +425,7 @@ buffer_retire(buffer: @keep ptr, memory: @keep ptr, structure: @keep ptr, mesh: 
 retired_new() -> *RetiredImage {
     if g_retired == null { g_retired = list.new() }
     r = calloc(1, sizeof(RetiredImage)) as *RetiredImage
-    r.after = g_frames_begun + IN_FLIGHT
+    r.after = g_frames_begun
     r.batch = batch_serial()
     list.add_raw(g_retired, r as ptr)
     return r
@@ -444,11 +464,15 @@ const FREE_OVER = 64
 // Every one freed, the device idle.
 retired_free() { _n = retired_collect(true, false) }
 
-// A frame has begun, its slot's fence waited for (ae3d.vkframe).
-frame_begun() {
-    g_frames_begun = g_frames_begun + 1
+// Frame `serial` has begun, the frames up to `done` known to have run
+// (ae3d.vkframe).
+frame_begun(serial: long, done: long) {
+    g_frames_begun = serial
+    g_frames_done = done
     _n = retired_collect(false, true)
 }
+// And the frames up to `done` known to have run since.
+set_frames_done(done: long) { g_frames_done = done }
 
 // What no frame reads any more, destroyed, the oldest first; all of it with
 // `all` (the device idle), and with `budget` no more than a frame's share
@@ -466,7 +490,7 @@ retired_collect(all: bool, budget: bool) -> int {
     i = 0
     while i < count {
         r = list.get_raw(g_retired, i) as *RetiredImage
-        if all || (!spent && r.after <= g_frames_begun && batches_done(r.batch)) {
+        if all || (!spent && r.after <= g_frames_done && batches_done(r.batch)) {
             if r.sampler != null { vk.vkDestroySampler(device(), r.sampler, null) }
             if r.structure != null { vk.vkDestroyAccelerationStructureKHR(device(), r.structure, null) }
             if r.buffer != null { vk.vkDestroyBuffer(device(), r.buffer, null) }
@@ -816,16 +840,22 @@ fn sent_collect(idle: bool) {
 // frame alone.
 var g_frame_commands: ptr = null
 var g_frame_slot = 0
+var g_scene_slot = 0
 var g_recording = false
 var g_pass_open = false
 
 frame_commands() -> ptr { return g_frame_commands }
 frame_slot() -> int { return g_frame_slot }
+// The slot whose buffers hold what the frame traces: its own, or the
+// window's for the views drawn with the window's frame, which share what the
+// first of them builds (vkframe.set_sharing, #1653).
+scene_slot() -> int { return g_scene_slot }
 recording() -> bool { return g_recording }
 pass_open() -> bool { return g_pass_open }
-set_frame(commands: @keep ptr, slot: int) {
+set_frame(commands: @keep ptr, slot: int, scene: int) {
     g_frame_commands = commands
     g_frame_slot = slot
+    g_scene_slot = scene
 }
 set_recording(on: bool) { g_recording = on }
 set_pass_open(open: bool) { g_pass_open = open }

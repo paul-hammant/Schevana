@@ -115,7 +115,8 @@ exports (
     cpu_set_vertex_index, cpu_set_instance_index, vmat4,
     v1, v2, v3, v4, vstruct, val_set, val_field, val_free, val_is_struct, val_n, val_x, val_y, val_z, val_w, val_bool,
     cpu_new, cpu_run, cpu_free, cpu_set_viewport, cpu_set_frag_coord, cpu_discarded, last_error,
-    hook, is_hook, set_hook, hook_of, hook_prefix, HOOK_STAGE
+    hook, is_hook, set_hook, hook_of, hook_prefix, HOOK_STAGE,
+    part, part_on, has_part, PART_CONSTANT
 )
 
 // A shader: its name and the tree its quote made, which it owns, and
@@ -171,6 +172,9 @@ struct GpuShader {
     named: ptr       // the captures it has been asked for by name (named): list of *GpuNamed
     named_next: int  // where among them the next is looked for first
     named_key: int   // how many captures its tree had when they were found
+    part: string     // the helper that asks for the part only some forms have (part), "" for none
+    part_on: bool    // whether this form has it
+    part_outs: int   // how many outputs a form without it writes
 }
 
 // A capture asked for by name, resolved once (named).
@@ -261,6 +265,9 @@ fragment(name: string, t: quote.Tree) -> *GpuShader {
     s.named = null
     s.named_next = 0
     s.named_key = 0 - 1
+    s.part = ""
+    s.part_on = false
+    s.part_outs = 0
     return s
 }
 
@@ -359,6 +366,7 @@ shader_free(s: *GpuShader) {
     named_free(s.named)
     s.named = null
     s.refused = ""
+    s.part = ""
     s.name = ""
     heap.free(s)
 }
@@ -1288,7 +1296,7 @@ const CALL_AETHER[] = ["vec2", "vec3", "vec4", "texture", "rgb",
                        "ray_query_candidate_triangle", "ray_query_candidate_custom_index", "ray_query_candidate_primitive",
                        "ray_query_candidate_barycentrics", "ray_query_confirm", "texture_layer_lod",
                        "ray_hit_index", "ray_hit_triangle", "ray_hit_distance", "ray_hit_normal", "camera_far_depth", "reverse_bits",
-                       "ray_hit_barycentrics", "merged_index"]
+                       "ray_hit_barycentrics", "merged_index", "dfdx_fine", "dfdy_fine", "moved_index"]
 const CALL_GLSL[] = ["vec2", "vec3", "vec4", "texture", "$0.rgb",
                      "dot", "min", "max", "abs", "sign",
                      "clamp", "smoothstep", "mix", "fract", "floor",
@@ -1326,7 +1334,8 @@ const CALL_GLSL[] = ["vec2", "vec3", "vec4", "texture", "$0.rgb",
                      "textureLod($0, vec3($1, $2), $3)",
                      "rayQueryGetIntersectionInstanceCustomIndexEXT($0, true)", "rayQueryGetIntersectionPrimitiveIndexEXT($0, true)",
                      "rayQueryGetIntersectionTEXT($0, true)", "normalize($1 * mat3(rayQueryGetIntersectionWorldToObjectEXT($0, true)))", "(0.0)", "bitfieldReverse",
-                     "rayQueryGetIntersectionBarycentricsEXT($0, true)", "int(gl_InstanceIndex)"]
+                     "rayQueryGetIntersectionBarycentricsEXT($0, true)", "int(gl_InstanceIndex)", "dFdxFine", "dFdyFine",
+                     "int(gl_VertexIndex)"]
 const CALL_GL[] = ["", "", "", "", "",
                    "", "", "", "", "",
                    "", "", "", "", "",
@@ -1358,7 +1367,7 @@ const CALL_GL[] = ["", "", "", "", "",
                    "int(gl_InstanceID)", "", "",
                    "", "", "", "",
                    "", "", "", "", "",
-                   "", "", "", "", "", "(1.0)", "", "", "0"]
+                   "", "", "", "", "", "(1.0)", "", "", "0", "", "", "0"]
 // CALL_MSL is Metal's form where it is not Vulkan's GLSL (""): a texture
 // is sampled through the sampler beside it (`ae_smp_$0`, ae_smp_ and the
 // texture's name), read with .read() where GLSL fetches, and a mat3 of a mat4 is the
@@ -1401,7 +1410,7 @@ const CALL_MSL[] = ["float2", "float3", "float4", "$0.sample(ae_smp_$0, $1)", ""
                     "$0.sample(ae_smp_$0, $1, uint(rint($2)), level($3))",
                     "int($0.get_committed_user_instance_id())", "int($0.get_committed_primitive_id())",
                     "$0.get_committed_distance()", "normalize(($1 * $0.get_committed_world_to_object_transform()).xyz)", "(0.0)", "reverse_bits",
-                    "$0.get_committed_triangle_barycentric_coord()", "int(ae_instance_id)"]
+                    "$0.get_committed_triangle_barycentric_coord()", "int(ae_instance_id)", "dfdx", "dfdy", "int(ae_vertex_id)"]
 const CALL_ARGS: int[] = [-1, -1, -1, 2, 1,
                           2, 2, 2, 1, 1,
                           3, 3, 3, 1, 1,
@@ -1433,8 +1442,8 @@ const CALL_ARGS: int[] = [-1, -1, -1, 2, 1,
                           0, 3, 5,
                           1, 3, 2, 3,
                           1, 1, 1, 1, 1,
-                          4, 1, 1, 1, 2, 0, 1, 1, 0]
-const CALL_COUNT = 149
+                          4, 1, 1, 1, 2, 0, 1, 1, 0, 1, 1, 0]
+const CALL_COUNT = 152
 
 fn call_index(name: string) -> int {
     i = 0
@@ -3251,8 +3260,27 @@ fn glsl_if(t: quote.Tree, sb: ptr, s: quote.Node, depth: int) {
 }
 
 fn glsl_stmt(t: quote.Tree, sb: ptr, s: quote.Node, depth: int, last: bool) {
-    indent(sb, depth)
     k = quote.kind(s)
+    // The part only some forms have (part): its body or nothing, and no test.
+    if k == quote.IF {
+        asked = asks_part(quote.child(s, 0))
+        if asked >= 0 {
+            side = 2 - asked
+            if quote.child_count(s) <= side { return }
+            taken = quote.child(s, side)
+            if quote.kind(taken) == quote.IF {
+                glsl_stmt(t, sb, taken, depth, false)
+                return
+            }
+            indent(sb, depth)
+            strbuilder.append(sb, "{\n")
+            glsl_block(t, sb, taken, depth + 1, false)
+            indent(sb, depth)
+            strbuilder.append(sb, "}\n")
+            return
+        }
+    }
+    indent(sb, depth)
     if k == quote.LET || k == quote.ASSIGN || k == quote.EXPR {
         strbuilder.append(sb, "${glsl_clause(t, s)};\n")
     } else if k == quote.RETURN {
@@ -3305,10 +3333,17 @@ fn glsl_stmt(t: quote.Tree, sb: ptr, s: quote.Node, depth: int, last: bool) {
                 return
             }
             j = 0
-            while j < quote.child_count(mk) {
+            while j < outs_written(mk) {
                 fv = quote.child(mk, j)
                 if j > 0 { indent(sb, depth) }
                 strbuilder.append(sb, "out_${quote.name(fv)} = ${glsl_expr(t, quote.child(fv, 0), 0, 0)};\n")
+                j = j + 1
+            }
+            // An early return that leaves the part's outputs out writes them nothing.
+            while (g_part_outs as ptr) != null && j < outs_written(g_part_outs) {
+                fv = quote.child(g_part_outs, j)
+                indent(sb, depth)
+                strbuilder.append(sb, "out_${quote.name(fv)} = ${glsl_type(quote.type_of(fv))}(0.0);\n")
                 j = j + 1
             }
             if !last {
@@ -3378,6 +3413,10 @@ var g_depth = false
 var g_cut = false
 // Whether the pixel shader being written returns a struct of outputs.
 var g_outputs = false
+// That struct's type, "" for none, and, of a shader with a part, the literal
+// that names every output (outputs_make).
+var g_outputs_type = ""
+var g_part_outs = null as quote.Node
 // The linked pixel shader's parameter, a struct of varyings, while it is
 // written: its fields are its inputs.
 var g_pixel_param = ""
@@ -3388,13 +3427,14 @@ var g_pixel_param = ""
 // quote, which is where the call that reached the helper is.
 fn emit_helpers(t: quote.Tree, sb: ptr) {
     subs_free()
+    written_find(t)
     if g_emitting != null && (g_emitting as *GpuShader).in_place { subs_find(t) }
     if g_dialect == METAL { msl_needs_find(t) }
     i = 0
     while i < quote.helper_count(t) {
         h = quote.helper(t, i)
         // A helper a hook takes the place of: the hook, after the rest.
-        if hook_for(quote.function_name(h)) == null { emit_helper(t, h, sb) }
+        if hook_for(quote.function_name(h)) == null && is_written(quote.function_name(h)) { emit_helper(t, h, sb) }
         i = i + 1
     }
     emit_hooks(t, sb)
@@ -3410,6 +3450,11 @@ fn array_dims(t: string) -> string {
 // The @quotable function `h` of the tree `t` as a GLSL (or MSL) function.
 fn emit_helper(t: quote.Tree, h: quote.Tree, sb: ptr) {
     ret = decl_type(quote.return_type(h))
+    if g_dialect == VULKAN && g_emitting != null && is_part(g_emitting as *GpuShader, quote.function_name(h)) {
+        strbuilder.append(sb, "\nlayout(constant_id = ${PART_CONSTANT}) const bool ae_part = false;\n")
+        strbuilder.append(sb, "${ret} ${glsl_name(quote.function_name(h))}() {\n    return ae_part;\n}\n")
+        return
+    }
     if ret == "" { refuse(t, quote.body(h), "${quote.function_name(h)} returns a ${quote.return_type(h)}, which GLSL has no type for") }
     if g_dialect == METAL {
         strbuilder.append(sb, "\nstatic ${ret} ${glsl_name(quote.function_name(h))}(")
@@ -3619,6 +3664,7 @@ fn assigns(n: quote.Node, name: string) -> bool {
 // The arguments the calls of `helper` in `n` hand its parameter `k`, held to
 // one another: the first's key and text through `seen` (*GpuSub), false at
 // the first that is not the same or not one that can be read in place.
+// A call in a part this form leaves out hands it nothing.
 fn calls_agree(t: quote.Tree, n: quote.Node, enclosing: quote.Tree, helper: string, k: int, seen: *GpuSub) -> bool {
     if quote.kind(n) == quote.HELPER_CALL && quote.name(n) == helper && k < quote.child_count(n) {
         key, text = arg_key(t, quote.child(n, k), enclosing)
@@ -3632,10 +3678,122 @@ fn calls_agree(t: quote.Tree, n: quote.Node, enclosing: quote.Tree, helper: stri
     }
     j = 0
     while j < quote.child_count(n) {
-        if !calls_agree(t, quote.child(n, j), enclosing, helper, k, seen) { return false }
+        if !left_out(n, j) && !calls_agree(t, quote.child(n, j), enclosing, helper, k, seen) { return false }
         j = j + 1
     }
     return true
+}
+
+// ── A part only some of a shader's forms have ──────────────────────────
+//
+// One tree, more than one shader: a form of the lit pass writes beside its
+// light what a denoiser reads (ae3d.shaders.lit's guides_wanted), and the
+// form every other frame is drawn with must not pay for it. The body asks
+// by an `if` whose whole condition is a call of one @quotable helper of no
+// parameters:
+//
+//     if guides_wanted() { ... }
+//
+// part(s, "guides_wanted", 2) says so of the shader, and that the outputs
+// past its first two are the part's.
+//
+// Vulkan's text has both forms, so the two are one SPIR-V module: the helper
+// answers a specialization constant (PART_CONSTANT, false unless a pipeline
+// says otherwise), which the driver folds as it compiles, the branch, the
+// helpers only it calls and the outputs with no attachment gone with it.
+// GLSL and MSL are written as the form part_on says: without the part, as
+// if neither had been there: no branch, no helper only it calls, no output.
+// On the CPU the helper answers what the form is.
+const PART_CONSTANT = 0
+
+part(s: *GpuShader, helper: string, outputs: int) {
+    s.part = helper
+    s.part_outs = outputs
+}
+
+part_on(s: *GpuShader, on: bool) { s.part_on = on && s.part != "" }
+
+has_part(s: *GpuShader) -> bool { return s.part_on }
+
+// The shader being written where its text has one form of the two (above),
+// null where it has both or there is no part.
+fn one_form() -> *GpuShader {
+    if g_emitting == null || g_dialect == VULKAN { return null }
+    s = g_emitting as *GpuShader
+    if s.part == "" { return null }
+    return s
+}
+
+// Whether the helper `function` (its Aether name) is what asks for the part of `s`.
+fn is_part(s: *GpuShader, function: string) -> bool {
+    return s.part != "" && (function == s.part || string.ends_with(function, "_${s.part}") == 1)
+}
+
+// What the `if` of the condition `n` asks: 1 the part, in this form; 0 the
+// part, left out of it; -1 something else.
+fn asks_part(n: quote.Node) -> int {
+    s = one_form()
+    if s == null || quote.kind(n) != quote.HELPER_CALL || !is_part(s, quote.name(n)) { return 0 - 1 }
+    if s.part_on { return 1 }
+    return 0
+}
+
+// How many of the outputs in the struct literal `mk` this form writes.
+fn outs_written(mk: quote.Node) -> int {
+    n = quote.child_count(mk)
+    s = one_form()
+    if s != null && !s.part_on && s.part_outs > 0 && s.part_outs < n { return s.part_outs }
+    return n
+}
+
+// Whether the child `j` of `n` is not written in this form: the test of the
+// part and the side of it not taken, and an output of it left out.
+fn left_out(n: quote.Node, j: int) -> bool {
+    if one_form() == null { return false }
+    k = quote.kind(n)
+    if k == quote.IF {
+        asked = asks_part(quote.child(n, 0))
+        if asked < 0 { return false }
+        return j == 0 || (asked == 0 && j == 1) || (asked == 1 && j == 2)
+    }
+    if k == quote.MAKE && quote.type_of(n) == g_outputs_type { return j >= outs_written(n) }
+    return false
+}
+
+// The helpers one form of a shader is written with (written_find): list of
+// *GpuField, by name; null for a text with all of its tree's.
+var g_written: ptr = null
+
+fn is_written(function: string) -> bool { return g_written == null || field_named(g_written, function) != null }
+
+fn written_calls(n: quote.Node) {
+    if quote.kind(n) == quote.HELPER_CALL && field_named(g_written, quote.name(n)) == null {
+        list.add_raw(g_written, field_new(quote.name(n), "", 0) as ptr)
+    }
+    j = 0
+    while j < quote.child_count(n) {
+        if !left_out(n, j) { written_calls(quote.child(n, j)) }
+        j = j + 1
+    }
+}
+
+// The helpers the body calls in this form, those they call, and those a
+// hook does. The tree lists a helper after what it calls, so from the last
+// back every caller is seen before what it calls.
+fn written_find(t: quote.Tree) {
+    fields_free(g_written)
+    g_written = null
+    if one_form() == null { return }
+    g_written = list.new()
+    written_calls(quote.body(t))
+    i = quote.helper_count(t) - 1
+    while i >= 0 {
+        h = quote.helper(t, i)
+        f = quote.function_name(h)
+        if hooks_reach(f) && field_named(g_written, f) == null { list.add_raw(g_written, field_new(f, "", 0) as ptr) }
+        if is_written(f) { written_calls(quote.body(h)) }
+        i = i - 1
+    }
 }
 
 // Every helper parameter the tree's calls all hand the same value that can
@@ -3668,7 +3826,9 @@ fn subs_find(t: quote.Tree) {
                     agree = calls_agree(t, quote.body(t), null as quote.Tree, name, k, seen)
                     j = 0
                     while agree && j < quote.helper_count(t) {
-                        agree = calls_agree(t, quote.body(quote.helper(t, j)), quote.helper(t, j), name, k, seen)
+                        if is_written(quote.function_name(quote.helper(t, j))) {
+                            agree = calls_agree(t, quote.body(quote.helper(t, j)), quote.helper(t, j), name, k, seen)
+                        }
                         j = j + 1
                     }
                     if agree && seen.key != "" {
@@ -4573,9 +4733,10 @@ fn emit_pixel_text(s: *GpuShader, dialect: int) -> string {
     emit_placed_buffers(s, sb, dialect)
     emit_hook_decls(s, sb, dialect)
     // A struct of outputs, returned as a literal: its fields, each to its out.
-    outs = returned_make(quote.body(t))
+    outs = outputs_make(s)
     out_type = ""
     if (outs as ptr) != null && !s.depth { out_type = quote.type_of(outs) }
+    outputs_open(s, outs, out_type)
     structs_of(t, out_type)
     emit_structs(t, sb)
     // A shader whose helpers read its varyings in place declares them before
@@ -4606,6 +4767,8 @@ fn emit_pixel_text(s: *GpuShader, dialect: int) -> string {
     g_depth = false
     g_cut = false
     g_outputs = false
+    g_outputs_type = ""
+    g_part_outs = null as quote.Node
     g_pixel_param = ""
     structs_free()
     strbuilder.append(sb, "}\n")
@@ -4638,7 +4801,7 @@ fn emit_varying_inputs(s: *GpuShader, t: quote.Tree, sb: ptr, dialect: int) {
 fn output_decls(mk: quote.Node) -> string {
     sb = strbuilder.new(128)
     j = 0
-    while j < quote.child_count(mk) {
+    while j < outs_written(mk) {
         fv = quote.child(mk, j)
         strbuilder.append(sb, "layout(location = ${j}) out ${glsl_type(quote.type_of(fv))} out_${quote.name(fv)};\n")
         j = j + 1
@@ -4650,9 +4813,41 @@ fn output_decls(mk: quote.Node) -> string {
 // colour), or 0 (a depth shader).
 outputs_count(s: *GpuShader) -> int {
     if s.depth || s.cut { return 0 }
-    mk = returned_make(quote.body(s.tree))
+    mk = outputs_make(s)
     if (mk as ptr) == null { return 1 }
-    return quote.child_count(mk)
+    n = quote.child_count(mk)
+    if s.part != "" && !s.part_on && s.part_outs > 0 && s.part_outs < n { return s.part_outs }
+    return n
+}
+
+// The struct literal a pixel shader's outputs are declared from: the first
+// it returns; of one with a part (part), the first with the most fields,
+// since an early return may leave the part's out.
+fn outputs_make(s: *GpuShader) -> quote.Node {
+    first = returned_make(quote.body(s.tree))
+    if s.part == "" || (first as ptr) == null { return first }
+    return widest_make(quote.body(s.tree), first)
+}
+
+fn widest_make(n: quote.Node, best: quote.Node) -> quote.Node {
+    most = best
+    if quote.kind(n) == quote.RETURN && quote.child_count(n) == 1 && quote.kind(quote.child(n, 0)) == quote.MAKE &&
+       quote.child_count(quote.child(n, 0)) > quote.child_count(most) {
+        most = quote.child(n, 0)
+    }
+    j = 0
+    while j < quote.child_count(n) {
+        most = widest_make(quote.child(n, j), most)
+        j = j + 1
+    }
+    return most
+}
+
+// The shader being written returns `outs`, a struct of the type `t` ("" for none).
+fn outputs_open(s: *GpuShader, outs: quote.Node, t: string) {
+    g_outputs_type = t
+    g_part_outs = null as quote.Node
+    if s.part != "" && t != "" { g_part_outs = outs }
 }
 
 // The vertex shader a full-screen pass draws the shader with, in
@@ -4988,7 +5183,7 @@ fn msl_needs_find(t: quote.Tree) {
             }
         }
         if calls_builtin(quote.body(h), "frag_coord") { need_add(nd, "ae_frag_coord") }
-        if calls_builtin(quote.body(h), "vertex_index") { need_add(nd, "ae_vertex_id") }
+        if calls_builtin(quote.body(h), "vertex_index") || calls_builtin(quote.body(h), "moved_index") { need_add(nd, "ae_vertex_id") }
         if calls_builtin(quote.body(h), "instance_index") || calls_builtin(quote.body(h), "merged_index") { need_add(nd, "ae_instance_id") }
         need_callees(t, quote.body(h), h, nd)
         // Each is a parameter of that name: one of the helper's own, kept,
@@ -5107,7 +5302,7 @@ fn msl_return(t: quote.Tree, sb: ptr, s: quote.Node, depth: int, last: bool) {
             return
         }
         j = 0
-        while j < quote.child_count(v) {
+        while j < outs_written(v) {
             fv = quote.child(v, j)
             if j > 0 { indent(sb, depth) }
             value = glsl_expr(t, quote.child(fv, 0), 0, 0)
@@ -5116,6 +5311,11 @@ fn msl_return(t: quote.Tree, sb: ptr, s: quote.Node, depth: int, last: bool) {
             } else {
                 strbuilder.append(sb, "ae_out.out_${quote.name(fv)} = ${msl_widened(quote.type_of(fv), value)};\n")
             }
+            j = j + 1
+        }
+        while (g_part_outs as ptr) != null && j < outs_written(g_part_outs) {
+            indent(sb, depth)
+            strbuilder.append(sb, "ae_out.out_${quote.name(quote.child(g_part_outs, j))} = float4(0.0);\n")
             j = j + 1
         }
         if g_vertex_param != "" {
@@ -5674,7 +5874,7 @@ fn emit_msl_vertex(s: *GpuShader, from: string, to: string) -> string {
     args = strbuilder.new(512)
     if has_in { strbuilder.append(args, "\n    ${entry}_in ae_in [[stage_in]]") }
     msl_resources(s, args, lines, vertex_set(s), "ae_VertexParams", false)
-    if tree_calls(t, "vertex_index") { strbuilder.append(args, ",\n    uint ae_vertex_id [[vertex_id]]") }
+    if tree_calls(t, "vertex_index") || tree_calls(t, "moved_index") { strbuilder.append(args, ",\n    uint ae_vertex_id [[vertex_id]]") }
     if tree_calls(t, "instance_index") || tree_calls(t, "merged_index") { strbuilder.append(args, ",\n    uint ae_instance_id [[instance_id]]") }
     args_text = strbuilder.finish(args)
     if !has_in && string.length(args_text) > 2 { args_text = string.substring(args_text, 1, string.length(args_text)) }
@@ -5707,9 +5907,10 @@ fn emit_msl_pixel(s: *GpuShader) -> string {
     emit_msl_capture_structs(s, sb)
     emit_msl_params(s, sb, "ae_Params")
     emit_msl_layout_blocks(s, sb)
-    outs = returned_make(quote.body(t))
+    outs = outputs_make(s)
     out_type = ""
     if (outs as ptr) != null && !s.depth { out_type = quote.type_of(outs) }
+    outputs_open(s, outs, out_type)
     structs_of(t, out_type)
     emit_structs(t, sb)
     // Its inputs: the pixel's position where it is read, and its varyings.
@@ -5755,7 +5956,7 @@ fn emit_msl_pixel(s: *GpuShader) -> string {
             strbuilder.append(sb, "    float ae_depth [[depth(any)]];\n")
         } else if out_type != "" {
             j = 0
-            while j < quote.child_count(outs) {
+            while j < outs_written(outs) {
                 fv = quote.child(outs, j)
                 ot = quote.type_of(fv)
                 if ot != "vec4" && msl_widened(ot, "") == "" { refuse(t, fv, "a pixel shader's output ${quote.name(fv)} is a ${ot}; MSL writes a float, a vector or a vec4") }
@@ -5786,6 +5987,8 @@ fn emit_msl_pixel(s: *GpuShader) -> string {
     g_depth = false
     g_cut = false
     g_outputs = false
+    g_outputs_type = ""
+    g_part_outs = null as quote.Node
     g_pixel_param = ""
     structs_free()
     strbuilder.append(sb, "}\n")
@@ -6764,6 +6967,8 @@ fn cpu_expr(cx: *GpuRun, n: quote.Node) -> *GpuVal {
 // The helper is ordinary Aether too, so a shader's CPU-against-Aether check
 // covers it as it covers the rest.
 fn cpu_helper_call(cx: *GpuRun, n: quote.Node) -> *GpuVal {
+    // Whether this form has the part (part).
+    if cx.s.part_on && is_part(cx.s, quote.name(n)) { return scalar(cx, 1.0) }
     // A hook in the helper's place (set_hook): its body, with its captures.
     u = hook_in(cx.s, quote.name(n))
     h = quote.helper_named(cx.s.tree, quote.name(n))
@@ -7385,7 +7590,7 @@ fn cpu_call(cx: *GpuRun, n: quote.Node) -> *GpuVal {
     }
     // How a value changes to the next pixel: there is none on the CPU.
     if name == "dfdx" || name == "dfdy" || name == "dfdx_v2" || name == "dfdy_v2" || name == "dfdx_v3" ||
-       name == "dfdy_v3" || name == "fwidth_v3" {
+       name == "dfdy_v3" || name == "fwidth_v3" || name == "dfdx_fine" || name == "dfdy_fine" {
         a = cpu_expr(cx, quote.child(n, 0))
         return temporary(cx, a.n, 0.0, 0.0, 0.0, 0.0)
     }
@@ -7698,7 +7903,7 @@ fn cpu_call(cx: *GpuRun, n: quote.Node) -> *GpuVal {
     }
     // int(x): truncated toward zero, as GLSL's int() is.
     if name == "int_of" && argc == 1 { return scalar(cx, (cpu_expr(cx, quote.child(n, 0)).x as int) * 1.0) }
-    if name == "vertex_index" && argc == 0 { return scalar(cx, cx.vertex_index * 1.0) }
+    if (name == "vertex_index" || name == "moved_index") && argc == 0 { return scalar(cx, cx.vertex_index * 1.0) }
     if (name == "instance_index" || name == "merged_index") && argc == 0 { return scalar(cx, cx.instance_index * 1.0) }
     // A kernel's ints: an element read, or written, of the buffer captured.
     if (name == "ints_at_i" || name == "ints_set") && argc >= 2 {

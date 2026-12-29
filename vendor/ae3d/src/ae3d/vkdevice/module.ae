@@ -39,17 +39,20 @@ import ae3d.profiler
 
 exports (
     wait_idle, idle_waits, rare_add, MADE_PIPELINES, MADE_MEMORY, MADE_STRUCTURE, WAITED_IDLE,
-    dynamic_cull,
-    available, request_dlss, dlss_installed, release_dlss, open, close, use_native, native_kind,
+    dynamic_cull, coarse_shading, shade_blocks, DYNAMIC_SHADING_RATE,
+    available, request_dlss, dlss_refused, dlss_installed, denoiser_installed, latency_installed, want_latency, want_denoiser, latency_loaded, denoiser_loaded, release_dlss, open, close, use_native, native_kind,
     instance, surface, surface_taken, physical, device, name, software, kind, KIND_OTHER, KIND_INTEGRATED, KIND_DISCRETE, KIND_VIRTUAL, KIND_CPU, describe, choose, rank, ray_query, shares_images, storage_formats, cluster_draws, dlss_loaded,
     graphics_family, present_family, graphics_queue, present_queue,
-    graphics_pipelines, compute_pipelines, pipeline_cache_path, pipeline_cache_loaded, pipeline_cache_reported, cache_has_payload, clock_add, clock_of, CLOCK_PIPELINES, CLOCK_MESHES, CLOCK_TEXTURES, CLOCK_FLUSH, CLOCKS,
-    uses_msl, set_msl, timestamp_period, max_image_2d, max_anisotropy, lod_bias_usable, uniform_alignment, max_bound_sets, max_draw_indirect, fragment_queries, timestamps_usable, portable, last_error, fail, seconds
+    graphics_pipelines, compute_pipelines, pipeline_cache, pipeline_cache_path, pipeline_cache_loaded, pipeline_cache_reported, cache_has_payload, clock_add, clock_of, CLOCK_PIPELINES, CLOCK_MESHES, CLOCK_TEXTURES, CLOCK_FLUSH, CLOCKS,
+    uses_msl, set_msl, timestamp_period, max_image_2d, max_colours, block_textures, max_storage_range, max_anisotropy, lod_bias_usable, uniform_alignment, max_bound_sets, max_draw_indirect, fragment_queries, timestamps_usable, portable, last_error, fail, seconds
 )
 
 extern ae3d_dlss_shutdown()
 extern ae3d_dlss_built() -> int
 extern ae3d_dlss_installed(directory: string) -> int
+extern ae3d_dlss_denoiser_installed(directory: string) -> int
+extern ae3d_dlss_latency_installed(directory: string) -> int
+extern ae3d_dlss_want(parts: int)
 extern ae3d_dlss_load(directory: string) -> int
 extern ae3d_dlss_instance_proc_addr() -> ptr
 extern ae3d_dlss_last_error() -> string
@@ -85,6 +88,7 @@ var g_probed = false
 var g_available = false
 var g_gipa: ptr = null               // Streamline's vkGetInstanceProcAddr, when DLSS was asked for
 var g_dlss = false
+var g_dlss_why = ""
 var g_instance: ptr = null
 var g_surface: ptr = null
 var g_physical: ptr = null
@@ -98,6 +102,30 @@ var g_instance_13 = false
 var g_dynamic_cull = false
 
 dynamic_cull() -> bool { return g_dynamic_cull }
+
+// Coarse shading (VK_KHR_fragment_shading_rate): one run of a pixel shader
+// for a block of pixels, which are covered, tested and blended each on its
+// own. The binding has neither the extension's names nor its one command, so
+// they are here, by the numbers of the registry's vulkan_core.h.
+const SHADING_RATE = "VK_KHR_fragment_shading_rate"
+const SHADING_RATE_FEATURES = 1000226003
+const DYNAMIC_SHADING_RATE = 1000226000
+var g_coarse: ptr = null          // vkCmdSetFragmentShadingRateKHR; null where there is none
+var g_block: ptr = null           // uint32[4]: a block's width and height, then the two combiners, both KEEP
+coarse_shading() -> bool { return g_coarse != null }
+
+// The draws that follow, with a pipeline whose shading rate is dynamic,
+// shaded once a block of `pixels` a side: 1, 2 or 4, the device taking the
+// largest it has that is no larger.
+shade_blocks(commands: @keep ptr, pixels: int) {
+    if g_coarse == null { return }
+    if g_block == null { g_block = calloc(4, 4) }
+    size = (g_block as uint32[])[0..4]
+    size[0] = pixels as uint32
+    size[1] = pixels as uint32
+    set_rate = g_coarse as fn(ptr, ptr, ptr)
+    set_rate(commands, g_block, g_block + 8)
+}
 var g_name = ""
 var g_kind = 0                     // the device's VkPhysicalDeviceType
 var g_software = false             // a CPU device: a software rasterizer (lavapipe, SwiftShader)
@@ -232,29 +260,55 @@ available() -> bool {
 // Whether DLSS's shim and Streamline's runtime are here (`directory`, else
 // AE3D_STREAMLINE or beside the program); nothing of the runtime is loaded.
 dlss_installed(directory: string) -> bool { return ae3d_dlss_built() == 1 && ae3d_dlss_installed(directory) == 1 }
+// And whether its denoiser's files are beside them.
+denoiser_installed(directory: string) -> bool { return ae3d_dlss_built() == 1 && ae3d_dlss_denoiser_installed(directory) == 1 }
+// And whether what holds a frame's start back is (vkframe.set_low_latency).
+latency_installed(directory: string) -> bool { return ae3d_dlss_built() == 1 && ae3d_dlss_latency_installed(directory) == 1 }
+// The parts beside DLSS wanted, before request_dlss, or not: each is loaded for
+// a program that asks for it and for no other.
+const WANT_LATENCY = 1          // AE3D_DLSS_WANT_LATENCY
+const WANT_DENOISER = 2         // AE3D_DLSS_WANT_DENOISER
+var g_wanted = 0
+var g_loaded_with = 0
+
+fn want(part: int, on: bool) {
+    g_wanted = g_wanted & ~part
+    if on { g_wanted = g_wanted | part }
+    ae3d_dlss_want(g_wanted)
+}
+want_latency(on: bool) { want(WANT_LATENCY, on) }
+want_denoiser(on: bool) { want(WANT_DENOISER, on) }
+// Whether the runtime was loaded for a program that wanted it.
+latency_loaded() -> bool { return g_dlss && (g_loaded_with & WANT_LATENCY) != 0 }
+denoiser_loaded() -> bool { return g_dlss && (g_loaded_with & WANT_DENOISER) != 0 }
 
 // DLSS asked for, before Vulkan is up: Streamline's runtime is loaded from
 // `directory` and its interposer becomes the loader the instance and the
 // device are made through. False, with the reason in the backend's last
-// error, leaves Vulkan as it was.
+// error and in dlss_refused, leaves Vulkan as it was.
 request_dlss(directory: string) -> bool {
     if g_dlss { return true }
     if g_instance != null {
         fail("DLSS has to be asked for before Vulkan starts")
         return false
     }
-    if ae3d_dlss_built() != 1 || ae3d_dlss_load(directory) != 1 {
-        fail(ae3d_dlss_last_error())
-        return false
-    }
+    if ae3d_dlss_built() != 1 || ae3d_dlss_load(directory) != 1 { return unloaded(ae3d_dlss_last_error()) }
     g_gipa = ae3d_dlss_instance_proc_addr()
-    if g_gipa == null {
-        fail("the Streamline interposer has no vkGetInstanceProcAddr")
-        return false
-    }
+    if g_gipa == null { return unloaded("the Streamline interposer has no vkGetInstanceProcAddr") }
     g_dlss = true
+    g_loaded_with = g_wanted
+    g_dlss_why = ""
     return true
 }
+
+fn unloaded(why: string) -> bool {
+    g_dlss_why = string.copy(why)
+    fail(why)
+    return false
+}
+// Why the last request_dlss loaded nothing; empty where it did, or where none
+// was made for the Vulkan that runs.
+dlss_refused() -> string { return g_dlss_why }
 
 // 1 when `name` is among the `count` extension properties at `props`.
 lists(props: ptr, count: int, name: string) -> bool {
@@ -771,6 +825,11 @@ make_device(windowed: bool, fragments: bool) -> bool {
     // when the commands have been promoted to core in Vulkan 1.3.
     private_ext = g_dlss && !core13 && lists(exts, n, "VK_EXT_private_data")
     shares = shares_offered(exts, n)
+    // Of 1.2, whose render passes the extension builds on.
+    info = calloc(1, sizeof(VkPhysicalDeviceProperties)) as *VkPhysicalDeviceProperties
+    vk.vkGetPhysicalDeviceProperties(g_physical, info as ptr)
+    coarse = info.apiVersion as int >= ((1 << 22) | (2 << 12)) && lists(exts, n, SHADING_RATE) && getenv("AE3D_NO_COARSE") == null
+    free(info as ptr)
     vk.array_free(exts)
     if shares {
         (names as string[])[0..16][count] = "VK_KHR_external_memory_fd"
@@ -804,7 +863,23 @@ make_device(windowed: bool, fragments: bool) -> bool {
         slot.pNext = base.pNext
         base.pNext = slot as ptr
     }
+    // VkPhysicalDeviceFragmentShadingRateFeaturesKHR: its sType, a pNext, then
+    // three Bool32s, a rate a draw states the first; asked, then turned on by
+    // the same struct with the other two off.
+    rate = calloc(1, 32)
+    (rate as int[])[0..8][0] = SHADING_RATE_FEATURES
+    if coarse {
+        (rate as ptr[])[0..4][1] = base.pNext
+        base.pNext = rate
+    }
     vk.vkGetPhysicalDeviceFeatures2(g_physical, base as ptr)
+    coarse = coarse && (rate as uint32[])[0..8][4] != 0
+    if coarse {
+        (names as string[])[0..16][count] = SHADING_RATE
+        count = count + 1
+        (rate as uint32[])[0..8][5] = 0
+        (rate as uint32[])[0..8][6] = 0
+    }
     if private_ext && slot != null && slot.privateData != 0 {
         (names as string[])[0..16][count] = "VK_EXT_private_data"
         count = count + 1
@@ -821,6 +896,8 @@ make_device(windowed: bool, fragments: bool) -> bool {
     enabled.drawIndirectFirstInstance = base.features.drawIndirectFirstInstance
     enabled.samplerAnisotropy = base.features.samplerAnisotropy
     g_anisotropy_on = base.features.samplerAnisotropy != 0
+    enabled.textureCompressionBC = base.features.textureCompressionBC
+    g_block_textures = base.features.textureCompressionBC != 0
     g_cluster_draws = base.features.multiDrawIndirect != 0 && base.features.drawIndirectFirstInstance != 0
     free(base as ptr)
 
@@ -853,12 +930,17 @@ make_device(windowed: bool, fragments: bool) -> bool {
         slot.pNext = features
         features = slot as ptr
     }
+    if coarse {
+        (rate as ptr[])[0..4][1] = features
+        features = rate
+    }
     ci.pNext = features
     out = cell()
     r = vk.vkCreateDevice(g_physical, ci as ptr, null, out)
     g_device = taken(out)
     free(ci as ptr)
     free(sub)
+    free(rate)
     free(slot as ptr)
     free(rq as ptr)
     free(asf as ptr)
@@ -878,6 +960,8 @@ make_device(windowed: bool, fragments: bool) -> bool {
     // Cull mode is core on 1.3. An older physical device may run
     // under a newer loader, so check both before using the command.
     g_dynamic_cull = core13 && getenv("AE3D_STATIC_CULL") == null && vk.vkGetDeviceProcAddr(g_device, "vkCmdSetCullMode") != null
+    g_coarse = null
+    if coarse { g_coarse = vk.vkGetDeviceProcAddr(g_device, "vkCmdSetFragmentShadingRateKHR") }
     return true
 }
 
@@ -916,6 +1000,7 @@ release_dlss() {
 // loader's own entry points.
 close() {
     release_dlss()
+    g_dlss_why = ""
     cache_close()
     if g_device != null {
         vk.vkDestroyDevice(g_device, null)
@@ -934,6 +1019,7 @@ close() {
     g_ray = false
     g_shares = false
     g_dynamic_cull = false
+    g_coarse = null
     g_cluster_draws = false
     vk.load_instance(null)
 }
@@ -945,6 +1031,9 @@ var g_graphics_queue: ptr = null
 var g_present_queue: ptr = null
 var g_timestamp_period = 0.0
 var g_max_image_2d = 0
+var g_max_colours = 0
+var g_block_textures = false
+var g_max_storage_range: long = 0
 var g_anisotropy_on = false
 var g_lod_bias_ok = true
 var g_max_anisotropy = 1.0
@@ -969,6 +1058,12 @@ present_queue() -> ptr { return g_present_queue }
 // and whether the graphics queue keeps time.
 timestamp_period() -> float { return g_timestamp_period }
 max_image_2d() -> int { return g_max_image_2d }
+// How many colours a pixel shader writes at once.
+max_colours() -> int { return g_max_colours }
+// Whether the device reads textures held in blocks (BC1 to BC7, ae3d.blocks).
+block_textures() -> bool { return g_block_textures }
+// The most bytes of a buffer a shader reads or writes through one binding.
+max_storage_range() -> long { return g_max_storage_range }
 // The most a sampler may filter across, 1 where the device has no
 // anisotropic filtering.
 max_anisotropy() -> float { return g_max_anisotropy }
@@ -992,6 +1087,18 @@ read_device() {
     vk.vkGetPhysicalDeviceProperties(g_physical, props as ptr)
     g_timestamp_period = (props.limits.timestampPeriod) as float
     g_max_image_2d = (props.limits.maxImageDimension2D) as int
+    g_max_colours = (props.limits.maxColorAttachments) as int
+    outputs = (props.limits.maxFragmentOutputAttachments) as int
+    if outputs < g_max_colours { g_max_colours = outputs }
+    // AE3D_COLOURS=4: as a device that draws into no more than Vulkan promises.
+    fewer = os.getenv("AE3D_COLOURS")
+    if fewer != null {
+        wanted = 0
+        if string.try_int(fewer) != 0 { wanted = string.get_int(fewer) }
+        if wanted > 0 && wanted < g_max_colours { g_max_colours = wanted }
+        string.free(fewer)
+    }
+    g_max_storage_range = (props.limits.maxStorageBufferRange) as long
     g_max_bound_sets = (props.limits.maxBoundDescriptorSets) as int
     g_uniform_alignment = (props.limits.minUniformBufferOffsetAlignment) as int
     g_max_anisotropy = 1.0
@@ -1196,6 +1303,10 @@ idle_waits() -> int { return g_idle_waits }
 
 // The time in seconds, as platform.time has it.
 seconds() -> float { return (os.now_monotonic_ns() as float) * 0.000000001 }
+
+// The engine's VkPipelineCache, null for none: ae3d.vkorder's threads make
+// theirs on it.
+pipeline_cache() -> ptr { return g_cache }
 
 // vkCreateGraphicsPipelines on the engine's cache, timed.
 graphics_pipelines(d: ptr, count: int, infos: ptr, allocator: ptr, out: ptr) -> int {

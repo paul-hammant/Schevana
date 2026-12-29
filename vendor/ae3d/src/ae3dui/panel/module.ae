@@ -1,0 +1,543 @@
+// ae3dui.panel -- a quoted pixel shader in a panel of an aether-ui window, by
+// whatever way the machine has: Metal on macOS, Vulkan into the panel's own
+// window on Windows, and on GTK4, which has no window to give, Vulkan in images
+// GTK shows as they are, or copied to it where the two can share none.
+//
+//   heights = panel.pass_new(heights_shader(0.0), spirv.heights())
+//   paint = panel.pass_new(paint_shader(list), spirv.paint())
+//   window("Rings", 720, 420) {
+//       vstack(8) {
+//           p = panel.open(700, 360)                // null: panel.last_error()
+//           panel.on_draw(p) callback |w: int, h: int| {
+//               _t = gpu.set_float(shader, "time", now)     // its inputs
+//               if panel.pass_run(heights, 64, 1, out) { panel.show(p, paint) }
+//           }
+//           panel.on_failed(p) callback |why: string| { ... }  // by the CPU, then
+//       }
+//       timer(16) callback { panel.redraw(p) }
+//   }
+//   ...
+//   panel.close(p)                                  // what it held is given back
+//
+// redraw asks for a frame and draws none: however often it is called, on_draw's
+// block is called once at the display's next frame, with the panel's size in
+// pixels. A panel asks for its first frame, and one after each new size, by
+// itself. Where the toolkit holds every image there is, the frame is left out
+// and another asked for as one comes back.
+//
+// A draw that fails is tried once more, on a device made again if it was lost;
+// failing again, the panel stops, and on_failed's block is told why.
+//
+// It imports aether-ui, as no module of ae3d's does: a program that imports this
+// has aether-ui on its path, and no other needs it. Hence a package of its own,
+// beside ae3d: a library made of ae3d (`ae build --package ae3d`) takes every
+// module under src/ae3d, and with this one there it did not build. All of it is one thread's:
+// the toolkit's.
+
+import std.heap
+import std.list
+import std.os
+import std.string
+import ui (Widget, native_view, native_view_available, native_view_kind, native_view_handle, native_view_widget,
+           on_native_view_realize, on_native_view_resize, on_native_view_pixels, frame_view, frame_view_available,
+           frame_view_widget, frame_view_layouts, frame_view_show, frame_view_pixels, frame_view_error,
+           on_frame_view_realize, on_frame_view_resize, on_frame_view_done, on_frame, frame_cancel, widget_rect)
+import ae3d.gpu
+import ae3d.gpu (GpuShader, QuotedSpirv)
+import ae3d.mtlpass
+import ae3d.mtlpass (MtlPass, MtlView)
+import ae3d.shaderlib (Floats, Ints, Vec4s)
+import ae3d.vkdevice
+import ae3d.vkpass
+import ae3d.vkpass (VkPass, VkView)
+
+exports (Panel, PanelPass, METAL, VULKAN, use, backend, available, last_error,
+         open, close, widget, on_draw, on_failed, redraw, show, failure, how, copies, width, height, shown, pixels,
+         pass_new, pass_free, pass_run, pass_set_floats, pass_set_ints, pass_set_vec4s, pass_error)
+
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+
+const METAL = 1
+const VULKAN = 2
+
+// The most memory layouts a toolkit is asked for, and DRM's name, "XB24", for
+// the pixels of the frames.
+const LAYOUTS = 256
+const XB24 = 0x34324258
+
+struct Panel {
+    id: int             // the toolkit's calls find it by this, and not once it is closed
+    native: int         // aether-ui's native_view, or 0
+    frames: int         // or its frame_view
+    view: ptr           // *MtlView or *VkView; null until the toolkit has room for it
+    w: int
+    h: int
+    shares: bool        // its frames are shown where they lie
+    asked: bool         // to be drawn
+    missed: bool        // a frame was left out for want of an image
+    draws: ptr          // on_draw's block, boxed, or null
+    fails: ptr          // on_failed's
+    why: string         // why it has stopped, or ""
+    read: ptr           // its pixels, as the driver last asked for them
+    read_size: int
+}
+
+struct PanelPass {
+    mtl: ptr            // *MtlPass, or null
+    vk: ptr             // *VkPass, or null
+    why: string         // why there is neither
+}
+
+var g_backend = 0       // METAL or VULKAN once one is chosen
+var g_error = ""
+var g_panels: ptr = null
+var g_last = 0
+var g_clock = 0         // aether-ui's on_frame, while a panel is to be drawn
+var g_calling = 0       // the program's blocks being run, one within another
+var g_retired: ptr = null   // blocks given up while one ran, let go of after
+
+// ── Which way ─────────────────────────────────────────────────────────
+
+// Has every panel and pass made from here on use METAL or VULKAN. False once
+// one has been made, or where this machine has no such thing.
+use(which: int) -> bool {
+    if g_backend != 0 { return g_backend == which }
+    if which != METAL && which != VULKAN { return false }
+    if opened(which) != "" { return false }
+    g_backend = which
+    return true
+}
+
+fn opened(which: int) -> string { return if which == METAL { mtlpass.open() } else { vkpass.open() } }
+
+// Which one they use: METAL on macOS and VULKAN elsewhere, unless use() or the
+// environment's AE3D_PANEL (metal or vulkan) says otherwise.
+backend() -> int {
+    if g_backend == 0 {
+        asked = os.getenv("AE3D_PANEL")
+        g_backend = if os.platform() == "darwin" { METAL } else { VULKAN }
+        if asked != null {
+            if asked == "vulkan" { g_backend = VULKAN }
+            if asked == "metal" { g_backend = METAL }
+        }
+    }
+    return g_backend
+}
+
+// Whether there is a GPU to draw with, before anything is made.
+available() -> bool {
+    g_error = opened(backend())
+    return g_error == ""
+}
+
+// Why available() was false, or open null.
+last_error() -> string { return g_error }
+
+// ── A panel ───────────────────────────────────────────────────────────
+
+fn found(id: int) -> *Panel {
+    if g_panels == null { return null }
+    k = 0
+    while k < list.size(g_panels) {
+        p = list.get_raw(g_panels, k) as *Panel
+        if p.id == id { return p }
+        k = k + 1
+    }
+    return null
+}
+
+// A panel `w` by `h`, in the toolkit's units, where it is called: within a
+// window, as any widget is. From a block of a timer's or a button's, when no
+// window's is open, it is handed what it goes in, as any widget is there:
+// panel.open(box as int, 700, 360). Null where there is no GPU or the toolkit
+// has no panel to give (last_error).
+open(_ctx: ptr, w: int, h: int) -> *Panel {
+    if !available() { return null }
+    native = 0
+    frames = 0
+    if native_view_available() == 1 {
+        native = native_view(_ctx, w, h)
+    } else if backend() == VULKAN && frame_view_available() == 1 {
+        frames = frame_view(_ctx, w, h)
+    }
+    if native == 0 && frames == 0 {
+        g_error = "panel: aether-ui has no panel to draw in here"
+        return null
+    }
+    g_last = g_last + 1
+    id = g_last
+    p = heap.new(Panel)
+    p.id = id
+    p.native = native
+    p.frames = frames
+    p.view = null
+    p.w = 0
+    p.h = 0
+    p.shares = false
+    p.asked = false
+    p.missed = false
+    p.draws = null
+    p.fails = null
+    p.why = ""
+    p.read = null
+    p.read_size = 0
+    if g_panels == null { g_panels = list.new() }
+    list.add_raw(g_panels, p as ptr)
+    if native != 0 {
+        on_native_view_realize(native) callback |pw: int, ph: int| { sized(id, pw, ph) }
+        on_native_view_resize(native) callback |pw: int, ph: int| { sized(id, pw, ph) }
+        on_native_view_pixels(native) callback |pw: int, ph: int| {
+            let seen: ptr = driver_pixels(id, pw, ph)
+            return seen
+        }
+    } else {
+        on_frame_view_realize(frames) callback |pw: int, ph: int| { sized(id, pw, ph) }
+        on_frame_view_resize(frames) callback |pw: int, ph: int| { sized(id, pw, ph) }
+        // The frame is given back whether or not its panel is still there.
+        on_frame_view_done(frames) callback |f: ptr| {
+            vkpass.frame_done(f)
+            had_none(id)
+        }
+    }
+    return p
+}
+
+// The toolkit has a size for it, the first or another, in pixels.
+fn sized(id: int, w: int, h: int) {
+    p = found(id)
+    if p == null || w < 1 || h < 1 { return }
+    p.w = w
+    p.h = h
+    if p.view == null {
+        view_make(p)
+    } else if backend() == METAL {
+        mtlpass.view_resize(p.view as *MtlView, w, h)
+    } else {
+        vkpass.view_resize(p.view as *VkView, w, h)
+    }
+    redraw(p)
+}
+
+fn view_make(p: *Panel) {
+    if p.native != 0 {
+        if backend() == METAL {
+            p.view = mtlpass.view_new(native_view_kind(), null, native_view_handle(p.native), p.w, p.h) as ptr
+            if p.view == null { stopped(p, mtlpass.view_error(null)) }
+        } else {
+            p.view = vkpass.view_new(native_view_kind(), null, native_view_handle(p.native), p.w, p.h) as ptr
+            if p.view == null { stopped(p, vkpass.view_error(null)) }
+        }
+        return
+    }
+    p.shares = false
+    if os.getenv("AE3D_PANEL_COPY") == null {
+        layouts = calloc(LAYOUTS, 8)
+        n = frame_view_layouts(XB24, layouts, LAYOUTS)
+        p.view = vkpass.shared_new(layouts, if n > LAYOUTS { LAYOUTS } else { n }, p.w, p.h) as ptr
+        free(layouts)
+        p.shares = p.view != null
+    }
+    if p.view == null { p.view = vkpass.picture_new(p.w, p.h) as ptr }
+    if p.view == null { stopped(p, vkpass.view_error(null)) }
+}
+
+fn view_unmake(p: *Panel) {
+    if p.view == null { return }
+    if backend() == METAL { mtlpass.view_free(p.view as *MtlView) } else { vkpass.view_free(p.view as *VkView) }
+    p.view = null
+}
+
+// The panel and all it holds; the widget is its window's, and stays. Before the
+// widget goes or after: one whose widget has gone draws no more, and still holds
+// its images until it is closed. It may be called from on_draw's block.
+close(p: *Panel) {
+    if p == null || found(p.id) == null { return }
+    view_unmake(p)
+    k = 0
+    while k < list.size(g_panels) {
+        if list.get_raw(g_panels, k) == (p as ptr) {
+            list.remove(g_panels, k)
+            break
+        }
+        k = k + 1
+    }
+    if list.size(g_panels) == 0 {
+        list.free(g_panels)
+        g_panels = null
+    }
+    let_go(p.draws)
+    let_go(p.fails)
+    if p.read != null { free(p.read) }
+    p.why = ""
+    heap.free(p)
+}
+
+// A block that was boxed, and what it captured: once no block runs, as it may
+// be the one that is running.
+fn let_go(boxed: @keep ptr) {
+    if boxed == null { return }
+    if g_calling == 0 {
+        release_closure(boxed)
+        return
+    }
+    if g_retired == null { g_retired = list.new() }
+    list.add_raw(g_retired, boxed)
+}
+
+fn called() {
+    g_calling = g_calling - 1
+    if g_calling > 0 || g_retired == null { return }
+    old = g_retired
+    g_retired = null
+    k = 0
+    while k < list.size(old) {
+        release_closure(list.get_raw(old, k))
+        k = k + 1
+    }
+    list.free(old)
+}
+
+// Whether its widget is in no window: taken out, or destroyed. It had a size,
+// so a place of none says so. What was asked for waits, should it be put back.
+fn gone(p: *Panel) -> bool {
+    _x, _y, w, h = widget_rect(widget(p))
+    return w == 0 && h == 0
+}
+
+// Its widget, for layout and styling.
+widget(p: *Panel) -> Widget { return if p.native != 0 { native_view_widget(p.native) } else { frame_view_widget(p.frames) } }
+
+// What draws it: called with its size in pixels, sets the inputs, runs what
+// passes it needs and ends in show().
+on_draw(p: *Panel, cb: @keep fn) {
+    if p == null { return }
+    let_go(p.draws)
+    p.draws = box_closure(cb)
+    redraw(p)
+}
+
+// Called once, with the reason, when it can draw no more. The panel is still
+// the program's to close.
+on_failed(p: *Panel, cb: @keep fn) {
+    if p == null { return }
+    let_go(p.fails)
+    p.fails = box_closure(cb)
+}
+
+// Asks for a frame.
+redraw(p: *Panel) {
+    if p == null || p.why != "" { return }
+    p.asked = true
+    if g_clock == 0 { g_clock = on_frame() callback |_ms: float| { tick() } }
+}
+
+// The display's next frame: every panel that asked is drawn. The clock stops
+// when none did.
+fn tick() {
+    any = false
+    if g_panels != null {
+        // By number: a block may close panels, or open them.
+        most = g_last
+        id = 1
+        while id <= most {
+            p = found(id)
+            if p != null && p.asked && p.view != null && p.draws != null && p.why == "" && !gone(p) {
+                p.asked = false
+                any = true
+                cb = unbox_closure(p.draws)
+                g_calling = g_calling + 1
+                call(cb, p.w, p.h)
+                called()
+            }
+            id = id + 1
+        }
+    }
+    if !any && g_clock != 0 {
+        frame_cancel(g_clock)
+        g_clock = 0
+    }
+}
+
+fn had_none(id: int) {
+    p = found(id)
+    if p == null || !p.missed { return }
+    p.missed = false
+    redraw(p)
+}
+
+fn stopped(p: *Panel, why: string) {
+    if p.why != "" { return }
+    p.why = why
+    if p.fails != null {
+        cb = unbox_closure(p.fails)
+        g_calling = g_calling + 1
+        call(cb, why)
+        called()
+    }
+}
+
+// Draws `pass` over the whole of the panel, from within on_draw's block. False
+// where it could not, twice (failure).
+show(p: *Panel, pass: *PanelPass) -> bool {
+    if p == null || pass == null || p.view == null || p.why != "" || gone(p) { return false }
+    before = shown(p)
+    if !drawn(p, pass) && !drawn(p, pass) {
+        stopped(p, pass_error(pass))
+        return false
+    }
+    if p.frames == 0 { return true }
+    if shown(p) == before {
+        p.missed = true
+        return true
+    }
+    return handed_over(p)
+}
+
+fn drawn(p: *Panel, pass: *PanelPass) -> bool {
+    if pass.mtl != null { return mtlpass.pass_draw(pass.mtl as *MtlPass, p.view as *MtlView) }
+    if pass.vk != null { return vkpass.pass_draw(pass.vk as *VkPass, p.view as *VkView) }
+    return false
+}
+
+// The frame just drawn, to the toolkit.
+fn handed_over(p: *Panel) -> bool {
+    v = p.view as *VkView
+    if p.shares {
+        f = vkpass.view_frame(v)
+        if f == null { return true }
+        planes = calloc(12, 4)
+        n = vkpass.frame_planes(f, planes)
+        taken = frame_view_show(p.frames, f, vkpass.frame_width(f), vkpass.frame_height(f), vkpass.frame_format(f),
+                                vkpass.frame_layout(f), planes, n)
+        free(planes)
+        if taken == 1 { return true }
+        // Refused, on another GPU than ours perhaps: copied from here on, and
+        // this frame drawn again.
+        vkpass.frame_done(f)
+        view_unmake(p)
+        p.shares = false
+        p.view = vkpass.picture_new(p.w, p.h) as ptr
+        if p.view == null {
+            stopped(p, vkpass.view_error(null))
+            return false
+        }
+        redraw(p)
+        return true
+    }
+    w = vkpass.view_width(v)
+    h = vkpass.view_height(v)
+    read = calloc(w * h, 4)
+    good = vkpass.view_pixels(v, read)
+    if good { _shown = frame_view_pixels(p.frames, read, w, h) } else { stopped(p, vkpass.view_error(v)) }
+    free(read)
+    return good
+}
+
+// Why it has stopped, "" while it draws.
+failure(p: *Panel) -> string { return if p == null { g_error } else { p.why } }
+
+// Whether each frame is copied to the toolkit, by way of the CPU.
+copies(p: *Panel) -> bool { return p != null && p.frames != 0 && !p.shares }
+
+// How it is drawn, to be read by a person: "Metal", "Vulkan", "Vulkan, frames
+// shared" or "Vulkan, frames copied".
+how(p: *Panel) -> string {
+    if backend() == METAL { return "Metal" }
+    if p == null || p.frames == 0 { return "Vulkan" }
+    return if p.shares { "Vulkan, frames shared" } else { "Vulkan, frames copied" }
+}
+
+// Its size in pixels, 0 until the toolkit has one.
+width(p: *Panel) -> int { return p.w }
+height(p: *Panel) -> int { return p.h }
+
+// How many frames it has shown.
+shown(p: *Panel) -> int {
+    if p == null || p.view == null { return 0 }
+    return if backend() == METAL { mtlpass.view_shown(p.view as *MtlView) } else { vkpass.view_shown(p.view as *VkView) }
+}
+
+// The frame last drawn into `out`: width by height, RGBA, the top row first.
+// False where there is none of the size it has now.
+pixels(p: *Panel, out: ptr) -> bool {
+    if p == null || p.view == null { return false }
+    if backend() == METAL {
+        m = p.view as *MtlView
+        return mtlpass.view_width(m) == p.w && mtlpass.view_height(m) == p.h && mtlpass.view_pixels(m, out)
+    }
+    v = p.view as *VkView
+    return vkpass.view_width(v) == p.w && vkpass.view_height(v) == p.h && vkpass.view_pixels(v, out)
+}
+
+// What aether-ui's test driver is shown of a panel that is a window.
+fn driver_pixels(id: int, w: int, h: int) -> ptr {
+    p = found(id)
+    if p == null || w != p.w || h != p.h { return null }
+    if p.read_size < w * h {
+        if p.read != null { free(p.read) }
+        p.read = calloc(w * h, 4)
+        p.read_size = w * h
+    }
+    return if pixels(p, p.read) { p.read } else { null }
+}
+
+// ── A pass ────────────────────────────────────────────────────────────
+
+// The shader `s`, for any panel or for pass_run. `spirv` is what ae3d.quotegen's
+// add_pass wrote of it, which Vulkan draws; Metal reads none, and it may be null
+// in a program that has no other. pass_error says what is wrong with it.
+pass_new(s: @keep *GpuShader, spirv: @keep *QuotedSpirv) -> *PanelPass {
+    p = heap.new(PanelPass)
+    p.mtl = null
+    p.vk = null
+    p.why = ""
+    if backend() == METAL {
+        p.mtl = mtlpass.pass_new(s) as ptr
+    } else if spirv == null {
+        p.why = "panel: ${gpu.shader_name(s)} has no SPIR-V, which Vulkan needs"
+    } else {
+        p.vk = vkpass.pass_new(s, spirv) as ptr
+    }
+    return p
+}
+
+pass_free(p: *PanelPass) {
+    if p == null { return }
+    if p.mtl != null { mtlpass.pass_free(p.mtl as *MtlPass) }
+    if p.vk != null { vkpass.pass_free(p.vk as *VkPass) }
+    p.why = ""
+    heap.free(p)
+}
+
+// A number a pixel, w by h f32s, into `out`: ae3d.vkpass's pass_run.
+pass_run(p: *PanelPass, w: int, h: int, out: ptr) -> bool {
+    return ran(p, w, h, out) || ran(p, w, h, out)
+}
+
+fn ran(p: *PanelPass, w: int, h: int, out: ptr) -> bool {
+    if p.mtl != null { return mtlpass.pass_run(p.mtl as *MtlPass, w, h, out) }
+    if p.vk != null { return vkpass.pass_run(p.vk as *VkPass, w, h, out) }
+    return false
+}
+
+// What a list it captures holds from the next draw on.
+pass_set_floats(p: *PanelPass, name: string, held: @keep Floats) -> bool {
+    if p.mtl != null { return mtlpass.pass_set_floats(p.mtl as *MtlPass, name, held) }
+    return p.vk != null && vkpass.pass_set_floats(p.vk as *VkPass, name, held)
+}
+
+pass_set_ints(p: *PanelPass, name: string, held: @keep Ints) -> bool {
+    if p.mtl != null { return mtlpass.pass_set_ints(p.mtl as *MtlPass, name, held) }
+    return p.vk != null && vkpass.pass_set_ints(p.vk as *VkPass, name, held)
+}
+
+pass_set_vec4s(p: *PanelPass, name: string, held: @keep Vec4s) -> bool {
+    if p.mtl != null { return mtlpass.pass_set_vec4s(p.mtl as *MtlPass, name, held) }
+    return p.vk != null && vkpass.pass_set_vec4s(p.vk as *VkPass, name, held)
+}
+
+pass_error(p: *PanelPass) -> string {
+    if p.mtl != null { return mtlpass.pass_error(p.mtl as *MtlPass) }
+    return if p.vk != null { vkpass.pass_error(p.vk as *VkPass) } else { p.why }
+}

@@ -1,0 +1,701 @@
+// ae3d.mtlpass -- a pixel shader written with `quote`, drawn by Metal with
+// nothing else of the engine: no scene, no renderer, no window of ae3d's. It is
+// ae3d.glpass's twin on a Mac, and ae3d.vkpass's with no Vulkan beneath it.
+//
+//   v = mtlpass.view_new(kind, null, handle, w, h)  // a panel of a toolkit's
+//   p = mtlpass.pass_new(rings(0.0))             // the program's quoted shader
+//   ...
+//   _t = gpu.set_float(shader, "time", now)      // its inputs, by name
+//   if !mtlpass.pass_draw(p, v) { println(mtlpass.pass_error(p)) }
+//   ...
+//   mtlpass.pass_free(p)
+//   gpu.shader_free(shader)
+//   mtlpass.view_free(v)                         // before the panel goes
+//   mtlpass.close()
+//
+// pass_draw draws it over the whole of a view and shows it. A view is an NSView
+// or a CAMetalLayer the toolkit owns (view_new: aether-ui's native_view), or a
+// picture with no window (picture_new); either is read back with view_pixels.
+// pass_run draws it into a picture of floats nobody sees and reads that back,
+// the red of what the shader returns: a number a pixel, the pixel (x, y) at uv
+// ((x + 0.5) / w, (y + 0.5) / h), y = 0 the first row.
+//
+// The shader is written as Metal's own language (gpu.emit_msl) and compiled at
+// the first draw, as OpenGL's is, so there is nothing to generate. Whatever
+// ae3d.glpass draws this does; a list may be an Ints too, and be read by
+// floats_at and vec4s_at, which OpenGL has no form of. contrib.metal gives a shader eight buffers: seven lists beside
+// its values, or eight with none.
+//
+// As in OpenGL uv's y runs up, and so do frag_coord()'s and dfdy()'s: a view is
+// drawn into an image of its own whose first row is the lowest, and turned over
+// into a second, which is what is shown and read.
+//
+// A list is copied when it is first drawn with, and again after pass_set_floats
+// (or its fellows) hands it a new one. A draw waits for the one before it to
+// finish, so what a pass reads is never written while it is read.
+//
+// The device is opened by the first draw and given back by close(). Whatever
+// was made on it is made again when it is next needed, so a draw after close()
+// is a draw. All of it is the main thread's: AppKit gives a view its layer on
+// no other.
+
+import std.heap
+import std.list
+import std.string
+import contrib.metal
+import ae3d.gpu
+import ae3d.gpu (GpuShader)
+import ae3d.shaderlib (Floats, Ints, Vec4s)
+
+exports (MtlPass, MtlView, pass_new, pass_free, pass_draw, pass_run, pass_set_floats, pass_set_ints, pass_set_vec4s, pass_error, pass_draws,
+         view_new, picture_new, view_resize, view_free, view_pixels, view_width, view_height, view_shown, view_error,
+         open, close)
+
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+
+// A list the shader reads, and the device's copy of it.
+struct MtlList {
+    name: string     // the capture's
+    kind: string     // its element: float, int or vec4
+    data: ptr        // the program's; read when it is copied
+    count: int
+    waits: bool      // to be copied
+    held: ptr        // the device's buffer
+    kept: ptr        // its values while there is no device to hold them
+}
+
+// The pass as it draws into one target: contrib.metal makes a pipeline for the
+// target it is given, and for no other.
+struct MtlPipe {
+    onto: ptr
+    pipe: ptr
+}
+
+struct MtlPass {
+    shader: *GpuShader   // the program's
+    error: string
+    broken: bool         // the shader cannot be drawn, and is not tried again
+    text: string         // as MSL, "" until it is first drawn
+    lists: ptr           // of *MtlList
+    pipes: ptr           // of *MtlPipe
+    values: ptr          // the shader's block, filled at each draw
+    values_size: int
+    run: ptr             // the target of its runs
+    draws: int
+}
+
+struct MtlView {
+    kind: int            // the window's, 0 for a picture
+    handle: ptr
+    w: int               // as it was asked for
+    h: int
+    error: string
+    chain: ptr
+    target: ptr          // what is drawn, its first row the lowest
+    turned: ptr          // and the same the other way up
+    turner: ptr          // the pipeline that turns it
+    drawn: bool
+    shown: int
+}
+
+// contrib.metal's bindings a shader has, and the largest image it makes.
+const BUFFERS_MOST = 8
+const ACROSS_MOST = 16384
+
+// The triangle that covers a target: the first row, the highest in Metal, at
+// uv's y 0.
+const COVER = "#include <metal_stdlib>
+using namespace metal;
+struct ae_cover_out { float4 at [[position]]; float2 uv [[user(locn0)]]; };
+vertex ae_cover_out ae_cover(uint i [[vertex_id]]) {
+    float2 c = float2(i == 1 ? 2.0 : 0.0, i == 2 ? 2.0 : 0.0);
+    ae_cover_out o;
+    o.at = float4(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    o.uv = c;
+    return o;
+}
+"
+
+const TURN = "#include <metal_stdlib>
+using namespace metal;
+fragment float4 ae_turn(float4 at [[position]], texture2d<float> from [[texture(0)]]) {
+    return from.read(uint2(uint(at.x), from.get_height() - 1 - uint(at.y)));
+}
+"
+
+var g_device: ptr = null
+var g_error = ""
+var g_passes: ptr = null       // of *MtlPass, every one there is
+var g_views: ptr = null        // of *MtlView
+var g_last: ptr = null         // the target a pass was last sent to, or null
+
+fn no(why: string) -> bool {
+    g_error = why
+    return false
+}
+
+fn pass_at(k: int) -> *MtlPass { return list.get_raw(g_passes, k) as *MtlPass }
+fn view_at(k: int) -> *MtlView { return list.get_raw(g_views, k) as *MtlView }
+fn list_at(p: *MtlPass, k: int) -> *MtlList { return list.get_raw(p.lists, k) as *MtlList }
+
+fn dropped(l: ptr, what: ptr) {
+    k = 0
+    while k < list.size(l) {
+        if list.get_raw(l, k) == what {
+            list.remove(l, k)
+            return
+        }
+        k = k + 1
+    }
+}
+
+// ── The device ────────────────────────────────────────────────────────
+
+// Opens the device, or finds it open. A draw does it too; this asks whether
+// there is Metal at all. "" where there is, or why there is none.
+open() -> string {
+    if opened() { return "" }
+    return g_error
+}
+
+fn opened() -> bool {
+    if g_device != null { return true }
+    if metal.available() == 0 { return no("mtlpass: no Metal device: ${metal.last_error()}") }
+    g_device = metal.device_create()
+    if g_device == null { return no("mtlpass: ${metal.last_error()}") }
+    return true
+}
+
+// The device given back, with all that was made on it: a pass or a view that is
+// still there is made again when it is next drawn.
+close() {
+    if g_device == null { return }
+    settled()
+    if g_passes != null {
+        k = 0
+        while k < list.size(g_passes) {
+            pass_drop(pass_at(k))
+            k = k + 1
+        }
+    }
+    if g_views != null {
+        k = 0
+        while k < list.size(g_views) {
+            view_drop(view_at(k))
+            k = k + 1
+        }
+    }
+    metal.device_destroy(g_device)
+    g_device = null
+}
+
+// Waits for the last draw, whose lists may be about to be written.
+fn settled() {
+    if g_last != null { _w = metal.wait_all(g_last) }
+    g_last = null
+}
+
+// ── Making and freeing ────────────────────────────────────────────────
+
+// A pass that draws `shader`, which stays the program's and must outlive it.
+// Nothing of Metal is touched until the first draw. A shader it cannot draw is
+// said by pass_error, and every draw is refused.
+pass_new(shader: @keep *GpuShader) -> *MtlPass {
+    p = heap.new(MtlPass)
+    p.shader = shader
+    p.error = ""
+    p.broken = true
+    p.text = ""
+    p.lists = list.new()
+    p.pipes = list.new()
+    p.values = null
+    p.values_size = 0
+    p.run = null
+    p.draws = 0
+    if g_passes == null { g_passes = list.new() }
+    list.add_raw(g_passes, p as ptr)
+    why = gpu.pass_unfit(shader)
+    if why != "" {
+        p.error = "mtlpass: ${why}"
+        return p
+    }
+    n = gpu.buffers_count(shader)
+    own = if gpu.params_count(shader) > 0 { 1 } else { 0 }
+    if n + own > BUFFERS_MOST {
+        p.error = "mtlpass: ${gpu.shader_name(shader)} reads ${n} lists; ${BUFFERS_MOST - own} is the most here"
+        return p
+    }
+    p.broken = false
+    // Its block as std140 has it, whose size is a multiple of 16.
+    p.values_size = (gpu.params_size(shader) + 15) / 16 * 16
+    p.values = calloc(1, p.values_size + 16)
+    k = 0
+    while k < n {
+        l = heap.new(MtlList)
+        l.name = gpu.buffers_capture(shader, k)
+        l.kind = gpu.buffers_type(shader, k)
+        l.data = gpu.buffers_data(shader, k)
+        l.count = gpu.buffers_length(shader, k)
+        l.waits = true
+        l.held = null
+        l.kept = null
+        list.add_raw(p.lists, l as ptr)
+        k = k + 1
+    }
+    return p
+}
+
+// The pass and what it made on the device.
+pass_free(p: *MtlPass) {
+    if p == null { return }
+    settled()
+    pass_drop(p)
+    dropped(g_passes, p as ptr)
+    if list.size(g_passes) == 0 {
+        list.free(g_passes)
+        g_passes = null
+    }
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        let_go(l)
+        l.name = ""
+        l.kind = ""
+        heap.free(l)
+        k = k + 1
+    }
+    list.free(p.lists)
+    list.free(p.pipes)
+    if p.values != null { free(p.values) }
+    p.error = ""
+    p.text = ""
+    heap.free(p)
+}
+
+// What it made on the device, its lists' values kept for the next one.
+fn pass_drop(p: *MtlPass) {
+    while list.size(p.pipes) > 0 { pipe_drop(p, 0) }
+    if p.run != null { metal.target_destroy(p.run) }
+    p.run = null
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.held != null {
+            if !l.waits {
+                n = metal.buffer_size(l.held)
+                l.kept = calloc(1, n)
+                _r = metal.buffer_read(l.held, 0, l.kept, n)
+                l.data = l.kept
+                l.waits = true
+            }
+            metal.buffer_destroy(l.held)
+            l.held = null
+        }
+        k = k + 1
+    }
+}
+
+fn pipe_drop(p: *MtlPass, k: int) {
+    e = list.get_raw(p.pipes, k) as *MtlPipe
+    metal.pipeline_destroy(e.pipe)
+    list.remove(p.pipes, k)
+    heap.free(e)
+}
+
+// Why the last draw, or the pass itself, was refused; "" when it was not.
+pass_error(p: *MtlPass) -> string { return p.error }
+// How many times it has been drawn, by either call.
+pass_draws(p: *MtlPass) -> int { return p.draws }
+
+// ── The lists it reads ────────────────────────────────────────────────
+
+// What the captured list `name` holds from the next draw on. Its values are
+// read at that draw and not again, so they are the program's to change or free
+// after it. False where the shader captures no such list of that type.
+pass_set_floats(p: *MtlPass, name: string, held: @keep Floats) -> bool { return set_list(p, name, "float", held.data, held.count) }
+pass_set_ints(p: *MtlPass, name: string, held: @keep Ints) -> bool { return set_list(p, name, "int", held.data, held.count) }
+pass_set_vec4s(p: *MtlPass, name: string, held: @keep Vec4s) -> bool { return set_list(p, name, "vec4", held.data, held.count) }
+
+fn let_go(l: *MtlList) {
+    if l.kept != null { free(l.kept) }
+    l.kept = null
+}
+
+fn set_list(p: *MtlPass, name: string, kind: string, data: @keep ptr, count: int) -> bool {
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.name == name && l.kind == kind {
+            let_go(l)
+            l.data = data
+            l.count = count
+            l.waits = true
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// ── A draw ────────────────────────────────────────────────────────────
+
+// The pipeline that covers `onto` with the pixel shader `text`. Its vertex
+// shader reads no vertices, which is what an empty layout says.
+fn covering(onto: @keep ptr, text: string, b: ptr) -> ptr {
+    empty = metal.layout_create()
+    made = metal.pipeline_create_ex(g_device, onto, COVER, string.length(COVER), text, string.length(text), empty, 0, b)
+    metal.layout_destroy(empty)
+    return made
+}
+
+// Three corners to draw in `onto`, whose vertices nothing reads.
+fn cornered(onto: @into ptr) -> ptr {
+    if onto != null { _v = metal.verts_reserve_n(onto, 3, 1) }
+    return onto
+}
+
+// The pipeline that draws it into `onto`, or null and why in p.error.
+fn pipe_for(p: *MtlPass, onto: @keep ptr) -> ptr {
+    k = 0
+    while k < list.size(p.pipes) {
+        e = list.get_raw(p.pipes, k) as *MtlPipe
+        if e.onto == onto { return e.pipe }
+        k = k + 1
+    }
+    if p.text == "" {
+        p.text = gpu.emit_msl(p.shader)
+        if p.text == "" {
+            p.error = "mtlpass: ${gpu.last_error()}"
+            p.broken = true
+            return null
+        }
+    }
+    // Each buffer at the place emit_msl gave it: the block at 0 where there is
+    // one, and the lists after it.
+    own = if gpu.params_count(p.shader) > 0 { 1 } else { 0 }
+    b = metal.bindings_create()
+    if own == 1 { _u = metal.bindings_uniform(b, 0) }
+    k = 0
+    while k < list.size(p.lists) {
+        _s = metal.bindings_storage(b, own + k)
+        k = k + 1
+    }
+    made = covering(onto, p.text, b)
+    if made == null {
+        p.error = "mtlpass: ${gpu.shader_name(p.shader)} was not compiled: ${metal.last_error()}"
+        p.broken = true
+    }
+    metal.bindings_destroy(b)
+    if made == null { return null }
+    e = heap.new(MtlPipe)
+    e.onto = onto
+    e.pipe = made
+    list.add_raw(p.pipes, e as ptr)
+    return made
+}
+
+// Its values and its lists, handed to the pipeline.
+fn given(p: *MtlPass, pipe: ptr) -> bool {
+    own = if gpu.params_count(p.shader) > 0 { 1 } else { 0 }
+    if own == 1 {
+        gpu.params_write(p.shader, p.values)
+        if metal.set_uniform(pipe, 0, p.values, p.values_size) != metal.OK { return false }
+    }
+    k = 0
+    while k < list.size(p.lists) {
+        l = list_at(p, k)
+        if l.waits {
+            count = if l.data == null || l.count < 0 { 0 } else { l.count }
+            each = if l.kind == "vec4" { 16 } else { 4 }
+            if count > 2147483647 / each {
+                p.error = "mtlpass: ${l.name} is longer than a buffer holds"
+                return false
+            }
+            bytes = count * each
+            // (an empty one still has something to bind)
+            room = if bytes < 16 { 16 } else { bytes }
+            if l.held != null && metal.buffer_size(l.held) != room {
+                metal.buffer_destroy(l.held)
+                l.held = null
+            }
+            if l.held == null { l.held = metal.buffer_create(g_device, room) }
+            if l.held == null { return false }
+            if bytes > 0 && metal.buffer_write(l.held, 0, l.data, bytes) != metal.OK { return false }
+            l.waits = false
+            let_go(l)
+        }
+        if metal.set_buffer(pipe, own + k, l.held) != metal.OK { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn sent(p: *MtlPass, onto: @keep ptr) -> bool {
+    pipe = pipe_for(p, onto)
+    if pipe == null { return false }
+    if !given(p, pipe) || metal.submit(onto, pipe, 0.0, 0.0, 0.0, 0.0) < 0 {
+        if p.error == "" { p.error = "mtlpass: ${metal.last_error()}" }
+        return false
+    }
+    g_last = onto
+    p.draws = p.draws + 1
+    return true
+}
+
+// Whether there is anything to draw it with. An error that a draw of its own
+// met is past; the shader's own stays, and it is not compiled again.
+fn ready(p: *MtlPass) -> bool {
+    if p == null || p.broken { return false }
+    p.error = ""
+    if !opened() {
+        p.error = g_error
+        return false
+    }
+    settled()
+    return true
+}
+
+// Draws it over the whole of the view, opaque, and shows it. A window that has
+// no room for a frame now (miniaturised, or wholly covered) is not an error:
+// the draw is made and not shown (view_shown). False where it was not drawn
+// (pass_error).
+pass_draw(p: *MtlPass, v: *MtlView) -> bool {
+    if !ready(p) { return false }
+    if v == null {
+        p.error = "mtlpass: no view to draw in"
+        return false
+    }
+    if !view_ready(v) {
+        p.error = v.error
+        return false
+    }
+    if !sent(p, v.target) { return false }
+    v.drawn = true
+    if v.kind == 0 {
+        v.shown = v.shown + 1
+        return true
+    }
+    if metal.swapchain_width(v.chain) == 0 { return true }
+    if metal.submit(v.turned, v.turner, 0.0, 0.0, 0.0, 1.0) < 0 {
+        p.error = "mtlpass: ${metal.last_error()}"
+        return false
+    }
+    if metal.present(v.chain, v.turned) == metal.OK {
+        v.shown = v.shown + 1
+    } else if string.contains(metal.last_error(), "no drawable") == 0 {
+        p.error = "mtlpass: ${metal.last_error()}"
+        return false
+    }
+    return true
+}
+
+// Draws it `w` by `h` into a picture of its own and reads the red of each pixel
+// into `out`, w * h f32s, a row at a time from uv's y 0. It waits for the GPU.
+// False where it was not (pass_error), and `out` is as it was.
+pass_run(p: *MtlPass, w: int, h: int, out: ptr) -> bool {
+    if !ready(p) { return false }
+    // (contrib.metal reads back 2^31 bytes at most, 16 a pixel here)
+    if w < 1 || h < 1 || w > ACROSS_MOST || h > ACROSS_MOST || w > 134217727 / h || out == null {
+        p.error = "mtlpass: a run of ${w} by ${h}; each is 1 to ${ACROSS_MOST}, 134217727 pixels at most, and there is somewhere to put them"
+        return false
+    }
+    // Four floats a pixel: contrib.metal has no target of one.
+    if p.run == null {
+        p.run = cornered(metal.target_create_format(g_device, w, h, metal.FORMAT_R32G32B32A32_SFLOAT, 0, 1))
+    } else if metal.target_resize(p.run, w, h) != metal.OK {
+        p.error = "mtlpass: ${metal.last_error()}"
+        return false
+    }
+    if p.run == null {
+        p.error = "mtlpass: ${metal.last_error()}"
+        return false
+    }
+    if !sent(p, p.run) { return false }
+    size = w * h * 16
+    whole = calloc(w * h, 16)
+    if metal.wait_all(p.run) != metal.OK || metal.copy_rgba(p.run, whole, size) != metal.OK {
+        p.error = "mtlpass: ${metal.last_error()}"
+        free(whole)
+        return false
+    }
+    from = (whole as f32[])[0..w * h * 4]
+    to = (out as f32[])[0..w * h]
+    i = 0
+    while i < w * h {
+        to[i] = from[i * 4]
+        i = i + 1
+    }
+    free(whole)
+    return true
+}
+
+// ── A view ────────────────────────────────────────────────────────────
+
+fn made_view(kind: int, handle: @keep ptr, w: int, h: int) -> *MtlView {
+    v = heap.new(MtlView)
+    v.kind = kind
+    v.handle = handle
+    v.w = w
+    v.h = h
+    v.error = ""
+    v.chain = null
+    v.target = null
+    v.turned = null
+    v.turner = null
+    v.drawn = false
+    v.shown = 0
+    if g_views == null { g_views = list.new() }
+    list.add_raw(g_views, v as ptr)
+    if !opened() || !view_ready(v) {
+        if v.error != "" { g_error = v.error }
+        view_free(v)
+        return null
+    }
+    return v
+}
+
+// A window of a toolkit's to draw in, `w` by `h` pixels: its handle, `kind`
+// saying what that is (2 an NSView, 5 a CAMetalLayer: aether-ui's
+// native_view_kind()). `_display` is ae3d.vkpass's, and null here. An NSView's
+// own size is followed from there on. Null where there is no drawing in it (view_error(null)). The view must outlive it.
+view_new(kind: int, _display: ptr, handle: @keep ptr, w: int, h: int) -> *MtlView {
+    if kind <= 0 || handle == null {
+        _n = no("mtlpass: no window to draw in")
+        return null
+    }
+    return made_view(kind, handle, w, h)
+}
+
+// A picture `w` by `h` with no window, whose pixels view_pixels gives. Null
+// where there can be none (view_error(null)).
+picture_new(w: int, h: int) -> *MtlView {
+    if w < 1 || h < 1 || w > ACROSS_MOST || h > ACROSS_MOST {
+        _n = no("mtlpass: a picture of ${w} by ${h}; each is 1 to ${ACROSS_MOST}")
+        return null
+    }
+    return made_view(0, null, w, h)
+}
+
+// The view's size in pixels has changed. What was drawn in a picture is gone.
+view_resize(v: *MtlView, w: int, h: int) {
+    if v == null || w < 1 || h < 1 || w > ACROSS_MOST || h > ACROSS_MOST { return }
+    if v.kind == 0 && (w != v.w || h != v.h) { v.drawn = false }
+    v.w = w
+    v.h = h
+}
+
+// The view and what it made; its window stays the toolkit's.
+view_free(v: *MtlView) {
+    if v == null { return }
+    settled()
+    view_drop(v)
+    dropped(g_views, v as ptr)
+    if list.size(g_views) == 0 {
+        list.free(g_views)
+        g_views = null
+    }
+    v.error = ""
+    heap.free(v)
+}
+
+// What it made on the device, and the pipelines that draw into it.
+fn view_drop(v: *MtlView) {
+    if v.target != null && g_passes != null {
+        k = 0
+        while k < list.size(g_passes) {
+            p = pass_at(k)
+            i = list.size(p.pipes) - 1
+            while i >= 0 {
+                if (list.get_raw(p.pipes, i) as *MtlPipe).onto == v.target { pipe_drop(p, i) }
+                i = i - 1
+            }
+            k = k + 1
+        }
+    }
+    if v.chain != null { metal.swapchain_destroy(v.chain) }
+    if v.turner != null { metal.pipeline_destroy(v.turner) }
+    if v.turned != null { metal.target_destroy(v.turned) }
+    if v.target != null { metal.target_destroy(v.target) }
+    v.chain = null
+    v.turner = null
+    v.turned = null
+    v.target = null
+    v.drawn = false
+}
+
+fn unready(v: *MtlView) -> bool {
+    v.error = "mtlpass: ${metal.last_error()}"
+    return false
+}
+
+// Its images, of the size it has now, and its window's drawables.
+fn view_ready(v: *MtlView) -> bool {
+    v.error = ""
+    w = v.w
+    h = v.h
+    if v.kind != 0 {
+        if v.chain == null {
+            v.chain = metal.swapchain_create(g_device, v.kind, null, v.handle, w, h)
+            if v.chain == null { return unready(v) }
+        } else if metal.swapchain_resize(v.chain, w, h) != metal.OK {
+            return unready(v)
+        }
+        // 0 while its window is miniaturised.
+        if metal.swapchain_width(v.chain) > 0 {
+            w = metal.swapchain_width(v.chain)
+            h = metal.swapchain_height(v.chain)
+        } else if v.target != null {
+            return true
+        }
+    }
+    if v.target == null {
+        v.target = cornered(metal.target_create(g_device, w, h))
+        if v.target == null { return unready(v) }
+        // Nothing reads them back but view_pixels, which asks for it.
+        _r = metal.target_set_readback(v.target, 0)
+        v.turned = cornered(metal.target_create(g_device, w, h))
+        if v.turned == null { return unready(v) }
+        _r = metal.target_set_readback(v.turned, 0)
+        b = metal.bindings_create()
+        _t = metal.bindings_texture(b, 0)
+        v.turner = covering(v.turned, TURN, b)
+        good = v.turner != null && metal.set_target(v.turner, 0, v.target) == metal.OK
+        if !good { _u = unready(v) }
+        metal.bindings_destroy(b)
+        return good
+    }
+    if metal.target_width(v.target) != w || metal.target_height(v.target) != h {
+        v.drawn = false
+        if metal.target_resize(v.target, w, h) != metal.OK || metal.target_resize(v.turned, w, h) != metal.OK { return unready(v) }
+    }
+    return true
+}
+
+// Its size in pixels: a window's is what it was last drawn at.
+view_width(v: *MtlView) -> int { return if v.kind != 0 && v.target != null { metal.target_width(v.target) } else { v.w } }
+view_height(v: *MtlView) -> int { return if v.kind != 0 && v.target != null { metal.target_height(v.target) } else { v.h } }
+// How many frames it has shown, or a picture been given.
+view_shown(v: *MtlView) -> int { return v.shown }
+// Why the view could not be drawn in or read, "" when it could; of null, why
+// view_new or picture_new gave none.
+view_error(v: *MtlView) -> string { return if v == null { g_error } else { v.error } }
+
+// What was last drawn in it, into `out`: four bytes a pixel, red first, view_width
+// by view_height, the top row first. It waits for the GPU. False where there is
+// nothing drawn (view_error).
+view_pixels(v: *MtlView, out: ptr) -> bool {
+    if v == null || out == null { return false }
+    v.error = ""
+    if !v.drawn || g_device == null {
+        v.error = "mtlpass: nothing is drawn in it"
+        return false
+    }
+    if metal.target_set_readback(v.turned, 1) != metal.OK { return unready(v) }
+    good = metal.draw(v.turned, v.turner, 0.0, 0.0, 0.0, 1.0) == metal.OK &&
+           metal.copy_rgba8(v.turned, out, metal.target_width(v.turned) * metal.target_height(v.turned) * 4) == metal.OK
+    if !good { _u = unready(v) }
+    // (a window's frames are not each read back for the sake of this one)
+    if v.kind != 0 { _r = metal.target_set_readback(v.turned, 0) }
+    return good
+}
