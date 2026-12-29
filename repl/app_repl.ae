@@ -1,7 +1,7 @@
 // app_repl: the REPL's window. Above is what was said; below, the form
 // being typed: Enter runs it once it is whole, and Shift+Enter adds a line.
 // Up and Down go through the history, and Tab completes a name by its
-// parts. What runs is sch_lisp's Scheme, in the world of sch_world: each form
+// parts. What runs is schaeme's Scheme, in the world of sch_world: each form
 // is a process, or, in a thread's environment, is sent to its thread. Forms wait
 // for the one before, and Ctrl+C stops them all.
 
@@ -22,8 +22,8 @@ import sch_menu (Entry)
 import sch_write (*)
 import sch_complete
 import sch_syntax
-import sch_lisp
-import sch_lisp (Env)
+import schaeme
+import schaeme (Env)
 import sch_proc (*)
 import sch_vat (*)
 import sch_world
@@ -56,7 +56,7 @@ open(p: *Pane) {
     s.runs = make([]Run, 0)
     s.history = make([]string, 0)
     s.waiting = make([]string, 0)
-    set_title(p, "REPL — ${sch_lisp.env_path(s.env)}")
+    set_title(p, "REPL — ${schaeme.env_path(s.env)}")
     set_icon(p, "env:${s.env.kind}")
     say(s, HELLO, "accent")
     say(s, if vat_of(s.env) != null { THREAD_HINTS } else { HINTS }, "text-faint")
@@ -402,7 +402,7 @@ press_key(s: *Session, key: string, mods: int) -> int {
     ctrl = (mods & 2) != 0
     if key == "return" && !shift {
         form = written(s.typed)
-        if !sch_lisp.is_complete(sch_world.main_turn(), form) { return 0 }
+        if !schaeme.is_complete(sch_world.main_turn(), form) { return 0 }
         evaluate(s, form)
         return 1
     }

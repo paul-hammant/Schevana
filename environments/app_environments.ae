@@ -20,8 +20,8 @@ import sch_draw (*)
 import sch_frame (draw_env_icon, ui_glyph_size)
 import sch_kit (*)
 import sch_label (*)
-import sch_lisp
-import sch_lisp (Env, Val)
+import schaeme
+import schaeme (Env, Val)
 import sch_menu
 import sch_menu (Entry)
 import sch_table (*)
@@ -75,13 +75,13 @@ open(p: *Pane) {
 // how it went.
 load_into(l: *Look) {
     e = l.env
-    where = sch_lisp.env_path(e)
+    where = schaeme.env_path(e)
     pick_file(l.pane, "Load into ${where}", "Load", l.folder, "Scheme files: ss sls scm | All files: *", "files")
         callback |file: string| { load_file(l, e, file) }
 }
 
 load_file(l: *Look, e: *Env, file: string) {
-    where = sch_lisp.env_path(e)
+    where = schaeme.env_path(e)
     l.folder = path.dirname(file)
     text, why = sch_envs.file_text(file)
     if why != "" {
@@ -109,7 +109,7 @@ load_file(l: *Look, e: *Env, file: string) {
 build(l: *Look) {
     l.tabs = make([]Widget, 0)
     root = l.env.parent == null
-    kinds = sch_lisp.kinds_for(l.env)
+    kinds = sch_envs.kinds_for(l.env)
     panel(body(l.pane)) {
         hstack(6) {
             name = field("The fork's name", "plain") callback |s: string| { l.name = s }
@@ -130,8 +130,8 @@ build(l: *Look) {
             build_tree(l, side as int)
             vstack(6) {
                 weight(1)
-                l.title = heading(sch_lisp.env_path(l.env))
-                about = faintly("${sch_lisp.kind_title(l.env.kind)}: ${sch_lisp.kind_doc(l.env.kind)}")
+                l.title = heading(schaeme.env_path(l.env))
+                about = faintly("${sch_envs.kind_title(l.env.kind)}: ${sch_envs.kind_doc(l.env.kind)}")
                 label_cut(about)
                 faintly(forks_text(kinds))
                 if vat_of(l.env) != null {
@@ -161,7 +161,7 @@ build(l: *Look) {
                     field_width(find, 170)
                     spacer()
                     l.forget = press("Forget") callback {
-                        sch_lisp.forget(l.env, l.chosen)
+                        schaeme.forget(l.env, l.chosen)
                         l.chosen = ""
                         refresh(l)
                     }
@@ -194,7 +194,7 @@ build_tree(l: *Look, _ctx: ptr) {
         e = sch_envs.env_by_id(sch_world.world(), id)
         if e == null { return }
         if k != "name" {
-            cell(x, y, w, h, if at_work(e) { "…" } else { "${sch_lisp.own_names(e).len}" }, "text-dim")
+            cell(x, y, w, h, if at_work(e) { "…" } else { "${schaeme.own_names(e).len}" }, "text-dim")
             return
         }
         g = ui_glyph_size()
@@ -226,7 +226,7 @@ show_env(l: *Look, e: *Env) {
     l.env = e
     l.chosen = ""
     // what tells of a new sandbox is what it was given
-    l.shows = if sch_lisp.shared_names(e).len > 0 && sch_lisp.own_names(e).len == 0 { "shared" } else {
+    l.shows = if schaeme.shared_names(e).len > 0 && schaeme.own_names(e).len == 0 { "shared" } else {
         "own" }
     _t = sch_ears.timer_once(1) callback {
         ui.clear_children(body(l.pane) as Widget)
@@ -254,12 +254,12 @@ cell(x: float, y: float, w: float, h: float, s: string, color: string) {
 
 name_cell(l: *Look, name: string, key: string) -> string {
     if at_work(l.env) { return if key == "name" { name } else { "…" } }
-    v = sch_lisp.lookup(sch_world.main_turn(), l.env, name)
+    v = schaeme.lookup(sch_world.main_turn(), l.env, name)
     return match key {
         "name" -> name
-        "from" -> "${sch_lisp.env_path(l.env.parent)} ${sch_lisp.shared_from(l.env, name)}"
-        "kind" -> if v == null { "gone" } else { sch_lisp.kind_name(v) }
-        _ -> if v == null { "" } else { sch_lisp.show_val(v) }
+        "from" -> "${schaeme.env_path(l.env.parent)} ${schaeme.shared_from(l.env, name)}"
+        "kind" -> if v == null { "gone" } else { schaeme.kind_name(v) }
+        _ -> if v == null { "" } else { schaeme.show_val(v) }
     }
 }
 
@@ -285,13 +285,13 @@ fill_tree(l: *Look) {
     columns.push(column("name", "Environment", t.w - 60.0))
     columns.push(column("own", "Own", 60.0))
     show_rows(t, columns, tree_rows(sch_world.world(), 0), l.env.id, "", "")
-    say_table(t, "Environments: ${sch_lisp.env_path(l.env)}")
+    say_table(t, "Environments: ${schaeme.env_path(l.env)}")
 }
 
 tree_rows(e: *Env, depth: int) -> Row[] {
     out = make([]Row, 0)
-    out.push(sch_table.row(e.id, depth, sch_lisp.children_of(e).len > 0, true))
-    for c in sch_lisp.children_of(e) {
+    out.push(sch_table.row(e.id, depth, schaeme.children_of(e).len > 0, true))
+    for c in schaeme.children_of(e) {
         for r in tree_rows(c as *Env, depth + 1) { out.push(r) }
     }
     return out
@@ -322,19 +322,19 @@ fill_names(l: *Look) {
 // Whether a name is a person's, not one that came with the environment.
 is_made(l: *Look, name: string) -> bool {
     if at_work(l.env) { return false }
-    v = sch_lisp.own_value(l.env, name)
-    return v != null && v.kind != sch_lisp.PRIMITIVE
+    v = schaeme.own_value(l.env, name)
+    return v != null && v.kind != schaeme.PRIMITIVE
 }
 
 // What a person defined comes first, then what was there.
 names_shown(l: *Look) -> string[] {
     out = make([]string, 0)
     if l.shows == "shared" {
-        for n in sch_lisp.shared_names(l.env) { if has_find(l, n) { out.push(n) } }
+        for n in schaeme.shared_names(l.env) { if has_find(l, n) { out.push(n) } }
         return out
     }
     for made in [true, false] {
-        for n in sch_lisp.own_names(l.env) {
+        for n in schaeme.own_names(l.env) {
             if is_made(l, n) == made && has_find(l, n) { out.push(n) }
         }
     }
@@ -351,14 +351,14 @@ fork_menu(l: *Look) {
     for k in ["private", "world", "pure", "sandbox", "thread"] {
         if !sch_envs.allows(l.env, k) { continue }
         kind = k
-        items.push(sch_menu.entry(sch_lisp.kind_title(k), "", || { fork_it(l, kind) }))
+        items.push(sch_menu.entry(sch_envs.kind_title(k), "", || { fork_it(l, kind) }))
     }
     open_menu_over(body(l.pane) as Widget, 180, 46, items)
 }
 
 fork_it(l: *Look, kind: string) {
-    if l.name != "" && sch_lisp.child_named(l.env, l.name) != null {
-        note(shell(), "${sch_lisp.env_path(l.env)} has a ${l.name} already", "red")
+    if l.name != "" && schaeme.child_named(l.env, l.name) != null {
+        note(shell(), "${schaeme.env_path(l.env)} has a ${l.name} already", "red")
         return
     }
     if string.contains(l.name, "/") == 1 || string.contains(l.name, " ") == 1 {
@@ -374,9 +374,9 @@ fork_it(l: *Look, kind: string) {
 // that have what is typed under Find in them.
 share_menu(l: *Look) {
     items = make([]Entry, 0)
-    for n in sch_lisp.names_of(sch_world.main_turn(), l.env.parent) {
+    for n in schaeme.names_of(sch_world.main_turn(), l.env.parent) {
         if items.len >= 14 { break }
-        if sch_lisp.lookup(sch_world.main_turn(), l.env, n) != null || !has_find(l, n) { continue }
+        if schaeme.lookup(sch_world.main_turn(), l.env, n) != null || !has_find(l, n) { continue }
         name = n
         items.push(sch_menu.entry(n, "", || {
             wrong = sch_envs.share_name(sch_world.main_turn(), l.env, name, name)
@@ -394,9 +394,9 @@ share_menu(l: *Look) {
 
 ask_drop(l: *Look) {
     e = l.env
-    under = sch_lisp.children_of(e).len
+    under = schaeme.children_of(e).len
     more = if under == 0 { "" } else { ", with what is under it," }
-    ask(body(l.pane) as Widget, "Drop ${sch_lisp.env_path(e)}?",
+    ask(body(l.pane) as Widget, "Drop ${schaeme.env_path(e)}?",
         "It goes${more} from the tree. A REPL that is open in it keeps it until it closes.",
         strings(["Cancel", "Drop"]), 1) callback |i: int| {
         if i == 1 {

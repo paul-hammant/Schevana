@@ -11,12 +11,12 @@
 // A job and what it gives are copies, and hold no procedure. A name that is
 // shared with a thread is a copy too, of what it is then: another one's is live.
 
-exports (env_words, env_of, fork_named, allows, share_name, env_by_id, file_text)
+exports (fork, kinds_for, kind_title, kind_doc, env_words, env_of, fork_named, allows, share_name, env_by_id, file_text)
 
 import std.string
 import std.fs
 import sch_core (*)
-import sch_lisp (*)
+import schaeme (*)
 import sch_proc (*)
 import sch_vat (*)
 
@@ -24,6 +24,47 @@ import sch_vat (*)
 // nothing.
 const READS[] = ["windows", "find-window", "window-title", "window-box", "apps", "styles",
                  "palettes", "theme", "tasks-list", "procs", "sleep-ms"]
+
+// A child of a kind. A world namespace sees all that is above it; the others
+// have Scheme, and what is shared with them.
+fork(me: *Turn, parent: *Env, kind: string, name: string) -> *Env {
+    e = nest(me, parent, name, kind != "world")
+    e.kind = kind
+    e.apart = kind == "thread"
+    return e
+}
+
+// The kinds that an environment may fork, with a space between.
+kinds_for(e: *Env) -> string {
+    return match e.kind {
+        "" -> "private world pure sandbox thread"
+        "world" -> "private world pure sandbox thread"
+        "sandbox" -> "sandbox thread"
+        _ -> ""
+    }
+}
+
+kind_title(kind: string) -> string {
+    return match kind {
+        "" -> "The world"
+        "private" -> "Private namespace"
+        "world" -> "World namespace"
+        "pure" -> "Pure namespace"
+        "thread" -> "Thread"
+        _ -> "Sandbox"
+    }
+}
+
+kind_doc(kind: string) -> string {
+    return match kind {
+        "" -> "Scheme and the desktop; what is defined here changes the running world"
+        "private" -> "Scheme, and what reads the world, read-only and live"
+        "world" -> "Scheme, and every name of the world's, those it gains later too"
+        "pure" -> "Scheme, and nothing of the world's"
+        "thread" -> "A sandbox with a thread of its own, which runs what is sent to it"
+        _ -> "Scheme, and only what is shared with it"
+    }
+}
 
 allows(e: *Env, kind: string) -> bool {
     return kind != "" && string.contains(" ${kinds_for(e)} ", " ${kind} ") == 1

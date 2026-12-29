@@ -3,8 +3,8 @@ import std.heap
 import std.os
 import std.spec
 import turns (*)
-import sch_lisp
-import sch_lisp (Env, Val, eval_text, show_val)
+import schaeme
+import schaeme (Env, Val, eval_text, show_val)
 import sch_proc (*)
 
 
@@ -18,22 +18,22 @@ heard() -> *Heard {
 
 // A top with a built-in that counts its calls, and one to sleep with.
 top(o: *Heard) -> *Env {
-    use(sch_lisp.new_turn())
+    use(schaeme.new_turn())
     cur().heap.keeps = true
-    e = sch_lisp.new_env(cur(), "/", null)
-    sch_lisp.builtins(cur(), e)
-    sch_lisp.give(cur(), e, "knock", 0, 0) callback |me: *Turn, _a: ptr[]| {
+    e = schaeme.new_env(cur(), "/", null)
+    schaeme.builtins(cur(), e)
+    schaeme.give(cur(), e, "knock", 0, 0) callback |me: *Turn, _a: ptr[]| {
         o.calls = o.calls + 1
-        return sch_lisp.whole(me, o.calls)
+        return schaeme.whole(me, o.calls)
     }
-    sch_lisp.give(cur(), e, "sleep-ms", 1, 1) callback |me: *Turn, a: ptr[]| {
-        return proc_sleep(me, sch_lisp.int_of(me, a[0] as *Val, "sleep-ms"), "sleep-ms")
+    schaeme.give(cur(), e, "sleep-ms", 1, 1) callback |me: *Turn, a: ptr[]| {
+        return proc_sleep(me, schaeme.int_of(me, a[0] as *Val, "sleep-ms"), "sleep-ms")
     }
     return e
 }
 
 waits(e: *Env) {
-    sch_lisp.give(cur(), e, "proc-wait", 2, 2) callback |me: *Turn, a: ptr[]| { return proc_wait(me, a[1] as *Val, "proc-wait") }
+    schaeme.give(cur(), e, "proc-wait", 2, 2) callback |me: *Turn, a: ptr[]| { return proc_wait(me, a[1] as *Val, "proc-wait") }
 }
 
 begin(e: *Env, text: string, o: *Heard) -> *Proc {
@@ -105,7 +105,7 @@ main() {
             e = top(o)
             f = eval_text(cur(), e, "(define n 1) (define (go) (set! n (+ n 1)) n) go").value
             _p = proc_call(cur(), e, "go", f, 0) callback |p: *Proc| { o.says = p.value }
-            sch_lisp.sweep_all(cur())
+            schaeme.sweep_all(cur())
             settle(5000)
             spec.assert_str_eq(o.says, "2", "with nothing")
         }
@@ -122,9 +122,9 @@ main() {
         spec.it("may kill the process that asked for it") callback {
             o = heard()
             e = top(o)
-            sch_lisp.give(cur(), e, "suicide", 0, 0) callback |me: *Turn, _a: ptr[]| {
+            schaeme.give(cur(), e, "suicide", 0, 0) callback |me: *Turn, _a: ptr[]| {
                 kill_procs_from(1)
-                return sch_lisp.nothing(me)
+                return schaeme.nothing(me)
             }
             p = begin(e, "(suicide) (knock)", o)
             settle(5000)
@@ -169,7 +169,7 @@ main() {
             run_procs(5)
             spec.assert_str_eq(proc_state(p), "waiting", "it waits")
             spec.assert_true(!any_ready(), "and wants no turn")
-            sch_lisp.sweep_all(cur())
+            schaeme.sweep_all(cur())
             _2 = begin(e, "(kept (car (list 41)))", o)
             settle(5000)
             spec.assert_contains(o.says, "[42]", "it had it")
@@ -209,7 +209,7 @@ main() {
             most = 0
             while proc_steps(a) + proc_steps(b) < 6000000 {
                 run_procs(10)
-                n = sch_lisp.made_count(cur())
+                n = schaeme.made_count(cur())
                 if n > most { most = n }
             }
             spec.assert_true(most < 1000000, "it is swept as they go: ${most}")
@@ -217,7 +217,7 @@ main() {
             proc_kill(b)
             _c = begin(e, "'x", o)
             settle(5000)
-            spec.assert_true(sch_lisp.made_count(cur()) < 1000, "and after them: ${sch_lisp.made_count(cur())}")
+            spec.assert_true(schaeme.made_count(cur()) < 1000, "and after them: ${schaeme.made_count(cur())}")
         }
     }
     spec.describe(fw, "one that sleeps in the middle of something") {
@@ -237,7 +237,7 @@ main() {
                     naps = naps + 1
                     nap.wake = 0
                 }
-                n = sch_lisp.made_count(cur())
+                n = schaeme.made_count(cur())
                 if n > most { most = n }
             }
             spec.assert_str_eq(o.says, "[((1 2) (3 4) c)]", "it has it all")
@@ -253,7 +253,7 @@ main() {
             most = 0
             while proc_steps(busy) < 12000000 && procs().len == 2 {
                 run_procs(5)
-                n = sch_lisp.made_count(cur())
+                n = schaeme.made_count(cur())
                 if n > most { most = n }
             }
             spec.assert_eq(procs().len, 2, "both go on")

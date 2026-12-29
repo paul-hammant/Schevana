@@ -93,7 +93,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_draw` | shapes, inks and text, turned text too, and a recorder that turns drawing into lines a test can read | yes |
 | `sch_theme`, `sch_palettes` | eighteen palettes and the colors derived from them | yes |
 | `sch_complete` | the matcher that ranks `swt` as `set-window-title!`, and what is completed by where the caret is | yes |
-| `sch_lisp` | a small Scheme with proper tail calls, for the REPLs | yes |
+| [`schaeme`](lib/schaeme/) | a Scheme to put into a program, on the standard library alone: the REPLs' | yes |
 | `sch_stalls` | aether-ui's stall journal, read for Monitor | yes |
 | `sch_wire` | the datum that the Debug REPL answers a program outside with | yes |
 | `sch_syntax` | the colors of a line of Scheme, for the REPLs | yes |
@@ -101,10 +101,9 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_picture` | the first free name for a picture of the screen | yes |
 | `sch_steps` | a segmented control's joins and a stepper's typing | yes |
 | `sch_checklist` | the checklist of Schevana's window-demo, as data | yes |
-| `sch_prelude` | the part of that Scheme that is written in Scheme: `sort`, `find`, `fold-right` and the like | by `spec_lisp` |
 | `sch_gpu`, `sch_gl`, `sch_panel`, `sch_shade` | a shader over a box of a window, drawn by the GPU with OpenGL or Vulkan, and the words and lists a paint needs besides ae3d's | yes |
 | `sch_paint` | a window drawn over a paint, on the GPU or, with `--gpu off`, here | yes |
-| `sch_proc` | processes: forms that run a turn at a time, each a machine of `sch_lisp`'s | yes |
+| `sch_proc` | processes: forms that run a turn at a time, each a machine of `schaeme`'s | yes |
 | `sch_envs` | what a form says of environments and their threads: `env-fork`, `vat-send!`, `proc-wait` | yes |
 | `sch_vat` | an environment whose forms an actor of its own evaluates, a slice for each message, and its jobs | yes |
 | `sch_grid`, `sch_grid_view` | GNOME's app grid: its keys and pages, and showing it | yes |

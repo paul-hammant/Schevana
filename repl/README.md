@@ -15,9 +15,9 @@ The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevan
 | | |
 |---|---|
 | Original | `schevana/apps/repl.sls` |
-| Port | [`app_repl.ae`](app_repl.ae), by hand; the Scheme is [`sch_lisp`](../lib/sch_lisp/module.ae), and what it can reach [`sch_world`](../lib/sch_world/module.ae) |
-| Stands on | `sch_lisp`, `sch_proc`, `sch_vat`, `sch_edit`, `sch_write`, `sch_complete` |
-| Checked by | oracle `edit`, `complete`, `syntax`, `floats`; unit `spec_lisp`, `spec_complete`, `spec_proc`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
+| Port | [`app_repl.ae`](app_repl.ae), by hand; the Scheme is [`schaeme`](../lib/schaeme/module.ae), and what it can reach [`sch_world`](../lib/sch_world/module.ae) |
+| Stands on | `schaeme`, `sch_proc`, `sch_vat`, `sch_edit`, `sch_write`, `sch_complete` |
+| Checked by | oracle `edit`, `complete`, `syntax`, `floats`; unit `spec_schaeme`, `spec_complete`, `spec_proc`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -64,7 +64,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_lisp` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts, and stops an endless form, in the world and on a thread. What isn't there: macros, libraries, and redefining the running system.
+1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_schaeme` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts, and stops an endless form, in the world and on a thread. What isn't there: macros, libraries, and redefining the running system.
 
 ## The pictures
 

@@ -9,7 +9,7 @@
 //   proc_kill(p)
 //
 // They work on the same values, a turn each and never two at once: each is a
-// machine of sch_lisp's, which whoever calls run_procs advances some steps at a
+// machine of schaeme's, which whoever calls run_procs advances some steps at a
 // time. So they are all on the thread that calls it, the window's, and what
 // touches the desktop is theirs to call.
 
@@ -20,8 +20,8 @@ exports (
 
 import std.heap
 import std.os
-import sch_lisp
-import sch_lisp (Env, Turn, Val, Result)
+import schaeme
+import schaeme (Env, Turn, Val, Result)
 
 struct Proc {
     id: int
@@ -73,11 +73,11 @@ proc_apply(me: *Turn, e: @keep *Env, name: string, f: @keep *Val, args: ptr[], f
     form.push(f as ptr)
     for a in args {
         quoted = make([]ptr, 0)
-        quoted.push(sch_lisp.sym(me, "quote") as ptr)
+        quoted.push(schaeme.sym(me, "quote") as ptr)
         quoted.push(a)
-        form.push(sch_lisp.list_of(me, quoted) as ptr)
+        form.push(schaeme.list_of(me, quoted) as ptr)
     }
-    return proc_new(me, e, name, "", sch_lisp.list_of(me, form), from, answer)
+    return proc_new(me, e, name, "", schaeme.list_of(me, form), from, answer)
 }
 
 proc_new(me: *Turn, e: @keep *Env, name: string, text: string, form: @keep *Val, from: int,
@@ -95,10 +95,10 @@ proc_new(me: *Turn, e: @keep *Env, name: string, text: string, form: @keep *Val,
     p.printed = ""
     p.value = ""
     p.error = ""
-    t = sch_lisp.turn_on(me.heap)
+    t = schaeme.turn_on(me.heap)
     t.limit = 0
     t.owner = p as ptr
-    if form != null { sch_lisp.begin_form(t, e, form) } else { sch_lisp.begin_text(t, e, text) }
+    if form != null { schaeme.begin_form(t, e, form) } else { schaeme.begin_text(t, e, text) }
     // from now on what it is in the middle of stays, whoever sweeps
     h = t.heap
     h.turns.push(t as ptr)
@@ -113,10 +113,10 @@ proc_new(me: *Turn, e: @keep *Env, name: string, text: string, form: @keep *Val,
 // once it has said that no process does.
 proc_sleep(me: *Turn, ms: long, who: string) -> *Val {
     p = me.owner as *Proc
-    if p == null { return sch_lisp.fail(me, "${who}: only a process sleeps") }
+    if p == null { return schaeme.fail(me, "${who}: only a process sleeps") }
     p.wake = now() + ms
-    return sch_lisp.wait_until(me, |me: *Turn| {
-        return if now() < p.wake { null as *Val } else { sch_lisp.nothing(me) }
+    return schaeme.wait_until(me, |me: *Turn| {
+        return if now() < p.wake { null as *Val } else { schaeme.nothing(me) }
     })
 }
 
@@ -124,34 +124,34 @@ proc_sleep(me: *Turn, ms: long, who: string) -> *Val {
 // it hands to start, and gives what that is given: the built-in's value.
 proc_wait(me: *Turn, start: *Val, who: string) -> *Val {
     p = me.owner as *Proc
-    if p == null { return sch_lisp.fail(me, "${who}: only a process waits") }
+    if p == null { return schaeme.fail(me, "${who}: only a process waits") }
     w = heap.new(Wait)
-    done = sch_lisp.built_in(me, "done", 0, 1, |me: *Turn, args: ptr[]| {
+    done = schaeme.built_in(me, "done", 0, 1, |me: *Turn, args: ptr[]| {
         if !w.over && !p.killed {
             w.over = true
-            w.got = if args.len > 0 { args[0] as *Val } else { sch_lisp.nothing(me) }
+            w.got = if args.len > 0 { args[0] as *Val } else { schaeme.nothing(me) }
             // (whoever called may be all that has it)
-            sch_lisp.hold(p.turn.heap, w.got)
+            schaeme.hold(p.turn.heap, w.got)
             p.wake = 0
         }
-        return sch_lisp.nothing(me)
+        return schaeme.nothing(me)
     })
     // once start has returned, and done was or wasn't called yet
-    sch_lisp.then(me, |me: *Turn, _v: *Val| {
+    schaeme.then(me, |me: *Turn, _v: *Val| {
         if w.over { return came(p, w) }
         p.wake = NEVER
-        return sch_lisp.wait_until(me, |_me: *Turn| {
+        return schaeme.wait_until(me, |_me: *Turn| {
             return if w.over { came(p, w) } else { null as *Val }
         })
     })
-    return sch_lisp.call_later(me, start, sch_lisp.cons(me, done, sch_lisp.nil(me)))
+    return schaeme.call_later(me, start, schaeme.cons(me, done, schaeme.nil(me)))
 }
 
 struct Wait { over: bool, got: *Val }
 const NEVER: long = 0x7fffffffffffffff
 
 came(p: *Proc, w: *Wait) -> *Val {
-    sch_lisp.let_go(p.turn.heap, w.got)
+    schaeme.let_go(p.turn.heap, w.got)
     return w.got
 }
 
@@ -197,9 +197,9 @@ const STEPS: int = 200
 proc_turn(p: *Proc, ns: long) {
     began = now_ns()
     p.here = true
-    state = sch_lisp.MORE
-    while state == sch_lisp.MORE && !p.killed {
-        state = sch_lisp.advance(p.turn, STEPS)
+    state = schaeme.MORE
+    while state == schaeme.MORE && !p.killed {
+        state = schaeme.advance(p.turn, STEPS)
         if now_ns() - began >= ns { break }
     }
     p.here = false
@@ -209,7 +209,7 @@ proc_turn(p: *Proc, ns: long) {
     }
     if p.killed {
         leave(p)
-    } else if state == sch_lisp.DONE {
+    } else if state == schaeme.DONE {
         finish(p)
     }
 }
@@ -228,15 +228,15 @@ leave(p: *Proc) {
 
 finish(p: *Proc) {
     leave(p)
-    r = sch_lisp.result_of(p.turn)
+    r = schaeme.result_of(p.turn)
     p.printed = r.printed
     p.error = r.error
-    if r.error == "" && r.value.kind != sch_lisp.NOTHING { p.value = sch_lisp.show_val(r.value) }
+    if r.error == "" && r.value.kind != schaeme.NOTHING { p.value = schaeme.show_val(r.value) }
     answer = p.answer
     call(answer, p)
     // its answer is text by now, so what it made can go
-    sch_lisp.abandon(p.turn)
-    sch_lisp.sweep_all(p.turn)
+    schaeme.abandon(p.turn)
+    schaeme.sweep_all(p.turn)
 }
 
 // It never answers. One that kills itself goes when its built-in returns.
@@ -245,10 +245,10 @@ proc_kill(p: *Proc) {
     p.killed = true
     if p.here {
         // its machine goes no further than the built-in that it is in
-        _f = sch_lisp.fail_hard(p.turn, "killed")
+        _f = schaeme.fail_hard(p.turn, "killed")
     } else {
         leave(p)
-        sch_lisp.abandon(p.turn)
+        schaeme.abandon(p.turn)
     }
 }
 

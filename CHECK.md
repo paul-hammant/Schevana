@@ -69,7 +69,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   reader hears such a text's name and not what is in it, so the other styles
   keep the toolkit's; labels are drawn in them too, where their name is all
   they say. Medley's outside scroll bar stands inside.
-- The REPL runs `sch_lisp`, not Chez: enough to open, move and paint windows
+- The REPL runs `schaeme`, not Chez: enough to open, move and paint windows
   and to define things, with no libraries or live redefinition of the
   system; its macros are `syntax-rules` alone, and take a name as it is where
   they are used (they are not hygienic). Its environments are of Schevana's kinds: a sandbox, a private and a
@@ -81,7 +81,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   it shows what went wrong last, and evaluates among the variables of any
   procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
-  between frames. `sch_lisp` evaluates with a machine that keeps its own stack,
+  between frames. `schaeme` evaluates with a machine that keeps its own stack,
   so a process is no thread: it is stopped between any two steps. A thread's
   environment has an actor, which does a slice of a form for each message it
   sends itself.

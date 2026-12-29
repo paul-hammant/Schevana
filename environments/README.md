@@ -11,8 +11,8 @@ The original is [schevana/apps/envs.sls](https://github.com/paul-hammant/Schevan
 | | |
 |---|---|
 | Original | `schevana/apps/envs.sls` |
-| Port | [`app_environments.ae`](app_environments.ae), by hand; the environments are [`sch_lisp`](../lib/sch_lisp/module.ae)'s |
-| Stands on | `sch_lisp`, `sch_vat`, `sch_world`, `sch_table`, `sch_menu`, `sch_dialog` |
+| Port | [`app_environments.ae`](app_environments.ae), by hand; the environments are [`schaeme`](../lib/schaeme/module.ae)'s |
+| Stands on | `schaeme`, `sch_vat`, `sch_world`, `sch_table`, `sch_menu`, `sch_dialog` |
 | Checked by | unit `spec_env`, `spec_envs`, `spec_vat`; desktop |
 
 ## In Scheme, and in Aether
@@ -33,7 +33,7 @@ Schevana's:
 
 The port's:
 
-**`lib/sch_lisp/module.ae`**
+**`lib/schaeme/module.ae`**
 
 ```aether
 lookup(me: *Turn, e: *Env, name: string) -> *Val {
@@ -43,8 +43,8 @@ lookup(me: *Turn, e: *Env, name: string) -> *Val {
         if v != null { return v }
         if at.sealed {
             target = shared_from(at, name)
-            // (what a thread was shared is a copy, among its own)
-            return if target != "" && at.kind != "thread" { lookup(me, at.parent, target) } else {
+            // (what one that is apart was given is among its own)
+            return if target != "" && !at.apart { lookup(me, at.parent, target) } else {
                 own_value(scheme_alone(me), name) }
         }
         at = at.parent
@@ -52,10 +52,10 @@ lookup(me: *Turn, e: *Env, name: string) -> *Val {
     return null
 }
 ...
-fork(me: *Turn, parent: *Env, kind: string, name: string) -> *Env {
+nest(me: *Turn, parent: *Env, name: string, sealed: bool) -> *Env {
     e = new_env(me, name, parent)
-    e.kind = kind
-    e.sealed = kind != "world"
+    e.sealed = sealed
+    e.inner = true
     return e
 }
 ```

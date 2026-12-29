@@ -27,8 +27,8 @@ import std.heap
 import std.string
 import std.actors
 import std.worker
-import sch_lisp
-import sch_lisp (Env, Turn, Heap, Val, Result)
+import schaeme
+import schaeme (Env, Turn, Heap, Val, Result)
 
 struct Vat {
     env: *Env
@@ -116,7 +116,7 @@ new_vat(me: *Turn, e: @keep *Env) -> *Vat {
     v = heap.new(Vat)
     v.env = e
     v.above = me.heap
-    v.turn = sch_lisp.turn_apart(me, e)
+    v.turn = schaeme.turn_apart(me, e)
     v.waiting = make([]ptr, 0)
     vats.push(v as ptr)
     return v
@@ -141,26 +141,26 @@ vat_send_in(v: *Vat, e: @keep *Env, text: string, from: int, answer: @keep fn) -
 vat_eval(v: *Vat, form: @keep *Val, from: int, answer: @keep fn) -> (*Job, string) {
     if v.dropped { return (null, "it was dropped") }
     stray = stray_in(form)
-    if stray != null { return (null, "a job has no procedure in it: ${sch_lisp.show_val(stray)}") }
+    if stray != null { return (null, "a job has no procedure in it: ${schaeme.show_val(stray)}") }
     return (post(v, v.env, "", form, from, answer), "")
 }
 
 // The first that is no data, or null.
 stray_in(v: *Val) -> *Val {
     at = v
-    while at.kind == sch_lisp.PAIR {
+    while at.kind == schaeme.PAIR {
         found = stray_in(at.head)
         if found != null { return found }
         at = at.tail
     }
-    return if at.kind == sch_lisp.LAMBDA || at.kind == sch_lisp.PRIMITIVE || at.kind == sch_lisp.OBJECT {
+    return if at.kind == schaeme.LAMBDA || at.kind == schaeme.PRIMITIVE || at.kind == schaeme.OBJECT {
         at } else { null }
 }
 
 // What a job gave, as the sender's own: for its answer to ask. Null and why,
 // where that is no data.
 vat_result(j: *Job) -> (*Val, string) {
-    return sch_lisp.copy_to(j.vat.above, null, j.result, false)
+    return schaeme.copy_to(j.vat.above, null, j.result, false)
 }
 
 // What target is above the vat is from now on `name` in it too: a copy of what
@@ -169,18 +169,18 @@ vat_share(me: *Turn, v: *Vat, name: string, target: string) -> string {
     if v.dropped { return "it was dropped" }
     if is_busy(v) { return "its thread is at work" }
     e = v.env
-    value = if e.parent == null { null } else { sch_lisp.lookup(me, e.parent, target) }
+    value = if e.parent == null { null } else { schaeme.lookup(me, e.parent, target) }
     if value == null { return "there is no ${target} to share" }
-    c, err = sch_lisp.copy_to(v.turn.heap, e, value, true)
+    c, err = schaeme.copy_to(v.turn.heap, e, value, true)
     if err != "" { return err }
-    sch_lisp.define(e, string.copy(name), c)
-    return sch_lisp.share(me, e, string.copy(name), string.copy(target))
+    schaeme.define(e, string.copy(name), c)
+    return schaeme.share(me, e, string.copy(name), string.copy(target))
 }
 
 // The variables of the procedures that were running when a job went wrong last,
 // the innermost first: null for a built-in's, and none while it is busy.
 vat_frames(v: *Vat) -> ptr[] {
-    return if is_busy(v) { make([]ptr, 0) } else { sch_lisp.kept_frames(v.turn.heap) }
+    return if is_busy(v) { make([]ptr, 0) } else { schaeme.kept_frames(v.turn.heap) }
 }
 
 post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: @keep fn) -> *Job {
@@ -193,7 +193,7 @@ post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: 
     // a copy, since the thread that reads it counts who else has it
     j.text = string.copy(text)
     j.form = form
-    if form != null { sch_lisp.hold(v.above, form) }
+    if form != null { schaeme.hold(v.above, form) }
     j.env = e
     j.from = from
     j.answer = answer
@@ -214,9 +214,9 @@ next(v: *Vat) {
     // nobody is at work there, so it can have its own copy
     if j.form != null {
         mine = j.form
-        c, _none = sch_lisp.copy_to(v.turn.heap, v.env, mine, false)
+        c, _none = schaeme.copy_to(v.turn.heap, v.env, mine, false)
         j.form = c
-        sch_lisp.let_go(v.above, mine)
+        schaeme.let_go(v.above, mine)
     }
     if v.by_hand {
         hand = v.hand
@@ -231,8 +231,8 @@ next(v: *Vat) {
 begin_job(job: ptr) {
     j = job as *Job
     me = j.vat.turn
-    if j.form != null { sch_lisp.begin_form(me, j.env, j.form) } else {
-        sch_lisp.begin_text(me, j.env, j.text) }
+    if j.form != null { schaeme.begin_form(me, j.env, j.form) } else {
+        schaeme.begin_text(me, j.env, j.text) }
 }
 
 // A slice of the job; whether there is more of it.
@@ -240,12 +240,12 @@ slice_more(job: @keep ptr, kill: ptr) -> bool {
     j = job as *Job
     me = j.vat.turn
     if kill == job {
-        sch_lisp.abandon(me)
-        _f = sch_lisp.fail(me, "stopped")
+        schaeme.abandon(me)
+        _f = schaeme.fail(me, "stopped")
     }
-    state = sch_lisp.advance(me, SLICE)
-    if state == sch_lisp.MORE { return true }
-    if state == sch_lisp.WAITING { give_up_waiting(me) }
+    state = schaeme.advance(me, SLICE)
+    if state == schaeme.MORE { return true }
+    if state == schaeme.WAITING { give_up_waiting(me) }
     end_job(j)
     // the answer is the window's thread's to give
     _told = worker.run(|| { return null }, |_r: @keep ptr| { finished(j) })
@@ -253,34 +253,34 @@ slice_more(job: @keep ptr, kill: ptr) -> bool {
 }
 
 give_up_waiting(me: *Turn) {
-    sch_lisp.abandon(me)
-    _f = sch_lisp.fail(me, "only a process waits")
-    _s = sch_lisp.advance(me, 1)
+    schaeme.abandon(me)
+    _f = schaeme.fail(me, "only a process waits")
+    _s = schaeme.advance(me, 1)
 }
 
 // All of a job at once.
 whole(j: *Job) {
     me = j.vat.turn
     begin_job(j as ptr)
-    state = sch_lisp.MORE
+    state = schaeme.MORE
     // (a hand is on the thread that kills)
-    while state == sch_lisp.MORE && !j.killed { state = sch_lisp.advance(me, SLICE) }
-    if state == sch_lisp.MORE { sch_lisp.abandon(me) }
-    if state == sch_lisp.WAITING { give_up_waiting(me) }
+    while state == schaeme.MORE && !j.killed { state = schaeme.advance(me, SLICE) }
+    if state == schaeme.MORE { schaeme.abandon(me) }
+    if state == schaeme.WAITING { give_up_waiting(me) }
     end_job(j)
 }
 
 end_job(j: *Job) {
     me = j.vat.turn
-    r = sch_lisp.result_of(me)
+    r = schaeme.result_of(me)
     j.printed = r.printed
     j.error = r.error
-    if r.error == "" && r.value.kind != sch_lisp.NOTHING { j.value = sch_lisp.show_val(r.value) }
+    if r.error == "" && r.value.kind != schaeme.NOTHING { j.value = schaeme.show_val(r.value) }
     // (the machine keeps the value until its next form)
     j.result = r.value
     // a look into the frames of what went wrong leaves them as they are
-    if r.error != "" && j.env as ptr == j.vat.env as ptr { sch_lisp.keep_frames(me) }
-    sch_lisp.sweep_all(me)
+    if r.error != "" && j.env as ptr == j.vat.env as ptr { schaeme.keep_frames(me) }
+    schaeme.sweep_all(me)
 }
 
 // ---- on the window's side again
@@ -314,11 +314,11 @@ is_busy(v: *Vat) -> bool { return v.running != null }
 
 // Holds a value of the sender's until j has answered, or never will.
 job_keep(j: *Job, v: @keep *Val) {
-    sch_lisp.hold(j.vat.above, v)
+    schaeme.hold(j.vat.above, v)
     j.kept.push(v as ptr)
 }
 let_kept_go(j: *Job) {
-    for v in j.kept { sch_lisp.let_go(j.vat.above, v as *Val) }
+    for v in j.kept { schaeme.let_go(j.vat.above, v as *Val) }
     j.kept = make([]ptr, 0)
 }
 
@@ -334,7 +334,7 @@ job_kill(j: *Job) {
     if j.killed { return }
     j.killed = true
     if j.vat.running as ptr != j as ptr {
-        if j.form != null { sch_lisp.let_go(j.vat.above, j.form) }
+        if j.form != null { schaeme.let_go(j.vat.above, j.form) }
         let_kept_go(j)
     }
     j.vat.waiting = without(j.vat.waiting, j)
@@ -356,7 +356,7 @@ kill_jobs_from(window: int) {
 
 // Drops an environment with what is under it, and the vats on any of them.
 vat_drop_env(e: *Env) {
-    sch_lisp.drop(e)
+    schaeme.drop(e)
     drop_under(e)
 }
 
@@ -370,5 +370,5 @@ drop_under(e: *Env) {
         vats = kept
         retire(v)
     }
-    for c in sch_lisp.children_of(e) { drop_under(c as *Env) }
+    for c in schaeme.children_of(e) { drop_under(c as *Env) }
 }

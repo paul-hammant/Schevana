@@ -12,10 +12,10 @@ Every part of Schevana that can be is ported. What is left to settle:
   Vulkan if nothing is said.
 - [ ] **macOS and Windows**: neither has been tried.
 
-## The Scheme, as a thing of its own
+## Schaeme: the Scheme, as a thing of its own
 
-`sch_lisp` is the REPL's Scheme: an interpreter in Aether, with `sch_prelude`
-and a few words of `sch_core`, and nothing of the desktop's or in C. It isn't
+[`schaeme`](lib/schaeme/) is the REPL's Scheme: an interpreter in Aether, on its
+standard library alone, with nothing of the desktop's or in C. It isn't
 Schevana's, which is Chez. What it is good for elsewhere is a script inside of
 another program: the program says how many steps it may take and may stop it,
 gives it procedures of its own with a line each, nests environments, and can run
@@ -25,8 +25,6 @@ It has proper tail calls, `call/cc` that can be entered again, `guard` and
 `raise`, quasiquotes, and `syntax-rules`. It could go into Aether's `contrib/`,
 or be a package for `ae add`, after this:
 
-- [ ] A name of its own, no word of the desktop's in it, and what it takes from
-  `sch_core` brought along.
 - [ ] Vectors, characters, hashtables, `set-car!` and records.
 - [ ] `values` and what receives them, `dynamic-wind`, parameters,
   `with-exception-handler`, promises, `eval`, and ports onto strings.

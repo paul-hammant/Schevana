@@ -7,8 +7,8 @@ import std.spec
 import turns (*)
 import std.worker
 import sch_envs (*)
-import sch_lisp
-import sch_lisp (Env)
+import schaeme
+import schaeme (Env)
 import sch_proc (*)
 import sch_vat (is_busy, vat_of, job_kill, jobs_of, Job)
 
@@ -16,14 +16,14 @@ struct Told { says: string }
 
 // "/", and what came of the processes that nobody waits for.
 world(t: *Told) -> *Env {
-    use(sch_lisp.new_turn())
+    use(schaeme.new_turn())
     cur().heap.keeps = true
-    top = sch_lisp.new_env(cur(), "/", null)
-    sch_lisp.builtins(cur(), top)
+    top = schaeme.new_env(cur(), "/", null)
+    schaeme.builtins(cur(), top)
     own = top.values.len
     env_words(cur(), top, || { nothing_more() }, |p: *Proc| { t.says = "${t.says}<${p.value}${p.error}>" })
-    for (i = own; i < top.values.len; i++) { (top.values[i] as *sch_lisp.Val).outside = true }
-    for name in ["proc-wait", "env-eval"] { sch_lisp.own_value(top, name).outside = false }
+    for (i = own; i < top.values.len; i++) { (top.values[i] as *schaeme.Val).outside = true }
+    for name in ["proc-wait", "env-eval"] { schaeme.own_value(top, name).outside = false }
     return top
 }
 nothing_more() { }
@@ -31,7 +31,7 @@ nothing_more() { }
 any_busy(e: *Env) -> bool {
     v = vat_of(e)
     if v != null && jobs_of(v).len > 0 && e.name != "k" { return true }
-    for c in sch_lisp.children_of(e) { if any_busy(c as *Env) { return true } }
+    for c in schaeme.children_of(e) { if any_busy(c as *Env) { return true } }
     return false
 }
 told() -> *Told {
