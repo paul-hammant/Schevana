@@ -30,7 +30,7 @@ What it is for, that calling out to a bigger Scheme isn't:
   block. Environments nest, and a sealed one sees Scheme and what is shared with
   it (`nest`, `share`).
 - **Its memory is its own.** What a script no longer reaches is freed, and the heap
-  has a limit. A copy of a value, and of a procedure, can go to another thread's.
+  has a limit, by how much is in it and not only by how many. A copy of a value, and of a procedure, can go to another thread's.
 
 ## What it has
 
@@ -61,6 +61,12 @@ written in a program may be changed. Where Chez and R7RS differ it goes by R7RS:
 a parameter's converter isn't asked again on the way out of `parameterize`, and
 `(force 5)` is 5.
 
-A number has at most 262,144 bits, some 79,000 digits, so that no step takes
-much longer than a third of a second; and what is written stops at a million
-letters, as data that has itself in it would have no end.
+## What it keeps within bounds
+
+A script is stopped between two steps, so no step may be long, or take all there
+is. A number has at most 262,144 bits, some 79,000 digits, and one step makes no
+more than half of what the heap has room for: the longest are half a second.
+
+Data may have itself in it. `equal?` tells two such apart, what wants a list says
+that one is circular, and what is written stops at a million letters. Forms, and
+data that is read, written or sent to another thread, may be 2,000 deep.

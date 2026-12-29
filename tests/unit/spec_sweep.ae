@@ -102,6 +102,18 @@ main() {
             cur().heap.most = most
             spec.assert_str_eq(r.error, "stopped: it ran out of memory", "few, and too much")
         }
+        spec.it("stops at the room that vectors and texts take, too") callback {
+            for made in ["(make-vector 100000 i)", "(make-string 1000000 #\\a)"] {
+                e = kept_env()
+                most = cur().heap.most
+                cur().heap.most = 200000
+                r = eval_text(cur(), e, "(let loop ([i 0] [l '()]) (if (< i 1000) (loop (+ i 1) (cons ${made} l)) i))")
+                spec.assert_str_eq(r.error, "stopped: it ran out of memory", made)
+                s = eval_text(cur(), e, "(let loop ([i 0]) (if (< i 1000) (begin ${made} (loop (+ i 1))) i))")
+                spec.assert_str_eq("${s.error}${show_val(s.value)}", "1000", "but not where they are dropped")
+                cur().heap.most = most
+            }
+        }
         spec.it("stays while a loop frees the rest") callback {
             e = kept_env()
             _1 = says(e, "(define seen '())")

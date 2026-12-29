@@ -156,6 +156,7 @@ whole(me: *Turn, n: int) -> *Val { return num(me, n as float, true) }
 str(me: *Turn, s: string) -> *Val {
     v = new_val(me, STRING)
     v.text = s
+    takes_room(me, v)
     return v
 }
 sym(me: *Turn, s: string) -> *Val {
@@ -201,13 +202,47 @@ is_procedure(v: *Val) -> bool {
 // All but #f is true.
 is_true(v: *Val) -> bool { return !(v.kind == BOOL && v.number == 0.0) }
 
-// A list's items; what is left of an improper one is dropped.
+// How a list ends: 0 for a list, 1 for what ends in something else, and 2 for
+// one that comes back to itself, which has no end. (One pair is remembered, and
+// another twice as far on whenever it hasn't come back: Brent's way.)
+const PROPER: int = 0
+const IMPROPER: int = 1
+const CIRCULAR: int = 2
+ending(v: *Val) -> int {
+    at = v
+    mark = v
+    far = 0
+    span = 1
+    while at.kind == PAIR {
+        at = at.tail
+        if at == mark && at.kind == PAIR { return CIRCULAR }
+        far = far + 1
+        if far == span {
+            mark = at
+            far = 0
+            span = 2 * span
+        }
+    }
+    return if at.kind == NIL { PROPER } else { IMPROPER }
+}
+// Whether v is a list; what is wrong is said if not.
+list_checked(me: *Turn, v: *Val, who: string) -> bool {
+    how = ending(v)
+    if how == PROPER { return true }
+    _f = fail(me, "${who}: ${short_val(v)} is ${if how == CIRCULAR { "circular" } else { "not a proper list" }}")
+    return false
+}
+
+// A list's items; what is left of an improper one is dropped, and a circular
+// one has none. (What a program's list is given to checks it before.)
 items(v: *Val) -> ptr[] {
     out = make([]ptr, 0)
     at = v
     while at.kind == PAIR {
         out.push(at.head as ptr)
         at = at.tail
+        // (few are as long as this, and all but those are done by now)
+        if out.len == 100000 && ending(at) == CIRCULAR { return make([]ptr, 0) }
     }
     return out
 }
@@ -340,11 +375,15 @@ signature_of(name: string, v: *Val) -> string {
 // v as it is written (strings in quotes), or as it is displayed.
 text_of_val(v: *Val, written: bool) -> string { return text_within(v, written, MOST_TEXT) }
 
+// How many forms may be one inside of another, where they are read, written,
+// evaluated or sent: what walks them calls itself, on a stack that has an end.
+const DEEPEST_DATA: int = 2000
+const TOO_DEEP: string = "it is nested too deep"
+
 // What is written, and how much of it there may be: one that has itself among
 // what it has would have no end.
 struct Writer { b: ptr, written: bool, room: int, deep: int }
 const MOST_TEXT: int = 1000000
-const DEEPEST_TEXT: int = 2000
 
 // As much of it as there is room for, with … after it if it is not all.
 text_within(v: *Val, written: bool, room: int) -> string {
@@ -375,7 +414,7 @@ write_val(w: *Writer, v: *Val) {
         put(w, atom_text(v, w.written))
         return
     }
-    if w.deep >= DEEPEST_TEXT {
+    if w.deep >= DEEPEST_DATA {
         put(w, "…")
         return
     }
@@ -543,6 +582,7 @@ vector(me: *Turn, xs: ptr[]) -> *Val {
     own = make([]ptr, 0)
     for x in xs { own.push(x) }
     with_cells(v, own)
+    takes_room(me, v)
     return v
 }
 
@@ -745,7 +785,7 @@ sweep(t: *Turn) {
     for made in h.vals {
         if (made as *Val).seen == h.sweeps {
             kept.push(made)
-            if (made as *Val).kind == NUMBER && (made as *Val).more != null { h.bulk = h.bulk + bulk_of(made as *Val) }
+            h.bulk = h.bulk + bulk_of(made as *Val)
         } else { free_val(made as *Val) }
     }
     h.vals = kept
@@ -1087,7 +1127,7 @@ built_in(me: *Turn, name: string, least: int, most: int, run: @keep fn) -> *Val 
 
 // ---- from one heap to another
 
-struct Copying { of: int, heap: *Heap, into: *Env, procedures: bool, wrong: string }
+struct Copying { of: int, heap: *Heap, into: *Env, procedures: bool, wrong: string, deep: int }
 var copyings: int = 0
 
 // A copy of v in the heap h, which is another's, and "", or null and why there
@@ -1108,6 +1148,16 @@ copy_to(h: @keep *Heap, into: @keep *Env, v: *Val, procedures: bool) -> (*Val, s
 }
 
 copied(c: *Copying, v: *Val) -> *Val {
+    if c.deep > DEEPEST_DATA {
+        c.wrong = TOO_DEEP
+        return null
+    }
+    c.deep = c.deep + 1
+    out = copied_one(c, v)
+    c.deep = c.deep - 1
+    return out
+}
+copied_one(c: *Copying, v: *Val) -> *Val {
     if v == null { return null }
     if v.twin_of == c.of { return v.twin }
     if v.kind == PAIR { return copied_list(c, v) }
@@ -1208,7 +1258,7 @@ copied_env(c: *Copying, e: *Env) -> *Env {
 
 // ---- reading
 
-struct Reader { text: string, at: int, bad: string }
+struct Reader { text: string, at: int, bad: string, deep: int }
 
 is_space(c: int) -> bool { return c == 32 || c == 10 || c == 9 || c == 13 }
 
@@ -1368,6 +1418,16 @@ read_list(me: *Turn, r: *Reader, close: int) -> *Val {
 // The next value of the text, or null with why in bad: "more" when the text
 // ends too soon.
 read_one(me: *Turn, r: *Reader) -> *Val {
+    if r.deep > DEEPEST_DATA {
+        r.bad = TOO_DEEP
+        return null
+    }
+    r.deep = r.deep + 1
+    v = read_here(me, r)
+    r.deep = r.deep - 1
+    return v
+}
+read_here(me: *Turn, r: *Reader) -> *Val {
     skip_space(r)
     if r.at >= string.length(r.text) {
         r.bad = "more"
@@ -1421,7 +1481,7 @@ read_one(me: *Turn, r: *Reader) -> *Val {
 // Whether the text holds whole forms, so that Enter runs it rather than
 // adding a line.
 is_complete(me: *Turn, text: string) -> bool {
-    r = Reader { text: text, at: 0, bad: "" }
+    r = Reader { text: text, at: 0, bad: "", deep: 0 }
     while true {
         skip_space(&r)
         if r.at >= string.length(text) { return true }
@@ -1916,7 +1976,7 @@ has_same(those: *Val, v: *Val) -> bool {
 
 // Reads the text's next form, if it has one.
 text_next(me: *Turn, fr: *Pending) {
-    r = Reader { text: fr.text, at: fr.n, bad: "" }
+    r = Reader { text: fr.text, at: fr.n, bad: "", deep: 0 }
     skip_space(&r)
     if r.at >= string.length(fr.text) {
         // the last one's value is the text's
@@ -2108,6 +2168,7 @@ native_op(me: *Turn, f: *Val, args: ptr[]) {
     if op == OP_APPLY {
         all = make([]ptr, 0)
         for (i = 1; i < args.len - 1; i++) { all.push(args[i]) }
+        if !list_checked(me, args[args.len - 1] as *Val, "apply") { return }
         for x in items(args[args.len - 1] as *Val) { all.push(x) }
         enter(me, args[0] as *Val, all)
         return
@@ -2128,6 +2189,8 @@ native_op(me: *Turn, f: *Val, args: ptr[]) {
         enter(me, args[0] as *Val, make([]ptr, 0))
         return
     }
+    from = if op == OP_FOLD { 2 } else { 1 }
+    for (i = from; i < args.len; i++) { if !list_checked(me, args[i] as *Val, f.text) { return } }
     fr = frame(me, if op == OP_FOLD { F_FOLD } else if op == OP_FILTER { F_FILTER } else { F_MAP },
               null, null)
     fr.f = args[0] as *Val
@@ -2587,32 +2650,51 @@ home(name: string, e: *Env) -> *Env {
 }
 
 // Data as it was written, with no alias in it: x itself if it has none.
-datum(me: *Turn, x: *Val) -> *Val {
-    if !has_alias(x) { return x }
-    if x.kind == SYMBOL { return sym(me, word_of(x)) }
+datum(me: *Turn, x: *Val) -> *Val { return if has_alias(x) { plain_data(me, x, 0) } else { x } }
+plain_data(me: *Turn, x: *Val, deep: int) -> *Val {
+    if deep > DEEPEST_DATA {
+        _f = fail(me, TOO_DEEP)
+        return x
+    }
+    if x.kind == SYMBOL { return if x.head == null { x } else { sym(me, word_of(x)) } }
     if x.kind == VECTOR {
         xs = make([]ptr, 0)
-        for one in cells_of(x).xs { xs.push(datum(me, one as *Val) as ptr) }
+        for one in cells_of(x).xs { xs.push(plain_data(me, one as *Val, deep + 1) as ptr) }
         return vector(me, xs)
     }
+    if x.kind != PAIR { return x }
     firsts = make([]ptr, 0)
     at = x
     while at.kind == PAIR {
-        firsts.push(datum(me, at.head) as ptr)
+        firsts.push(plain_data(me, at.head, deep + 1) as ptr)
         at = at.tail
     }
-    out = datum(me, at)
+    out = plain_data(me, at, deep + 1)
     for (i = firsts.len - 1; i >= 0; i--) { out = cons(me, firsts[i] as *Val, out) }
     return out
 }
+// (each part is looked at once, however often it is there or in itself)
 has_alias(x: *Val) -> bool {
-    at = x
-    while at.kind == PAIR {
-        if has_alias(at.head) { return true }
-        at = at.tail
+    if x.kind != PAIR && x.kind != VECTOR { return x.kind == SYMBOL && x.head != null }
+    copyings = copyings + 1
+    once = copyings
+    left = make([]ptr, 0)
+    left.push(x as ptr)
+    for (i = 0; i < left.len; i++) {
+        at = left[i] as *Val
+        while at.kind == PAIR && at.twin_of != once {
+            at.twin_of = once
+            if at.head.kind == SYMBOL {
+                if at.head.head != null { return true }
+            } else if at.head.kind == PAIR || at.head.kind == VECTOR { left.push(at.head as ptr) }
+            at = at.tail
+        }
+        if at.kind == SYMBOL && at.head != null { return true }
+        if at.kind == VECTOR && at.twin_of != once {
+            at.twin_of = once
+            for one in cells_of(at).xs { left.push(one) }
+        }
     }
-    if at.kind == SYMBOL { return at.head != null }
-    if at.kind == VECTOR { for one in cells_of(at).xs { if has_alias(one as *Val) { return true } } }
     return false
 }
 
@@ -2674,11 +2756,7 @@ syntax_of(me: *Turn, x: *Val, word: *Val, rules: *Val, e: *Env) -> *Val {
     return m
 }
 
-is_list(x: *Val) -> bool {
-    at = x
-    while at.kind == PAIR { at = at.tail }
-    return at.kind == NIL
-}
+is_list(x: *Val) -> bool { return ending(x) == PROPER }
 
 // A pattern's variable and what it stands for: a form, or, under so many
 // ellipses, a list (of lists) of them.
@@ -3028,26 +3106,118 @@ do_form(me: *Turn, x: *Val, e: *Env) {
 
 // ---- the built-in procedures
 
+// How many parts of something may yet be looked at.
+struct Budget { n: int }
+// Twos that are yet to be looked at: the first n of `all`.
+struct Couples { all: ptr[], n: int }
+
 // equal?: whether they look the same.
 same(a: *Val, b: *Val) -> bool {
+    left = Budget { n: 10000 }
+    how = same_within(a, b, &left, 0)
+    return if how == UNSURE { same_of_all(a, b) } else { how == SAME }
+}
+const DIFFERENT: int = 0
+const SAME: int = 1
+const UNSURE: int = 2
+// Most are small: this is for those with no more than `left` parts in them.
+same_within(a: *Val, b: *Val, left: *Budget, deep: int) -> int {
     p = a
     q = b
     while p.kind == PAIR && q.kind == PAIR {
-        if p == q { return true }
-        if !same(p.head, q.head) { return false }
+        if p == q { return SAME }
+        left.n = left.n - 1
+        if left.n < 0 || deep > 500 { return UNSURE }
+        how = same_within(p.head, q.head, left, deep + 1)
+        if how != SAME { return how }
         p = p.tail
         q = q.tail
     }
-    if p.kind != q.kind { return false }
-    if p.kind == STRING { return p.text == q.text }
+    if p.kind != q.kind { return DIFFERENT }
     if p.kind == VECTOR {
-        if cells_of(p).xs.len != cells_of(q).xs.len { return false }
-        for (i = 0; i < cells_of(p).xs.len; i++) {
-            if !same(cells_of(p).xs[i] as *Val, cells_of(q).xs[i] as *Val) { return false }
+        if p == q { return SAME }
+        xs = cells_of(p).xs
+        ys = cells_of(q).xs
+        if xs.len != ys.len { return DIFFERENT }
+        left.n = left.n - xs.len
+        if left.n < 0 || deep > 500 { return UNSURE }
+        for (i = 0; i < xs.len; i++) {
+            how = same_within(xs[i] as *Val, ys[i] as *Val, left, deep + 1)
+            if how != SAME { return how }
         }
-        return true
+        return SAME
     }
-    return is_it(p, q)
+    return if atoms_same(p, q) { SAME } else { DIFFERENT }
+}
+atoms_same(p: *Val, q: *Val) -> bool { return if p.kind == STRING && q.kind == STRING { p.text == q.text } else { is_it(p, q) } }
+
+// For any, however deep, and with itself in it: two that have been looked at
+// together are taken for the same from then on, and so are all that either is
+// the same as, so that each part is joined to others at most once. What they
+// are made of is all that can tell them apart.
+same_of_all(a: *Val, b: *Val) -> bool {
+    known = new_table(false)
+    up = make([]int, 0)
+    left = Couples { all: make([]ptr, 0), n: 0 }
+    set_two(&left, a, b)
+    good = true
+    while left.n > 0 && good {
+        left.n = left.n - 2
+        p = left.all[left.n] as *Val
+        q = left.all[left.n + 1] as *Val
+        if p == q { continue }
+        if p.kind != q.kind {
+            good = false
+        } else if p.kind != PAIR && p.kind != VECTOR {
+            good = atoms_same(p, q)
+        } else {
+            i = group_of(known, up, p)
+            j = group_of(known, up, q)
+            // (group_of may have added one)
+            while up.len < known.keys.len { up.push(up.len) }
+            i = top_of(up, i)
+            j = top_of(up, j)
+            if i == j { continue }
+            up[i] = j
+            if p.kind == PAIR {
+                set_two(&left, p.head, q.head)
+                set_two(&left, p.tail, q.tail)
+            } else {
+                xs = cells_of(p).xs
+                ys = cells_of(q).xs
+                if xs.len != ys.len { good = false } else {
+                    for (k = 0; k < xs.len; k++) { set_two(&left, xs[k] as *Val, ys[k] as *Val) }
+                }
+            }
+        }
+    }
+    heap.free(known)
+    return good
+}
+// Its place among those known, which it is put among.
+group_of(known: *Table, up: int[], v: *Val) -> int {
+    i = table_at(known, v)
+    if i >= 0 { return i }
+    table_put(known, v, v)
+    return known.keys.len - 1
+}
+top_of(up: int[], i: int) -> int {
+    at = i
+    while up[at] != at {
+        up[at] = up[up[at]]
+        at = up[at]
+    }
+    return at
+}
+set_two(left: *Couples, p: *Val, q: *Val) {
+    if left.n + 1 < left.all.len {
+        left.all[left.n] = p as ptr
+        left.all[left.n + 1] = q as ptr
+    } else {
+        left.all.push(p as ptr)
+        left.all.push(q as ptr)
+    }
+    left.n = left.n + 2
 }
 
 alike(by_looks: bool, a: *Val, b: *Val) -> bool { return if by_looks { same(a, b) } else { is_it(a, b) } }
@@ -3112,8 +3282,41 @@ exact_val(me: *Turn, x: @keep *rational.Exact) -> *Val {
     me.heavy = me.heavy + size
     return v
 }
-// How many ordinary values a number takes the room of.
-bulk_of(v: *Val) -> int { return rational.bits_of(v.more as *rational.Exact) / 1024 }
+// How many ordinary values, of some 128 bytes, a value takes the room of besides
+// its own.
+bulk_of(v: *Val) -> int {
+    return match v.kind {
+        2 -> if v.more == null { 0 } else { rational.bits_of(v.more as *rational.Exact) / 1024 }
+        3 -> string.length(v.text) / 128
+        12 -> cells_of(v).xs.len / 16
+        14 -> (v.more as *Table).slots.len / 16
+        20 -> string.length((v.more as *Port).text) / 128
+        _ -> 0
+    }
+}
+takes_room(me: *Turn, v: *Val) {
+    size = bulk_of(v)
+    if size == 0 { return }
+    me.heap.bulk = me.heap.bulk + size
+    me.heavy = me.heavy + size / 16
+}
+// Whether one step may make as much as n ordinary values, or what takes their
+// room: half of all there may be at once. What is wrong is said if not.
+has_room(me: *Turn, n: long, who: string) -> bool {
+    if n <= me.heap.most / 2 { return true }
+    _f = fail(me, "${who}: there is no room for as much as that")
+    return false
+}
+// The i-th argument as how many to make of something; or -1, and what is wrong
+// is said.
+count_arg(me: *Turn, args: ptr[], i: int, who: string) -> int {
+    v = at(args, i)
+    if !is_whole(v) || !v.exact || v.number < 0.0 || v.number > 2.0e9 {
+        _f = fail(me, "${who}: ${show_val(v)} is not a valid length")
+        return -1
+    }
+    return v.number as int
+}
 
 // An exact number, or what a finite float is exactly; for `done` to drop.
 exactly(v: *Val) -> *rational.Exact {
@@ -3646,36 +3849,43 @@ lists(me: *Turn, e: *Env) {
         q = pair_part(me, p.tail, "cadr")
         return if q == null { q } else { q.head }
     }
+    give(me, e, "list?", 1, 1) callback |me: *Turn, args: ptr[]| { return boolean(me, is_list(at(args, 0))) }
     give(me, e, "list", 0, -1) callback |me: *Turn, args: ptr[]| { return list_of(me, args) }
     give(me, e, "length", 1, 1) callback |me: *Turn, args: ptr[]| {
-        return whole(me, items(at(args, 0)).len)
+        return if list_checked(me, at(args, 0), "length") { whole(me, items(at(args, 0)).len) } else { null }
     }
     give(me, e, "append", 0, -1) callback |me: *Turn, args: ptr[]| {
         // (the last one is the end of the list as it is: a list, or not)
         if args.len == 0 { return nil(me) }
         out = make([]ptr, 0)
+        for (i = 0; i < args.len - 1; i++) { if !list_checked(me, at(args, i), "append") { return null as *Val } }
         for (i = 0; i < args.len - 1; i++) { for x in items(args[i] as *Val) { out.push(x) } }
         end = args[args.len - 1] as *Val
         for (i = out.len - 1; i >= 0; i--) { end = cons(me, out[i] as *Val, end) }
         return end
     }
     give(me, e, "reverse", 1, 1) callback |me: *Turn, args: ptr[]| {
+        if !list_checked(me, at(args, 0), "reverse") { return null as *Val }
         out = nil(me)
         for x in items(at(args, 0)) { out = cons(me, x as *Val, out) }
         return out
     }
     give(me, e, "list-ref", 2, 2) callback |me: *Turn, args: ptr[]| {
-        xs = items(at(args, 0))
-        i = int_of(me, at(args, 1), "list-ref")
-        if failed(me) { return null as *Val }
-        if i < 0 || i >= xs.len {
-            return fail(me, "list-ref: ${i} is not an index of ${show_val(at(args, 0))}")
+        v = exact_arg(me, args, 1, "list-ref")
+        if v == null { return v }
+        rest = at(args, 0)
+        // (one that is circular has as many as are asked for)
+        if v.number >= 0.0 && v.number < 1.0e7 {
+            for (i = v.number as int; i > 0 && rest.kind == PAIR; i--) { rest = rest.tail }
+            if rest.kind == PAIR { return rest.head }
         }
-        return xs[i] as *Val
+        return fail(me, "list-ref: ${show_val(v)} is not an index of ${short_val(at(args, 0))}")
     }
     give(me, e, "iota", 1, 1) callback |me: *Turn, args: ptr[]| {
+        n = count_arg(me, args, 0, "iota")
+        if n < 0 || !has_room(me, n, "iota") { return null as *Val }
         out = make([]ptr, 0)
-        for (i = 0; i < int_of(me, at(args, 0), "iota"); i++) {
+        for (i = 0; i < n; i++) {
             out.push(whole(me, i) as ptr)
         }
         return list_of(me, out)
@@ -3684,19 +3894,27 @@ lists(me: *Turn, e: *Env) {
     for name in ["memq", "memv", "member"] {
         give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
             rest = at(args, 1)
-            while rest.kind == PAIR {
+            // (only one with no end is walked twice)
+            for (n = 0; rest.kind == PAIR; n++) {
                 if alike(name == "member", rest.head, at(args, 0)) { return rest }
                 rest = rest.tail
+                if n == 10000 && !list_checked(me, rest, name) { return null as *Val }
             }
+            if rest.kind != NIL { return fail(me, "${name}: ${short_val(at(args, 1))} is not a proper list") }
             return boolean(me, false)
         }
     }
     for name in ["assq", "assv", "assoc"] {
         give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
-            for p in items(at(args, 1)) {
-                pair = p as *Val
-                if pair.kind == PAIR && alike(name == "assoc", pair.head, at(args, 0)) { return pair }
+            rest = at(args, 1)
+            for (n = 0; rest.kind == PAIR; n++) {
+                pair = rest.head
+                if pair.kind != PAIR { return fail(me, "${name}: ${short_val(pair)} is not a pair") }
+                if alike(name == "assoc", pair.head, at(args, 0)) { return pair }
+                rest = rest.tail
+                if n == 10000 && !list_checked(me, rest, name) { return null as *Val }
             }
+            if rest.kind != NIL { return fail(me, "${name}: ${short_val(at(args, 1))} is not a proper list") }
             return boolean(me, false)
         }
     }
@@ -3730,8 +3948,11 @@ text_arg(me: *Turn, args: ptr[], i: int, who: string) -> string {
 
 texts(me: *Turn, e: *Env) {
     give(me, e, "string-append", 0, -1) callback |me: *Turn, args: ptr[]| {
+        let size: long = 0
+        for (i = 0; i < args.len; i++) { size = size + string.length(text_arg(me, args, i, "string-append")) }
+        if failed(me) || !has_room(me, size / 128, "string-append") { return null as *Val }
         out = strbuilder.new(32)
-        for (i = 0; i < args.len; i++) { _n = strbuilder.append(out, text_arg(me, args, i, "string-append")) }
+        for (i = 0; i < args.len; i++) { _n = strbuilder.append(out, at(args, i).text) }
         s = strbuilder.finish(out)
         return if failed(me) { null } else { str(me, s) }
     }
@@ -3938,19 +4159,20 @@ characters(me: *Turn, e: *Env) {
         return nothing(me)
     }
     give(me, e, "make-string", 1, 2) callback |me: *Turn, args: ptr[]| {
-        n = int_of(me, at(args, 0), "make-string")
-        if failed(me) || args.len > 1 && kind_arg(me, args, 1, CHAR, "make-string") == null { return null as *Val }
+        n = count_arg(me, args, 0, "make-string")
+        if n < 0 || args.len > 1 && kind_arg(me, args, 1, CHAR, "make-string") == null { return null as *Val }
+        if !has_room(me, n / 32, "make-string") { return null as *Val }
         codes = make([]int, math.max_int(0, n))
         for (i = 0; i < codes.len; i++) { codes[i] = if args.len > 1 { at(args, 1).number as int } else { 32 } }
         return str(me, text_of_codes(codes))
     }
     give(me, e, "string", 0, -1) callback |me: *Turn, args: ptr[]| { return text_of_chars(me, args, "string") }
     give(me, e, "list->string", 1, 1) callback |me: *Turn, args: ptr[]| {
-        return text_of_chars(me, items(at(args, 0)), "list->string")
+        return if list_checked(me, at(args, 0), "list->string") { text_of_chars(me, items(at(args, 0)), "list->string") } else { null }
     }
     give(me, e, "string->list", 1, 1) callback |me: *Turn, args: ptr[]| {
         v = kind_arg(me, args, 0, STRING, "string->list")
-        if v == null { return v }
+        if v == null || !has_room(me, string.length(v.text), "string->list") { return null as *Val }
         out = make([]ptr, 0)
         for c in codes_of(v.text) { out.push(char_of(me, c) as ptr) }
         return list_of(me, out)
@@ -3984,14 +4206,14 @@ vectors(me: *Turn, e: *Env) {
     test_kind(me, e, "vector?", VECTOR)
     give(me, e, "vector", 0, -1) callback |me: *Turn, args: ptr[]| { return vector(me, args) }
     give(me, e, "make-vector", 1, 2) callback |me: *Turn, args: ptr[]| {
-        n = int_of(me, at(args, 0), "make-vector")
-        if failed(me) { return null as *Val }
-        if n < 0 { return fail(me, "make-vector: ${n} is not a valid length") }
+        n = count_arg(me, args, 0, "make-vector")
+        if n < 0 || !has_room(me, n / 16, "make-vector") { return null as *Val }
         fill = if args.len > 1 { at(args, 1) } else { whole(me, 0) }
         v = new_val(me, VECTOR)
         xs = make([]ptr, n)
         for (i = 0; i < n; i++) { xs[i] = fill as ptr }
         with_cells(v, xs)
+        takes_room(me, v)
         return v
     }
     give(me, e, "vector-length", 1, 1) callback |me: *Turn, args: ptr[]| {
@@ -4020,9 +4242,11 @@ vectors(me: *Turn, e: *Env) {
     }
     give(me, e, "vector->list", 1, 1) callback |me: *Turn, args: ptr[]| {
         v = kind_arg(me, args, 0, VECTOR, "vector->list")
-        return if v == null { v } else { list_of(me, cells_of(v).xs) }
+        return if v == null || !has_room(me, cells_of(v).xs.len, "vector->list") { null } else { list_of(me, cells_of(v).xs) }
     }
-    give(me, e, "list->vector", 1, 1) callback |me: *Turn, args: ptr[]| { return vector(me, items(at(args, 0))) }
+    give(me, e, "list->vector", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return if list_checked(me, at(args, 0), "list->vector") { vector(me, items(at(args, 0))) } else { null }
+    }
     give(me, e, "vector-copy", 1, 1) callback |me: *Turn, args: ptr[]| {
         v = kind_arg(me, args, 0, VECTOR, "vector-copy")
         return if v == null { v } else { vector(me, cells_of(v).xs) }
@@ -4621,6 +4845,24 @@ let_syntax_form(me: *Turn, x: *Val, e: *Env, sees: bool) {
     body(me, x.tail.tail, inner)
 }
 
+// Whether a form that a program made can be walked to its end: one that is read
+// can. (As a form is, and no more than a million parts of it.)
+is_finite_form(x: *Val) -> bool {
+    left = Budget { n: 1000000 }
+    return walks(x, &left, 0)
+}
+walks(x: *Val, left: *Budget, deep: int) -> bool {
+    if deep > DEEPEST_DATA { return false }
+    at_ = x
+    while at_.kind == PAIR {
+        left.n = left.n - 1
+        if left.n < 0 || !walks(at_.head, left, deep + 1) { return false }
+        at_ = at_.tail
+    }
+    if at_.kind == VECTOR { for one in cells_of(at_).xs { if !walks(one as *Val, left, deep + 1) { return false } } }
+    return left.n >= 0
+}
+
 control(me: *Turn, e: *Env) {
     machine_op(me, e, "call-with-values", 2, 2, OP_VALUES)
     machine_op(me, e, "dynamic-wind", 3, 3, OP_WIND)
@@ -4652,6 +4894,7 @@ control(me: *Turn, e: *Env) {
         return nothing(me)
     }
     give(me, e, "eval", 1, 2) callback |me: *Turn, args: ptr[]| {
+        if !is_finite_form(at(args, 0)) { return fail(me, "eval: the form has itself in it, or is nested too deep") }
         if args.len == 1 { return later(me, at(args, 0), me.top) }
         if at(args, 1).kind != ENVIRON { return fail(me, "eval: ${show_val(at(args, 1))} is not an environment") }
         return later(me, at(args, 0), at(args, 1).env)
@@ -4751,7 +4994,7 @@ ports(me: *Turn, e: *Env) {
     give(me, e, "read", 1, 1) callback |me: *Turn, args: ptr[]| {
         p = port_arg(me, args, 0, false, "read")
         if p == null { return null as *Val }
-        r = Reader { text: p.text, at: p.at, bad: "" }
+        r = Reader { text: p.text, at: p.at, bad: "", deep: 0 }
         skip_space(&r)
         if r.at >= string.length(p.text) { return new_val(me, ENDING) }
         v = read_one(me, &r)

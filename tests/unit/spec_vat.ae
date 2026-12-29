@@ -4,6 +4,7 @@
 import std.heap
 import std.os
 import std.spec
+import std.string
 import turns (*)
 import std.worker
 import sch_envs (fork)
@@ -163,6 +164,22 @@ main() {
             spec.assert_str_eq(err, "", "it goes")
             go(h)
             spec.assert_str_eq(o.says, "(1 4 9)", "the value")
+        }
+        spec.it("may be nested as deep there as here") callback {
+            h = hand()
+            v = vat_by(h, "a")
+            here = top()
+            o = heard()
+            // read, written, evaluated and copied, each to nearly the most
+            text = "${string.string_pad_start("", 1900, 40)}${string.string_pad_start("", 1900, 41)}"
+            form = eval_text(cur(), here, "'(let ([d (read (open-input-string \"${text}\"))]) (string-length (call-with-output-string (lambda (p) (write d p)))) d)").value
+            _j, err = vat_eval(v, form, 1) callback |j: *Job| {
+                got, wrong = vat_result(j)
+                o.says = "${string.length(show_val(got))}${wrong}"
+            }
+            spec.assert_str_eq(err, "", "it goes")
+            go(h)
+            spec.assert_str_eq(o.says, "3800", "and all of it is back")
         }
         spec.it("has no procedure in it, and neither has what it gives") callback {
             h = hand()

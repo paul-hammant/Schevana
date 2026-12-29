@@ -70,6 +70,12 @@ main() {
             sweep_all(cur())
             spec.assert_str_eq(says(w, "(map (lambda (n) (* n 3)) x)"), "(3802951800684688204490109616128 -2)", "and are there when its own is gone")
         }
+        spec.it("is of what has itself in it, and of no more depth than the stack has room for") callback {
+            w = two()
+            spec.assert_str_eq(sent(w, "(define l (list 1 2)) (set-cdr! (cdr l) l) l", false), "", "it goes")
+            spec.assert_str_eq(says(w, "(list (list-ref x 7) (eq? x (cddr x)))"), "(2 #t)", "and has itself, not the other")
+            spec.assert_str_eq(sent(w, "(let loop ([i 0] [l '()]) (if (< i 100000) (loop (+ i 1) (list l)) l))", false), "it is nested too deep", "this doesn't")
+        }
         spec.it("is what the value was, and nothing of it") callback {
             w = two()
             spec.assert_str_eq(sent(w, "(define l (list 1 2.5 \"a\\\"b\" 'c #t '() '(d . e))) l", false), "", "data goes")

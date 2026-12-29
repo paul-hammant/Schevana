@@ -350,9 +350,11 @@ main() {
         }
         spec.it("count as the steps that they are worth, and as the room") callback {
             e = world()
+            most = cur().limit
             cur().limit = 100000
             r = eval_text(cur(), e, "(let loop ([x (expt 3 100000)] [n 0]) (* x 7) (loop x (+ n 1)))")
             spec.assert_str_eq(r.error, "stopped: it ran for too long", "far sooner than so many small ones")
+            cur().limit = most
         }
         spec.it("are told of by how many digits they have, where there is room for a few") callback {
             e = world()
@@ -402,6 +404,41 @@ main() {
             spec.assert_true(string.ends_with(says_, "1 1 1…") == 1 || string.ends_with(says_, "1 …") == 1, "a list's tail")
             _v = says(e, "(define v (vector 1)) (vector-set! v 0 v)")
             spec.assert_true(string.length(says(e, "v")) < 10000, "and deep in itself")
+        }
+        spec.it("is no form to evaluate") callback {
+            check("(define l (list 1 2)) (set-cdr! (cdr l) l) (eval l)", "error: eval: the form has itself in it, or is nested too deep")
+            check("(define v (vector 1)) (vector-set! v 0 v) (eval v)", "error: eval: the form has itself in it, or is nested too deep")
+        }
+        spec.it("is a constant that may be looked at again, even one a macro put there") callback {
+            check("(define-syntax m (syntax-rules () [(_) (lambda () '(a b))])) (define f (m)) (define l (f)) (set-cdr! (cdr l) l) (list-ref (f) 1)", "b")
+        }
+        spec.it("says that a list is circular, by its first few") callback {
+            check("(define l (list 1)) (set-cdr! l l) (guard (x [#t (substring (condition-message x) 0 13)]) (length l))", "\"length: (1 1 \"")
+        }
+    }
+
+    spec.describe(fw, "data that is nested very deep") {
+        // n parentheses, one inside of another
+        spec.it("is read and written to a depth that the stack has room for") callback {
+            nest_ = |n: int| { return "${string.string_pad_start("", n, 40)}${string.string_pad_start("", n, 41)}" }
+            e = world()
+            spec.assert_str_eq(says(e, "(quote ${nest_(1500)})"), nest_(1500), "this deep")
+            spec.assert_str_eq(says(e, "(quote ${nest_(100000)})"), "error: it is nested too deep", "and no deeper")
+            spec.assert_true(is_complete(cur(), nest_(100000)), "and typing more is no help")
+            _d = says(e, "(define d (let loop ([i 0] [l '()]) (if (< i 100000) (loop (+ i 1) (list l)) l)))")
+            spec.assert_contains(says(e, "d"), "…", "what a program made is written as far as that")
+            spec.assert_contains(says(e, "(eval d)"), "nested too deep", "and isn't evaluated")
+        }
+    }
+
+    spec.describe(fw, "how much one step may make") {
+        spec.it("is less than all the room there is") callback {
+            for text in ["(make-vector 1000000000000)", "(make-vector 2000000000)", "(make-string 2000000000)", "(iota 1000000000)",
+                         "(let loop ([s \"abcdefgh\"]) (loop (string-append s s)))",
+                         "(let loop ([s \"abcdefgh\"]) (if (< (string-length s) 5000000) (loop (string-append s s)) (string->list s)))"] {
+                said = says(world(), text)
+                spec.assert_true(string.contains(said, "no room") == 1 || string.contains(said, "not a valid length") == 1, "${text}: ${said}")
+            }
         }
     }
 
