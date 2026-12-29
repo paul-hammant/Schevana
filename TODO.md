@@ -6,9 +6,6 @@ good is in [CHECK.md](CHECK.md#what-differs-from-schevana).
 
 ## To finish the port
 
-- [ ] **The file dialog**, which the styles draw
-  ([file-dialog.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/desktop/file-dialog.sls)).
-  The toolkit's own opens now.
 - [ ] **A handler that never ends** holds up the desktop. Schevana stops one that
   takes too long.
 - [ ] **Drop-down lists** chosen from by letting go of the press that opened

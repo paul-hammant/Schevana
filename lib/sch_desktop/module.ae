@@ -30,7 +30,7 @@ exports (
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_let_go, on_look, body, pane_size,
-    repaint, close_pane, set_title, focus_pane, launch, open_beside,
+    repaint, close_pane, set_title, focus_pane, launch, open_beside, open_waited, is_waiting, on_chord,
     look_changed, ring_bell, alone, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
@@ -158,6 +158,10 @@ struct Pane {
     paints: bool
     paint: fn
     keys: bool
+    chord: fn           // with Ctrl or Alt held: (key, mods)
+    chords: bool
+    scrim: int          // over the content while it waits on another window
+    waits_on: int       // which one, or 0
     key: fn
     presses: bool
     press: fn
@@ -365,6 +369,7 @@ listen(d: *Desktop) {
 
 const SHIFT: int = 1
 const CTRL: int = 2
+const ALT: int = 4
 
 // A key's name as Schevana has it: a letter is itself, and the others are
 // left, return, page-up and so on.
@@ -495,6 +500,8 @@ desktop_key(d: *Desktop, key: string, mods: int) {
     } else if d.over != NO_WIDGET {
         key_ = d.over_key
         _r = run_as(d.over_who, "key", || { call(key_, k) })
+    } else if (mods & (CTRL | ALT)) != 0 && chord_taken(d, k, mods) {
+        return
     } else if text_takes(k, held) {
         return
     } else if (held & CTRL) == 0 && !control_takes(k) {
@@ -505,6 +512,15 @@ desktop_key(d: *Desktop, key: string, mods: int) {
             spent_by(p, EVENT, began)
         }
     }
+}
+
+// Gives a key that Ctrl or Alt is held with to the window that has the keys, if
+// it hears those.
+chord_taken(d: *Desktop, k: string, mods: int) -> bool {
+    p = focused_pane(d)
+    if p == null || !p.chords { return false }
+    _r = run_as(p as ptr, "key", || { call(p.chord, k, mods) })
+    return true
 }
 
 // ---- frames: what moves, then what was asked to be painted again
@@ -662,6 +678,40 @@ open_beside(p: *Pane, title: string, w: int, h: int) -> *Pane {
     settle(q)
     show(d)
     return q
+}
+
+// A window over p's middle, which p waits on: a scrim is over what p holds, and
+// a press on it brings the other forward. The other belongs to p, as above.
+open_waited(p: *Pane, title: string, w: int, h: int) -> *Pane {
+    d = p.shell
+    q = new_pane(d, p.win.app, title, imin(w, d.desk.w), imin(h, d.desk.h))
+    q.win.owner = p.win.id
+    q.win.x = imax(0, imin(d.desk.w - q.win.w, p.win.x + (p.win.w - q.win.w) / 2))
+    q.win.y = imax(0, imin(d.desk.h - q.win.h, p.win.y + (p.win.h - q.win.h) / 2))
+    p.waits_on = q.win.id
+    p.scrim = ui.canvas_create(p.root as int, 10, 10)
+    face = ui.canvas_widget(p.scrim)
+    ui.a11y_label(face, "Waiting for ${title}")
+    sch_ears.canvas_on_resize(p.scrim) callback |sw: float, sh: float| {
+        _c = painting(p.scrim)
+        sch_popups.draw_scrim(0.0, 0.0, sw, sh, make([]string, 0))
+        ui.canvas_redraw(p.scrim)
+    }
+    sch_ears.canvas_on_click(p.scrim) callback |_x: float, _y: float| { focus_pane(q) }
+    settle(p)
+    settle(q)
+    show(d)
+    take_keyboard(d)
+    return q
+}
+
+is_waiting(p: *Pane) -> bool { return p.waits_on != 0 }
+
+// The window that p waits on has gone.
+wait_no_more(p: *Pane) {
+    sch_ears.detach(ui.canvas_widget(p.scrim))
+    p.scrim = 0
+    p.waits_on = 0
 }
 
 // The window as its style's frame sees it.
@@ -1087,6 +1137,10 @@ settle(p: *Pane) {
         _sw = ui.set_width(p.hold, cw)
         _sh = ui.set_height(p.hold, ch)
         if p.canvas != 0 { ui.canvas_size(p.canvas, cw, ch) }
+        if p.scrim != 0 {
+            _ps = ui.zstack_place(ui.canvas_widget(p.scrim), l as int, t as int)
+            ui.canvas_size(p.scrim, cw, ch)
+        }
         if has_failed(p) {
             _pp = ui.zstack_place(ui.canvas_widget(p.panel), l as int, t as int)
             ui.canvas_size(p.panel, cw, ch)
@@ -1139,7 +1193,12 @@ focus_pane(p: *Pane) { focus_pane_at(p, true) }
 // comes forward where the style raises on a click.
 focus_inside(p: *Pane) { focus_pane_at(p, look_text("raise-on-click") != "no") }
 
-focus_pane_at(p: *Pane, raises: bool) {
+focus_pane_at(asked: *Pane, raises: bool) {
+    // (one that waits has no use for the keys)
+    let p: *Pane = asked
+    if asked.waits_on != 0 && find_pane(asked.shell, asked.waits_on) != null {
+        p = find_pane(asked.shell, asked.waits_on)
+    }
     if p.shell.desk.focus == p.win.id && !launcher_open(p.shell) { return }
     close_launcher(p.shell)
     sch_wm.focus_win_at(p.shell.desk, p.win.id, raises)
@@ -1198,6 +1257,10 @@ forget_closed(d: *Desktop) {
         }
     }
     d.panes = kept
+    for q in d.panes {
+        p = q as *Pane
+        if p.waits_on != 0 && find_pane(d, p.waits_on) == null { wait_no_more(p) }
+    }
 }
 
 still_open(d: *Desktop, p: *Pane) -> bool {
@@ -1363,6 +1426,11 @@ on_release(_ctx: ptr, cb: @keep fn) {
 }
 
 // The keys pressed while the window has the keyboard, by Schevana's names.
+on_chord(_ctx: ptr, cb: @keep fn) {
+    p = _ctx as *Pane
+    p.chord = cb
+    p.chords = true
+}
 on_keys(_ctx: ptr, cb: @keep fn) {
     p = _ctx as *Pane
     p.key = cb

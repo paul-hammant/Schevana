@@ -1573,7 +1573,8 @@
              (say "glyph" name)
              ((eval 'ui-draw-glyph) 10 20 16 12 '(hover) name))
            '(check cross plus minus chevron-down chevron-up chevron-left
-             chevron-right up down left right search))
+             chevron-right up down left right search home
+             file folder drive))
           (for-each
            (lambda (t w flags)
              (let-values ([(cw ch) ((eval 'tasks-card-size) w t)])

@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes, tag_field
+    field_set, check_row, field_on_enter, field_on_key, quiet, with_glyph, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes, tag_field
 )
 
 import std.heap
@@ -22,7 +22,7 @@ import sch_ears
 import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
-import sch_desktop (typing, works_by_key, works_by_arrows, open_choices, tip_shows, tip_goes)
+import sch_desktop (typing, takes_keys, works_by_key, works_by_arrows, open_choices, tip_shows, tip_goes)
 import sch_popups
 import sch_write (*)
 import sch_label (*)
@@ -131,7 +131,8 @@ struct Control {
     hint: string
     open: bool
     more: string[]  // flags of its own: a segment's
-    glyph: string   // a button's, in place of words
+    glyph: string   // a button's, in place of words or, if both, before them
+    both: bool
 }
 
 var controls: ptr[] = []
@@ -165,7 +166,7 @@ paint_control(c: *Control) {
     match c.kind {
         0 -> {
             let words: string? = none
-            if c.glyph == "" { words = c.label }
+            if c.glyph == "" || c.both { words = c.label }
             draw_button(0.0, 0.0, w, h, flags_of(c), words, c.glyph)
         }
         1 -> { draw_switch(0.0, 0.0, w, h, flags_of(c), c.label) }
@@ -448,6 +449,25 @@ press(_ctx: ptr, label: string, cb: @keep fn) -> Widget {
 }
 
 // The button that a dialog or a bar is there for.
+// A button without its box, until the pointer is over it.
+quiet(w: Widget) -> Widget {
+    c = control_of(w)
+    c.more.push("quiet")
+    paint_control(c)
+    return w
+}
+
+// The picture before a button's words.
+with_glyph(w: Widget, glyph: string) -> Widget {
+    c = control_of(w)
+    c.glyph = glyph
+    c.both = true
+    bw, bh = button_size(c.label, glyph)
+    ui.canvas_size(c.cid, math.ceil(bw) as int + 2 * RING, math.ceil(bh) as int + 2 * RING)
+    paint_control(c)
+    return w
+}
+
 primary(_ctx: ptr, label: string, cb: @keep fn) -> Widget {
     w = press(_ctx, label, cb)
     c = control_of(w)
@@ -896,6 +916,21 @@ check_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {
 }
 
 // Enter in a field: cb(), after which the text is whatever cb left there.
+// cb(key, mods) hears a key before the text does, and says 1 if it took it.
+field_on_key(e: Widget, cb: @keep fn) {
+    t = field_of(e).text
+    if draws_text() {
+        on_written_key(t, cb)
+        return
+    }
+    // (the toolkit's own line of text has no such call, but the window has)
+    takes_keys(writing_widget(t)) callback |k: string, mods: int| {
+        let took: int = call(cb, k, mods)
+        if took != 0 { ui.key_claim() }
+        return took
+    }
+}
+
 field_on_enter(e: Widget, cb: @keep fn) {
     on_entered(field_of(e).text, cb)
 }

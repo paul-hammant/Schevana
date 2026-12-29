@@ -15,6 +15,7 @@ import ui (Widget, vstack, hstack, weight, spacer)
 import sch_core (*)
 import sch_desktop (*)
 import sch_dialog (ask)
+import sch_file_dialog (pick_file)
 import sch_draw (*)
 import sch_kit (*)
 import sch_label (*)
@@ -74,8 +75,12 @@ open(p: *Pane) {
 load_into(l: *Look) {
     e = l.env
     where = sch_lisp.env_path(e)
-    file = ui.open_file_types("Load into ${where}", l.folder, "Scheme files: ss sls scm | All files: *")
-    if file == "" { return }
+    pick_file(l.pane, "Load into ${where}", "Load", l.folder, "Scheme files: ss sls scm | All files: *", "files")
+        callback |file: string| { load_file(l, e, file) }
+}
+
+load_file(l: *Look, e: *Env, file: string) {
+    where = sch_lisp.env_path(e)
     l.folder = path.dirname(file)
     text, why = sch_envs.file_text(file)
     if why != "" {

@@ -118,6 +118,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_tables`, `sch_task_cells` | their parts in the style in use, and Tasks' cells | |
 | `sch_edit` | editing a text: caret, selection, words, rows, undo; no UI | yes |
 | `sch_write` | a text to type in: the toolkit's, or `sch_textbox`, a drawn one with any font | yes |
+| `sch_file_dialog` | the window that picks a file or a folder, on `sch_files` | |
 | `sch_files` | what a file dialog knows with no window: whole paths, a folder's entries in order, where one has been | yes, oracle `files` |
 | `sch_dialog`, `sch_month` | a question over a window, a calendar, and the month it shows | yes |
 | `sch_popups` | dialogs, calendars, tooltips, banners and radio buttons in the style in use | |

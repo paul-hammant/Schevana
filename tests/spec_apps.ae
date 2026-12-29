@@ -8,6 +8,22 @@ import std.url
 import uidriver
 import driving (*)
 
+opens_load() {
+    uidriver.focus_widget(named("Load…"))
+    press("space")
+    sleep(500)
+}
+names_file(name: string) {
+    uidriver.focus_widget(named("A file's name, or a path"))
+    uidriver.post_ok("/widget/${named("A file's name, or a path")}/set_text?v=${url.encode(name)}", "type ${name}")
+    settle()
+}
+presses_on(label: string) {
+    uidriver.focus_widget(named(label))
+    press("space")
+    sleep(300)
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -296,19 +312,35 @@ main() {
                              "and no higher")
         }
         spec.it("loads a file of Scheme into the one it shows") callback {
-            file = "/tmp/schevana_spec_apps_load.ss"
-            _w = fs.write(file, "(define from-file 'here)\n")
-            uidriver.post_ok("/prompts/answer?kind=open&value=${url.encode(file)}", "the file that is chosen")
-            uidriver.focus_widget(named("Load…"))
+            here = os.getcwd()
+            opens_load()
+            spec.assert_true(named("Waiting for Load into /sandbox-1") != 0, "the window waits for the dialog")
+            uidriver.focus_widget(named("Load"))
             press("space")
+            spec.assert_true(named("Waiting for Load into /sandbox-1") != 0, "with nothing chosen Load does nothing")
+            names_file("tests/files/alpha")
+            press("Return")
             settle()
-            spec.assert_true(named_like("Loaded ${file} into /sandbox-1") != 0, "a notice says so")
-            uidriver.post_ok("/prompts/answer?kind=open&value=${url.encode("/tmp/none.ss")}", "one that isn't there")
-            uidriver.focus_widget(named("Load…"))
-            press("space")
+            spec.assert_true(named("alpha") != 0 && named("files") != 0, "a folder named is gone into")
+            names_file("two")
+            press("Tab")
             settle()
-            spec.assert_true(named_like("/tmp/none.ss can't be read") != 0, "or why not")
-            _d = fs.delete(file)
+            spec.assert_str_eq(uidriver.widget_text_by_id(named("A file's name, or a path")), "two.sls", "Tab goes on with a name")
+            names_file("../from.ss")
+            press("Return")
+            settle()
+            spec.assert_true(named_like("Loaded ${here}/tests/files/from.ss into /sandbox-1") != 0, "a notice says so")
+            spec.assert_eq(named("Waiting for Load into /sandbox-1"), 0, "and nothing waits")
+        }
+        spec.it("goes where the dialog's places and crumbs say, and back") callback {
+            opens_load()
+            spec.assert_true(named("alpha") != 0 || named("files") != 0, "it opens where the last file was")
+            presses_on("Computer")
+            spec.assert_true(named("files") == 0, "at the top")
+            presses_on("Back")
+            spec.assert_true(named("files") != 0, "back again")
+            presses_on("Cancel")
+            spec.assert_eq(named("Waiting for Load into /sandbox-1"), 0, "Cancel loads nothing")
         }
         spec.it("drops one, once it has asked") callback {
             uidriver.focus_widget(named("Drop…"))

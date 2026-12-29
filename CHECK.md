@@ -111,9 +111,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
 - An app that runs alone (`--app`) is in the toolkit's window, whose title bar
   is the host's on every desktop; Schevana draws its own where the host draws
   none. The window may be made smaller than the app needs.
-- A file is picked in the toolkit's own dialog, not in Schevana's, which the
-  styles draw. The launcher has all that Schevana's does but "Reload sources",
-  as a compiled program has none to load.
+- The file dialog goes on with a name at Tab, where Schevana's lists what it may
+  be as one types, and its places are Home, the program's folder and the
+  computer. The launcher has all that Schevana's does but "Reload sources", as a
+  compiled program has none to load.
 - A window whose code fails says so in place of its content, and a press has it
   try again, as Schevana's do; one that failed as it opened is opened anew. What
   is caught is a panic: a bad index, a missing value, a call of nothing. A read
