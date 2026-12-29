@@ -50,6 +50,19 @@ main() {
             start_again(one)
         }
     }
+    spec.describe(fw, "a window's code, as the window is taken away") {
+        spec.it("isn't run, and is the next time") callback {
+            log.runs = 0
+            quietly(|| {
+                _r = run_as(one, "mouse-move", || { log.runs = log.runs + 1 })
+                quietly(|| { })
+                _s = run_as(null, "mouse-move", || { log.runs = log.runs + 1 })
+            })
+            spec.assert_eq(log.runs, 0, "neither a window's nor the desktop's")
+            spec.assert_true(!is_stopped(one), "and that is no failure")
+            spec.assert_true(run_as(one, "mouse-move", || { log.runs = 1 }), "it runs again after")
+        }
+    }
     spec.describe(fw, "the desktop's own code") {
         spec.it("is told of too, but never stopped") callback {
             spec.assert_true(!run_as(null, "timer", || { panic("oh") }), "it failed")

@@ -58,6 +58,18 @@ main() {
             spec.assert_true(worst <= 2, "never further behind than a step's rounding: ${worst}")
             spec.assert_eq(f(repl, "w"), wide + 160, "and is as wide as it was let go at")
         }
+        // (the driver's clicks have no pointer to leave what they close)
+        spec.it("closes by its button, and the rest go on") callback {
+            were = windows_open()
+            repl = pane("REPL — /")
+            points("mousemove ${f(repl, "x") + 13} ${f(repl, "y") + 13} sleep 0.2 click 1")
+            sleep(600)
+            spec.assert_eq(windows_open(), were - 1, "it is gone, and the program isn't")
+            clock = pane("Clock")
+            points("mousemove ${f(clock, "x") + 13} ${f(clock, "y") + 13} sleep 0.2 click 1")
+            sleep(600)
+            spec.assert_eq(windows_open(), were - 2, "nor with the last of them")
+        }
     }
     return spec.run_summary(fw)
 }

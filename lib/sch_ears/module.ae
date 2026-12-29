@@ -3,6 +3,7 @@
 // and runs under sch_guard: a failure in it is that window's alone.
 
 exports (
+    detach,
     canvas_on_resize, canvas_on_scroll, canvas_on_text, on_hover, on_focus_change, on_drag, on_click, on_middle_click,
     on_secondary_click, on_submit, timer, timer_once, textfield, securefield, textarea, textarea_on_key,
     scrollview_on_scroll, canvas_on_click, canvas_on_right_click, canvas_on_right_press, canvas_on_double_click, canvas_on_move, canvas_on_release)
@@ -11,10 +12,13 @@ import std.heap
 import std.math
 import ui
 import ui (Widget)
-import sch_guard (run_as, running)
+import sch_guard (run_as, running, quietly)
 
 // Where a widget was when it was taken hold of.
 struct Corner { x: int, y: int }
+
+// Takes a widget away, and hears nothing that it says as it goes.
+detach(w: Widget) { quietly(|| { ui.detach(w) }) }
 
 canvas_on_click(cid: int, cb: @keep fn) {
     who = running()

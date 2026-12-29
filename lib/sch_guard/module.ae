@@ -7,7 +7,7 @@
 // The desktop says what is done with a failure (when_wrong). A window that has
 // failed runs nothing more until it is let (start_again).
 
-exports (run_as, running, when_wrong, is_stopped, start_again)
+exports (run_as, running, when_wrong, is_stopped, start_again, quietly)
 
 import std.string
 
@@ -33,8 +33,19 @@ var hears: Heard = Heard { wrong: null, any: false }
 // wrong(who, kind, why): the code of `who`, in what it does at `kind`.
 when_wrong(wrong: @keep fn) { hears = Heard { wrong: wrong, any: true } }
 
+// Runs does() with every run_as in it doing nothing. A widget that is taken away
+// tells of it as it goes, that the pointer or the keys have left it, and what
+// would hear that is of a window that is there no more.
+var quiet = 0
+quietly(does: fn) {
+    quiet = quiet + 1
+    call(does)
+    quiet = quiet - 1
+}
+
 // Runs does() as who's, unless who has failed: whether it ran to its end.
 run_as(who: @keep ptr, kind: string, does: fn) -> bool {
+    if quiet > 0 { return false }
     if who != null && is_stopped(who) { return false }
     was = now_running
     now_running = who

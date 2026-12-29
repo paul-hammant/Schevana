@@ -831,7 +831,7 @@ sync_icons(d: *Desktop) {
             kept.push(q)
             paint_icon(i)
         } else {
-            ui.detach(i.face)
+            sch_ears.detach(i.face)
         }
     }
     d.icons = kept
@@ -942,7 +942,7 @@ ring_bell() {
 
 bell_ends(d: *Desktop) {
     if d.flash == NO_WIDGET || now_ms() < d.flash_ends { return }
-    ui.detach(d.flash)
+    sch_ears.detach(d.flash)
     d.flash = NO_WIDGET
     if d.flashed != NO_WIDGET {
         p = d.flashed_pane
@@ -965,7 +965,7 @@ dragged(p: *Pane, is_over: bool) {
     if is_over && sch_wm.drag_end(d.desk, p.win) { put_pane(p) }
     settle(p)
     if d.outline != NO_WIDGET && d.desk.outline_of == 0 {
-        ui.detach(d.outline)
+        sch_ears.detach(d.outline)
         d.outline = NO_WIDGET
     }
     if d.desk.outline_of == 0 { return }
@@ -1193,8 +1193,8 @@ forget_closed(d: *Desktop) {
             // (what it holds is given back even if it has failed)
             if p.lets_go { _g = run_as(null, "close", p.let_go) }
             start_again(p as ptr)
-            ui.detach(p.root)
-            ui.detach(ui.canvas_widget(p.back))
+            sch_ears.detach(p.root)
+            sch_ears.detach(ui.canvas_widget(p.back))
         }
     }
     d.panes = kept
@@ -1886,7 +1886,7 @@ show_toasts(d: *Desktop) {
     set_room(d)
     boxes = toast_boxes()
     if d.toasts != NO_WIDGET {
-        ui.detach(d.toasts)
+        sch_ears.detach(d.toasts)
         d.toasts = NO_WIDGET
     }
     if boxes.len == 0 { return }
@@ -1960,8 +1960,8 @@ close_over() {
     d.over_body = NO_WIDGET
     // the press that ended it is still its own
     _t = sch_ears.timer_once(1) callback {
-        ui.detach(gone)
-        if body_ != NO_WIDGET { ui.detach(body_) }
+        sch_ears.detach(gone)
+        if body_ != NO_WIDGET { sch_ears.detach(body_) }
     }
     take_keyboard(d)
 }
@@ -2004,7 +2004,7 @@ tip_shows(under: Widget, says: string) {
 tip_goes() {
     d = the_shell as *Desktop
     if d.tip == NO_WIDGET { return }
-    ui.detach(d.tip)
+    sch_ears.detach(d.tip)
     d.tip = NO_WIDGET
 }
 
@@ -2041,7 +2041,7 @@ close_launcher(d: *Desktop) {
     d.grid = null
     d.blink_from = 0
     // the press that chose from it is still its own
-    _t = sch_ears.timer_once(1) callback { ui.detach(gone) }
+    _t = sch_ears.timer_once(1) callback { sch_ears.detach(gone) }
     take_keyboard(d)
     paint_bars(d)
 }
