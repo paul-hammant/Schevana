@@ -52,7 +52,7 @@ const LAMBDA: int = 6
 const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
-const MACRO: int = 10     // head: its literals; tail: its rules
+const MACRO: int = 10     // head: its literals; tail: its rules; env: where it is defined
 const CONT: int = 11      // a continuation: kept is what the machine was in the middle of
 const VECTOR: int = 12    // more: its elements
 const CHAR: int = 13      // number: its code point
@@ -323,7 +323,7 @@ signature_of(name: string, v: *Val) -> string {
             out = "${out} ${text_of_val(at.head, true)}"
             at = at.tail
         }
-        if at.kind == SYMBOL { out = "${out} . ${at.text}" }
+        if at.kind == SYMBOL { out = "${out} . ${word_of(at)}" }
         return "${out})"
     }
     if v.kind == PRIMITIVE {
@@ -344,7 +344,7 @@ text_of_val(v: *Val, written: bool) -> string {
         1 -> if v.number == 0.0 { "#f" } else { "#t" }
         2 -> number_text(v)
         3 -> if written { quoted(v.text) } else { v.text }
-        4 -> if written { symbol_text(v.text) } else { v.text }
+        4 -> if written { symbol_text(word_of(v)) } else { word_of(v) }
         5 -> list_text(v, written)
         6 -> if v.text == "" { "#<procedure>" } else { "#<procedure ${v.text}>" }
         7 -> "#<procedure ${v.text}>"
@@ -542,6 +542,8 @@ struct Turn {
     req_text: string
     raised: *Val            // what was raised, if a value was
     goes_on: bool           // what was raised may be answered (raise-continuable)
+    marks: int              // how many times it has expanded a macro
+    serial: int             // which turn it is, for no two to mark names alike
     winds: *Val             // what is wound: (before . after) for each, the inner first
     out: *Val               // the port that is written to, or null for `printed`
     top: *Env               // what the form was given to
@@ -604,6 +606,8 @@ turn_on(h: @keep *Heap) -> *Turn {
     t.stack = make([]ptr, 0)
     t.vs = make([]ptr, 0)
     t.mode = RETURN
+    last_turn = last_turn + 1
+    t.serial = last_turn
     t.val = h.nothing_
     t.winds = h.nil_
     return t
@@ -787,6 +791,7 @@ set_printer(me: *Turn, s: string) {
 // ---- environments
 
 var last_id: int = 0
+var last_turn: int = 0
 
 env_in(h: *Heap, name: string, parent: *Env) -> *Env {
     e = heap.new(Env)
@@ -977,16 +982,21 @@ drop(e: *Env) {
     e.parent.children = kept
 }
 
-own_names(e: *Env) -> string[] { return e.names }
+// (but for those that no one can type, which a macro's form has for itself)
+own_names(e: *Env) -> string[] {
+    out = make([]string, 0)
+    for n in e.names { if mark_in(n) < 0 { out.push(n) } }
+    return out
+}
 
 names_of(me: *Turn, e: *Env) -> string[] {
     out = make([]string, 0)
     at = e
     while at != null {
-        for n in at.names { if !has_text(n, out) && n[0] != 37 { out.push(n) } }
+        for n in at.names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
         if at.sealed {
-            for n in at.shares { if !has_text(n, out) && n[0] != 37 { out.push(n) } }
-            for n in scheme_alone(me).names { if !has_text(n, out) && n[0] != 37 { out.push(n) } }
+            for n in at.shares { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
+            for n in scheme_alone(me).names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
             return out
         }
         at = at.parent
@@ -1086,6 +1096,10 @@ copied(c: *Copying, v: *Val) -> *Val {
                 table_put(to, copied(c, from.keys[i] as *Val), copied(c, from.vals[i] as *Val))
             }
         }
+    }
+    if v.kind == SYMBOL && v.head != null {
+        out.head = copied(c, v.head)
+        out.env = if is_core(v) { scheme_of(c.heap) } else { copied_env(c, v.env) }
     }
     if v.kind == LAMBDA || v.kind == MACRO {
         // (its own copy is known by now, as it may be among its variables)
@@ -1654,8 +1668,8 @@ make_lambda(me: *Turn, name: string, params: *Val, body_: *Val, e: *Env) -> *Val
 // null for one that does, or once it has said what is wrong.
 quick(me: *Turn, a: *Val, e: *Env) -> *Val {
     if a.kind == SYMBOL {
-        v = lookup(me, e, a.text)
-        return if v == null { fail(me, "variable ${a.text} is not bound") } else { v }
+        v = meaning(me, e, a)
+        return if v == null { fail(me, "variable ${word_of(a)} is not bound") } else { v }
     }
     return if a.kind != PAIR { a } else { null }
 }
@@ -1670,15 +1684,15 @@ eval_step(me: *Turn) {
     }
     let f: *Val = null
     if x.head.kind == SYMBOL {
-        f = lookup(me, e, x.head.text)
+        f = meaning(me, e, x.head)
         if f == null {
-            if special(me, x.head.text, x, e) || failed(me) { return }
-            _f = fail(me, "variable ${x.head.text} is not bound")
+            if special(me, word_of(x.head), x, e) || failed(me) { return }
+            _f = fail(me, "variable ${word_of(x.head)} is not bound")
             return
         }
         if f.kind == MACRO {
             // the form that its rules make of this one is evaluated in its place
-            made = expanded(me, f, x)
+            made = expanded(me, f, x, e)
             if made != null { tail(me, made, e) }
             return
         }
@@ -1752,12 +1766,12 @@ return_step(me: *Turn) {
     } else if k == F_DEFINE {
         me.sp = me.sp - 1
         name = second(x).text
-        if v.kind == LAMBDA && v.text == "" { v.text = name }
+        if v.kind == LAMBDA && v.text == "" { v.text = word_of(second(x)) }
         define(e, name, v)
         give_back(me, nothing(me))
     } else if k == F_SET {
         me.sp = me.sp - 1
-        why = assign(me, e, second(x).text, v)
+        why = assign_to(me, e, second(x), v)
         if why != "" { _f = fail(me, why) } else { give_back(me, nothing(me)) }
     } else if k == F_TEXT {
         text_next(me, fr)
@@ -1783,8 +1797,7 @@ return_step(me: *Turn) {
         me.sp = me.sp - 1
         for c in items(x.tail.tail) {
             clause = c as *Val
-            other = clause.head.kind == SYMBOL && clause.head.text == "else"
-            if other || has_same(clause.head, v) {
+            if is_word(me, clause.head, e, "else") || has_same(datum(me, clause.head), v) {
                 body(me, clause.tail, e)
                 return
             }
@@ -2153,7 +2166,7 @@ vars_of(e: *Env) -> string {
     if e == null { return "" }
     out = ""
     for (i = 0; i < e.names.len; i++) {
-        out = "${out}${if out == "" { "" } else { "  " }}${e.names[i]} = ${short_val(e.values[i] as *Val)}"
+        out = "${out}${if out == "" { "" } else { "  " }}${plain_name(e.names[i])} = ${short_val(e.values[i] as *Val)}"
     }
     return out
 }
@@ -2176,7 +2189,7 @@ need(me: *Turn, x: *Val, n: int) -> bool {
 // Begins a form that is no call, by its first word; false if it is none.
 special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
     match word {
-        "quote" -> { if need(me, x, 2) { give_back(me, second(x)) } }
+        "quote" -> { if need(me, x, 2) { give_back(me, if x.head.head == null { second(x) } else { datum(me, second(x)) }) } }
         "if" -> {
             if need(me, x, 3) {
                 _p = frame(me, F_IF, x, e)
@@ -2249,7 +2262,7 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
         "assert" -> {
             if need(me, x, 2) {
                 wrong = two(me, own_procedure(me, "%failed-assertion"), quoting(me, second(x)))
-                tail(me, three(me, sym(me, "or"), second(x), wrong), e)
+                tail(me, three(me, core(me, "or"), second(x), wrong), e)
             }
         }
         _ -> { return false }
@@ -2383,7 +2396,7 @@ caught(me: *Turn) -> bool {
     has_else = false
     for c in items(second(x).tail) {
         clause = c as *Val
-        if clause.kind == PAIR && clause.head.kind == SYMBOL && clause.head.text == "else" { has_else = true }
+        if clause.kind == PAIR && is_word(me, clause.head, fr.e, "else") { has_else = true }
     }
     let back_there: *Val = null
     if !has_else { back_there = raised_again(me, at) }
@@ -2396,8 +2409,8 @@ caught(me: *Turn) -> bool {
     name = second(x).head
     define(inner, name.text, v)
     clauses = items(second(x).tail)
-    if !has_else { clauses.push(two(me, sym(me, "else"), two(me, back_there, name)) as ptr) }
-    form = cons(me, sym(me, "cond"), list_of(me, clauses))
+    if !has_else { clauses.push(two(me, core(me, "else"), two(me, back_there, name)) as ptr) }
+    form = cons(me, core(me, "cond"), list_of(me, clauses))
     if me.winds == outer {
         tail(me, form, inner)
         return true
@@ -2433,6 +2446,126 @@ condition(me: *Turn, says: string, parts: *Val) -> *Val {
 }
 is_condition(v: *Val) -> bool { return v.kind == OBJECT && v.head != null && v.head.kind == STRING }
 
+// ---- names that a macro puts in
+//
+// What a macro's template puts into a form is not the name itself but an alias:
+// a symbol whose text no one can type (a mark is in it, other each time the
+// macro is used), whose head is the name as the template has it, and whose env
+// is where the macro is defined. A form that binds one binds the alias, so that
+// no name of the user's is taken for it, nor it for theirs; and one that nothing
+// binds is what its name is where the macro is. Quoted, it is its name again.
+//
+// core() makes one for a form that is written here: it is always Scheme's own.
+
+const MARK: int = 1
+// Where a name's mark is, or -1.
+mark_in(name: string) -> int {
+    for (i = 0; i < string.length(name); i++) { if name[i] == MARK { return i } }
+    return -1
+}
+plain_name(name: string) -> string {
+    i = mark_in(name)
+    return if i < 0 { name } else { string.substring(name, 0, i) }
+}
+// The name that a symbol was written as.
+word_of(v: *Val) -> string {
+    at = v
+    while at.head != null { at = at.head }
+    return at.text
+}
+// Another name, marked as the symbol is: a record's own from its type's.
+marked_as(v: *Val, name: string) -> string {
+    i = mark_in(v.text)
+    return if i < 0 { name } else { "${name}${string.substring(v.text, i, string.length(v.text))}" }
+}
+
+alias(me: *Turn, s: *Val, binds: *Binds) -> *Val {
+    v = sym(me, "${s.text}\x01${binds.mark}")
+    v.head = s
+    v.env = binds.from.env
+    return v
+}
+core(me: *Turn, word: string) -> *Val {
+    v = sym(me, "${word}\x01")
+    v.head = sym(me, word)
+    v.env = scheme_of(me.heap)
+    v.number = 1.0
+    return v
+}
+is_core(v: *Val) -> bool { return v.number == 1.0 }
+
+// What a symbol is in e, or null.
+meaning(me: *Turn, e: *Env, s: *Val) -> *Val {
+    v = if is_core(s) { null } else { lookup(me, e, s.text) }
+    return if v != null || s.head == null { v } else { meaning(me, s.env, s.head) }
+}
+assign_to(me: *Turn, e: *Env, s: *Val, v: *Val) -> string {
+    if s.head != null && lookup(me, e, s.text) == null { return assign_to(me, s.env, s.head, v) }
+    return assign(me, e, s.text, v)
+}
+// Whether a form has this word of Scheme's here, which nothing else is bound to.
+is_word(me: *Turn, x: *Val, e: *Env, word: string) -> bool {
+    return x.kind == SYMBOL && word_of(x) == word && meaning(me, e, x) == null
+}
+// Whether two symbols, each where it is, are the same variable; or no variable,
+// and the same word.
+one_meaning(me: *Turn, a: *Val, ea: *Env, b: *Val, eb: *Env) -> bool {
+    p = a
+    q = b
+    let from: *Env = ea
+    let to: *Env = eb
+    while p.head != null && home(p.text, from) == null {
+        from = p.env
+        p = p.head
+    }
+    while q.head != null && home(q.text, to) == null {
+        to = q.env
+        q = q.head
+    }
+    return p.text == q.text && home(p.text, from) == home(q.text, to)
+}
+// The environment that has it, or that is given it; null for none, and for
+// Scheme's own.
+home(name: string, e: *Env) -> *Env {
+    at = e
+    while at != null {
+        if place_of(at, name) >= 0 { return at }
+        if at.sealed { return if shared_from(at, name) != "" { at } else { null } }
+        at = at.parent
+    }
+    return null
+}
+
+// Data as it was written, with no alias in it: x itself if it has none.
+datum(me: *Turn, x: *Val) -> *Val {
+    if !has_alias(x) { return x }
+    if x.kind == SYMBOL { return sym(me, word_of(x)) }
+    if x.kind == VECTOR {
+        xs = make([]ptr, 0)
+        for one in cells_of(x).xs { xs.push(datum(me, one as *Val) as ptr) }
+        return vector(me, xs)
+    }
+    firsts = make([]ptr, 0)
+    at = x
+    while at.kind == PAIR {
+        firsts.push(datum(me, at.head) as ptr)
+        at = at.tail
+    }
+    out = datum(me, at)
+    for (i = firsts.len - 1; i >= 0; i--) { out = cons(me, firsts[i] as *Val, out) }
+    return out
+}
+has_alias(x: *Val) -> bool {
+    at = x
+    while at.kind == PAIR {
+        if has_alias(at.head) { return true }
+        at = at.tail
+    }
+    if at.kind == SYMBOL { return at.head != null }
+    if at.kind == VECTOR { for one in cells_of(at).xs { if has_alias(one as *Val) { return true } } }
+    return false
+}
+
 // ---- quasiquote, and macros
 
 call_of(me: *Turn, name: string, a: *Val, b: *Val) -> *Val {
@@ -2440,9 +2573,9 @@ call_of(me: *Turn, name: string, a: *Val, b: *Val) -> *Val {
     f = lookup(me, scheme_of(me.heap), name)
     return cons(me, f, cons(me, a, if b == null { nil(me) } else { cons(me, b, nil(me)) }))
 }
-quoting(me: *Turn, x: *Val) -> *Val { return cons(me, sym(me, "quote"), cons(me, x, nil(me))) }
+quoting(me: *Turn, x: *Val) -> *Val { return cons(me, core(me, "quote"), cons(me, x, nil(me))) }
 is_form_of(x: *Val, word: string) -> bool {
-    return x.kind == PAIR && x.head.kind == SYMBOL && x.head.text == word && x.tail.kind == PAIR
+    return x.kind == PAIR && x.head.kind == SYMBOL && word_of(x.head) == word && x.tail.kind == PAIR
 }
 
 // The form whose value is x with what is unquoted in it evaluated: `(a ,b
@@ -2450,7 +2583,7 @@ is_form_of(x: *Val, word: string) -> bool {
 // leaves what its own commas unquote.
 quasi(me: *Turn, x: *Val, depth: int) -> *Val {
     if x.kind == VECTOR {
-        return cons(me, sym(me, "list->vector"), cons(me, quasi(me, list_of(me, cells_of(x).xs), depth), nil(me)))
+        return call_of(me, "list->vector", quasi(me, list_of(me, cells_of(x).xs), depth), null)
     }
     if x.kind != PAIR { return quoting(me, x) }
     if is_form_of(x, "unquote") {
@@ -2474,7 +2607,7 @@ define_syntax(me: *Turn, x: *Val, e: *Env) {
     }
     m = syntax_of(me, x, second(x), third(x), e)
     if m == null { return }
-    define(e, m.text, m)
+    define(e, second(x).text, m)
     give_back(me, nothing(me))
 }
 // The macro that a word is by (syntax-rules (literal ...) [pattern template] ...),
@@ -2484,7 +2617,7 @@ syntax_of(me: *Turn, x: *Val, word: *Val, rules: *Val, e: *Env) -> *Val {
         return fail(me, "invalid syntax ${show_val(x)}")
     }
     m = new_val(me, MACRO)
-    m.text = word.text
+    m.text = word_of(word)
     m.head = second(rules)
     m.tail = rules.tail.tail
     m.env = e
@@ -2500,15 +2633,24 @@ is_list(x: *Val) -> bool {
 // A pattern's variable and what it stands for: a form, or, under so many
 // ellipses, a list (of lists) of them.
 struct Bound { name: string, depth: int, v: *Val }
-struct Binds { all: ptr[] }
+// (from: the macro, e: where the form is, and mark: what its own names have)
+// used: what was made for one use of a macro, to be freed after it.
+struct Used { binds: ptr[], bounds: ptr[] }
+struct Binds { all: ptr[], from: *Val, e: *Env, mark: string, used: *Used }
 
-no_binds() -> *Binds {
+binds_for(m: *Val, e: *Env, mark: string, used: *Used) -> *Binds {
     b = heap.new(Binds)
     b.all = make([]ptr, 0)
+    b.from = m
+    b.e = e
+    b.mark = mark
+    b.used = used
+    used.binds.push(b as ptr)
     return b
 }
+no_binds(like: *Binds) -> *Binds { return binds_for(like.from, like.e, like.mark, like.used) }
 
-is_dots(x: *Val) -> bool { return x.kind == SYMBOL && x.text == "..." }
+is_dots(x: *Val) -> bool { return x.kind == SYMBOL && word_of(x) == "..." }
 has_dots_next(x: *Val) -> bool { return x.tail.kind == PAIR && is_dots(x.tail.head) }
 
 bound(binds: *Binds, name: string) -> *Bound {
@@ -2524,14 +2666,19 @@ bind(binds: *Binds, name: string, depth: int, v: *Val) {
     b.depth = depth
     b.v = v
     binds.all.push(b as ptr)
+    binds.used.bounds.push(b as ptr)
 }
 
 // Whether form is of the pattern's shape; its variables are added to binds.
 matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
     if pat.kind == SYMBOL {
-        if has_same(lits, pat) { return form.kind == SYMBOL && form.text == pat.text }
-        if pat.text != "_" { bind(binds, pat.text, 0, form) }
+        if has_same(lits, pat) { return form.kind == SYMBOL && one_meaning(me, pat, binds.from.env, form, binds.e) }
+        if word_of(pat) != "_" { bind(binds, pat.text, 0, form) }
         return true
+    }
+    if pat.kind == VECTOR {
+        return form.kind == VECTOR &&
+            matches(me, list_of(me, cells_of(pat).xs), list_of(me, cells_of(form).xs), lits, binds)
     }
     if pat.kind != PAIR { return same(pat, form) }
     if !has_dots_next(pat) {
@@ -2546,11 +2693,11 @@ matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
     for (f = form; f.kind == PAIR; f = f.tail) { have = have + 1 }
     if have < least { return false }
     each = make([]ptr, 0)
-    names = no_binds()
+    names = no_binds(binds)
     if !matches(me, pat.head, pat.head, nil(me), names) { return false }
     rest = form
     for (i = 0; i < have - least; i++) {
-        one = no_binds()
+        one = no_binds(binds)
         if !matches(me, pat.head, rest.head, lits, one) { return false }
         for b in one.all { each.push(b) }
         rest = rest.tail
@@ -2576,9 +2723,13 @@ matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
 filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
     if t.kind == SYMBOL {
         b = bound(binds, t.text)
-        if b == null { return t }
-        if b.depth > 0 { return fail(me, "${t.text} is to be followed by ...") }
+        if b == null { return alias(me, t, binds) }
+        if b.depth > 0 { return fail(me, "${word_of(t)} is to be followed by ...") }
         return b.v
+    }
+    if t.kind == VECTOR {
+        l = filled(me, list_of(me, cells_of(t).xs), binds)
+        return if l == null { l } else { vector(me, items(l)) }
     }
     if t.kind != PAIR { return t }
     // (... ...) is an ellipsis itself
@@ -2590,7 +2741,7 @@ filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
         return if tail_ == null { null as *Val } else { cons(me, head, tail_) }
     }
     // once for each of what its variables under the ellipsis stand for
-    names = no_binds()
+    names = no_binds(binds)
     _m = matches(me, t.head, t.head, nil(me), names)
     count = -1
     for n in names.all {
@@ -2600,14 +2751,14 @@ filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
     if count < 0 { return fail(me, "nothing before ... has an ellipsis in the pattern") }
     out = make([]ptr, 0)
     for (i = 0; i < count; i++) {
-        inner = no_binds()
+        inner = no_binds(binds)
         for had in binds.all { inner.all.push(had) }
         for n in names.all {
             b = bound(binds, (n as *Bound).name)
             if b != null && b.depth > 0 {
                 at = b.v
                 for (k = 0; k < i && at.kind == PAIR; k++) { at = at.tail }
-                if at.kind != PAIR { return fail(me, "${b.name}: the ellipses differ in length") }
+                if at.kind != PAIR { return fail(me, "${plain_name(b.name)}: the ellipses differ in length") }
                 bind(inner, b.name, b.depth - 1, at.head)
             }
         }
@@ -2622,11 +2773,22 @@ filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
 }
 
 // What the first of the macro's rules that x is of the shape of makes of it.
-expanded(me: *Turn, m: *Val, x: *Val) -> *Val {
+expanded(me: *Turn, m: *Val, x: *Val, e: *Env) -> *Val {
+    me.marks = me.marks + 1
+    used = heap.new(Used)
+    used.binds = make([]ptr, 0)
+    used.bounds = make([]ptr, 0)
+    out = expanded_by(me, m, x, binds_for(m, e, "${me.serial}.${me.marks}", used))
+    for b in used.bounds { heap.free(b as *Bound) }
+    for b in used.binds { heap.free(b as *Binds) }
+    heap.free(used)
+    return out
+}
+expanded_by(me: *Turn, m: *Val, x: *Val, none_yet: *Binds) -> *Val {
     for r in items(m.tail) {
         rule = r as *Val
         if rule.kind != PAIR || rule.head.kind != PAIR || rule.tail.kind != PAIR { continue }
-        binds = no_binds()
+        binds = no_binds(none_yet)
         // (the pattern's own first word is whatever the macro is called)
         if matches(me, rule.head.tail, x.tail, m.head, binds) {
             return filled(me, second(rule), binds)
@@ -2643,7 +2805,7 @@ define_form(me: *Turn, x: *Val, e: *Env) {
             _f = fail(me, "invalid syntax ${show_val(x)}")
             return
         }
-        define(e, head.head.text, make_lambda(me, head.head.text, head.tail, x.tail.tail, e))
+        define(e, head.head.text, make_lambda(me, word_of(head.head), head.tail, x.tail.tail, e))
         give_back(me, nothing(me))
         return
     }
@@ -2696,9 +2858,9 @@ let_next(me: *Turn, fr: *Pending) {
     me.sp = me.sp - 1
     names = make([]ptr, 0)
     for b in items(if named { third(x) } else { second(x) }) { names.push((b as *Val).head as ptr) }
-    f = make_lambda(me, if named { second(x).text } else { "" }, list_of(me, names),
+    f = make_lambda(me, if named { word_of(second(x)) } else { "" }, list_of(me, names),
                     if named { x.tail.tail.tail } else { x.tail.tail }, inner)
-    if named { define(inner, f.text, f) }
+    if named { define(inner, second(x).text, f) }
     enter(me, f, args)
 }
 
@@ -2727,7 +2889,7 @@ cond_next(me: *Turn, fr: *Pending) {
         _f = fail(me, "invalid syntax ${show_val(fr.x)}")
         return
     }
-    if clause.head.kind == SYMBOL && clause.head.text == "else" {
+    if is_word(me, clause.head, e, "else") {
         me.sp = me.sp - 1
         body(me, clause.tail, e)
         return
@@ -2750,7 +2912,7 @@ cond_took(me: *Turn, fr: *Pending, v: *Val) {
         return
     }
     next = clause.tail.head
-    if next.kind == SYMBOL && next.text == "=>" {
+    if is_word(me, next, e, "=>") {
         fr.kind = F_CONDCALL
         fr.f = v
         tail(me, second(clause.tail), e)
@@ -2802,12 +2964,12 @@ do_form(me: *Turn, x: *Val, e: *Env) {
     more = items(x.tail.tail.tail)
     more.push(list_of(me, again) as ptr)
     choice = make([]ptr, 0)
-    choice.push(sym(me, "if") as ptr)
+    choice.push(core(me, "if") as ptr)
     choice.push(third(x).head as ptr)
-    choice.push(cons(me, sym(me, "begin"), third(x).tail) as ptr)
-    choice.push(cons(me, sym(me, "begin"), list_of(me, more)) as ptr)
+    choice.push(cons(me, core(me, "begin"), third(x).tail) as ptr)
+    choice.push(cons(me, core(me, "begin"), list_of(me, more)) as ptr)
     form = make([]ptr, 0)
-    form.push(sym(me, "let") as ptr)
+    form.push(core(me, "let") as ptr)
     form.push(loop as ptr)
     form.push(list_of(me, inits) as ptr)
     form.push(list_of(me, choice) as ptr)
@@ -3653,12 +3815,12 @@ record_form(me: *Turn, x: *Val, e: *Env) {
         return
     }
     t = new_val(me, RECTYPE)
-    t.text = name.text
+    t.text = word_of(name)
     clauses = items(x.tail.tail)
     // R7RS's has the constructor's form, or its name, and then what tells one
     first = if clauses.len > 1 { clauses[0] as *Val } else { null }
     if first != null && !is_clause(first) && (clauses[1] as *Val).kind == SYMBOL {
-        r7_record(me, t, clauses, e)
+        r7_record(me, t, name.text, clauses, e)
         give_back(me, nothing(me))
         return
     }
@@ -3666,7 +3828,7 @@ record_form(me: *Turn, x: *Val, e: *Env) {
     for c in clauses {
         clause = c as *Val
         if is_form_of(clause, "parent") {
-            up = lookup(me, e, second(clause).text)
+            up = meaning(me, e, second(clause))
             if up == null || up.kind != RECTYPE {
                 _g = fail(me, "${show_val(second(clause))} is not a record type")
                 return
@@ -3678,7 +3840,7 @@ record_form(me: *Turn, x: *Val, e: *Env) {
     n = base
     for c in clauses {
         clause = c as *Val
-        if !is_clause(clause) || clause.head.text != "fields" { continue }
+        if !is_clause(clause) || word_of(clause.head) != "fields" { continue }
         for f in items(clause.tail) {
             field = f as *Val
             word = if field.kind == PAIR { second(field) } else { field }
@@ -3687,42 +3849,42 @@ record_form(me: *Turn, x: *Val, e: *Env) {
                 return
             }
             named = items(field)
-            getter = if named.len > 2 { (named[2] as *Val).text } else { "${t.text}-${word.text}" }
-            define(e, getter, record_get(me, t, getter, n))
-            if field.kind == PAIR && field.head.text == "mutable" {
-                setter = if named.len > 3 { (named[3] as *Val).text } else { "${t.text}-${word.text}-set!" }
-                define(e, setter, record_set(me, t, setter, n))
+            getter = if named.len > 2 { (named[2] as *Val).text } else { marked_as(name, "${t.text}-${word_of(word)}") }
+            define(e, getter, record_get(me, t, plain_name(getter), n))
+            if field.kind == PAIR && word_of(field.head) == "mutable" {
+                setter = if named.len > 3 { (named[3] as *Val).text } else { marked_as(name, "${t.text}-${word_of(word)}-set!") }
+                define(e, setter, record_set(me, t, plain_name(setter), n))
             }
             n = n + 1
         }
     }
     t.number = n as float
-    makes = if all { second(head).text } else { "make-${t.text}" }
-    tells = if all { third(head).text } else { "${t.text}?" }
+    makes = if all { second(head).text } else { marked_as(name, "make-${t.text}") }
+    tells = if all { third(head).text } else { marked_as(name, "${t.text}?") }
     every = make([]int, n)
     for (i = 0; i < n; i++) { every[i] = i }
-    define(e, makes, record_new(me, t, makes, every))
-    define(e, tells, record_is(me, t, tells))
-    define(e, t.text, t)
+    define(e, makes, record_new(me, t, plain_name(makes), every))
+    define(e, tells, record_is(me, t, plain_name(tells)))
+    define(e, name.text, t)
     give_back(me, nothing(me))
 }
 is_clause(v: *Val) -> bool {
     return v.kind == PAIR && v.head.kind == SYMBOL &&
-        has_text(v.head.text, ["fields", "parent", "nongenerative", "sealed", "opaque", "protocol"])
+        has_text(word_of(v.head), ["fields", "parent", "nongenerative", "sealed", "opaque", "protocol"])
 }
 are_symbols(xs: ptr[]) -> bool {
     for x in xs { if (x as *Val).kind != SYMBOL { return false } }
     return true
 }
 
-r7_record(me: *Turn, t: *Val, clauses: ptr[], e: *Env) {
+r7_record(me: *Turn, t: *Val, name: string, clauses: ptr[], e: *Env) {
     names = make([]string, 0)
     for (i = 2; i < clauses.len; i++) {
         spec_ = items(clauses[i] as *Val)
         n = names.len
         names.push((spec_[0] as *Val).text)
-        if spec_.len > 1 { define(e, (spec_[1] as *Val).text, record_get(me, t, (spec_[1] as *Val).text, n)) }
-        if spec_.len > 2 { define(e, (spec_[2] as *Val).text, record_set(me, t, (spec_[2] as *Val).text, n)) }
+        if spec_.len > 1 { define(e, (spec_[1] as *Val).text, record_get(me, t, word_of(spec_[1] as *Val), n)) }
+        if spec_.len > 2 { define(e, (spec_[2] as *Val).text, record_set(me, t, word_of(spec_[2] as *Val), n)) }
     }
     t.number = names.len as float
     made = clauses[0] as *Val
@@ -3733,10 +3895,10 @@ r7_record(me: *Turn, t: *Val, clauses: ptr[], e: *Env) {
         }
     }
     makes = if made.kind == PAIR { made.head.text } else { made.text }
-    if makes != "" { define(e, makes, record_new(me, t, makes, order)) }
+    if makes != "" { define(e, makes, record_new(me, t, plain_name(makes), order)) }
     tells = (clauses[1] as *Val).text
-    define(e, tells, record_is(me, t, tells))
-    define(e, t.text, t)
+    define(e, tells, record_is(me, t, plain_name(tells)))
+    define(e, name, t)
 }
 
 // Makes one, each argument the field of the number that order has for it.
@@ -3892,7 +4054,7 @@ own_procedure(me: *Turn, name: string) -> *Val { return own_value(scheme_of(me.h
 
 form_of(me: *Turn, xs: ptr[]) -> *Val { return list_of(me, xs) }
 lambda_form(me: *Turn, formals: *Val, forms: *Val) -> *Val {
-    return cons(me, sym(me, "lambda"), cons(me, formals, forms))
+    return cons(me, core(me, "lambda"), cons(me, formals, forms))
 }
 two(me: *Turn, a: *Val, b: *Val) -> *Val { return cons(me, a, cons(me, b, nil(me))) }
 three(me: *Turn, a: *Val, b: *Val, c: *Val) -> *Val { return cons(me, a, two(me, b, c)) }
@@ -3911,7 +4073,7 @@ let_values_form(me: *Turn, x: *Val, e: *Env, in_turn: bool) {
     if !are_bindings(me, x) { return }
     binds = items(second(x))
     forms = x.tail.tail
-    let inner: *Val = cons(me, sym(me, "let"), cons(me, nil(me), forms))
+    let inner: *Val = cons(me, core(me, "let"), cons(me, nil(me), forms))
     names = make([]ptr, 0)
     lists_ = make([]ptr, 0)
     for (i = binds.len - 1; i >= 0; i--) {
@@ -3946,7 +4108,7 @@ define_values_form(me: *Turn, x: *Val, e: *Env) {
         n = names[i] as *Val
         define(e, n.text, nothing(me))
         t = sym(me, " ${n.text}")
-        sets.push(three(me, sym(me, "set!"), n, t) as ptr)
+        sets.push(three(me, core(me, "set!"), n, t) as ptr)
         if at_.kind != SYMBOL || i < names.len - 1 { formals = cons(me, t, formals) }
     }
     sets.push(nothing(me) as ptr)
@@ -3964,7 +4126,7 @@ parameterize_form(me: *Turn, x: *Val, e: *Env) {
     }
     a = cons(me, own_procedure(me, "list"), list_of(me, ps))
     b = cons(me, own_procedure(me, "list"), list_of(me, vs))
-    body_ = cons(me, cons(me, sym(me, "let"), cons(me, nil(me), x.tail.tail)), nil(me))
+    body_ = cons(me, cons(me, core(me, "let"), cons(me, nil(me), x.tail.tail)), nil(me))
     tail(me, cons(me, own_procedure(me, "%with-parameters"), three(me, a, b, lambda_form(me, nil(me), body_))), e)
 }
 
@@ -4013,7 +4175,7 @@ let_syntax_form(me: *Turn, x: *Val, e: *Env, sees: bool) {
         b = q as *Val
         m = syntax_of(me, x, b.head, second(b), if sees { inner } else { e })
         if m == null { return }
-        define(inner, m.text, m)
+        define(inner, b.head.text, m)
     }
     body(me, x.tail.tail, inner)
 }

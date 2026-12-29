@@ -45,12 +45,12 @@ line, and what the two write has to be the same.
 | Ports | onto strings, to read from and to write to |
 | Data | pairs that change, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
 | Sameness | `eq?`, `eqv?` and `equal?`, each its own |
-| Syntax | quasiquote, also in vectors; `syntax-rules`, by `define-syntax`, `let-syntax` and `letrec-syntax` |
+| Syntax | quasiquote, also in vectors; `syntax-rules`, by `define-syntax`, `let-syntax` and `letrec-syntax`, and hygienic: a macro's own `tmp` is never its user's, and its `if` is Scheme's whatever is bound where it is used |
 | Written | `;`, `#| |#` and `#;`, `#\space` and `#\x3bb`, `[ ]` for `( )` |
 
 ## What it hasn't yet
 
-- Macros that are hygienic: a macro's own `tmp` is taken for its user's.
+- Macros by a procedure (`syntax-case`), and an ellipsis of one's own naming.
 - Whole numbers past 2⁵³, and fractions: `(/ 1 3)` is 0.333….
 - Libraries, and files.
 

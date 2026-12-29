@@ -314,6 +314,27 @@ main() {
         }
     }
 
+    spec.describe(fw, "what a macro puts in") {
+        spec.it("is called by its plain name in what is said of it") callback {
+            check("(define-syntax m (syntax-rules () [(_) nowhere])) (m)", "error: variable nowhere is not bound")
+            check("(define-syntax m (syntax-rules () [(_) (set! nowhere 1)])) (m)", "error: variable nowhere is not bound")
+            check("(define-syntax m (syntax-rules () [(_ a) (let ([t a] 5) t)])) (m 1)", "error: invalid syntax (let ((t 1) 5) t)")
+            check("(define-syntax m (syntax-rules () [(_) (let loop ([i 0]) loop)])) (m)", "#<procedure loop>")
+            top = world()
+            _d = says(top, "(define-syntax m (syntax-rules () [(_) (let ([t 1]) (lambda (a . b) t))])) (define f (m))")
+            spec.assert_str_eq(signature_of("f", lookup(cur(), top, "f")), "(f a . b)", "how it is called")
+        }
+        spec.it("isn't among an environment's names, which its user could type") callback {
+            top = world()
+            had = names_of(cur(), top).len
+            own = own_names(top).len
+            _d = says(top, "(define-syntax m (syntax-rules () [(_ n) (begin (define hidden 7) (define (n) hidden))])) (m f)")
+            spec.assert_str_eq(says(top, "(f)"), "7", "it is there")
+            spec.assert_eq(names_of(cur(), top).len, had + 2, "but m and f are all that one sees")
+            spec.assert_eq(own_names(top).len, own + 2, "its own too")
+        }
+    }
+
     spec.describe(fw, "control, where R7RS and Chez differ") {
         spec.it("converts a parameter's value once, and not again on the way out") callback {
             check("(define p (make-parameter 3 (lambda (x) (* x 2)))) (list (p) (parameterize ([p 10]) (p)) (p))", "(6 20 6)")

@@ -24,7 +24,6 @@ it in an actor.
 [Its page](lib/schaeme/README.md) says what it has. It could go into Aether's `contrib/`,
 or be a package for `ae add`, after this:
 
-- [ ] Macros that are hygienic: a macro's own `tmp` is taken for its user's now.
 - [ ] Whole numbers of any size, and fractions: `(/ 1 3)` is 0.333 now.
 - [ ] Speed: `(fib 25)` takes some 350 ms, where Chez takes half of one. It walks
   trees, and looks each name up as it comes to it.

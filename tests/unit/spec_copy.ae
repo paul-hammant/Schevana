@@ -56,6 +56,12 @@ main() {
                 spec.assert_contains(sent(w, text, false), "only data goes", text)
             }
         }
+        spec.it("is of a procedure that a macro made, and what the macro meant") callback {
+            w = two()
+            text = "(let ([n 40]) (define-syntax m (syntax-rules () [(_ v) (lambda (x) (let ([t 1]) (do ([i 0 (+ i 1)]) ((= i 1) (list 'q n t v x)))))])) (m 5))"
+            spec.assert_str_eq(sent(w, text, true), "", "it goes")
+            spec.assert_str_eq(says(w, "(define t 'mine) (let ([if list]) (x t))"), "(q 40 1 5 mine)", "and works there")
+        }
         spec.it("is what the value was, and nothing of it") callback {
             w = two()
             spec.assert_str_eq(sent(w, "(define l (list 1 2.5 \"a\\\"b\" 'c #t '() '(d . e))) l", false), "", "data goes")

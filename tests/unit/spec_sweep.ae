@@ -82,6 +82,12 @@ main() {
             spec.assert_str_eq(show_val(r.value), "300000", "its value")
             spec.assert_str_eq(says(e, "seen"), "(in out)", "and both were done")
         }
+        spec.it("stays: where a macro was written, for what it put into a procedure") callback {
+            e = kept_env()
+            _1 = says(e, "(define f (let ([x (list 'there)]) (define-syntax m (syntax-rules () [(_ v) (lambda () (list x v))])) (m 'here)))")
+            _2 = says(e, "(let loop ([i 0]) (if (< i 1000) (loop (+ i 1)) i))")
+            spec.assert_str_eq(says(e, "(f)"), "((there) here)", "its variable is there yet")
+        }
         spec.it("stays while a loop frees the rest") callback {
             e = kept_env()
             _1 = says(e, "(define seen '())")
