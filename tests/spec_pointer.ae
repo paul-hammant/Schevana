@@ -1,0 +1,63 @@
+// spec_pointer: the desktop under a real pointer, which xdotool moves on a
+// screen of its own. The other specs' presses and drags are the driver's, which
+// says how far one went; here the toolkit measures it, as it does a person's.
+
+import std.os
+import std.spec
+import uidriver
+import driving (*)
+
+const SCREEN = "build/screen_pointer"
+
+// xdotool on the program's screen, as in "mousemove 10 20 mousedown 1".
+points(what: string) {
+    said, _e = os.exec("read d a <${SCREEN}; DISPLAY=$d XAUTHORITY=$a xdotool ${what} 2>&1")
+    if said != "" { println("xdotool: ${said}") }
+}
+
+// Drags from a place by steps of 8 across and 3 down, and returns how far, at
+// worst, one of a widget's fields was from where the pointer had put it.
+worst_of_drag(x: int, y: int, id: int, across: string, down: string) -> int {
+    was_x = f(id, across)
+    was_y = f(id, down)
+    points("mousemove ${x} ${y}")
+    sleep(200)
+    points("mousedown 1")
+    sleep(150)
+    worst = 0
+    for (k = 1; k <= 20; k++) {
+        points("mousemove ${x + 8 * k} ${y + 3 * k}")
+        sleep(80)
+        off = far(f(id, across) - was_x - 8 * k) + far(f(id, down) - was_y - 3 * k)
+        if off > worst { worst = off }
+    }
+    points("mouseup 1")
+    settle()
+    return worst
+}
+
+far(n: int) -> int { return if n < 0 { 0 - n } else { n } }
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(1500)
+
+    spec.describe(fw, "a window under the pointer") {
+        spec.it("goes with it, all the way, when its spine is dragged") callback {
+            repl = pane("REPL — /")
+            at = f(repl, "x")
+            worst = worst_of_drag(at + 14, f(repl, "y") + 200, repl, "x", "y")
+            spec.assert_true(worst <= 2, "never further behind than a step's rounding: ${worst}")
+            spec.assert_eq(f(repl, "x"), at + 160, "and is where it was let go")
+        }
+        spec.it("grows with it when its corner is dragged") callback {
+            repl = pane("REPL — /")
+            wide = f(repl, "w")
+            worst = worst_of_drag(f(repl, "x") + wide - 5, f(repl, "y") + f(repl, "h") - 5, repl, "w", "h")
+            spec.assert_true(worst <= 2, "never further behind than a step's rounding: ${worst}")
+            spec.assert_eq(f(repl, "w"), wide + 160, "and is as wide as it was let go at")
+        }
+    }
+    return spec.run_summary(fw)
+}

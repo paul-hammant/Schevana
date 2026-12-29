@@ -7,9 +7,14 @@ exports (
     on_secondary_click, on_submit, timer, timer_once, textfield, securefield, textarea, textarea_on_key,
     scrollview_on_scroll, canvas_on_click, canvas_on_right_click, canvas_on_right_press, canvas_on_double_click, canvas_on_move, canvas_on_release)
 
+import std.heap
+import std.math
 import ui
 import ui (Widget)
 import sch_guard (run_as, running)
+
+// Where a widget was when it was taken hold of.
+struct Corner { x: int, y: int }
 
 canvas_on_click(cid: int, cb: @keep fn) {
     who = running()
@@ -55,10 +60,22 @@ on_focus_change(w: Widget, cb: @keep fn) -> Widget {
     who = running()
     return ui.on_focus_change(w) callback |inside: int| { _r = run_as(who, "focus", || { call(cb, inside) }) }
 }
+// aether-ui measures a drag from the widget's own corner, on GTK, so one that
+// moves as it is dragged reads its own movement as the pointer's going back.
+// What it has moved since the press is put back here (GAPS.md).
 on_drag(w: Widget, cb: @keep fn) -> Widget {
     who = running()
+    from = heap.new(Corner)
     return ui.on_drag(w) callback |phase: int, x: float, y: float| {
-        _r = run_as(who, "drag", || { call(cb, phase, x, y) })
+        at_x, at_y, _w, _h = ui.widget_rect(w)
+        if phase == 0 {
+            from.x = at_x
+            from.y = at_y
+        }
+        // (whole, or 7.99 is a step of 7 and the next one of 9)
+        dx = math.round(x) + ((at_x - from.x) as float)
+        dy = math.round(y) + ((at_y - from.y) as float)
+        _r = run_as(who, "drag", || { call(cb, phase, dx, dy) })
     }
 }
 on_click(w: Widget, cb: @keep fn) -> Widget {

@@ -26,6 +26,35 @@ is taken out: the history of this file has it.
   archive leaves empty. A project that names ae2d as well is refused: it
   "resolves to two places". (Tried with a mirror that gave them tags.)
 
+## aether-ui: bugs
+
+- **A widget that moves as it is dragged lags and stutters, on GTK.** `on_drag`
+  says the offset is the pointer's, "so a widget that moves under the pointer
+  still reads the drag right"; but GTK measures it from the widget's own corner,
+  which has moved. Under a real pointer that goes 100 to the right this box goes
+  49. The driver's drags don't show it. `sch_ears.on_drag` puts back what the
+  widget has moved, and has to stop when this is fixed.
+
+  ```aether
+  import ui
+  import ui (zstack, weight)
+  main() {
+      ui.window("Moves", 700, 500) {
+          cid = 0
+          z = zstack() {
+              weight(1)
+              _w = ui.canvas_create(690, 490)
+              cid = ui.canvas_create(80, 80)
+          }
+          box = ui.canvas_widget(cid)
+          _p = ui.zstack_place(box, 20, 20)
+          _d = ui.on_drag(box) callback |phase: int, x: float, y: float| {
+              if phase > 0 { _q = ui.zstack_place(box, 20 + x as int, 20 + y as int) }
+          }
+      }
+  }
+  ```
+
 ## aether-ui: missing
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn

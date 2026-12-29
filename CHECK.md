@@ -7,7 +7,7 @@ tests/run.sh
 That is all of it, some three minutes on four CPUs. `tests/run.sh oracle unit`
 runs only the parts named. It wants what the build wants, and Chez Scheme 10 as
 `scheme`, SDL 3, FreeType and fontconfig for Schevana's own core, and `xvfb-run`
-where there is no display. What it makes goes to `build/`.
+and `xdotool`, for a pointer on a screen of its own. What it makes goes to `build/`.
 
 From the bottom of the pyramid up:
 
@@ -30,9 +30,10 @@ From the bottom of the pyramid up:
   it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
   each with a desktop of its own, one of an app that runs alone, one of apps
-  that fail (`tests/trouble.ae`), and one of the paints drawn by Vulkan, which
-  wants a driver of Vulkan's (Mesa's software one will do), side by side. They
-  have a clipboard of their own too, never the machine's.
+  that fail (`tests/trouble.ae`), one dragged by a real pointer, as the driver's
+  drags aren't measured by the toolkit, and one of the paints drawn by Vulkan,
+  which wants a driver of Vulkan's (Mesa's software one will do), side by side.
+  They have a clipboard of their own too, never the machine's.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.
