@@ -528,7 +528,16 @@ paint_meter(m: *Meter) {
 // A field to type in, in the box that the style draws. How is plain, search or
 // secret. The toolkit's text lies over the box, where the style has a field's
 // text; a style with bitmap fonts has a drawn text, box and all.
-struct Field { box: Widget, text: *Writing, cid: int, how: string, focused: bool }
+struct Field {
+    box: Widget
+    text: *Writing
+    cid: int
+    how: string
+    focused: bool
+    edit_x: int     // where the text goes in the frame last painted
+    edit_w: int
+    edit_h: int
+}
 
 var fields: ptr[] = []
 
@@ -559,12 +568,16 @@ field(_ctx: ptr, hint: string, how: string, cb: @keep fn) -> Widget {
     if font_css(font("ui")) != "" { ui.style_font_family(e, font_css(font("ui"))) }
     ui.edge_insets(e, 0.0, 0.0, 0.0, 0.0)
     _t = tint(e, ink("text"))
-    sch_ears.canvas_on_resize(f.cid) callback |_w: float, _h: float| { paint_field(f) }
+    sch_ears.canvas_on_resize(f.cid) callback |_w: float, _h: float| {
+        paint_field(f)
+        _s = sch_ears.timer_once(0) callback { place_field(f) }
+    }
     _f = sch_ears.on_focus_change(e) callback |inside: int| {
         f.focused = inside != 0
         paint_field(f)
     }
     paint_field(f)
+    place_field(f)
     return e
 }
 
@@ -595,12 +608,21 @@ paint_field(f: *Field) {
     }
     pop_frame()
     ui.canvas_redraw(f.cid)
+    f.edit_x = a.x as int + RING
+    f.edit_w = a.w as int
+    f.edit_h = a.h as int
+}
+
+// Puts the text where the frame has it. Not while a frame is drawn, as a
+// canvas's resize may be heard: what is laid out anew then is drawn unlaid.
+place_field(f: *Field) {
+    if f.edit_w <= 0 { return }
     // (a line of the toolkit's text may be a little higher than the theme's)
-    line = imin(ui_control_height(), a.h as int + 4)
+    line = imin(ui_control_height(), f.edit_h + 4)
     e = writing_widget(f.text)
-    ui.style_width(e, a.w as int)
+    ui.style_width(e, f.edit_w)
     ui.style_height(e, line)
-    _q = ui.zstack_place(e, a.x as int + RING, RING + (ui_control_height() - line) / 2)
+    _q = ui.zstack_place(e, f.edit_x, RING + (ui_control_height() - line) / 2)
 }
 
 // A row of a label, a slider and what the slider says.

@@ -131,6 +131,10 @@ if [ "$1" = --one ]; then
       echo "$name: $(grep -E 'passing|failing' "$log" | tr -s ' \n' ' ')"
       kill "$(cat $out/pid_$name)"
       wait
+      # what is drawn changed the size of something, which shows for a frame (a
+      # GtkGizmo is a part of the scroll bar GTK gives a text, and its own doing)
+      grep 'without a current allocation' $out/desktop_$name.log |
+        grep -v GtkGizmo && ended=1
       [ $ended = 0 ] || { grep -A3 '✗\|FAIL\|^error' "$log"; exit 1; } ;;
   esac
   exit
