@@ -2,7 +2,7 @@
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
 2026-12-28: Aether's with 0.1040.0, and ae3d's at `9e68cd6`. What aether-ui lacks was looked for in its API
-at `6662e95`. What has been fixed is taken out: the history of this file has it.
+at `d5fc069`. What has been fixed is taken out: the history of this file has it.
 
 ## Aether: bugs
 
@@ -44,8 +44,9 @@ at `6662e95`. What has been fixed is taken out: the history of this file has it.
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn
   field can't be read aloud or edited by a screen reader's keys.
-- A canvas can't invert what is under it, or blend with it in any way but
-  laying a color over: Schevana's bell flashes by inverting the screen.
+- A widget's colors can't be turned to their opposites, but by GTK's own style
+  rule (`filter: invert(1)`), which `ring_bell` gives it: `canvas_invert_rect` is
+  for what the canvas itself has drawn. Elsewhere the bell is a veil.
 - A `gpuview` has no way to make its OpenGL the one in use, for an app to delete
   what it made there before the widget goes. `sch_gl` reads a pixel, which does
   so on the way.

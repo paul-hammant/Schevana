@@ -95,8 +95,8 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   compiled program loads no libraries. A style that you save is kept with the
   rest of the look, not in a file of Scheme. All fifteen behaviors are there.
   Where a menu is chosen from by letting go of the press that opened it, a
-  drop-down's still opens once its press is over. The bell lays the text's color
-  over what it flashes, where Schevana inverts it.
+  drop-down's still opens once its press is over. The bell inverts what it
+  flashes on GTK, and lays the text's color over it elsewhere.
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band
   of a tick; its Stalls tab has the toolkit's own journal of what held its

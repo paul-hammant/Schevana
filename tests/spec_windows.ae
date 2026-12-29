@@ -14,6 +14,25 @@ hold(what: string, x: int, y: int) {
     sleep(40)
 }
 
+// The colors at places of the screen, "x y x y", as F12 has it: red, green and
+// blue of each.
+colors_at(places: string) -> int[] {
+    out = make([]int, 0)
+    file = "build/pictures_windows/schevana-1.png"
+    press("F12")
+    for (i = 0; i < 40 && fs.exists(file) != 1; i++) { sleep(50) }
+    sleep(100)
+    said, _e = os.exec("python3 vendor/aether-ui/tests/lib/png_pixel.py ${file} ${places}")
+    _d = fs.delete(file)
+    parts = string.split(string.trim(string.replace_all(said, "\n", ",")), ",")
+    for (i = 0; i < string.array_size(parts); i++) {
+        n, bad = string.to_int(string.trim(string.copy(string.array_get(parts, i))))
+        if bad == "" { out.push(n) }
+    }
+    string.array_free(parts)
+    return out
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -352,17 +371,29 @@ main() {
 
     spec.describe(fw, "the bell") {
         spec.it("is silent in Spine, and a flash over the window where the style is told so") callback {
-            ringing = "(let loop ([i 0]) (when (< i 25) (bell) (sleep-ms 60) (loop (+ i 1))))"
+            ringing = "(let loop ([i 0]) (when (< i 40) (bell) (sleep-ms 60) (loop (+ i 1))))"
             run_form(ringing)
             spec.assert_eq(named("The bell"), 0, "nothing in Spine")
-            sleep(1700)
+            sleep(2700)
             run_form("(override! 'bell 'window)")
             run_form(ringing)
             flash = named("The bell")
             spec.assert_true(flash != 0, "a flash while it rings")
             spec.assert_str_eq(box(flash), box(pane("REPL — /")), "over the REPL, which has the keys")
+            // the frame's plain part, and the content's, in a picture of each
+            repl = pane("REPL — /")
+            at_ = "${f(repl, "x") + 14} ${f(repl, "y") + 140} ${f(repl, "x") + f(repl, "w") - 40} ${f(repl, "y") + f(repl, "h") / 2}"
+            ringing_ = colors_at(at_)
             sleep(1900)
             spec.assert_eq(named("The bell"), 0, "and gone a moment after the last ring")
+            quiet = colors_at(at_)
+            spec.assert_eq(quiet.len, 6, "two places, each red, green and blue")
+            off = 0
+            for (i = 0; i < quiet.len && i < ringing_.len; i++) {
+                sum = quiet[i] + ringing_[i]
+                if sum < 253 || sum > 257 { off = off + 1 }
+            }
+            spec.assert_true(ringing_.len == 6 && off == 0, "its colors were their opposites")
             run_form("(override! 'bell)")
         }
     }

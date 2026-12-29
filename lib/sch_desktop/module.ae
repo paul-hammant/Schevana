@@ -118,6 +118,9 @@ struct Desktop {
     alone: bool         // one app has the toolkit's window to itself (see alone)
     icons: ptr[]        // the minimized windows' icons, where they stand as icons
     flash: Widget       // the bell's, over everything, until flash_ends (ms)
+    flashed: Widget     // what it inverts, the whole or a window's widgets,
+    flashed_pane: *Pane // and which window's
+    all: Widget
     flash_ends: long
     outline_cid: int
     busy: float
@@ -196,6 +199,7 @@ new_desktop() -> ptr {
     d.over_body = NO_WIDGET
     d.outline = NO_WIDGET
     d.flash = NO_WIDGET
+    d.flashed = NO_WIDGET
     d.icons = make([]ptr, 0)
     d.over = NO_WIDGET
     d.tip = NO_WIDGET
@@ -289,6 +293,7 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
             }
             d.bar = ui.canvas_create(w, 38)
         }
+        d.all = root
         _f = ui.fill_width(ui.canvas_widget(d.top))
         _g = ui.fill_width(ui.canvas_widget(d.bar))
         bar_heights(d)
@@ -899,9 +904,13 @@ expand_icon(d: *Desktop, i: *DeskIcon) {
     take_keyboard(d)
 }
 
-// Rings the bell: a flash over the screen or over the window with the keys,
-// as the style has it, or nothing. Schevana inverts what is there; a canvas
-// here can only lay a color over it, so it is a veil of the text's.
+// Rings the bell: for a moment the colors of the screen, or of the window with
+// the keys, are their opposites, as Schevana's are, where the toolkit can turn
+// a widget's; and where it can't, a veil of the text's color lies over them.
+extern aether_ui_widget_apply_css_impl(handle: Widget, property_css: string)
+
+inverts() -> bool { return ui.backend_name() == "gtk4" }
+
 ring_bell() {
     d = the_shell as *Desktop
     x, y, w, h, rings = sch_wm.bell_box(d.desk, look_text("bell"), d.desk.w,
@@ -916,9 +925,17 @@ ring_bell() {
         ui.a11y_label(d.flash, "The bell")
         _p = ui.zstack_place(d.flash, x, y)
         _r = ui.zstack_raise(d.flash)
-        _q = painting(cid)
-        fill_box(0.0, 0.0, w as float, h as float, faint(ink("text"), 0.5))
-        ui.canvas_redraw(cid)
+        if inverts() {
+            p = if look_text("bell") == "window" { focused_pane(d) } else { null }
+            d.flashed_pane = p
+            d.flashed = if p != null { p.root } else { d.all }
+            aether_ui_widget_apply_css_impl(d.flashed, "filter: invert(1);")
+            if p != null { paint_frame(p) }
+        } else {
+            _q = painting(cid)
+            fill_box(0.0, 0.0, w as float, h as float, faint(ink("text"), 0.5))
+            ui.canvas_redraw(cid)
+        }
     }
     _t = sch_ears.timer_once(sch_wm.BELL_MS + 5) callback { bell_ends(d) }
 }
@@ -927,6 +944,14 @@ bell_ends(d: *Desktop) {
     if d.flash == NO_WIDGET || now_ms() < d.flash_ends { return }
     ui.detach(d.flash)
     d.flash = NO_WIDGET
+    if d.flashed != NO_WIDGET {
+        p = d.flashed_pane
+        d.flashed_pane = null
+        // (a window may have closed while it flashed)
+        if p == null || still_open(d, p) { aether_ui_widget_apply_css_impl(d.flashed, "filter: none;") }
+        if p != null && still_open(d, p) { paint_frame(p) }
+        d.flashed = NO_WIDGET
+    }
 }
 
 // Whether a move or a resize shows where the window would go, and takes it
@@ -1691,6 +1716,8 @@ paint_frame(p: *Pane) {
     at = REACH as float
     _c = painting(p.back)
     draw_back(win, at, at, focused, p.hover, p.pressed)
+    // (the bell's: the window's box, and not its shadow)
+    if p.shell.flashed_pane == p { ui.canvas_invert_rect(p.back, at, at, win.w, win.h) }
     ui.canvas_redraw(p.back)
     _o = painting(p.over)
     draw_over(win, 0.0, 0.0, focused, p.hover, p.pressed)
