@@ -1,0 +1,110 @@
+// sch_viewer: where the screen is in a small picture of it that is zoomed and
+// moved, with no window: from (schevana apps pipeline)'s viewer, to whose
+// answers the oracle holds it.
+//
+//   v = view_of(1200.0, 800.0)            // the screen's size
+//   zoom_at(v, 420.0, 300.0, mx, my, 1.0) // a notch of the wheel, there
+//   x, y, k = origin(v, 420.0, 300.0)     // where its corner is, and how big a pixel
+//   px, py = pixel_at(v, 420.0, 300.0, mx, my)
+
+exports (View, view_of, screen_is, fit, zoom_of, origin, pixel_at, zoom_at, moved, center, fit_again, whole_size,
+         loupe_box, ZOOM_MOST, LOUPE, LOUPE_ZOOM)
+
+import std.heap
+import std.math
+import sch_core (*)
+
+const ZOOM_MOST: float = 32.0       // pixels of the picture for one of the screen's
+const STEP: float = 1.25            // a notch of the wheel
+const LOUPE: int = 128              // how big the loupe is, and how much it does
+const LOUPE_ZOOM: int = 8
+
+struct View {
+    screen_w: float
+    screen_h: float
+    zoom: float         // 0 while it fits
+    cx: float           // the screen's pixel in the middle, while it doesn't
+    cy: float
+}
+
+view_of(w: float, h: float) -> *View {
+    v = heap.new(View)
+    screen_is(v, w, h)
+    return v
+}
+screen_is(v: *View, w: float, h: float) {
+    v.screen_w = fmax(1.0, w)
+    v.screen_h = fmax(1.0, h)
+}
+
+// How big a pixel is where all of the screen shows in w by h: a whole number
+// if it is magnified, or some pixels would come twice.
+fit(v: *View, w: float, h: float) -> float {
+    z = fmin(ZOOM_MOST, fmin(w / v.screen_w, h / v.screen_h))
+    return if z < 1.0 { z } else { math.floor(z) }
+}
+
+zoom_of(v: *View, w: float, h: float) -> float { return fmax(fit(v, w, h), v.zoom) }
+
+center(v: *View) -> (float, float) {
+    if v.zoom == 0.0 { return v.screen_w / 2.0, v.screen_h / 2.0 }
+    return fmax(0.0, fmin(v.screen_w, v.cx)), fmax(0.0, fmin(v.screen_h, v.cy))
+}
+
+// Where the screen's corner is in the picture, and how big a pixel is. (At a
+// whole zoom on a whole pixel, for each to be on whole ones.)
+origin(v: *View, w: float, h: float) -> (float, float, float) {
+    k = zoom_of(v, w, h)
+    cx, cy = center(v)
+    x = w / 2.0 - k * cx
+    y = h / 2.0 - k * cy
+    if k == math.floor(k) { return round_even(x), round_even(y), k }
+    return x, y, k
+}
+
+// The screen's pixel under a point of the picture.
+pixel_at(v: *View, w: float, h: float, mx: float, my: float) -> (float, float) {
+    x, y, k = origin(v, w, h)
+    return (mx - x) / k, (my - y) / k
+}
+
+// So many notches of the wheel at a point, whose pixel stays there; as far out
+// as all of it fits again.
+zoom_at(v: *View, w: float, h: float, mx: float, my: float, notches: float) {
+    px, py = pixel_at(v, w, h, mx, my)
+    least = fit(v, w, h)
+    z = fmax(least, fmin(ZOOM_MOST, zoom_of(v, w, h) * math.pow(STEP, notches)))
+    if z <= least * 1.001 {
+        fit_again(v)
+        return
+    }
+    v.zoom = z
+    v.cx = px - (mx - w / 2.0) / z
+    v.cy = py - (my - h / 2.0) / z
+}
+
+fit_again(v: *View) { v.zoom = 0.0 }
+
+// A pixel of the screen for one of the picture's.
+whole_size(v: *View) {
+    cx, cy = center(v)
+    v.cx = cx
+    v.cy = cy
+    v.zoom = 1.0
+}
+
+// Dragged by dx, dy from where cx, cy was in the middle.
+moved(v: *View, w: float, h: float, cx: float, cy: float, dx: float, dy: float) {
+    if v.zoom == 0.0 { return }
+    k = zoom_of(v, w, h)
+    v.cx = cx - dx / k
+    v.cy = cy - dy / k
+}
+
+// Where the loupe goes, high as it is, for a pointer at (mx, my) of w by h: to
+// its right and under it, or the other way where there is no room.
+loupe_box(w: float, h: float, mx: float, my: float, high: float) -> (float, float) {
+    x = if mx + 20.0 + LOUPE > w { mx - 20.0 - LOUPE } else { mx + 20.0 }
+    y = if my + 20.0 + high > h { my - 20.0 - high } else { my + 20.0 }
+    return fmax(0.0, x), fmax(0.0, y)
+}

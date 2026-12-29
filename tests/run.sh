@@ -19,7 +19,7 @@ out=build
 libs="--lib . --lib lib --lib tests/lib --lib deps/ae3d/src --lib deps/aether-ui --lib deps/ae2d"
 scenarios="prism glass frames bars controls menus boards cards tables edit
            popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete lispm floats syntax
-           files"
+           files viewer"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
 mkdir -p $out

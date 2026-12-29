@@ -1,0 +1,218 @@
+// small_screen: the Pipeline's small screen, zoomed by the wheel and moved by a
+// drag, with its bar: Fit, 100%, the loupe and how far it is zoomed. What it
+// shows is drawn by whoever has it, who is told where; so there may be one in
+// the Pipeline and one in a window of its own.
+
+exports (Small, small_screen, small_paint, small_let_go, small_look)
+
+import std.heap
+import std.math
+import std.mem
+import std.string
+import ui
+import ui (Widget, vstack, hstack, spacer, weight)
+import sch_core (*)
+import sch_desktop (screen_at)
+import sch_draw (*)
+import sch_ears
+import sch_kit (press, switch_row, faintly)
+import sch_label (*)
+import sch_shot
+import sch_shot (Shot)
+import sch_viewer
+import sch_viewer (View)
+
+extern malloc(size: int) -> ptr
+extern free(p: ptr)
+
+const SIDE: int = 17    // how many pixels across the loupe has
+
+struct Small {
+    view: *View
+    cid: int
+    w: float
+    h: float
+    loupe: int          // the loupe's canvas
+    on: bool            // whether it magnifies
+    shot: *Shot
+    over: bool          // the pointer is over it, and where
+    mx: float
+    my: float
+    held: bool          // it is dragged, from there and from that middle
+    went: bool
+    from_x: float
+    from_y: float
+    cx: float
+    cy: float
+    percent: Widget
+    paint: fn           // paint(canvas, x, y, k): the screen's corner, and a pixel's size
+    asked: fn           // asked(px, py): that pixel was pressed
+    says: fn            // says(px, py): what the loupe has under it
+}
+
+// w by h, or, where it grows, as big as there is room for. more(row) puts what
+// else its bar has.
+small_screen(_ctx: ptr, view: @keep *View, w: int, h: int, grows: bool, paint: @keep fn, asked: @keep fn,
+             says_: @keep fn, more: fn) -> *Small {
+    s = heap.new(Small)
+    s.view = view
+    s.w = w as float
+    s.h = h as float
+    s.paint = paint
+    s.asked = asked
+    s.says = says_
+    all = vstack(_ctx, 6)
+    if grows { ui.style_weight(all, 1) }
+    pile = ui.zstack(all as int)
+    if grows { ui.style_weight(pile, 1) }
+    s.cid = ui.canvas_create(pile as int, w, h)
+    if !grows { ui.canvas_size(s.cid, w, h) }
+    face = ui.canvas_widget(s.cid)
+    ui.a11y_label(face, "Picture")
+    s.loupe = ui.canvas_create(pile as int, sch_viewer.LOUPE, loupe_high())
+    ui.canvas_size(s.loupe, sch_viewer.LOUPE, loupe_high())
+    glass = ui.canvas_widget(s.loupe)
+    ui.a11y_label(glass, "The loupe's pixels")
+    _c = ui.click_through(glass, 1)
+    _p = ui.zstack_place(glass, 0, 0)
+    ui.set_hidden(glass, 1)
+    bar = hstack(all as int, 6)
+    press(bar as int, "Fit") callback {
+        sch_viewer.fit_again(view)
+        small_paint(s)
+    }
+    press(bar as int, "100%") callback {
+        sch_viewer.whole_size(view)
+        small_paint(s)
+    }
+    switch_row(bar as int, "Loupe", false) callback |on: int| {
+        s.on = on != 0
+        small_look(s)
+    }
+    s.percent = faintly(bar as int, "")
+    call(more, bar as int)
+    wire(s)
+    return s
+}
+
+wire(s: *Small) {
+    face = ui.canvas_widget(s.cid)
+    sch_ears.canvas_on_resize(s.cid) callback |w: float, h: float| {
+        s.w = w
+        s.h = h
+        // (this may be in the middle of a frame, which lays nothing out anew)
+        _t = sch_ears.timer_once(0) callback { small_paint(s) }
+    }
+    sch_ears.canvas_on_click(s.cid) callback |x: float, y: float| {
+        s.held = true
+        s.went = false
+        s.from_x = x
+        s.from_y = y
+        cx, cy = sch_viewer.center(s.view)
+        s.cx = cx
+        s.cy = cy
+    }
+    sch_ears.canvas_on_move(s.cid) callback |x: float, y: float| {
+        s.over = true
+        s.mx = x
+        s.my = y
+        dx = x - s.from_x
+        dy = y - s.from_y
+        // (a hand shakes)
+        if s.held && (s.went || fabs_of(dx) + fabs_of(dy) > 3.0) {
+            s.went = true
+            sch_viewer.moved(s.view, s.w, s.h, s.cx, s.cy, dx, dy)
+            small_paint(s)
+        } else { paint_loupe(s) }
+    }
+    sch_ears.canvas_on_release(s.cid) callback |x: float, y: float| {
+        if s.held && !s.went {
+            px, py = sch_viewer.pixel_at(s.view, s.w, s.h, x, y)
+            asked = s.asked
+            call(asked, math.floor(px), math.floor(py))
+        }
+        s.held = false
+    }
+    sch_ears.canvas_on_scroll(s.cid) callback |_dx: float, dy: float| {
+        // up is nearer
+        sch_viewer.zoom_at(s.view, s.w, s.h, s.mx, s.my, 0.0 - dy)
+        small_paint(s)
+    }
+    _h = sch_ears.on_hover(face) callback |inside: int| {
+        s.over = inside != 0
+        paint_loupe(s)
+    }
+}
+
+small_paint(s: *Small) {
+    x, y, k = sch_viewer.origin(s.view, s.w, s.h)
+    paint = s.paint
+    call(paint, s.cid, x, y, k)
+    label_set(s.percent, "${round_even(100.0 * k) as int}%")
+    paint_loupe(s)
+}
+
+// Looks at the screen again, for the loupe, if it is on.
+small_look(s: *Small) {
+    sch_shot.free_shot(s.shot)
+    s.shot = null
+    if s.on { s.shot = sch_shot.take_shot() }
+    paint_loupe(s)
+}
+
+small_let_go(s: *Small) {
+    if s == null { return }
+    sch_shot.free_shot(s.shot)
+    s.shot = null
+    s.on = false
+}
+
+loupe_high() -> int { return sch_viewer.LOUPE + math.ceil(font_line_height(font("ui-small"))) as int + 6 }
+
+// The screen's pixels around the pointer, each a square, with that one boxed.
+paint_loupe(s: *Small) {
+    glass = ui.canvas_widget(s.loupe)
+    if !s.on || !s.over || s.shot == null || s.held {
+        ui.set_hidden(glass, 1)
+        return
+    }
+    fx, fy = sch_viewer.pixel_at(s.view, s.w, s.h, s.mx, s.my)
+    px = math.floor(fx) as int
+    py = math.floor(fy) as int
+    // (the shot is of the whole window, and the desktop may not begin it)
+    ax, ay = screen_at()
+    cut = malloc(4 * SIDE * SIDE)
+    sch_shot.cut_out(s.shot, px + ax, py + ay, SIDE, cut)
+    size = sch_viewer.LOUPE as float
+    m = sch_viewer.LOUPE_ZOOM as float
+    high = loupe_high() as float
+    _c = painting(s.loupe)
+    fill_box(0.0, 0.0, size, high, ink("bg-2"))
+    ui.canvas_image_smoothing(s.loupe, 0)
+    left = size / 2.0 - m * (SIDE / 2 + 0.5)
+    ui.canvas_draw_image_scaled_ptr(s.loupe, left, left, m * SIDE, m * SIDE, SIDE, SIDE, cut, 4 * SIDE * SIDE)
+    free(cut)
+    fill_box(0.0, size, size, high - size, ink("bg-2"))
+    stroke_box((size - m) / 2.0, (size - m) / 2.0, m, m, ink("accent"))
+    stroke_box(0.0, 0.0, size, high, ink("window-border"))
+    says_ = s.says
+    let what: string = call(says_, px, py)
+    f = font("ui-small")
+    _t = draw_text(4.0, size + 3.0, text_fit("${px}, ${py}${if what == "" { "" } else { ": ${what}" }}", size - 8.0, f), ink("text"), f)
+    ui.canvas_redraw(s.loupe)
+    ui.a11y_label(glass, "The loupe: ${px}, ${py} is #${hex6(sch_shot.pixel_of(s.shot, px + ax, py + ay))}")
+    x, y = sch_viewer.loupe_box(s.w, s.h, s.mx, s.my, high)
+    _p = ui.zstack_place(glass, x as int, y as int)
+    ui.set_hidden(glass, 0)
+}
+
+hex6(c: int) -> string {
+    if c < 0 { return "nothing" }
+    digits = "0123456789abcdef"
+    out = ""
+    for (i = 20; i >= 0; i -= 4) {
+        d = (c >> i) & 15
+        out = "${out}${string.substring(digits, d, d + 1)}"
+    }
+    return out
+}

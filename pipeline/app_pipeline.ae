@@ -5,7 +5,9 @@
 // At the left is the small screen: the screen as it is, or shown another way:
 // who drew each record, in its drawer's color; each record's kind; heat, a
 // part as bright as the records that lie over it; or what changed since the
-// frame before. A press on it lists the records that may touch that point.
+// frame before. A press on it lists the records that may touch that point; the
+// wheel zooms it and a drag moves it, a loupe magnifies the screen's own pixels
+// at the pointer, and it may have a window of its own (small_screen).
 // Over it is the Tape, a mark for each record in the order they are drawn,
 // with a lane for who drew it and one for its kind: a press on it, or Play,
 // draws the screen only as far as that record.
@@ -44,6 +46,8 @@ import sch_proc (procs)
 import sch_world
 import sch_profile
 import sch_records (*)
+import sch_viewer
+import pipeline.small_screen (*)
 import sch_table (*)
 import sch_table
 import sch_tables
@@ -71,7 +75,9 @@ struct Tape {
     began_at: int
     flows: bool         // whether it is taken again by itself
     steps: int
-    preview: int
+    view: *sch_viewer.View
+    small: *Small       // the small screen, here or in a window of its own
+    popped: *Pane       // that window, or null
     tape: int
     tape_w: float
     list: ptr
@@ -85,6 +91,7 @@ struct Tape {
 
 const PREVIEW: int = 420
 const HIGH: int = 300
+const POPPED: int = 900     // how wide it is in a window of its own
 const TAPE_H: float = 52.0
 const LANE: float = 5.0
 const RIVER_H: float = 46.0
@@ -98,6 +105,7 @@ const PLAY_MS: int = 3000
 const STEP_MS: int = 33
 // How often it is taken again while it flows.
 const FLOW_MS: int = 500
+const LOOK_STEPS: int = 60
 // The heat's cells, across the picture and down.
 const ACROSS: int = 60
 const DOWN: int = 40
@@ -123,6 +131,7 @@ open(p: *Pane) {
     t.chosen = -1
     t.drawer = -1
     t.tick = -1
+    t.view = sch_viewer.view_of(1.0, 1.0)
     t.off = make([]string, 0)
     t.before = make([]string, 0)
     t.hit = make([]int, 0)
@@ -134,25 +143,32 @@ open(p: *Pane) {
             if t.playing { play_on(t) }
             t.steps = t.steps + 1
             if t.steps % (FLOW_MS / STEP_MS) == 0 {
-                if t.flows && !t.playing && t.upto < 0 { take(t) }
+                if t.flows && !t.playing && t.upto < 0 {
+                    take(t)
+                    // (a look at the screen's pixels takes longer)
+                    if t.steps % LOOK_STEPS == 0 && t.small.over { small_look(t.small) }
+                }
                 paint_river(t)
                 if t.tick < 0 { paint_course(t) }
             }
         }
         on_look() callback { rebuild(t) }
-        on_keys() callback |k: string| {
-            n = t.records.len
-            now = if t.upto < 0 { n } else { t.upto }
-            match k {
-                " " -> { play_or_stop(t) }
-                "right" -> { draw_upto(t, now + 1) }
-                "left" -> { draw_upto(t, now - 1) }
-                "home" -> { draw_upto(t, 0) }
-                "end" -> { draw_upto(t, n) }
-                "escape" -> { ask_none(t) }
-                _ -> { }
-            }
-        }
+        on_keys() callback |k: string| { key(t, k) }
+        on_closed() callback { small_let_go(t.small) }
+    }
+}
+
+key(t: *Tape, k: string) {
+    n = t.records.len
+    now = if t.upto < 0 { n } else { t.upto }
+    match k {
+        " " -> { play_or_stop(t) }
+        "right" -> { draw_upto(t, now + 1) }
+        "left" -> { draw_upto(t, now - 1) }
+        "home" -> { draw_upto(t, 0) }
+        "end" -> { draw_upto(t, n) }
+        "escape" -> { ask_none(t) }
+        _ -> { }
     }
 }
 
@@ -201,7 +217,10 @@ build(t: *Tape) {
             }
             spacer()
             switch_row("Flows", t.flows) callback |on: int| { t.flows = on != 0 }
-            press("Take it again") callback { take(t) }
+            press("Take it again") callback {
+                take(t)
+                small_look(t.small)
+            }
         }
         hstack(6) {
             t.play = press("Play") callback { play_or_stop(t) }
@@ -217,9 +236,8 @@ build(t: *Tape) {
         ui.a11y_label(ui.canvas_widget(t.tape), "Tape")
         hstack(12) {
             weight(1)
-            t.preview = ui.canvas_create(PREVIEW, HIGH)
-            ui.canvas_size(t.preview, PREVIEW, HIGH)
-            ui.a11y_label(ui.canvas_widget(t.preview), "Picture")
+            here = vstack(6)
+            if t.popped == null { show_screen(t, here as int, PREVIEW, HIGH, false) } else { popped_out(t, here as int) }
             t.side = vstack(6)
         }
         t.river = ui.canvas_create(200, RIVER_H as int)
@@ -241,7 +259,6 @@ build(t: *Tape) {
     _d = sch_ears.on_drag(ui.canvas_widget(t.tape)) callback |phase: int, x: float, _y: float| {
         if phase == 1 { play_to(t, x) }
     }
-    sch_ears.canvas_on_click(t.preview) callback |x: float, y: float| { ask_at(t, x, y) }
     take(t)
 }
 
@@ -536,14 +553,64 @@ play_on(t: *Tape) {
 
 // ---- what is asked of the small screen
 
-// How much smaller the screen is there: all of it shows.
-preview_scale(t: *Tape) -> float {
-    return fmin(PREVIEW as float / fmax(screen_w(), 1.0), HIGH as float / fmax(screen_h(), 1.0))
+show_screen(t: *Tape, _ctx: int, w: int, h: int, alone_: bool) {
+    small_let_go(t.small)
+    t.small = small_screen(_ctx, t.view, w, h, alone_, |cid: int, x: float, y: float, k: float| {
+        paint_preview(t, cid, x, y, k)
+    }, |px: float, py: float| { ask_at(t, px, py) }, |px: int, py: int| { return top_at(t, px, py) }, |bar: int| {
+        if !alone_ { press(bar, "Pop out") callback { pop_out(t) } }
+    })
 }
 
-ask_at(t: *Tape, x: float, y: float) {
-    k = preview_scale(t)
-    all = touching(t.shapes, x / k, y / k)
+// The small screen in a window of its own, over the Pipeline's; it is back once
+// that is closed.
+pop_out(t: *Tape) {
+    if t.popped != null { return }
+    high = POPPED * screen_h() / fmax(1.0, screen_w())
+    q = open_above(t.pane, "Pipeline — the screen", POPPED + 60, high as int + 110)
+    t.popped = q
+    all = vstack(body(q), 0)
+    ui.style_weight(all, 1)
+    ui.edge_insets(all, 10.0, 12.0, 10.0, 12.0)
+    show_screen(t, all as int, POPPED, high as int, true)
+    on_keys(q as ptr) callback |k: string| { key(t, k) }
+    on_closed(q as ptr) callback {
+        small_let_go(t.small)
+        t.popped = null
+        // (with the Pipeline's own, if that is what is closed)
+        id = pane_id(t.pane)
+        _t = sch_ears.timer_once(1) callback { if find_pane(shell(), id) != null { rebuild(t) } }
+    }
+    _l = sch_ears.timer_once(1) callback {
+        rebuild(t)
+        // (what was pressed is gone, and the keys with it)
+        if t.popped != null { focus_pane(t.popped) }
+    }
+}
+
+// What is in its place meanwhile.
+popped_out(t: *Tape, _ctx: int) {
+    gap = ui.canvas_create(_ctx, PREVIEW, HIGH)
+    ui.canvas_size(gap, PREVIEW, HIGH)
+    ui.a11y_label(ui.canvas_widget(gap), "The picture is in a window of its own")
+    _c = painting(gap)
+    fill_box(0.0, 0.0, PREVIEW as float, HIGH as float, ink("bg-1"))
+    stroke_box(0.0, 0.0, PREVIEW as float, HIGH as float, ink("window-border"))
+    text_draw_centered(0.0, 0.0, PREVIEW as float, HIGH as float, "In a window of its own", ink("text-dim"), font("ui"))
+    ui.canvas_redraw(gap)
+    press(_ctx, "Bring it back") callback { if t.popped != null { close_pane(t.popped) } }
+}
+
+// What the loupe says is at a pixel: the record on top there.
+top_at(t: *Tape, px: int, py: int) -> string {
+    for i in touching(t.shapes, px as float, py as float) {
+        if t.upto < 0 || i < t.upto { return "${t.shapes[i].kind} ${i}" }
+    }
+    return ""
+}
+
+ask_at(t: *Tape, px: float, py: float) {
+    all = touching(t.shapes, px, py)
     t.hit = make([]int, 0)
     for i in all { if t.upto < 0 || i < t.upto { t.hit.push(i) } }
     t.asked = true
@@ -573,7 +640,8 @@ show(t: *Tape) {
     }
     fill_list(t)
     paint_tape(t)
-    paint_preview(t)
+    sch_viewer.screen_is(t.view, screen_w(), screen_h())
+    small_paint(t.small)
     paint_course(t)
     paint_river(t)
 }
@@ -628,28 +696,30 @@ has_int(xs: int[], x: int) -> bool {
 // The fourth root: a small shape's mark is still to be seen beside a big one's.
 math_root(v: float) -> float { return math.sqrt(math.sqrt(v)) }
 
-paint_preview(t: *Tape) {
+// Draws the screen on a canvas with its corner at (x, y), and k for a pixel.
+paint_preview(t: *Tape, cid: int, x: float, y: float, k: float) {
     upto = if t.upto < 0 { t.records.len } else { t.upto }
-    k = preview_scale(t)
     match t.mode {
-        0 -> { paint_screen_first(shell(), t.preview, k * screen_w(), upto, t.off) }
-        3 -> { paint_heat(t, upto) }
-        _ -> { paint_boxes(t, upto) }
+        0 -> { paint_screen_first(shell(), cid, x, y, k, upto, t.off) }
+        3 -> { paint_heat(t, cid, x, y, k, upto) }
+        _ -> { paint_boxes(t, cid, x, y, k, upto) }
     }
     if t.chosen >= 0 && t.chosen < t.shapes.len {
         s = t.shapes[t.chosen]
-        paint_on(t.preview)
+        paint_on(cid)
+        push_shift(x, y)
         stroke_box(k * s.x - 2.0, k * s.y - 2.0, k * s.w + 4.0, k * s.h + 4.0, ink("bg-0"), 3.0)
         stroke_box(k * s.x - 1.0, k * s.y - 1.0, k * s.w + 2.0, k * s.h + 2.0, ink("yellow"), 1.5)
-        ui.canvas_redraw(t.preview)
+        pop_frame()
+        ui.canvas_redraw(cid)
     }
 }
 
 // Each record as the box that it may cover: in its drawer's color, the open
 // drawer's bright and the rest dim; in its kind's; or bright if it changed.
-paint_boxes(t: *Tape, upto: int) {
-    k = preview_scale(t)
-    _c = painting(t.preview)
+paint_boxes(t: *Tape, cid: int, x: float, y: float, k: float, upto: int) {
+    _c = painting(cid)
+    push_shift(x, y)
     fill_box(0.0, 0.0, k * screen_w(), k * screen_h(), ink("bg-0"))
     // (a shape may be bigger than the screen, which it is cut at)
     push_clip(0.0, 0.0, k * screen_w(), k * screen_h())
@@ -671,16 +741,17 @@ paint_boxes(t: *Tape, upto: int) {
         fill_box(k * s.x, k * s.y, fmax(1.0, k * s.w), fmax(1.0, k * s.h), faint(c, strength))
     }
     pop_frame()
-    ui.canvas_redraw(t.preview)
+    pop_frame()
+    ui.canvas_redraw(cid)
 }
 
-paint_heat(t: *Tape, upto: int) {
+paint_heat(t: *Tape, cid: int, x: float, y: float, k: float, upto: int) {
     w = screen_w()
     h = screen_h()
-    k = preview_scale(t)
     counts = heat(t.shapes, upto, w, h, ACROSS, DOWN)
     most = imax(1, most_in(counts))
-    _c = painting(t.preview)
+    _c = painting(cid)
+    push_shift(x, y)
     fill_box(0.0, 0.0, k * w, k * h, ink("bg-0"))
     cw = k * w / ACROSS
     ch = k * h / DOWN
@@ -696,8 +767,9 @@ paint_heat(t: *Tape, upto: int) {
             }
         }
     }
+    pop_frame()
     _e = draw_text(8.0, 6.0, "at most ${most} shapes deep", ink("text"), font("ui-small"))
-    ui.canvas_redraw(t.preview)
+    ui.canvas_redraw(cid)
 }
 
 // ---- the course of a tick

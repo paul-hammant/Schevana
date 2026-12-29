@@ -49,6 +49,8 @@ import fireflies.fireflies
 import clock.clock_face
 import sch_complete
 import sch_files
+import sch_viewer
+import sch_viewer (View)
 import sch_files (Browse, Crumb)
 import sch_scrollbar
 import sch_lisp
@@ -1070,6 +1072,35 @@ clock() {
     print_drawing()
 }
 
+tell_view(v: *View, w: float, h: float) {
+    x, y, k = sch_viewer.origin(v, w, h)
+    px, py = sch_viewer.pixel_at(v, w, h, 100.0, 70.0)
+    println("view ${n2(x)} ${n2(y)} ${n2(k)} ${n2(px)} ${n2(py)}")
+}
+viewers() {
+    screens = [1200.0, 800.0, 1600.0, 950.0, 100.0, 80.0, 333.0, 777.0]
+    sizes = [420.0, 300.0, 928.0, 601.0, 420.0, 300.0, 211.0, 95.0]
+    zooms = [100.0, 70.0, 1.0, 100.0, 70.0, 3.0, 300.0, 20.0, 2.0, 10.0, 200.0, -1.0, 0.0, 0.0, 9.0,
+        200.0, 200.0, 40.0, 50.0, 60.0, -12.0, 50.0, 60.0, -40.0, 150.0, 60.0, 2.5]
+    for (i = 0; i < 8; i += 2) {
+        v = sch_viewer.view_of(screens[i], screens[i + 1])
+        w = sizes[i]
+        h = sizes[i + 1]
+        tell_view(v, w, h)
+        for (z = 0; z < zooms.len; z += 3) {
+            sch_viewer.zoom_at(v, w, h, zooms[z], zooms[z + 1], zooms[z + 2])
+            tell_view(v, w, h)
+        }
+        v.zoom = 1.0
+        v.cx = 300.0
+        v.cy = 200.0
+        tell_view(v, w, h)
+        v.cx = -50.0
+        v.cy = 20000.0
+        tell_view(v, w, h)
+    }
+}
+
 look_at(b: *Browse) {
     line = "at ${b.folder}:"
     for e in sch_files.shown(b) { line = "${line} ${e.name}" }
@@ -1304,6 +1335,7 @@ main() {
         "floats" -> { float_texts() }
         "syntax" -> { syntax() }
         "files" -> { files() }
+        "viewer" -> { viewers() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")
                exit(2) }

@@ -6,7 +6,6 @@ good is in [CHECK.md](CHECK.md#what-differs-from-schevana).
 
 ## To finish the port
 
-- [ ] **Pipeline**: its loupe, its shots that pop out, and the atlas of glyphs.
 - [ ] **The backlog's four tasks** whose descriptions Schevana reads from files.
 - [ ] **OpenGL**: whether it is still wanted, now that the paints are drawn by
   Vulkan if nothing is said.

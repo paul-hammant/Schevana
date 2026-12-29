@@ -8,6 +8,27 @@ import std.url
 import uidriver
 import driving (*)
 
+// What the mouse does at a place of the Pipeline's small screen.
+on_picture(what: string, x: int, y: int, more: string) {
+    uidriver.post_ok("/canvas/${f(named("Picture"), "canvas")}/${what}?x=${x}&y=${y}${more}", "${what} there")
+    settle()
+}
+press_picture(x: int, y: int) {
+    on_picture("click", x, y, "")
+    on_picture("release", x, y, "")
+}
+// How many times the widgets have these very words.
+times_said(says: string) -> int {
+    n = 0
+    s = uidriver.get_body("/widgets")
+    at = string.index_of(s, "\"${says}\"")
+    while at >= 0 {
+        n = n + 1
+        at = string.index_of_from(s, "\"${says}\"", at + 1)
+    }
+    return n
+}
+
 opens_load() {
     uidriver.focus_widget(named("Load…"))
     press("space")
@@ -360,7 +381,7 @@ main() {
             spec.assert_true(!shown_like("may touch that point"), "nothing is asked yet")
         }
         spec.it("says what may touch a point of the small screen, and leaves a drawer out") callback {
-            uidriver.post_ok("/canvas/${f(named("Picture"), "canvas")}/click?x=20&y=280", "the taskbar")
+            press_picture(20, 280)
             settle()
             spec.assert_true(shown_like("may touch that point"), "it is answered")
             at_control("Leave out", 0, 0)
@@ -368,6 +389,47 @@ main() {
             spec.assert_true(!shown_like("may touch that point"), "and the question with it")
             at_control("Put back", 0, 0)
             spec.assert_true(named("Leave out") != 0, "and put back")
+        }
+        spec.it("is zoomed by the wheel, at the pointer, and fits again") callback {
+            at_control("Clear", 0, 0)
+            spec.assert_true(shown("35%"), "all of the screen, to begin with")
+            on_picture("move", 100, 100, "")
+            on_picture("scroll", 100, 100, "&dx=0&dy=-6")
+            spec.assert_true(!shown("35%"), "nearer")
+            before = times_said("100%")   // the button has it
+            at_control("100%", 0, 0)
+            settle()
+            spec.assert_true(times_said("100%") > before, "as big as it is")
+            press_picture(20, 280)
+            spec.assert_true(shown_like("may touch that point"), "a press asks of the pixel that is there now")
+            on_picture("click", 200, 150, "")
+            on_picture("move", 120, 150, "")
+            on_picture("release", 120, 150, "")
+            at_control("Fit", 0, 0)
+            settle()
+            spec.assert_true(shown("35%"), "and all of it again")
+            at_control("Clear", 0, 0)
+        }
+        spec.it("has a loupe on the screen's own pixels") callback {
+            spec.assert_eq(named_like("The loupe: "), 0, "not until it is asked for")
+            at_control("Loupe", 0, 0)
+            sleep(500)
+            on_picture("move", 60, 285, "")
+            spec.assert_true(named_like("The loupe: ") != 0, "it says which pixel, and its color")
+            spec.assert_eq(named_like("The loupe: 1, 1 is #nothing"), 0, "one that is there")
+            at_control("Loupe", 0, 0)
+        }
+        spec.it("goes to a window of its own and comes back") callback {
+            were = windows_open()
+            at_control("Pop out", 0, 0)
+            sleep(400)
+            spec.assert_eq(windows_open(), were + 1, "one more window")
+            spec.assert_true(pane("Pipeline — the screen") != 0, "the screen's")
+            spec.assert_true(f(named("Picture"), "w") > 800, "bigger")
+            at_control("Bring it back", 0, 0)
+            sleep(400)
+            spec.assert_eq(windows_open(), were, "closed")
+            spec.assert_eq(f(named("Picture"), "w"), 420, "it is where it was")
         }
         spec.it("shows the screen by drawer, by kind, as heat and as what changed") callback {
             for mode in ["Drawers", "Kinds", "Heat", "Changed", "Screen"] {

@@ -102,11 +102,15 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   of a tick; its Stalls tab has the toolkit's own journal of what held its
   thread, which names a timer, a frame or its own work, and how long. Late is
   past one and a half sixtieths of a second on any screen.
-- Pipeline has the screen's records by drawer, but of a window of widgets
-  only the frame, as the toolkit draws the rest. A drawer's time is its
-  window's drawing; the frames and bars are the desktop's, in one. Its River is
-  of the desktop's ticks, not of the screen's refreshes; only a paint that the
-  GPU runs has a shader to show, and Memory is the program's own, not the GPU's.
+- Pipeline has the screen's records by drawer, but of a window of widgets only
+  the frame, as the toolkit draws the rest. A drawer's time is its window's
+  drawing; the frames and bars are the desktop's, in one. Its River is of the
+  desktop's ticks, not of the screen's refreshes; only a paint that the GPU runs
+  has a shader to show, and Memory is the program's own, not the GPU's. Its
+  small screen draws the records again, so what a widget shows is in the loupe
+  alone, which has the window's own pixels as they were when it was turned on or
+  the screen was taken. There is no atlas of glyphs to look into: GTK keeps its
+  own.
 - An app that runs alone (`--app`) is in the toolkit's window, whose title bar
   is the host's on every desktop; Schevana draws its own where the host draws
   none. The window may be made smaller than the app needs.

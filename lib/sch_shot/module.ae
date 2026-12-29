@@ -1,0 +1,72 @@
+// sch_shot: the window as it is on the screen, as pixels to look into: what the
+// desktop drew, and the toolkit's own text and the GPU's paints with it.
+//
+//   s = take_shot()                  // null where there is none to be had
+//   cut_out(s, x, y, 17, out)        // 17 by 17 pixels around one, RGBA
+//   ...
+//   free_shot(s)
+
+exports (Shot, take_shot, free_shot, shot_of, cut_out, pixel_of)
+
+import std.encoding (base64_decode)
+import std.heap
+import std.mem
+import std.string
+
+extern malloc(size: int) -> ptr
+extern free(p: ptr)
+extern aether_ui_window_png_base64_impl() -> string
+extern aether_ui_image_decode_rgba_impl(data: ptr, length: int, out_w: ptr, out_h: ptr) -> ptr
+extern aether_ui_string_ptr(s: string) -> ptr
+
+struct Shot { rgba: ptr, w: int, h: int }
+
+// (It takes a tenth of a second or so: not for every frame.)
+take_shot() -> *Shot {
+    raw, why = base64_decode(aether_ui_window_png_base64_impl())
+    if why != "" || string.length(raw) == 0 { return null }
+    size = malloc(8)
+    rgba = aether_ui_image_decode_rgba_impl(aether_ui_string_ptr(raw), string.length(raw), size,
+                                            mem.long_to_ptr(mem.ptr_to_long(size) + 4))
+    w = mem.get_int(size, 0)
+    h = mem.get_int(size, 4)
+    free(size)
+    return if rgba == null { null } else { shot_of(rgba, w, h) }
+}
+
+// One of pixels that are there, which it then owns.
+shot_of(rgba: @keep ptr, w: int, h: int) -> *Shot {
+    s = heap.new(Shot)
+    s.rgba = rgba
+    s.w = w
+    s.h = h
+    return s
+}
+
+free_shot(s: *Shot) {
+    if s == null { return }
+    free(s.rgba)
+    heap.free(s)
+}
+
+// 0xRRGGBB, or -1 outside of it.
+pixel_of(s: *Shot, x: int, y: int) -> int {
+    if x < 0 || y < 0 || x >= s.w || y >= s.h { return -1 }
+    at = 4 * (y * s.w + x)
+    return (mem.get_byte(s.rgba, at) << 16) | (mem.get_byte(s.rgba, at + 1) << 8) | mem.get_byte(s.rgba, at + 2)
+}
+
+// The side by side pixels around (x, y), into `out`: 4 bytes for each, and
+// nothing to be seen where the shot has none.
+cut_out(s: *Shot, x: int, y: int, side: int, out: ptr) {
+    for (row = 0; row < side; row++) {
+        for (col = 0; col < side; col++) {
+            c = pixel_of(s, x - side / 2 + col, y - side / 2 + row)
+            at = 4 * (row * side + col)
+            mem.set_byte(out, at, if c < 0 { 0 } else { (c >> 16) & 255 })
+            mem.set_byte(out, at + 1, if c < 0 { 0 } else { (c >> 8) & 255 })
+            mem.set_byte(out, at + 2, if c < 0 { 0 } else { c & 255 })
+            mem.set_byte(out, at + 3, if c < 0 { 0 } else { 255 })
+        }
+    }
+}

@@ -2071,6 +2071,55 @@
                 '("" "alpha" "zed" "nothing"))
                (newline)))
            '(files folders any)))))
+    (viewer .
+     ,(lambda ()
+        ;; the viewer's sums alone: a view is a vector of what they ask of it
+        (eval '(define *canvas-pw* 1.0))
+        (eval '(define *canvas-ph* 1.0))
+        (eval '(define draw-scale (lambda () 1)))
+        (eval '(define (pipeline-kept-box v) #f))
+        (eval '(define (pipeline-view-zoom v) (vector-ref v 0)))
+        (eval '(define (pipeline-view-center v) (vector-ref v 1)))
+        (eval '(define (pipeline-view-zoom-set! v z) (vector-set! v 0 z)))
+        (eval '(define (pipeline-view-center-set! v c) (vector-set! v 1 c)))
+        (for-each
+         (lambda (x)
+           (when (and (pair? x) (eq? (car x) 'define)
+                      (memq (if (pair? (cadr x)) (caadr x) (cadr x))
+                            '(pipeline-zoom-most pipeline-zoom-step
+                              pipeline-viewer-box pipeline-viewer-fit
+                              pipeline-viewer-zoom pipeline-viewer-center
+                              pipeline-viewer-origin pipeline-viewer-pixel
+                              pipeline-zoom-at!)))
+             (eval x)))
+         (library-forms "schevana/apps/pipeline.sls"))
+        (for-each
+         (lambda (screen size)
+           (eval `(set! *canvas-pw* ,(car screen)))
+           (eval `(set! *canvas-ph* ,(cdr screen)))
+           (let ([v (vector #f #f)] [w (car size)] [h (cdr size)])
+             (define (tell)
+               (let-values ([(x y k) ((eval 'pipeline-viewer-origin)
+                                      v 0 0 w h)])
+                 (let ([p ((eval 'pipeline-viewer-pixel)
+                           v 0 0 w h 100.0 70.0)])
+                   (say "view" x y k (car p) (cdr p)))))
+             (tell)
+             (for-each
+              (lambda (z)
+                ((eval 'pipeline-zoom-at!) v 0 0 w h (car z) (cadr z)
+                                           (caddr z))
+                (tell))
+              '((100.0 70.0 1.0) (100.0 70.0 3.0) (300.0 20.0 2.0)
+                (10.0 200.0 -1.0) (0.0 0.0 9.0) (200.0 200.0 40.0)
+                (50.0 60.0 -12.0) (50.0 60.0 -40.0) (150.0 60.0 2.5)))
+             (vector-set! v 0 1)
+             (vector-set! v 1 '(300.0 . 200.0))
+             (tell)
+             (vector-set! v 1 '(-50.0 . 20000.0))
+             (tell)))
+         '((1200.0 . 800.0) (1600.0 . 950.0) (100.0 . 80.0) (333.0 . 777.0))
+         '((420.0 . 300.0) (928.0 . 601.0) (420.0 . 300.0) (211.0 . 95.0)))))
     (floats .
      ,(lambda ()
         ;; numbers that only +, -, * and / make, which are the same bits

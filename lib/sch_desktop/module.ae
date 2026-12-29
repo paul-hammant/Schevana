@@ -37,7 +37,7 @@ exports (
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
     pane_box, surface_id, typing,
     records_of, paint_first, pane_id, screen_size, screen_parts, screen_records,
-    paint_screen_first, Taken
+    paint_screen_first, open_above, screen_at, Taken
 )
 
 import std.heap
@@ -679,6 +679,13 @@ open_beside(p: *Pane, title: string, w: int, h: int) -> *Pane {
     q.win.y = p.win.y
     settle(q)
     show(d)
+    return q
+}
+
+// A window over p's middle, which belongs to it, and which it doesn't wait on.
+open_above(p: *Pane, title: string, w: int, h: int) -> *Pane {
+    q = open_waited(p, title, w, h)
+    wait_no_more(p)
     return q
 }
 
@@ -1690,17 +1697,27 @@ screen_records(d: *Desktop, off: string[]) -> Taken {
     return out
 }
 
-// Draws the first k shapes of the screen on another canvas, as wide as w,
-// without the drawers that are left out.
-paint_screen_first(d: *Desktop, canvas: int, w: float, k: int, off: string[]) {
+// Draws the first k shapes of the screen on another canvas, `big` times as big
+// and with its corner at (x, y), without the drawers that are left out.
+paint_screen_first(d: *Desktop, canvas: int, x: float, y: float, big: float, k: int, off: string[]) {
     _c = painting(canvas)
-    push_scale(w / fmax(1.0, d.desk.w as float))
+    push_shift(x, y)
+    push_scale(big)
+    push_clip(0.0, 0.0, d.desk.w as float, (d.top_h + d.desk.h + d.bar_h) as float)
     only_first(k)
     names = screen_parts(d)
     for (i = 0; i < names.len; i++) { if !has_text(names[i], off) { draw_screen_part(d, i) } }
     only_first(-1)
     pop_frame()
+    pop_frame()
+    pop_frame()
     ui.canvas_redraw(canvas)
+}
+
+// Where the desktop's corner is in the program's window.
+screen_at() -> (int, int) {
+    x, y, _w, _h = ui.widget_rect((the_shell as *Desktop).all)
+    return x, y
 }
 
 // What a window draws, a line for each shape in the order they are drawn:
