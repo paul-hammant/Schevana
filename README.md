@@ -80,7 +80,7 @@ That one function is run by the GPU too: `rings.ae` is `@quotable`, and ae3d
 writes it out in OpenGL's language, or Vulkan's ([Rings](rings/)).
 
 **The rest is blocks.** What is written by hand is in the style of Aether's
-[closures and builder DSL](vendor/aether/docs/closures-and-builder-dsl.md): an
+[closures and builder DSL](https://github.com/aether-lang-dev/aether/blob/v0.1045.0/docs/closures-and-builder-dsl.md): an
 app says what it does in its content's block, a line for each thing.
 
 **`clock/app_clock.ae`**
@@ -104,10 +104,9 @@ build/schevana
 
 It needs:
 
-- Aether 0.1039.0 or later, with its `ae` on the path. Its source is here, with a
-  fix that no release has yet: without it a window whose code fails takes the
-  program with it, and with it the window says what went wrong.
-  `make -C vendor/aether -j4 install PREFIX=/usr/local`
+- [Aether](https://github.com/aether-lang-dev/aether) 0.1045.0 or later, with
+  its `ae` on the path. With an older one, a window whose code fails can take the
+  program with it.
 - GTK 4 on Linux, as [aether-ui's README](vendor/aether-ui/README.md) says.
   Nothing else has been tried yet.
 

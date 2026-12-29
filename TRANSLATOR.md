@@ -77,7 +77,7 @@ It needs Chez Scheme 10, and nothing else: Schevana's own tree comes by itself
 ## What is written by hand
 
 In the style of Aether's
-[closures and builder DSL](vendor/aether/docs/closures-and-builder-dsl.md). The
+[closures and builder DSL](https://github.com/aether-lang-dev/aether/blob/v0.1045.0/docs/closures-and-builder-dsl.md). The
 last column says what could serve a program that has nothing to do with Schevana.
 
 | Library | What it is | Useful elsewhere |

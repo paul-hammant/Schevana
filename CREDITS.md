@@ -176,11 +176,10 @@ GNOME 48; the OKLab conversion is Björn Ottosson's published one.
 
 ## Aether, aether-ui and ae3d
 
-`vendor/aether` and `vendor/aether-ui` are the sources of
-[Aether](https://github.com/aether-lang-dev/aether) and
-[aether-ui](https://github.com/aether-lang-dev/aether-ui), both MIT, with
-the notices they carry; [vendor/README.md](vendor/README.md) says at which
-commits. What `tools/aether.ss` translates keeps the credits of what it comes
+It is built with [Aether](https://github.com/aether-lang-dev/aether) (MIT).
+`vendor/aether-ui` is the source of
+[aether-ui](https://github.com/aether-lang-dev/aether-ui) (MIT), with the
+notices it carries; [vendor/README.md](vendor/README.md) says at which commit. What `tools/aether.ss` translates keeps the credits of what it comes
 from, above. The bitmap fonts in `lib/` (`font_cadr`, `font_genera`,
 `font_interlisp`, `font_open_look`, `font_5x5`) carry the notices of the files
 they are made from.
