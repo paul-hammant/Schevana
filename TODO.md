@@ -6,8 +6,6 @@ good is in [CHECK.md](CHECK.md#what-differs-from-schevana).
 
 ## To finish the port
 
-- [ ] **Drop-down lists** chosen from by letting go of the press that opened
-  them, in the styles whose menus are.
 - [ ] **Pipeline**: its loupe, its shots that pop out, and the atlas of glyphs.
 - [ ] **The REPL's icon** in its title, by the kind of its environment.
 - [ ] **The backlog's four tasks** whose descriptions Schevana reads from files.

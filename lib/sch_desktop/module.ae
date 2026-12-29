@@ -24,7 +24,7 @@
 // nothing of widgets; this module shows what it says.
 
 exports (
-    works_by_key, works_by_arrows, takes_keys, key_name, open_choices, open_menu_over, open_found,
+    works_by_key, works_by_arrows, takes_keys, key_name, open_choices, hold_choices, held_goes, held_ends, by_release, open_menu_over, open_found,
     open_over, close_over, over_stack, rect_in_layer, drawing_says, tip_shows, tip_goes,
     on_look_change, profile_of,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
@@ -90,6 +90,7 @@ struct Desktop {
     menu: Menu          // what is open, on the launcher's canvas
     menu_cid: int
     menu_fresh: bool    // the press that opened it is held, and chooses nothing yet;
+    holds: Widget       // the drop-down whose press is held, or none
     menu_x: float       // where that was, in the menu's canvas,
     menu_y: float
     menu_under: int     // and the entry there, or -1
@@ -204,6 +205,7 @@ new_desktop() -> ptr {
     d.outline = NO_WIDGET
     d.flash = NO_WIDGET
     d.flashed = NO_WIDGET
+    d.holds = NO_WIDGET
     d.icons = make([]ptr, 0)
     d.over = NO_WIDGET
     d.tip = NO_WIDGET
@@ -2162,6 +2164,33 @@ open_window_menu(p: *Pane, x: int, y: int) {
 }
 
 // A menu of a widget's choices, under it, with the one it has now chosen.
+// The same as the button goes down at (x, y) of the widget, where the style has
+// menus chosen from by letting go: held_goes says where the pointer is then,
+// and held_ends where it is let go of.
+hold_choices(under: Widget, items: Entry[], now: int, x: float, y: float) {
+    d = the_shell as *Desktop
+    d.holds = under
+    open_choices(under, items, now)
+    _t = sch_ears.timer_once(1) callback {
+        if d.holds == under && d.menu_is == "choices" { menu_has_press(d, under, x, y) }
+    }
+}
+held_goes(under: Widget, x: float, y: float) {
+    d = the_shell as *Desktop
+    if d.holds != under || !d.menu_fresh && !d.menu_held { return }
+    mx, my = on_menu(d, under, x, y)
+    menu_moved(d, mx, my)
+}
+held_ends(under: Widget, x: float, y: float) {
+    d = the_shell as *Desktop
+    if d.holds != under { return }
+    d.holds = NO_WIDGET
+    // (a click may be over before the menu is there, which is then as any is)
+    if !d.menu_held { return }
+    mx, my = on_menu(d, under, x, y)
+    menu_let_go(d, mx, my)
+}
+
 open_choices(under: Widget, items: Entry[], now: int) {
     _x, _y, _w, h = ui.widget_rect(under)
     menu_at(under, 0, h, items, now)
@@ -2226,16 +2255,45 @@ by_release() -> bool { return look_text("menu-choose") == "release" }
 // opened, if it has and the style chooses so.
 menu_takes_press(d: *Desktop, from: int, x: float, y: float) {
     if !by_release() || !launcher_open(d) || d.menu_is == "" || d.launcher != ui.canvas_widget(d.menu_cid) { return }
-    fx, fy, _fw, _fh = ui.widget_rect(ui.canvas_widget(from))
-    lx, ly, _lw, _lh = ui.widget_rect(d.layer)
-    box = menu_laid(d)[0]
-    d.menu_x = x + (fx - lx) as float - box.x + REACH
-    d.menu_y = y + (fy - ly) as float - box.y + REACH
-    d.menu_under = entry_under(d, d.menu_x, d.menu_y)
+    menu_has_press(d, ui.canvas_widget(from), x, y)
+    ui.canvas_pass_press(from, d.menu_cid)
+}
+
+// The menu was opened by a press at (x, y) of a widget, which is held still.
+menu_has_press(d: *Desktop, from: Widget, x: float, y: float) {
+    mx, my = on_menu(d, from, x, y)
+    d.menu_x = mx
+    d.menu_y = my
+    d.menu_under = entry_under(d, mx, my)
     d.menu_fresh = true
     d.menu_held = true
-    ui.canvas_pass_press(from, d.menu_cid)
     paint_menu(d)
+}
+
+// Where (x, y) of a widget is on the menu's canvas.
+on_menu(d: *Desktop, from: Widget, x: float, y: float) -> (float, float) {
+    fx, fy, _fw, _fh = ui.widget_rect(from)
+    lx, ly, _lw, _lh = ui.widget_rect(d.layer)
+    box = menu_laid(d)[0]
+    return x + (fx - lx) as float - box.x + REACH, y + (fy - ly) as float - box.y + REACH
+}
+
+menu_moved(d: *Desktop, x: float, y: float) {
+    _p = point_menu(d, x, y)
+    if d.menu_fresh && press_chooses(x - d.menu_x, y - d.menu_y, d.menu_under, entry_under(d, x, y)) {
+        d.menu_fresh = false
+    }
+}
+
+menu_let_go(d: *Desktop, x: float, y: float) {
+    d.menu_held = false
+    if d.menu_fresh {
+        // (the end of the press that opened it, which has gone nowhere)
+        d.menu_fresh = false
+        paint_menu(d)
+        return
+    }
+    if point_menu(d, x, y) { choose(d) }
 }
 
 show_menu(d: *Desktop, m: Menu, what: string) {
@@ -2258,22 +2316,8 @@ show_menu(d: *Desktop, m: Menu, what: string) {
         _p = point_menu(d, x, y)
         paint_menu(d)
     }
-    sch_ears.canvas_on_release(cid) callback |x: float, y: float| {
-        d.menu_held = false
-        if d.menu_fresh {
-            // (the end of the press that opened it, which has gone nowhere)
-            d.menu_fresh = false
-            paint_menu(d)
-            return
-        }
-        if point_menu(d, x, y) { choose(d) }
-    }
-    sch_ears.canvas_on_move(cid) callback |x: float, y: float| {
-        _p = point_menu(d, x, y)
-        if d.menu_fresh && press_chooses(x - d.menu_x, y - d.menu_y, d.menu_under, entry_under(d, x, y)) {
-            d.menu_fresh = false
-        }
-    }
+    sch_ears.canvas_on_release(cid) callback |x: float, y: float| { menu_let_go(d, x, y) }
+    sch_ears.canvas_on_move(cid) callback |x: float, y: float| { menu_moved(d, x, y) }
     paint_menu(d)
     raise_over(d)
     ui.focus(d.launcher)

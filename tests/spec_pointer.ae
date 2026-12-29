@@ -38,6 +38,11 @@ worst_of_drag(x: int, y: int, id: int, across: string, down: string) -> int {
 
 far(n: int) -> int { return if n < 0 { 0 - n } else { n } }
 
+shut_tasks() {
+    on_spine("Tasks", 14, 0, 0)
+    settle()
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -57,6 +62,32 @@ main() {
             worst = worst_of_drag(f(repl, "x") + wide - 5, f(repl, "y") + f(repl, "h") - 5, repl, "w", "h")
             spec.assert_true(worst <= 2, "never further behind than a step's rounding: ${worst}")
             spec.assert_eq(f(repl, "w"), wide + 160, "and is as wide as it was let go at")
+        }
+        spec.it("chooses from a drop-down by letting go, where the style says so") callback {
+            run_form("(override! 'menu-choose 'release)")
+            launch(["t", "a", "s", "k", "s"])
+            sleep(600)
+            pick = named("Filter by Kind: Kind")
+            spec.assert_true(pick != 0, "it shows all to begin with")
+            x = f(pick, "x") + 20
+            y = f(pick, "y") + 14
+            points("mousemove ${x} ${y} sleep 0.2 mousedown 1 sleep 0.3")
+            spec.assert_true(named_like("Menu") != 0, "it opens as the button goes down")
+            down = 0
+            while down < 300 && named("Menu: Bug") == 0 {
+                down = down + 8
+                points("mousemove ${x + 6} ${y + down} sleep 0.05")
+            }
+            spec.assert_true(named("Menu: Bug") != 0, "the pointer goes over it, the button held")
+            points("mouseup 1 sleep 0.4")
+            spec.assert_eq(named_like("Menu"), 0, "let go, it closes")
+            spec.assert_true(named("Filter by Kind: Bug") != 0, "with that one chosen")
+            points("mousemove ${x} ${y} sleep 0.2 click 1 sleep 0.4")
+            spec.assert_true(named_like("Menu") != 0, "a plain click leaves it open")
+            press("Escape")
+            settle()
+            shut_tasks()
+            run_form("(override! 'menu-choose)")
         }
         // (the driver's clicks have no pointer to leave what they close)
         spec.it("closes by its button, and the rest go on") callback {

@@ -22,7 +22,7 @@ import sch_ears
 import ui (Widget, vstack, hstack, zstack, text, btn, spacer, width, weight)
 import std.math
 import sch_core (*)
-import sch_desktop (typing, takes_keys, works_by_key, works_by_arrows, open_choices, tip_shows, tip_goes)
+import sch_desktop (typing, takes_keys, works_by_key, works_by_arrows, open_choices, hold_choices, held_goes, held_ends, by_release, tip_shows, tip_goes)
 import sch_popups
 import sch_write (*)
 import sch_label (*)
@@ -125,7 +125,8 @@ struct Control {
     lo: float       // a slider's
     hi: float
     value: float
-    held: float
+    held: float     // where it was pressed
+    held_y: float
     named: string[] // a choice's, which one it is, or -1 for its hint
     at: int
     hint: string
@@ -250,6 +251,17 @@ drag_control(c: *Control, phase: int, x: float, y: float) {
     }
     c.pressed = phase != 2 && fabs_of(x) < 400.0
     paint_control(c)
+    if c.kind == CHOICE && by_release() {
+        // the menu opens as the button goes down, and has the press from there
+        if phase == 0 {
+            c.held = x
+            c.held_y = y
+            hold_choices(c.face, choices_of(c), choice_marked(c), x, y)
+        } else if phase == 1 { held_goes(c.face, c.held + x, c.held_y + y) } else {
+            held_ends(c.face, c.held + x, c.held_y + y)
+        }
+        return
+    }
     if phase == 2 && fabs_of(x) < 12.0 && fabs_of(y) < 12.0 { act_on(c) }
 }
 
@@ -422,7 +434,11 @@ choice_says(c: *Control) -> string {
     return if c.at >= 0 && c.at < c.named.len { c.named[c.at] } else { c.hint }
 }
 
-open_choice(c: *Control) {
+open_choice(c: *Control) { open_choices(c.face, choices_of(c), choice_marked(c)) }
+
+choice_marked(c: *Control) -> int { return if c.hint != "" { c.at + 1 } else { c.at } }
+
+choices_of(c: *Control) -> Entry[] {
     items = make([]Entry, 0)
     if c.hint != "" {
         items.push(sch_menu.entry("Any", "", || { choose_one(c, -1) }))
@@ -433,7 +449,7 @@ open_choice(c: *Control) {
         says_ = if i == c.at { "${c.named[i]}  ✓" } else { c.named[i] }
         items.push(sch_menu.entry(says_, "", || { choose_one(c, which) }))
     }
-    open_choices(c.face, items, if c.hint != "" { c.at + 1 } else { c.at })
+    return items
 }
 
 choose_one(c: *Control, at: int) {
