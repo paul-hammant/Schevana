@@ -48,6 +48,8 @@ import life.life
 import fireflies.fireflies
 import clock.clock_face
 import sch_complete
+import sch_files
+import sch_files (Browse, Crumb)
 import sch_scrollbar
 import sch_lisp
 import sch_syntax
@@ -1055,6 +1057,108 @@ clock() {
     print_drawing()
 }
 
+look_at(b: *Browse) {
+    line = "at ${b.folder}:"
+    for e in sch_files.shown(b) { line = "${line} ${e.name}" }
+    println(line)
+}
+opens(b: *Browse) {
+    p = sch_files.opened(b)
+    if p != "" { println("picked ${p}") }
+}
+files_browse(root: string, picks: string) -> *Browse {
+    return sch_files.browse(root, "/home/me", "Scheme files: ss sls scm | All files: *", picks)
+}
+in_brackets(cs: Crumb[], paths: bool) -> string {
+    out = ""
+    for c in cs {
+        s = if paths { c.path } else { c.label }
+        out = if out == "" { s } else { "${out} ${s}" }
+    }
+    return "(${out})"
+}
+
+files() {
+    root = "${os.getcwd()}/tests/files"
+    for p in ["/", "/a", "/a/b/", "//a//b", "/a/./b/../c", "/../x", "/home/me",
+        "/home/me/code/x", "/home/meg/x", "/a/b/../../.."] {
+        c = sch_files.cleaned(p)
+        println("${p} -> ${c}; above ${sch_files.above(c)}; in home ${in_brackets(sch_files.crumbs_of(c, "/home/me"), false)}; not ${in_brackets(sch_files.crumbs_of(c, "/"), true)}")
+    }
+    folders = ["/lab", "/lab", "/lab", "/lab", "/lab", "/lab/x", "/lab", "/"]
+    texts = ["~", "~/x/../y", "/etc/", "a/b", "../up", "../..", "~a", "z"]
+    for (i = 0; i < texts.len; i++) {
+        println("${texts[i]} in ${folders[i]}: ${sch_files.resolved(texts[i], folders[i], "/home/me", root)}")
+    }
+    let sizes: long[] = [0, 1, 999, 1000, 1049, 1050, 1250, 9949, 9950, 999949, 999950, 1000000,
+        4200000, 1234567890, 5000000000000, 12345678901234567]
+    for n in sizes { println("${n}: ${sch_files.size_label(n)}") }
+    let times: long[] = [1700000000, 1700005000, 1699950000, 1699000000, 1672531199, 1672531200, 1709164800, 951782400, 0]
+    let now: long = 1700005000
+    for t in times {
+        println("${t}: ${sch_files.date_label(t + os.local_offset(t), now + os.local_offset(now))}")
+    }
+    b = files_browse(root, "files")
+    look_at(b)
+    keys = ["name", "size", "size", "name"]
+    dirs = ["down", "up", "down", "up"]
+    for (i = 0; i < 4; i++) {
+        b.key = keys[i]
+        b.dir = dirs[i]
+        look_at(b)
+    }
+    b.type = 1
+    look_at(b)
+    b.hidden = true
+    look_at(b)
+    b.filter = "A"
+    look_at(b)
+    b.hidden = false
+    b.filter = ""
+    opens(b)
+    sch_files.select_path(b, "${root}/alpha")
+    opens(b)
+    look_at(b)
+    sch_files.select_path(b, "${root}/alpha/deep")
+    opens(b)
+    look_at(b)
+    for (i = 0; i < 3; i++) {
+        sch_files.go_back(b)
+        look_at(b)
+    }
+    sch_files.go_on(b)
+    look_at(b)
+    sch_files.go_up(b)
+    look_at(b)
+    sch_files.go_on(b)
+    look_at(b)
+    sch_files.select_path(b, "${root}/apple.ss")
+    opens(b)
+    b.name = "none.ss"
+    opens(b)
+    b.name = "alpha/../Beta/b.scm"
+    opens(b)
+    for t in ["", "a", "al", "alpha/", "alpha/d", "B", "nowhere/", ".", "../files/z"] {
+        line = "\"${t}\":"
+        for c in sch_files.completions(b, t) { line = "${line} ${c}" }
+        println(line)
+    }
+    b.type = 0
+    line = ""
+    for c in sch_files.completions(b, "") { line = "${line} ${c}" }
+    println(line)
+    for picks in ["files", "folders", "any"] {
+        d = files_browse(root, picks)
+        line = "${picks}:"
+        for name in ["", "alpha", "zed", "nothing"] {
+            d.name = name
+            got = sch_files.choice_of(d)
+            line = if got == "" { "${line} none" } else { "${line} ${got}" }
+        }
+        println(line)
+    }
+}
+
 complete() {
     names = ["text-draw-centered", "window-content-size", "head:split-window",
         "head:window-split", "*scratch*", "set-window-title!", "move-window!",
@@ -1186,6 +1290,7 @@ main() {
         "lispm" -> { lispm() }
         "floats" -> { float_texts() }
         "syntax" -> { syntax() }
+        "files" -> { files() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")
                exit(2) }

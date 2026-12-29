@@ -1949,6 +1949,107 @@
            "(set-theme! 'accent #xff9e64) \"open"
            "plain words 12 abc-1 1+ - ... (cond [else 1e x1 1.2.3 #b101 #b102])"
            "   (when (and #true (or)) (guard (e [#t e]) (raise 1)))"))))
+    (files .
+     ,(lambda ()
+        (eval '(import (only (schevana base) string-prefix? string-suffix?
+                             string-split string-contains-ci? list-index)))
+        (eval '(define ui-month-names
+                 '#("Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep"
+                    "Oct" "Nov" "Dec")))
+        (eval '(define (ui-forget! . any) #f))
+        ;; the disk's own order, where two are the same, is no one's to match
+        (eval `(define (directory-list f)
+                 (sort string-ci<? (',directory-list f))))
+        (take-library! "schevana/desktop/file-dialog.sls")
+        ;; what a pick closes and calls is the window's; here it is said
+        (eval '(define (file-dialog-pick! d p) (printf "picked ~a\n" p)))
+        (let ([root (string-append (getenv "PORT") "/tests/files")])
+          (define (browse picks)
+            ((eval 'make-file-dialog) #f #f #f
+             '(("Scheme files" "ss" "sls" "scm") ("All files")) picks #f root
+             '() '() #f "" "" 0 #f '(name . up) #f (cons #f '()) #f))
+          (define (look d)
+            (printf "at ~a:~{ ~a~}\n" ((eval 'file-dialog-folder) d)
+                    (map (eval 'file-dialog-entry-name)
+                         ((eval 'file-dialog-shown) d))))
+          (define (choose! d name)
+            (let ([e (find (lambda (e)
+                             (equal? ((eval 'file-dialog-entry-name) e) name))
+                           ((eval 'file-dialog-entries) d))])
+              ((eval 'file-dialog-selected-set!) d e)
+              ((eval 'file-dialog-name-set!)
+               d (if ((eval 'file-dialog-entry-dir? ) e) "" name))))
+          (for-each
+           (lambda (p)
+             (printf "~a -> ~a; above ~a; in home ~a; not ~a\n" p
+                     ((eval 'file-dialog-clean) p)
+                     ((eval 'file-dialog-above) ((eval 'file-dialog-clean) p))
+                     (map car ((eval 'file-dialog-crumbs)
+                               ((eval 'file-dialog-clean) p) "/home/me"))
+                     (map cdr ((eval 'file-dialog-crumbs)
+                               ((eval 'file-dialog-clean) p) "/"))))
+           '("/" "/a" "/a/b/" "//a//b" "/a/./b/../c" "/../x" "/home/me"
+             "/home/me/code/x" "/home/meg/x" "/a/b/../../.."))
+          (putenv "HOME" "/home/me")
+          (for-each
+           (lambda (folder text)
+             (printf "~a in ~a: ~a\n" text folder
+                     ((eval 'file-dialog-resolve) folder text)))
+           '("/lab" "/lab" "/lab" "/lab" "/lab" "/lab/x" "/lab" "/")
+           '("~" "~/x/../y" "/etc/" "a/b" "../up" "../.." "~a" "z"))
+          (for-each
+           (lambda (n)
+             (printf "~a: ~a\n" n ((eval 'file-dialog-size-label) n)))
+           '(0 1 999 1000 1049 1050 1250 9949 9950 999949 999950 1000000
+             4200000 1234567890 5000000000000 12345678901234567))
+          (for-each
+           (lambda (secs)
+             (printf "~a: ~a\n" secs
+                     ((eval 'file-dialog-date-label) secs 1700005000)))
+           '(1700000000 1700005000 1699950000 1699000000 1672531199 1672531200
+             1709164800 951782400 0))
+          (let ([d (browse 'files)])
+            (look d)
+            (for-each
+             (lambda (key dir)
+               ((eval 'file-dialog-sort-set!) d (cons key dir)) (look d))
+             '(name size size name) '(down up down up))
+            ((eval 'file-dialog-type-set!) d 1) (look d)
+            ((eval 'file-dialog-hidden?-set!) d #t) (look d)
+            ((eval 'file-dialog-filter-set!) d "A") (look d)
+            ((eval 'file-dialog-hidden?-set!) d #f)
+            ((eval 'file-dialog-filter-set!) d "")
+            ((eval 'file-dialog-open!) d)
+            (choose! d "alpha") ((eval 'file-dialog-open!) d) (look d)
+            (choose! d "deep") ((eval 'file-dialog-open!) d) (look d)
+            ((eval 'file-dialog-back!) d) (look d)
+            ((eval 'file-dialog-back!) d) (look d)
+            ((eval 'file-dialog-back!) d) (look d)
+            ((eval 'file-dialog-forward!) d) (look d)
+            ((eval 'file-dialog-up!) d) (look d)
+            ((eval 'file-dialog-forward!) d) (look d)
+            (choose! d "apple.ss") ((eval 'file-dialog-open!) d)
+            ((eval 'file-dialog-name-set!) d "none.ss")
+            ((eval 'file-dialog-open!) d)
+            ((eval 'file-dialog-name-set!) d "alpha/../Beta/b.scm")
+            ((eval 'file-dialog-open!) d)
+            (for-each
+             (lambda (t)
+               (printf "~s:~{ ~a~}\n" t ((eval 'file-dialog-choices) d t)))
+             '("" "a" "al" "alpha/" "alpha/d" "B" "nowhere/" "." "../files/z"))
+            ((eval 'file-dialog-type-set!) d 0)
+            (printf "~{ ~a~}\n" ((eval 'file-dialog-choices) d "")))
+          (for-each
+           (lambda (picks)
+             (let ([d (browse picks)])
+               (printf "~a:" picks)
+               (for-each
+                (lambda (name)
+                  ((eval 'file-dialog-name-set!) d name)
+                  (printf " ~a" (or ((eval 'file-dialog-choice) d) "none")))
+                '("" "alpha" "zed" "nothing"))
+               (newline)))
+           '(files folders any)))))
     (floats .
      ,(lambda ()
         ;; numbers that only +, -, * and / make, which are the same bits

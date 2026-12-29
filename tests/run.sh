@@ -17,7 +17,8 @@ root=$PWD
 out=build
 libs="--lib . --lib lib --lib tests/lib --lib deps/ae3d/src --lib deps/aether-ui --lib deps/ae2d"
 scenarios="prism glass frames bars controls menus boards cards tables edit
-           popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete lispm floats syntax"
+           popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete lispm floats syntax
+           files"
 port=${AETHER_UI_TEST_PORT:-9731}
 failed=0
 mkdir -p $out
@@ -87,9 +88,9 @@ if [ "$1" = --one ]; then
     oracle)
       # a time is written as the clock here has it
       (cd "$(tools/upstream.sh)" &&
-        TZ=UTC scheme --script $root/tests/oracle.ss "$3") \
+        PORT=$root TZ=UTC scheme --script $root/tests/oracle.ss "$3") \
         >$out/$3.schevana 2>&1
-      $out/trace "$3" >$out/$3.port 2>&1
+      TZ=UTC $out/trace "$3" >$out/$3.port 2>&1
       scheme --script tests/compare.ss "$3" $out/$3.schevana \
         $out/$3.port ;;
     unit)

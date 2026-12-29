@@ -1,0 +1,380 @@
+// sch_files: what a file dialog knows, with no window: whole paths, the crumbs
+// of one, a folder's entries as they are listed, where one has been, and what
+// would be picked. From (schevana desktop file-dialog); the oracle holds the
+// two to the same answers.
+//
+//   b = browse("/home/me/code", home, "Scheme files: ss sls | All files: *", "files")
+//   go_to(b, b.home)
+//   for e in shown(b) { ... e.name, size_label(e.size) ... }
+//   path = opened(b)     // on Return: what is picked, or "" if it went on
+
+exports (
+    Listed, FileType, Crumb, Browse, types_of, browse, joined, above, cleaned, resolved, crumbs_of,
+    size_label, date_label, read_folder, listed, shown, go_to, go_back, go_on, go_up,
+    select_path, target, choice_of, opened, completions, sort_by, is_folder
+)
+
+import std.fs
+import std.heap
+import std.os
+import std.string
+import ui.civildate
+import sch_core (*)
+
+// size is -1 for a folder, and for what has none; changed is in seconds, or -1.
+struct Listed { name: string, path: string, is_dir: bool, size: long, changed: long }
+
+// A type of file by the ends of its names; none of them is every file.
+struct FileType { label: string, ends: string[] }
+
+// "Scheme files: ss sls scm | All files: *", as aether-ui has them; "" is all.
+types_of(said: string) -> FileType[] {
+    out = make([]FileType, 0)
+    for one in cut_at(if said == "" { "All files: *" } else { said }, 124) {
+        halves = cut_at(one, 58)
+        ends = make([]string, 0)
+        if halves.len > 1 {
+            for e in cut_at(halves[1], 32) { if string.trim(e) != "*" { ends.push(string.trim(e)) } }
+        }
+        out.push(FileType { label: string.trim(halves[0]), ends: ends })
+    }
+    return out
+}
+
+// What is between one letter and the next of its kind, but for what is empty.
+cut_at(s: string, letter: int) -> string[] {
+    out = make([]string, 0)
+    from = 0
+    n = string.length(s)
+    for (i = 0; i <= n; i++) {
+        if i == n || s[i] == letter {
+            if i > from { out.push(string.substring(s, from, i)) }
+            from = i + 1
+        }
+    }
+    return out
+}
+
+struct Crumb { label: string, path: string }
+
+// ---- paths
+
+joined(folder: string, name: string) -> string { return if folder == "/" { "/${name}" } else { "${folder}/${name}" } }
+
+above(folder: string) -> string {
+    cut = 0
+    for (i = 0; i < string.length(folder); i++) { if folder[i] == 47 { cut = i } }
+    return if cut == 0 { "/" } else { string.substring(folder, 0, cut) }
+}
+
+parts_of(path: string) -> string[] { return cut_at(path, 47) }
+
+but_last(xs: string[]) -> string[] {
+    out = make([]string, 0)
+    for (i = 0; i < xs.len - 1; i++) { out.push(xs[i]) }
+    return out
+}
+
+// A whole path without its . and .. or its empty parts.
+cleaned(path: string) -> string {
+    kept = make([]string, 0)
+    for p in parts_of(path) {
+        if p == "." { continue }
+        if p == ".." {
+            kept = but_last(kept)
+        } else { kept.push(p) }
+    }
+    if kept.len == 0 { return "/" }
+    out = ""
+    for p in kept { out = "${out}/${p}" }
+    return out
+}
+
+// The text as a whole path: ~ is home, and what isn't whole is taken from the
+// folder, which is taken from `here` if it isn't whole either.
+resolved(text: string, folder: string, home: string, here: string) -> string {
+    if text == "~" { return cleaned(home) }
+    if string.starts_with(text, "~/") == 1 { return cleaned("${home}/${string.substring(text, 2, string.length(text))}") }
+    if string.starts_with(text, "/") == 1 { return cleaned(text) }
+    base = if string.starts_with(folder, "/") == 1 { folder } else { joined(here, folder) }
+    return cleaned(joined(base, text))
+}
+
+// The folder from the top down: from Home if it is in it, or from Computer.
+crumbs_of(folder: string, home: string) -> Crumb[] {
+    out = make([]Crumb, 0)
+    in_home = string.length(home) > 1 && (folder == home || string.starts_with(folder, "${home}/") == 1)
+    path = if in_home { home } else { "/" }
+    out.push(Crumb { label: if in_home { "Home" } else { "Computer" }, path: path })
+    rest = if in_home { string.substring(folder, string.length(home), string.length(folder)) } else { folder }
+    for name in parts_of(rest) {
+        path = joined(path, name)
+        out.push(Crumb { label: name, path: path })
+    }
+    return out
+}
+
+// ---- as people read them
+
+// "512 bytes", "4.2 KB", "1.3 MB"
+size_label(n: long) -> string {
+    if n < 1000 { return "${n} bytes" }
+    units = ["KB", "MB", "GB", "TB"]
+    v = n as float
+    at = -1
+    while v >= 1000.0 && at < units.len - 1 {
+        v = v / 1000.0
+        at = at + 1
+    }
+    return "${fixed(round_even(v * 10.0) / 10.0, 1)} ${units[at]}"
+}
+
+const MONTHS[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// "14:05" for today, "Nov 5" for this year and "Nov 5, 2024" for another. Both
+// are seconds as the clock on the wall counts them.
+date_label(secs: long, now: long) -> string {
+    day = secs / 86400
+    today = now / 86400
+    if day == today {
+        left = secs % 86400
+        return "${pad2((left / 3600) as int)}:${pad2((left % 3600 / 60) as int)}"
+    }
+    named = "${MONTHS[civildate.date_month(day as int) - 1]} ${civildate.date_day(day as int)}"
+    if civildate.date_year(day as int) == civildate.date_year(today as int) { return named }
+    return "${named}, ${civildate.date_year(day as int)}"
+}
+
+// ---- a folder
+
+is_folder(path: string) -> bool {
+    st, _kind, why = fs.stat(path, 1)
+    return why == "" && st.kind == fs.STAT_KIND_DIR
+}
+
+// The folder's entries by their names, and whether it could be read.
+read_folder(folder: string) -> (Listed[], bool) {
+    out = make([]Listed, 0)
+    list, why = fs.list_dir(folder)
+    if why != "" || list == null { return out, false }
+    for (i = 0; i < fs.dir_list_count(list); i++) {
+        name = string.copy(fs.dir_list_get(list, i))
+        if name == "." || name == ".." { continue }
+        path = joined(folder, name)
+        st, _kind, no_stat = fs.stat(path, 1)
+        is_dir = no_stat == "" && st.kind == fs.STAT_KIND_DIR
+        let at: long = -1
+        if no_stat == "" { at = st.mtime_ns / 1000000000 }
+        let size: long = -1
+        if no_stat == "" && st.kind == fs.STAT_KIND_FILE { size = st.size }
+        // (the wall's, as date_label has it)
+        if at >= 0 { at = at + os.local_offset(at) }
+        out.push(Listed { name: name, path: path, is_dir: is_dir, size: size, changed: at })
+    }
+    fs.dir_list_free(list)
+    return in_order(out, "name", "up"), true
+}
+
+is_hidden(name: string) -> bool { return string.starts_with(name, ".") == 1 }
+
+has_end(name: string, ends: string[]) -> bool {
+    if ends.len == 0 { return true }
+    for e in ends { if string.ends_with(name, ".${e}") == 1 { return true } }
+    return false
+}
+
+// Whether a comes before b by the key, up.
+is_before(a: Listed, b: Listed, key: string) -> bool {
+    if key == "size" { return lmax(a.size, 0) < lmax(b.size, 0) }
+    if key == "changed" { return lmax(a.changed, 0) < lmax(b.changed, 0) }
+    return string.compare(string.to_lower(a.name), string.to_lower(b.name)) < 0
+}
+
+comes_first(a: Listed, b: Listed, key: string, dir: string) -> bool {
+    if a.is_dir != b.is_dir { return a.is_dir }
+    return if dir == "up" { is_before(a, b, key) } else { is_before(b, a, key) }
+}
+
+// The entries as a list shows them: the folders, then the files of the type,
+// those that have the filter in their names, in order. Two of a size, or of a
+// time, stay as they were: by name.
+listed(entries: Listed[], filter: string, ends: string[], hidden: bool, key: string, dir: string) -> Listed[] {
+    out = make([]Listed, 0)
+    looked_for = string.to_lower(filter)
+    for e in entries {
+        if !hidden && is_hidden(e.name) { continue }
+        if filter != "" && string.contains(string.to_lower(e.name), looked_for) != 1 { continue }
+        if !e.is_dir && !has_end(e.name, ends) { continue }
+        out.push(e)
+    }
+    return in_order(out, key, dir)
+}
+
+in_order(all: Listed[], key: string, dir: string) -> Listed[] {
+    if all.len < 2 { return all }
+    half = all.len / 2
+    left = make([]Listed, 0)
+    right = make([]Listed, 0)
+    for (i = 0; i < all.len; i++) { if i < half { left.push(all[i]) } else { right.push(all[i]) } }
+    a = in_order(left, key, dir)
+    b = in_order(right, key, dir)
+    out = make([]Listed, 0)
+    i = 0
+    j = 0
+    while i < a.len || j < b.len {
+        if j >= b.len || (i < a.len && !comes_first(b[j], a[i], key, dir)) {
+            out.push(a[i])
+            i = i + 1
+        } else {
+            out.push(b[j])
+            j = j + 1
+        }
+    }
+    return out
+}
+
+// ---- going about
+
+struct Browse {
+    home: string
+    here: string        // the program's own folder
+    folder: string
+    back: string[]      // the folders before, the newest last
+    on: string[]        // and those that going back has left
+    selected: string    // the path of the entry that is, or ""
+    name: string        // as it is typed
+    filter: string
+    types: FileType[]
+    type: int
+    hidden: bool
+    key: string
+    dir: string
+    picks: string       // files, folders or any
+    entries: Listed[]    // the folder's, as it was last read
+    readable: bool
+}
+
+browse(folder: string, home: string, types: string, picks: string) -> *Browse {
+    b = heap.new(Browse)
+    b.home = home
+    b.here = os.getcwd()
+    at = resolved(folder, b.here, home, b.here)
+    b.back = make([]string, 0)
+    b.on = make([]string, 0)
+    b.name = ""
+    b.types = types_of(types)
+    b.key = "name"
+    b.dir = "up"
+    b.picks = picks
+    show_folder(b, if is_folder(at) { at } else { home })
+    return b
+}
+
+show_folder(b: *Browse, folder: string) {
+    b.folder = folder
+    b.selected = ""
+    b.filter = ""
+    b.entries, b.readable = read_folder(folder)
+}
+
+go_to(b: *Browse, folder: string) {
+    if folder == b.folder { return }
+    b.back.push(b.folder)
+    b.on = make([]string, 0)
+    show_folder(b, folder)
+}
+
+go_back(b: *Browse) {
+    if b.back.len == 0 { return }
+    b.on.push(b.folder)
+    folder = b.back[b.back.len - 1]
+    b.back = but_last(b.back)
+    show_folder(b, folder)
+}
+
+go_on(b: *Browse) {
+    if b.on.len == 0 { return }
+    b.back.push(b.folder)
+    folder = b.on[b.on.len - 1]
+    b.on = but_last(b.on)
+    show_folder(b, folder)
+}
+
+go_up(b: *Browse) { go_to(b, above(b.folder)) }
+
+shown(b: *Browse) -> Listed[] { return listed(b.entries, b.filter, b.types[b.type].ends, b.hidden, b.key, b.dir) }
+
+// The heading of a column pressed: by it, and the other way if it was already.
+sort_by(b: *Browse, key: string) {
+    b.dir = if b.key == key && b.dir == "up" { "down" } else { "up" }
+    b.key = key
+}
+
+// Chooses an entry of the list; a file's name is then the one typed.
+select_path(b: *Browse, path: string) {
+    for e in b.entries {
+        if e.path == path {
+            b.selected = path
+            b.name = if e.is_dir { "" } else { e.name }
+        }
+    }
+}
+
+// What the name typed names, or else what is selected, or "".
+target(b: *Browse) -> string { return if b.name != "" { resolved(b.name, b.folder, b.home, b.here) } else { b.selected } }
+
+// What the action would pick, or "": what is named or selected, if it is there
+// and of the kind picked, or the folder shown if none is and one may be.
+choice_of(b: *Browse) -> string {
+    p = target(b)
+    if p == "" { return if b.picks != "files" { b.folder } else { "" } }
+    if is_folder(p) { return if b.picks != "files" { p } else { "" } }
+    return if b.picks != "folders" && fs.exists(p) == 1 { p } else { "" }
+}
+
+// Return, or a double click: goes into the folder that is named or selected,
+// and gives what is picked otherwise, or "".
+opened(b: *Browse) -> string {
+    p = target(b)
+    if p != "" && is_folder(p) {
+        b.name = ""
+        go_to(b, p)
+        return ""
+    }
+    return choice_of(b)
+}
+
+// What the name typed may go on as: the folder's entries that begin with its
+// last part, the folders first and with a / after them.
+completions(b: *Browse, typed: string) -> string[] {
+    cut = 0
+    for (i = 0; i < string.length(typed); i++) { if typed[i] == 47 { cut = i + 1 } }
+    before = string.substring(typed, 0, cut)
+    part = string.substring(typed, cut, string.length(typed))
+    entries, _ok = read_folder(if cut == 0 { b.folder } else { resolved(before, b.folder, b.home, b.here) })
+    out = make([]string, 0)
+    files = make([]string, 0)
+    for e in by_letters(entries) {
+        if string.starts_with(e.name, part) != 1 || is_hidden(e.name) { continue }
+        if e.is_dir { out.push("${before}${e.name}/") } else if has_end(e.name, b.types[b.type].ends) {
+            files.push("${before}${e.name}")
+        }
+    }
+    for f in files { out.push(f) }
+    return out
+}
+
+// In the order of their letters' numbers, capitals first.
+by_letters(entries: Listed[]) -> Listed[] {
+    out = make([]Listed, 0)
+    for e in entries {
+        at = out.len
+        out.push(e)
+        while at > 0 && string.compare(e.name, out[at - 1].name) < 0 {
+            out[at] = out[at - 1]
+            at = at - 1
+        }
+        out[at] = e
+    }
+    return out
+}
