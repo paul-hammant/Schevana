@@ -1,15 +1,43 @@
 // sch_guard: runs a window's code so that a failure in it is that window's and
 // not the program's, as Schevana's safe-call does. What fails is a panic: a bad
-// index, `x!` of none, a call through an empty closure, a panic of its own. (A
-// read through a null pointer is no panic, and ends the program still; and one
-// that never ends is not stopped.)
+// index, `x!` of none, a call through an empty closure, a panic of its own, or a
+// loop that never ends. (A read through a null pointer is no panic, and ends the
+// program still; and so does a call of itself without end.)
+//
+// A loop says every 10,000 times around that it goes on (tools/loops.sh has the
+// compiler write that), and one of a window's code that has had the processor
+// for longer than a handler may (time_limit) ends there, by a panic.
 //
 // The desktop says what is done with a failure (when_wrong). A window that has
 // failed runs nothing more until it is let (start_again).
 
-exports (run_as, running, when_wrong, is_stopped, start_again, quietly)
+exports (run_as, running, when_wrong, is_stopped, start_again, quietly, time_limit)
 
 import std.string
+import sch_core (lmax)
+
+@cflags("-Dsched_yield=loop_goes_on")
+@source("thread_time.c")
+// The time that this thread has had the processor, in ms: what waits, for a
+// slow disk or while the machine is busy, isn't what never ends.
+extern sch_thread_ms() -> long
+extern sch_thread_guarded(now: int) -> int
+
+var limit: long = 2000
+// How long a handler may take, in ms of the processor's.
+time_limit(ms: int) { limit = ms }
+
+// When the code that runs has had its time, or 0 for what has no limit. It is of
+// the window's thread: a flock's and the vats' have loops too.
+var until: long = 0
+
+@c_callback("loop_goes_on") loop_goes_on() -> int {
+    if until != 0 && sch_thread_guarded(0) != 0 && sch_thread_ms() >= until {
+        until = 0
+        panic("exceeded its time budget (infinite loop?)")
+    }
+    return 0
+}
 
 // Whose code is running, a window's, or null for the desktop's own.
 var now_running: ptr = null
@@ -49,6 +77,12 @@ run_as(who: @keep ptr, kind: string, does: fn) -> bool {
     if who != null && is_stopped(who) { return false }
     was = now_running
     now_running = who
+    // (what runs inside of another's code takes none of its time)
+    let left: long = 0
+    if until != 0 { left = lmax(1, until - sch_thread_ms()) }
+    _g = sch_thread_guarded(1)
+    until = 0
+    if who != null { until = sch_thread_ms() + limit }
     why = ""
     failed = false
     try {
@@ -58,6 +92,8 @@ run_as(who: @keep ptr, kind: string, does: fn) -> bool {
         why = string.copy(reason)
     }
     now_running = was
+    until = 0
+    if left != 0 { until = sch_thread_ms() + left }
     if !failed { return true }
     if who != null { stopped.push(who) }
     // (what is done about it is the desktop's, and may be asked for from

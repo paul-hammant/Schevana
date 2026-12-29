@@ -17,6 +17,12 @@ fails(at: int) -> int {
     return xs[at]
 }
 
+round_and_round(n: int) -> int {
+    x = n
+    while x >= 0 { x = (x * 7 + 1) % 1000003 }
+    return x
+}
+
 main() {
     desktop("Trouble", 1200, 800) {
         app("Counts", 300, 200) callback |p: *Pane| {
@@ -73,6 +79,23 @@ main() {
             content(p) {
                 surface() callback |w: float, h: float| { fill_box(0.0, 0.0, w, h, ink("bg-2")) }
                 on_closed() callback { _n = fails(5) }
+            }
+        }
+        app("Endless", 300, 200) callback |p: *Pane| {
+            t = heap.new(Tally)
+            content(p) {
+                surface() callback |w: float, h: float| {
+                    fill_box(0.0, 0.0, w, h, ink("bg-2"))
+                    if t.bad {
+                        t.bad = false
+                        t.n = round_and_round(1)
+                    }
+                }
+                on_keys() callback |k: string| {
+                    if k == "l" { t.n = round_and_round(1) }
+                    t.bad = k == "d"
+                    repaint(p)
+                }
             }
         }
         starts("Counts", 860, 60)

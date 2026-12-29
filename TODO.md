@@ -6,8 +6,6 @@ good is in [CHECK.md](CHECK.md#what-differs-from-schevana).
 
 ## To finish the port
 
-- [ ] **A handler that never ends** holds up the desktop. Schevana stops one that
-  takes too long.
 - [ ] **Drop-down lists** chosen from by letting go of the press that opened
   them, in the styles whose menus are.
 - [ ] **Pipeline**: its loupe, its shots that pop out, and the atlas of glyphs.

@@ -13,6 +13,7 @@
 
 cd "$(dirname "$0")/.." || exit 2
 tools/deps.sh || exit 2
+PATH="$(tools/loops.sh):$PATH" || exit 2
 root=$PWD
 out=build
 libs="--lib . --lib lib --lib tests/lib --lib deps/ae3d/src --lib deps/aether-ui --lib deps/ae2d"

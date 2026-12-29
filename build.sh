@@ -13,7 +13,7 @@ driver=
 [ "$1" = --driver ] && { out=build/driven; driver=-DAETHER_UI_WITH_DRIVER; }
 tools/deps.sh || exit 1
 mkdir -p build
-command -v ae >/dev/null || { echo "Aether's ae isn't on the path" >&2; exit 1; }
+PATH="$(tools/loops.sh):$PATH" || exit 1
 ae build schevana.ae --lib . --lib lib --lib deps/ae3d/src --lib deps/aether-ui \
   --lib deps/ae2d $driver \
   --units=auto -o $out >$out.log 2>&1 || { cat $out.log; exit 1; }

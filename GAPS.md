@@ -16,6 +16,14 @@ is taken out: the history of this file has it.
   `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
   can't be quoted as it stands.
 
+- **A program can't give its own code a deadline.** A library's loops look
+  whether their call has had its time, and end it by a panic if so
+  (docs/emit-lib.md); a program's don't. `aetherc --preempt` has each loop call
+  `sched_yield` every 10,000 times around, but `ae build` can't be told to.
+  So `tools/loops.sh` puts a compiler in between that is, and `sch_guard` has
+  that call come to it (`-Dsched_yield=`). It counts in one variable for all
+  threads, which costs a paint on four of them a fifth of its time.
+
 - **`ae add` takes a tag, and not a commit.** `ae add
   github.com/aether-lang-dev/aether-ui@d5fc06929d601e62e9327ce7ceaf5b5f9b1b69fd`
   asks the forge for a tag of that name, and is told 404. aether-ui, ae2d and

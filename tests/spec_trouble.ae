@@ -80,6 +80,20 @@ main() {
             spec.assert_eq(wrong(), 0, "and it takes keys again")
             shut("Keys")
         }
+        spec.it("may be a loop that never ends, which is stopped") callback {
+            launch(["e", "n", "d", "l"])
+            press("l")
+            sleep(2600)
+            spec.assert_true(named_like("in its 'key handler: exceeded its time budget") != 0, "at a key")
+            spec.assert_true(counts(), "and the other goes on")
+            middle(wrong())
+            press("d")
+            sleep(2600)
+            spec.assert_true(named_like("in its 'draw handler: exceeded its time budget") != 0, "as it draws")
+            middle(wrong())
+            spec.assert_eq(wrong(), 0, "and tried again it is well")
+            shut("Endless")
+        }
         spec.it("may be as it opens, and then it is opened anew") callback {
             launch(["o", "p", "e", "n", "s"])
             settle()

@@ -80,11 +80,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   it shows what went wrong last, and evaluates among the variables of any
   procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
-  between frames; but a window's own handlers are Aether's, with no watchdog to
-  stop one that loops. `sch_lisp` evaluates with a machine that keeps its own
-  stack, so a process is no thread: it is stopped between any two steps. A
-  thread's environment has an actor, which does a slice of a form for each
-  message it sends itself.
+  between frames. `sch_lisp` evaluates with a machine that keeps its own stack,
+  so a process is no thread: it is stopped between any two steps. A thread's
+  environment has an actor, which does a slice of a form for each message it
+  sends itself.
 - The paints of Rings, Prism Relay and Boids 3D run on the GPU, and so does a
   step of the flock, as a pixel shader whose picture is the next flock. Each
   bird's place on the screen and the birds of each tile are worked out on the
@@ -117,9 +116,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   compiled program has none to load.
 - A window whose code fails says so in place of its content, and a press has it
   try again, as Schevana's do; one that failed as it opened is opened anew. What
-  is caught is a panic: a bad index, a missing value, a call of nothing. A read
-  through a null pointer still ends the program, and a handler that never ends
-  holds up the desktop, where Schevana stops one that takes too long.
+  is caught is a panic: a bad index, a missing value, a call of nothing, and a
+  loop that has had the processor for two seconds, where Schevana gives a
+  handler a tenth of one. A read through a null pointer still ends the program,
+  and so does a call of itself without end.
 - Four of the backlog's tasks, whose descriptions Schevana reads from files,
   are left out.
 

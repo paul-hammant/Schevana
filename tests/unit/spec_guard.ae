@@ -1,9 +1,22 @@
 // spec_guard: a window's code that fails, and what goes on.
+import std.os
 import std.spec
 import std.heap
 import sch_guard (*)
 
 struct Log { ones: bool, says: string, runs: int }
+
+round_and_round(n: int) -> int {
+    x = n
+    while x >= 0 { x = (x * 7 + 1) % 1000003 }
+    return x
+}
+for_a_while(ms: int) -> int {
+    until = os.now_monotonic_ms() + ms
+    n = 0
+    while os.now_monotonic_ms() < until { n = n + 1 }
+    return n
+}
 
 main() {
     fw = spec.init()
@@ -48,6 +61,30 @@ main() {
             spec.assert_true(ran && log.runs == 1, "the outer one goes on as itself")
             spec.assert_true(is_stopped(one) && !is_stopped(two), "and only the inner has failed")
             start_again(one)
+        }
+    }
+    spec.describe(fw, "a loop that never ends") {
+        spec.it("is stopped once it has had its time, and is a failure") callback {
+            time_limit(60)
+            log.says = ""
+            spec.assert_true(!run_as(one, "key", || { log.runs = round_and_round(1) }), "it didn't get to its end")
+            spec.assert_str_eq(log.says, "key: exceeded its time budget (infinite loop?)", "as is said")
+            start_again(one)
+        }
+        spec.it("takes none of the time of what it runs inside of") callback {
+            time_limit(400)
+            ran = run_as(two, "press", || {
+                time_limit(60)
+                _r = run_as(one, "draw", || { log.runs = round_and_round(1) })
+                log.runs = for_a_while(30)
+            })
+            spec.assert_true(ran && is_stopped(one), "only the inner one is stopped")
+            start_again(one)
+        }
+        spec.it("may take longer in the desktop's own code") callback {
+            time_limit(20)
+            spec.assert_true(run_as(null, "timer", || { log.runs = for_a_while(60) }), "that has no limit")
+            time_limit(2000)
         }
     }
     spec.describe(fw, "a window's code, as the window is taken away") {
