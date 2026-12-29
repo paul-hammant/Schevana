@@ -8,10 +8,11 @@
 //       gpu_draw(v)                        // once, or each frame
 //   }
 //
-// It is drawn with OpenGL (sch_gl) or with Vulkan (sch_vk), as schevana's --gpu
-// or SCHEVANA_GPU says: opengl, which it is if nothing is said, vulkan, or off,
-// for a GPU that draws them wrong. vulkan-copied is Vulkan with every frame
-// copied, to see what sharing them saves. Where there is no Vulkan it is OpenGL.
+// It is drawn with OpenGL (sch_gl), or in a panel with Vulkan, or Metal on
+// macOS (sch_panel), as schevana's --gpu or SCHEVANA_GPU says: opengl, which it
+// is if nothing is said, vulkan, or off, for a GPU that draws them wrong.
+// vulkan-copied is Vulkan with every frame copied, to see what sharing them
+// saves. Where there is no Vulkan it is OpenGL.
 //
 // A list that the shader reads is a Floats that it captures; gpu_buffer gives
 // it what it holds now.
@@ -29,12 +30,12 @@ import ae3d.gpu
 import ae3d.gpu (GpuShader)
 import ae3d.shaderlib (Floats)
 import sch_gl (*)
-import sch_vk (*)
+import sch_panel (*)
 
 struct GpuView {
     shader: *GpuShader
     gl: *GlPaint        // one of these two
-    vk: *VkPaint
+    pn: *PanelPaint
     with_it: ptr[]      // the passes that run while it is drawn
     before: fn
     has_before: bool
@@ -70,7 +71,7 @@ way() -> string {
         env = os.getenv("SCHEVANA_GPU")
         chosen = gpu_said("", if env == null { "" } else { env })
     }
-    if chosen != "off" && chosen != "opengl" && !vk_here() { chosen = "opengl" }
+    if chosen != "off" && chosen != "opengl" && !pn_here() { chosen = "opengl" }
     return chosen
 }
 
@@ -80,13 +81,10 @@ gpu_here() -> bool {
 }
 
 // How a view is drawn, for people to read.
-gpu_how(v: *GpuView) -> string {
-    if v.vk == null { return "OpenGL" }
-    return if vk_shared(v.vk) { "Vulkan, its frames shared" } else { "Vulkan, its frames copied" }
-}
+gpu_how(v: *GpuView) -> string { return if v.pn != null { pn_how(v.pn) } else { "OpenGL" } }
 
 // The shader's text, as the GPU has it.
-gpu_source(v: *GpuView) -> string { return if v.vk != null { vk_source(v.shader) } else { gl_source(v.shader) } }
+gpu_source(v: *GpuView) -> string { return if v.pn != null { pn_source(v.shader) } else { gl_source(v.shader) } }
 
 // ---- a pass: a shader whose pixels are numbers to have back, not to see
 
@@ -104,7 +102,7 @@ gpu_pass(shader: @keep *GpuShader) -> *GpuView {
     v.with_it = make([]ptr, 0)
     w = way()
     if w == "vulkan" || w == "vulkan-copied" {
-        v.vk = vk_open(shader, w == "vulkan-copied")
+        v.pn = pn_open(shader, w == "vulkan-copied")
     } else {
         v.gl = gl_open(shader)
     }
@@ -116,7 +114,7 @@ gpu_pass(shader: @keep *GpuShader) -> *GpuView {
 // same one, as OpenGL is that view's then. False, and gpu_failed says why, when
 // it can't.
 pass_run(v: *GpuView, w: int, h: int, out: ptr) -> bool {
-    good = if v.vk != null { vk_run(v.vk, w, h, out) } else { gl_run(v.gl, w, h, out) }
+    good = if v.pn != null { pn_run(v.pn, w, h, out) } else { gl_run(v.gl, w, h, out) }
     if good { passes = passes + 1 }
     return good
 }
@@ -141,19 +139,19 @@ gpu_view(_ctx: ptr, shader: @keep *GpuShader) -> *GpuView {
             call(before)
         }
     }
-    if v.vk != null { vk_view(_ctx, v.vk, sized, ready) } else { gl_view(_ctx, v.gl, sized, ready) }
+    if v.pn != null { pn_view(_ctx, v.pn, sized, ready) } else { gl_view(_ctx, v.gl, sized, ready) }
     return v
 }
 
 // Gives back what it has on the GPU, and what its passes have, just before its
 // widget is taken away. It is not drawn again.
 gpu_close(v: *GpuView) {
-    if v.vk != null { vk_close(v.vk) } else { gl_close(v.gl) }
+    if v.pn != null { pn_close(v.pn) } else { gl_close(v.gl) }
     gpu.shader_free(v.shader)
     v.shader = null
     for q in v.with_it {
         p = q as *GpuView
-        if p.vk != null { vk_close(p.vk) }
+        if p.pn != null { pn_close(p.pn) }
         gpu.shader_free(p.shader)
         p.shader = null
     }
@@ -167,14 +165,14 @@ before_each(v: *GpuView, cb: @keep fn) {
 
 // What a buffer that the shader reads holds from now on. The block is read when
 // the view is next drawn, and may be again, so it stays the program's to keep.
-gpu_buffer(v: *GpuView, name: string, held: @keep Floats) { if v.vk != null { vk_give(v.vk, name, held) } else { gl_give(v.gl, name, held) } }
+gpu_buffer(v: *GpuView, name: string, held: @keep Floats) { if v.pn != null { pn_give(v.pn, name, held) } else { gl_give(v.gl, name, held) } }
 
-gpu_draw(v: *GpuView) { if v.vk != null { vk_draw(v.vk) } else { gl_draw(v.gl) } }
+gpu_draw(v: *GpuView) { if v.pn != null { pn_draw(v.pn) } else { gl_draw(v.gl) } }
 gpu_size(v: *GpuView) -> (int, int) { return (v.w, v.h) }
-gpu_widget(v: *GpuView) -> Widget { return if v.vk != null { vk_widget(v.vk) } else { gl_widget(v.gl) } }
+gpu_widget(v: *GpuView) -> Widget { return if v.pn != null { pn_widget(v.pn) } else { gl_widget(v.gl) } }
 // What went wrong, or "".
-gpu_failed(v: *GpuView) -> string { return if v.vk != null { vk_failed(v.vk) } else { gl_failed(v.gl) } }
+gpu_failed(v: *GpuView) -> string { return if v.pn != null { pn_failed(v.pn) } else { gl_failed(v.gl) } }
 // How many times it has been drawn.
-gpu_drawn(v: *GpuView) -> int { return if v.vk != null { vk_drawn(v.vk) } else { gl_drawn(v.gl) } }
+gpu_drawn(v: *GpuView) -> int { return if v.pn != null { pn_drawn(v.pn) } else { gl_drawn(v.gl) } }
 // A pixel of it, 0xRRGGBB.
-gpu_pixel(v: *GpuView, x: int, y: int) -> int { return if v.vk != null { vk_pixel(v.vk, x, y) } else { gl_pixel(v.gl, x, y) } }
+gpu_pixel(v: *GpuView, x: int, y: int) -> int { return if v.pn != null { pn_pixel(v.pn, x, y) } else { gl_pixel(v.gl, x, y) } }

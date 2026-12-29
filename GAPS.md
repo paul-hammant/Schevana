@@ -1,7 +1,7 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself on
-2026-12-28: Aether's with 0.1040.0, and ae3d's at `9e68cd6`. What aether-ui lacks was looked for in its API
+2026-12-28: Aether's with 0.1040.0, and ae3d's at `f3a22ae`. What aether-ui lacks was looked for in its API
 at `d5fc069`. What has been fixed is taken out: the history of this file has it.
 
 ## Aether: bugs
@@ -70,8 +70,6 @@ what the GPU draws is what the same functions compute here, to one part in 255.
 - **A list of ints can't be read on OpenGL**, and is refused with an error that
   says so. A texture of ints (`isampler2D`) would hold one. `sch_shade` sends an
   int as two floats.
-- **A program that imports `ae3d.quotegen` needs GLFW to link**, though it opens
-  no window: the generator of a paint's SPIR-V does, so `tools/paints.sh` does.
 - **A paint has to be named to be drawn by Vulkan.** Its SPIR-V is made at the
-  program's build, so `sch_vk` finds it by the shader's name, and a paint that
+  program's build, so `sch_panel` finds it by the shader's name, and a paint that
   `tools/paints.ae` doesn't name can't be drawn. OpenGL takes any.

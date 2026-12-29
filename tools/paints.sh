@@ -6,7 +6,7 @@
 #
 # It takes a checkout of ae3d (https://github.com/aether-lang-dev/ae3d), at the
 # commit that vendor/README.md names, as the generator there stands on more of
-# the engine than is vendored; and glslangValidator and GLFW, which that needs.
+# the engine than is vendored; and glslangValidator.
 cd "$(dirname "$0")/.." || exit 1
 [ -d "$1/src/ae3d/quotegen" ] || { sed -n '2,9p' "$0" >&2; exit 2; }
 mkdir -p build

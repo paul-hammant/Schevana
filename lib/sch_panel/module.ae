@@ -1,0 +1,105 @@
+// sch_panel: a paint of sch_gpu's without OpenGL, in ae3dui's panel: by Vulkan on
+// GTK 4 and on Windows, and by Metal on macOS. How a frame gets to the screen is
+// the panel's to know: shared with GTK where the GPU can, and else copied.
+//
+// Vulkan compiles no shader text, so each paint has its SPIR-V in paints_spirv,
+// which tools/paints.sh writes. One whose shader has changed since is refused.
+
+exports (PanelPaint, pn_here, pn_open, pn_view, pn_run, pn_give, pn_draw, pn_failed, pn_drawn, pn_close, pn_widget, pn_pixel, pn_source, pn_how,
+         spirv_of)
+
+import std.heap
+import std.mem
+import std.os
+import ui (Widget)
+import ae3d.gpu
+import ae3d.gpu (GpuShader, QuotedSpirv)
+import ae3d.shaderlib (Floats)
+import ae3dui.panel
+import ae3dui.panel (Panel, PanelPass)
+import paints_spirv
+
+extern malloc(size: int) -> ptr
+extern free(p: ptr)
+
+struct PanelPaint {
+    panel: *Panel       // null for a pass
+    pass: *PanelPass
+    failed: string
+    drawn: int          // how many frames
+}
+
+pn_here() -> bool { return panel.available() }
+
+// A paint's SPIR-V, by its shader's name; null for one that has none.
+spirv_of(shader: *GpuShader) -> *QuotedSpirv {
+    return match gpu.shader_name(shader) {
+        "rings" -> paints_spirv.rings()
+        "glass" -> paints_spirv.glass()
+        "evening" -> paints_spirv.evening()
+        "steering" -> paints_spirv.steering()
+        _ -> null
+    }
+}
+
+// copying: each frame is copied, though it might be shared.
+pn_open(shader: @keep *GpuShader, copying: bool) -> *PanelPaint {
+    // (the panel has no call for it)
+    if copying { _s = os.setenv("AE3D_PANEL_COPY", "1") }
+    v = heap.new(PanelPaint)
+    v.failed = ""
+    code = spirv_of(shader)
+    v.pass = panel.pass_new(shader, code)
+    if code == null { v.failed = "${gpu.shader_name(shader)} has no SPIR-V: tools/paints.ae doesn't name it" }
+    return v
+}
+
+// Puts it in a panel: sized(w, h) hears its size before each frame, in the
+// screen's own pixels, and ready() that it is about to be drawn.
+pn_view(_ctx: ptr, v: *PanelPaint, sized: @keep fn, ready: @keep fn) {
+    v.panel = panel.open(_ctx, 64, 64)
+    if v.panel == null {
+        v.failed = panel.last_error()
+        return
+    }
+    panel.on_draw(v.panel) callback |w: int, h: int| {
+        call(sized, w, h)
+        call(ready)
+        if panel.show(v.panel, v.pass) { v.drawn = v.drawn + 1 }
+    }
+    panel.on_failed(v.panel) callback |why: string| { v.failed = why }
+}
+
+// Asks for a frame, the display's next, however often it is asked.
+pn_draw(v: *PanelPaint) { if v.panel != null { panel.redraw(v.panel) } }
+
+// Gives back all that it has on the GPU.
+pn_close(v: *PanelPaint) {
+    v.failed = "it is closed"
+    if v.panel != null { panel.close(v.panel) }
+    v.panel = null
+    if v.pass != null { panel.pass_free(v.pass) }
+    v.pass = null
+}
+
+pn_run(v: *PanelPaint, w: int, h: int, out: ptr) -> bool { return v.pass != null && panel.pass_run(v.pass, w, h, out) }
+pn_give(v: *PanelPaint, name: string, held: @keep Floats) { if v.pass != null { _set = panel.pass_set_floats(v.pass, name, held) } }
+pn_failed(v: *PanelPaint) -> string { return if v.failed != "" { v.failed } else { panel.pass_error(v.pass) } }
+pn_drawn(v: *PanelPaint) -> int { return v.drawn }
+pn_widget(v: *PanelPaint) -> Widget { return panel.widget(v.panel) }
+// "Vulkan, frames shared", say, or "Metal".
+pn_how(v: *PanelPaint) -> string { return panel.how(v.panel) }
+// A pixel of the frame last drawn, 0xRRGGBB. (It copies the frame for each: a
+// test's.)
+pn_pixel(v: *PanelPaint, x: int, y: int) -> int {
+    w = panel.width(v.panel)
+    out = malloc(4 * w * panel.height(v.panel))
+    rgb = -1
+    if panel.pixels(v.panel, out) {
+        at = 4 * (y * w + x)
+        rgb = (mem.get_byte(out, at) << 16) | (mem.get_byte(out, at + 1) << 8) | mem.get_byte(out, at + 2)
+    }
+    free(out)
+    return rgb
+}
+pn_source(shader: *GpuShader) -> string { return gpu.emit_glsl(shader, gpu.VULKAN) }
