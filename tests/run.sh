@@ -13,9 +13,10 @@
 # build.
 
 cd "$(dirname "$0")/.." || exit 2
+tools/deps.sh || exit 2
 root=$PWD
 out=build
-libs="--lib . --lib lib --lib tests/lib --lib vendor/ae3d/src --lib vendor/aether-ui --lib vendor/ae2d"
+libs="--lib . --lib lib --lib tests/lib --lib deps/ae3d/src --lib deps/aether-ui --lib deps/ae2d"
 scenarios="prism glass frames bars controls menus boards cards tables edit
            popups charts hues rings boids3d rules springies boids life fireflies clock palettes complete lispm floats syntax"
 port=${AETHER_UI_TEST_PORT:-9731}
@@ -123,7 +124,7 @@ if [ "$1" = --one ]; then
       log=$out/spec_$name.log
       SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock \
       AETHER_UI_TEST_PORT=$port ae run tests/spec_$name.ae \
-        --lib vendor/aether-ui/tests/lib --lib tests/lib >"$log" 2>&1
+        --lib deps/aether-ui/tests/lib --lib tests/lib >"$log" 2>&1
       ended=$?
       echo "$name: $(grep -E 'passing|failing' "$log" | tr -s ' \n' ' ')"
       kill "$(cat $out/pid_$name)"

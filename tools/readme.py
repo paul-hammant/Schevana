@@ -116,7 +116,7 @@ def with_table():
 
 
 def pages():
-    out = [f for f in os.listdir(ROOT) if f.endswith(".md")] + ["vendor/README.md"]
+    out = [f for f in os.listdir(ROOT) if f.endswith(".md")]
     return sorted(out) + sorted(a[0] + "/README.md" for a in APPS)
 
 

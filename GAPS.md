@@ -16,6 +16,16 @@ is taken out: the history of this file has it.
   `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
   can't be quoted as it stands.
 
+- **`ae add` takes a tag, and not a commit.** `ae add
+  github.com/aether-lang-dev/aether-ui@d5fc06929d601e62e9327ce7ceaf5b5f9b1b69fd`
+  asks the forge for a tag of that name, and is told 404. aether-ui, ae2d and
+  ae3d have no tags, so `tools/deps.sh` fetches them with git.
+
+- **A dependency's own `[patch]` holds for whoever depends on it.** aether-ui's
+  and ae3d's say that ae2d is in `deps/ae2d`, their submodule, which a forge's
+  archive leaves empty. A project that names ae2d as well is refused: it
+  "resolves to two places". (Tried with a mirror that gave them tags.)
+
 ## aether-ui: missing
 
 - A canvas has an accessible name but no text or caret to tell of, so a drawn

@@ -107,7 +107,11 @@ It needs:
 - [Aether](https://github.com/aether-lang-dev/aether) 0.1045.0 or later, with
   its `ae` on the path. With an older one, a window whose code fails can take the
   program with it.
-- GTK 4 on Linux, as [aether-ui's README](vendor/aether-ui/README.md) says.
+- git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
+  at the commits that [`tools/deps.sh`](tools/deps.sh) names.
+- GTK 4 on Linux, as
+  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/d5fc06929d601e62e9327ce7ceaf5b5f9b1b69fd/README.md)
+  says.
   Nothing else has been tried yet.
 
 F1 opens the launcher, F11 fills the screen, and F12 saves a picture of it in
@@ -160,7 +164,7 @@ build/schevana --app Tasks
 | [`lib/`](lib/) | what they stand on: the desktop, the window manager, the kit, the styles, a small Scheme ([what is in it](TRANSLATOR.md#what-is-written-by-hand)) |
 | [`tools/`](tools/) | the translator, Schevana's own tree, the pictures and these pages' checks |
 | [`tests/`](tests/) | the oracle, the unit specs and the desktop's |
-| [`vendor/`](vendor/README.md) | Aether, aether-ui, ae2d and a part of ae3d, each at a commit of its upstream |
+| [`tools/deps.sh`](tools/deps.sh) | Fetches aether-ui, ae2d and ae3d, each at a commit of its upstream |
 | [TRANSLATOR.md](TRANSLATOR.md) | how the Scheme is translated, and how to add to it |
 | [CHECK.md](CHECK.md) | how it is checked, what that doesn't cover, and what differs from Schevana |
 | [GAPS.md](GAPS.md) | what is still open in Aether and aether-ui |

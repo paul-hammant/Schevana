@@ -176,15 +176,12 @@ GNOME 48; the OKLab conversion is Björn Ottosson's published one.
 
 ## Aether, aether-ui and ae3d
 
-It is built with [Aether](https://github.com/aether-lang-dev/aether) (MIT).
-`vendor/aether-ui` is the source of
-[aether-ui](https://github.com/aether-lang-dev/aether-ui) (MIT), with the
-notices it carries; [vendor/README.md](vendor/README.md) says at which commit. What `tools/aether.ss` translates keeps the credits of what it comes
-from, above. The bitmap fonts in `lib/` (`font_cadr`, `font_genera`,
-`font_interlisp`, `font_open_look`, `font_5x5`) carry the notices of the files
-they are made from.
-
-`vendor/ae3d` is eleven modules of [ae3d](https://github.com/aether-lang-dev/ae3d)
-(MIT), with its `LICENSE` and `NOTICE`. `vendor/ae2d` is the package of
-[ae2d](https://github.com/aether-lang-dev/ae2d) (MIT), with its `LICENSE` and
-`THIRD_PARTY_LICENSES.md`.
+It is built with [Aether](https://github.com/aether-lang-dev/aether),
+[aether-ui](https://github.com/aether-lang-dev/aether-ui),
+[ae2d](https://github.com/aether-lang-dev/ae2d) and
+[ae3d](https://github.com/aether-lang-dev/ae3d), all MIT, with the notices that
+each carries. None of their source is here: [tools/deps.sh](tools/deps.sh)
+fetches it, at the commits it names. What `tools/aether.ss` translates keeps
+the credits of what it comes from, above. The bitmap fonts in `lib/`
+(`font_cadr`, `font_genera`, `font_interlisp`, `font_open_look`, `font_5x5`)
+carry the notices of the files they are made from.

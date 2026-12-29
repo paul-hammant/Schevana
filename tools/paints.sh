@@ -2,15 +2,13 @@
 # Writes lib/paints_spirv, the paints' shaders as Vulkan takes them. Run it when
 # one of them has changed: until then Vulkan refuses it, and spec_gpu_way fails.
 #
-#   tools/paints.sh ../ae3d
+#   tools/paints.sh
 #
-# It takes a checkout of ae3d (https://github.com/aether-lang-dev/ae3d), at the
-# commit that vendor/README.md names, as the generator there stands on more of
-# the engine than is vendored; and glslangValidator.
+# It needs ae and glslangValidator on the path.
 cd "$(dirname "$0")/.." || exit 1
-[ -d "$1/src/ae3d/quotegen" ] || { sed -n '2,9p' "$0" >&2; exit 2; }
+tools/deps.sh || exit 1
 mkdir -p build
-ae build tools/paints.ae --lib . --lib lib --lib "$1/src" --lib vendor/aether-ui \
-  --lib vendor/ae2d --units=auto -o build/paints >build/paints.log 2>&1 ||
+ae build tools/paints.ae --lib . --lib lib --lib deps/ae3d/src --lib deps/aether-ui \
+  --lib deps/ae2d --units=auto -o build/paints >build/paints.log 2>&1 ||
   { cat build/paints.log; exit 1; }
 build/paints

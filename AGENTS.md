@@ -14,8 +14,9 @@
   program shows.
 - Nothing of Schevana's own tree is committed here, and nothing of ours to the
   `upstream` branch.
-- A vendored tree comes in untouched, as a commit of its own. A change to one
-  is another commit, fit to send upstream.
+- What the port is built with is fetched, at the commits that `tools/deps.sh`
+  names, and never changed in `deps/`: a change to it is made upstream, and the
+  commit moved.
 - What Aether or aether-ui made hard goes into [GAPS.md](GAPS.md), once it has
   been reproduced by itself, and comes out when it is fixed.
 - Every app has a page of the same shape, and pictures that `tools/shots.py`
