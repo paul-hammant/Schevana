@@ -165,6 +165,7 @@ build/schevana --app Tasks
 | [`tools/`](tools/) | the translator, Schevana's own tree, the pictures and these pages' checks |
 | [`tests/`](tests/) | the oracle, the unit specs and the desktop's |
 | [`tools/deps.sh`](tools/deps.sh) | Fetches aether-ui, ae2d and ae3d, each at a commit of its upstream |
+| [TODO.md](TODO.md) | what is left, and what the REPL's Scheme could become |
 | [TRANSLATOR.md](TRANSLATOR.md) | how the Scheme is translated, and how to add to it |
 | [CHECK.md](CHECK.md) | how it is checked, what that doesn't cover, and what differs from Schevana |
 | [GAPS.md](GAPS.md) | what is still open in Aether and aether-ui |
