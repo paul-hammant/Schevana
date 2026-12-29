@@ -41,6 +41,7 @@ import std.strbuilder
 import std.string
 import std.map
 import schaeme.prelude
+import schaeme.rational
 
 const NIL: int = 0
 const BOOL: int = 1
@@ -236,11 +237,10 @@ kind_name(v: *Val) -> string {
 }
 
 number_text(v: *Val) -> string {
-    if v.exact {
-        n = v.number as long
-        return "${n}"
-    }
-    return float_text(v.number)
+    if !v.exact { return float_text(v.number) }
+    if v.more != null { return rational.text(v.more as *rational.Exact, 10) }
+    n = v.number as long
+    return "${n}"
 }
 
 // A number that isn't exact, as Chez writes it: the fewest digits that read
@@ -248,7 +248,7 @@ number_text(v: *Val) -> string {
 // than nine before the point or more than two zeros after it.
 float_text(x: float) -> string {
     if x != x { return "+nan.0" }
-    if x == 0.0 { return "0.0" }
+    if x == 0.0 { return if 1.0 / x < 0.0 { "-0.0" } else { "0.0" } }
     a = math.abs_float(x)
     sign = if x < 0.0 { "-" } else { "" }
     if a > 1.0e308 { return "${sign}${if x < 0.0 { "" } else { "+" }}inf.0" }
@@ -338,25 +338,105 @@ signature_of(name: string, v: *Val) -> string {
 }
 
 // v as it is written (strings in quotes), or as it is displayed.
-text_of_val(v: *Val, written: bool) -> string {
+text_of_val(v: *Val, written: bool) -> string { return text_within(v, written, MOST_TEXT) }
+
+// What is written, and how much of it there may be: one that has itself among
+// what it has would have no end.
+struct Writer { b: ptr, written: bool, room: int, deep: int }
+const MOST_TEXT: int = 1000000
+const DEEPEST_TEXT: int = 2000
+
+// As much of it as there is room for, with … after it if it is not all.
+text_within(v: *Val, written: bool, room: int) -> string {
+    w = heap.new(Writer)
+    w.b = strbuilder.new(32)
+    w.written = written
+    w.room = room
+    write_val(w, v)
+    out = strbuilder.finish(w.b)
+    if w.room < 0 { out = "${out}…" }
+    heap.free(w)
+    return out
+}
+put(w: *Writer, s: string) {
+    if w.room < 0 { return }
+    w.room = w.room - string.length(s)
+    _n = strbuilder.append(w.b, s)
+}
+write_val(w: *Writer, v: *Val) {
+    if w.room < 0 { return }
+    if v.kind == NUMBER && v.more != null && w.room < 1000 && bulk_of(v) > 1 {
+        // (all its digits would take long, for a few of them)
+        bits = rational.bits_of(v.more as *rational.Exact)
+        put(w, "a number of some ${((bits as float) * 0.30103) as int + 1} digits")
+        return
+    }
+    if v.kind != PAIR && v.kind != VECTOR && v.kind != VALUES {
+        put(w, atom_text(v, w.written))
+        return
+    }
+    if w.deep >= DEEPEST_TEXT {
+        put(w, "…")
+        return
+    }
+    w.deep = w.deep + 1
+    if v.kind == PAIR { write_list(w, v) } else {
+        if v.kind == VECTOR { put(w, "#(") }
+        gap = if v.kind == VECTOR { " " } else { "\n" }
+        for (i = 0; i < cells_of(v).xs.len && w.room >= 0; i++) {
+            if i > 0 { put(w, gap) }
+            write_val(w, cells_of(v).xs[i] as *Val)
+        }
+        if v.kind == VECTOR { put(w, ")") }
+    }
+    w.deep = w.deep - 1
+}
+write_list(w: *Writer, v: *Val) {
+    if v.head.kind == SYMBOL && v.tail.kind == PAIR && v.tail.tail.kind == NIL {
+        mark = match word_of(v.head) {
+            "quote" -> "'"
+            "quasiquote" -> "`"
+            "unquote" -> ","
+            "unquote-splicing" -> ",@"
+            _ -> ""
+        }
+        if mark != "" {
+            put(w, mark)
+            write_val(w, v.tail.head)
+            return
+        }
+    }
+    put(w, "(")
+    at = v
+    first = true
+    while at.kind == PAIR && w.room >= 0 {
+        if !first { put(w, " ") }
+        first = false
+        write_val(w, at.head)
+        at = at.tail
+    }
+    if at.kind != NIL && w.room >= 0 {
+        put(w, " . ")
+        write_val(w, at)
+    }
+    put(w, ")")
+}
+atom_text(v: *Val, written: bool) -> string {
     return match v.kind {
         0 -> "()"
         1 -> if v.number == 0.0 { "#f" } else { "#t" }
         2 -> number_text(v)
         3 -> if written { quoted(v.text) } else { v.text }
         4 -> if written { symbol_text(word_of(v)) } else { word_of(v) }
-        5 -> list_text(v, written)
         6 -> if v.text == "" { "#<procedure>" } else { "#<procedure ${v.text}>" }
         7 -> "#<procedure ${v.text}>"
         9 -> "#<${v.text}>"
         10 -> "#<syntax ${v.text}>"
         11 -> "#<continuation>"
-        12 -> vector_text(v, written)
         13 -> if written { char_text(v.number as int) } else { utf8_of(v.number as int) }
         14 -> "#<hashtable>"
         15 -> "#<record ${v.head.text}>"
         16 -> "#<record type ${v.text}>"
-        17 -> values_text(v, written)
         18 -> "#<procedure>"
         19 -> "#<promise>"
         20 -> "#<port>"
@@ -372,11 +452,6 @@ quoted(s: string) -> string {
     return "\"${string.replace_all(string.replace_all(b, "\t", "\\t"), "\r", "\\r")}\""
 }
 
-values_text(v: *Val, written: bool) -> string {
-    out = ""
-    for x in cells_of(v).xs { out = "${out}${if out == "" { "" } else { "\n" }}${text_of_val(x as *Val, written)}" }
-    return out
-}
 
 // A symbol, with what would end it where it is read written by its number.
 symbol_text(s: string) -> string {
@@ -391,14 +466,6 @@ symbol_text(s: string) -> string {
     return strbuilder.finish(out)
 }
 
-vector_text(v: *Val, written: bool) -> string {
-    out = "#("
-    for (i = 0; i < cells_of(v).xs.len; i++) {
-        gap = if i == 0 { "" } else { " " }
-        out = "${out}${gap}${text_of_val(cells_of(v).xs[i] as *Val, written)}"
-    }
-    return "${out})"
-}
 
 // A character as it is written: by its name if it is one that can't be seen.
 char_text(c: int) -> string {
@@ -479,29 +546,6 @@ vector(me: *Turn, xs: ptr[]) -> *Val {
     return v
 }
 
-list_text(v: *Val, written: bool) -> string {
-    if v.head.kind == SYMBOL && v.tail.kind == PAIR && v.tail.tail.kind == NIL {
-        mark = match v.head.text {
-            "quote" -> "'"
-            "quasiquote" -> "`"
-            "unquote" -> ","
-            "unquote-splicing" -> ",@"
-            _ -> ""
-        }
-        if mark != "" { return "${mark}${text_of_val(v.tail.head, written)}" }
-    }
-    out = "("
-    at = v
-    first = true
-    while at.kind == PAIR {
-        gap = if first { "" } else { " " }
-        out = "${out}${gap}${text_of_val(at.head, written)}"
-        first = false
-        at = at.tail
-    }
-    if at.kind != NIL { out = "${out} . ${text_of_val(at, written)}" }
-    return "${out})"
-}
 
 show_val(v: *Val) -> string { return text_of_val(v, true) }
 display_val(v: *Val) -> string { return text_of_val(v, false) }
@@ -543,6 +587,7 @@ struct Turn {
     raised: *Val            // what was raised, if a value was
     goes_on: bool           // what was raised may be answered (raise-continuable)
     marks: int              // how many times it has expanded a macro
+    heavy: int              // how many steps' work its last one was besides
     serial: int             // which turn it is, for no two to mark names alike
     winds: *Val             // what is wound: (before . after) for each, the inner first
     out: *Val               // the port that is written to, or null for `printed`
@@ -566,6 +611,7 @@ struct Heap {
     sweeps: int
     live: int               // what the last sweep that could free it all left
     sweep_at: int
+    bulk: int               // the room of how many more its big numbers take
     most: int               // how much there may be at once
 }
 
@@ -695,8 +741,12 @@ sweep(t: *Turn) {
         }
     }
     kept = make([]ptr, 0)
+    h.bulk = 0
     for made in h.vals {
-        if (made as *Val).seen == h.sweeps { kept.push(made) } else { free_val(made as *Val) }
+        if (made as *Val).seen == h.sweeps {
+            kept.push(made)
+            if (made as *Val).kind == NUMBER && (made as *Val).more != null { h.bulk = h.bulk + bulk_of(made as *Val) }
+        } else { free_val(made as *Val) }
     }
     h.vals = kept
     left = make([]ptr, 0)
@@ -707,7 +757,7 @@ sweep(t: *Turn) {
         }
     }
     h.envs = left
-    h.live = h.vals.len + h.envs.len
+    h.live = h.vals.len + h.envs.len + h.bulk
     h.sweep_at = h.live + math.max_int(SWEEP_AT, h.live)
 }
 
@@ -717,10 +767,10 @@ free_val(v: *Val) {
         for fr in s.frames { heap.free(fr as *Pending) }
         heap.free(s)
     }
-    if v.more != null { 
-        if v.kind == TABLE { heap.free(v.more as *Table) } else if v.kind == PORT { heap.free(v.more as *Port) } else {
+    if v.more != null {
+        if v.kind == NUMBER { rational.drop(v.more as *rational.Exact) } else if v.kind == TABLE { heap.free(v.more as *Table) } else if v.kind == PORT { heap.free(v.more as *Port) } else {
             heap.free(cells_of(v)) }
-     }
+    }
     heap.free(v)
 }
 
@@ -1079,6 +1129,7 @@ copied(c: *Copying, v: *Val) -> *Val {
         out = val_in(c.heap, v.kind)
         out.number = v.number
         out.exact = v.exact
+        if v.kind == NUMBER && v.more != null { out.more = rational.copy(v.more as *rational.Exact) as ptr }
     }
     v.twin = out
     v.twin_of = c.of
@@ -1267,23 +1318,16 @@ hex_of(s: string) -> int {
     return n
 }
 
+// What a word is; null for a number that there isn't, as 1/0.
 word_value(me: *Turn, w: string) -> *Val {
     if w == "#t" || w == "#true" { return boolean(me, true) }
     if w == "#f" || w == "#false" { return boolean(me, false) }
-    if string.starts_with(w, "#x") == 1 {
-        n = hex_of(string.substring(w, 2, string.length(w)))
-        if n >= 0 { return whole(me, n) }
-    }
     c = w[0]
-    digit = c >= 48 && c <= 57
-    signed = string.length(w) > 1 && (c == 45 || c == 43 || c == 46) &&
-        (w[1] >= 48 && w[1] <= 57 || w[1] == 46)
-    if digit || signed {
-        x, err = string.to_float(w)
-        if err == "" {
-            point = string.contains(w, ".") == 1 || string.contains(w, "e") == 1
-            return num(me, x, !point)
-        }
+    if c >= 48 && c <= 57 || c == 43 || c == 45 || c == 46 || c == 35 {
+        r = rational.read(w, 10)
+        if r.kind == rational.IS_FLOAT { return num(me, r.x, false) }
+        if r.kind == rational.IS_EXACT { return exact_val(me, r.exact) }
+        if r.kind == rational.NO_VALUE { return null }
     }
     return sym(me, w)
 }
@@ -1368,7 +1412,10 @@ read_one(me: *Turn, r: *Reader) -> *Val {
     while r.at < string.length(r.text) && !is_end_of_word(r.text[r.at]) {
         r.at = r.at + 1
     }
-    return word_value(me, string.substring(r.text, start, r.at))
+    word = string.substring(r.text, start, r.at)
+    v = word_value(me, word)
+    if v == null { r.bad = "there is no number ${word}" }
+    return v
 }
 
 // Whether the text holds whole forms, so that Enter runs it rather than
@@ -1545,16 +1592,18 @@ advance(me: *Turn, steps: int) -> int {
             unwind(me)
             return DONE
         }
-        me.fuel = me.fuel - 1
+        me.fuel = me.fuel - 1 - me.heavy
+        n = n + me.heavy
+        me.heavy = 0
         if me.fuel < 0 && me.limit > 0 {
             _f = fail_hard(me, "stopped: it ran for too long")
             continue
         }
         if h.keeps {
-            count = h.vals.len + h.envs.len
+            count = h.vals.len + h.envs.len + h.bulk
             if count > h.sweep_at || count > h.most {
                 sweep(me)
-                if h.vals.len + h.envs.len > h.most {
+                if h.live > h.most {
                     _g = fail_hard(me, "stopped: it ran out of memory")
                     continue
                 }
@@ -2158,7 +2207,8 @@ note_trace(me: *Turn, f: *Val, vars: string, e: @keep *Env) {
 // A value as far as a line of a trace has room for it.
 const LONG_VALUE: int = 60
 short_val(v: *Val) -> string {
-    s = show_val(v)
+    // (a letter is four bytes at most)
+    s = text_within(v, true, 4 * LONG_VALUE)
     return if letters(s) <= LONG_VALUE { s } else { "${first_letters(s, LONG_VALUE)}…" }
 }
 
@@ -3010,7 +3060,7 @@ is_it(a: *Val, b: *Val) -> bool {
     return match a.kind {
         0 -> true
         1 -> a.number == b.number
-        2 -> a.number == b.number && a.exact == b.exact
+        2 -> a.exact == b.exact && (if a.more == null && b.more == null { a.number == b.number } else { compared(a, b) == 0 })
         4 -> a.text == b.text
         8 -> true
         9 -> a.text == b.text && a.number == b.number
@@ -3019,6 +3069,14 @@ is_it(a: *Val, b: *Val) -> bool {
     }
 }
 
+
+// ---- numbers
+//
+// An exact one that a float has exactly, as every whole number below 2^53 is,
+// is that float; one that is bigger, or a fraction, has more: a *Exact, and its
+// number is the float nearest to it. So there is one way to have each.
+
+const SMALL: float = 9007199254740992.0
 
 number_of(me: *Turn, v: *Val, who: string) -> float {
     if v.kind != NUMBER {
@@ -3031,106 +3089,315 @@ int_of(me: *Turn, v: *Val, who: string) -> int { return number_of(me, v, who) as
 
 at(args: ptr[], i: int) -> *Val { return args[i] as *Val }
 
-all_exact(args: ptr[]) -> bool {
-    for a in args { if !(a as *Val).exact { return false } }
-    return true
+is_zero(v: *Val) -> bool { return v.number == 0.0 && v.more == null }
+is_finite(x: float) -> bool { return x - x == 0.0 }
+is_whole(v: *Val) -> bool {
+    if v.kind != NUMBER { return false }
+    if v.more != null { return rational.is_whole(v.more as *rational.Exact) }
+    return is_finite(v.number) && v.number == math.floor(v.number)
+}
+
+// What an operation gave, which is taken; null was too big.
+exact_val(me: *Turn, x: @keep *rational.Exact) -> *Val {
+    if x == null { return fail(me, "the number is too big") }
+    if rational.is_small(x) {
+        small = rational.to_float(x)
+        rational.drop(x)
+        return num(me, small, true)
+    }
+    v = num(me, rational.to_float(x), true)
+    v.more = x as ptr
+    size = bulk_of(v)
+    me.heap.bulk = me.heap.bulk + size
+    me.heavy = me.heavy + size
+    return v
+}
+// How many ordinary values a number takes the room of.
+bulk_of(v: *Val) -> int { return rational.bits_of(v.more as *rational.Exact) / 1024 }
+
+// An exact number, or what a finite float is exactly; for `done` to drop.
+exactly(v: *Val) -> *rational.Exact {
+    if v.more != null { return v.more as *rational.Exact }
+    return if v.exact { rational.of_long(v.number as long) } else { rational.of_float(v.number) }
+}
+done(v: *Val, x: *rational.Exact) { if v.more == null { rational.drop(x) } }
+
+// Of two numbers: op is 0 for +, 1 for *, 2 for -, 5 for /.
+two_op(me: *Turn, a: *Val, b: *Val, op: int) -> *Val {
+    x = a.number
+    y = b.number
+    exact = a.exact && b.exact
+    if op == 5 && b.exact && is_zero(b) { return fail(me, "/: undefined for 0") }
+    // (nothing of anything is nothing)
+    if op == 1 && !exact && (a.exact && is_zero(a) || b.exact && is_zero(b)) { return whole(me, 0) }
+    r = if op == 0 { x + y } else if op == 1 { x * y } else if op == 2 { x - y } else { x / y }
+    if !exact { return num(me, r, false) }
+    if a.more == null && b.more == null && r < SMALL && r > 0.0 - SMALL && (op != 5 || r == math.floor(r)) {
+        // (0 times one below 0 is no -0)
+        return num(me, r + 0.0, true)
+    }
+    p = exactly(a)
+    q = exactly(b)
+    if op == 1 || op == 5 { me.heavy = me.heavy + (rational.bits_of(p) / 1024) * (rational.bits_of(q) / 1024) }
+    out = if op == 0 { rational.add(p, q) } else if op == 1 { rational.multiply(p, q) } else if op == 2 {
+        rational.subtract(p, q) } else { rational.divide(p, q) }
+    done(a, p)
+    done(b, q)
+    return exact_val(me, out)
+}
+
+// Below 0, 0 or above it, as a stands to b; 2 if they don't, as not-a-number.
+compared(a: *Val, b: *Val) -> int {
+    x = a.number
+    y = b.number
+    if a.more == null && b.more == null || !is_finite(x) && !a.exact || !is_finite(y) && !b.exact {
+        // (one that is too big for a float is less than what has no end)
+        if !is_finite(x) && a.exact { return if y != y { 2 } else if y > 0.0 { -1 } else { 1 } }
+        if !is_finite(y) && b.exact { return if x != x { 2 } else if x > 0.0 { 1 } else { -1 } }
+        return if x < y { -1 } else if x > y { 1 } else if x == y { 0 } else { 2 }
+    }
+    p = exactly(a)
+    q = exactly(b)
+    by = rational.compare(p, q)
+    done(a, p)
+    done(b, q)
+    return by
 }
 
 fold(me: *Turn, args: ptr[], who: string, op: int) -> *Val {
-    x = number_of(me, at(args, 0), who)
-    for (i = 1; i < args.len; i++) {
-        y = number_of(me, at(args, i), who)
-        x = match op {
-            0 -> x + y
-            1 -> x * y
-            2 -> x - y
-            3 -> math.min_float(x, y)
-            4 -> math.max_float(x, y)
-            _ -> x / y
-        }
+    for a in args {
+        _n = number_of(me, a as *Val, who)
+        if failed(me) { return null }
     }
-    if failed(me) { return null }
-    return num(me, x, all_exact(args) && (op != 5 || x == math.floor(x)))
+    acc = at(args, 0)
+    for (i = 1; i < args.len; i++) {
+        acc = two_op(me, acc, at(args, i), op)
+        if acc == null { return null }
+    }
+    return acc
+}
+// The least or the greatest, a float if any of them is.
+extreme(me: *Turn, args: ptr[], who: string, wants: int) -> *Val {
+    best = at(args, 0)
+    exact = true
+    for a in args {
+        x = number_of(me, a as *Val, who)
+        if failed(me) { return null }
+        if !(a as *Val).exact { exact = false }
+        by = compared(a as *Val, best)
+        if by == wants || x != x { best = a as *Val }
+    }
+    return if exact || !best.exact { best } else { num(me, best.number, false) }
 }
 
 ordered(me: *Turn, args: ptr[], who: string, op: int) -> *Val {
-    for (i = 0; i + 1 < args.len; i++) {
-        x = number_of(me, at(args, i), who)
-        y = number_of(me, at(args, i + 1), who)
+    for a in args {
+        _n = number_of(me, a as *Val, who)
         if failed(me) { return null }
+    }
+    for (i = 0; i + 1 < args.len; i++) {
+        by = compared(at(args, i), at(args, i + 1))
         ok = match op {
-            0 -> x == y
-            1 -> x < y
-            2 -> x > y
-            3 -> x <= y
-            _ -> x >= y
+            0 -> by == 0
+            1 -> by == -1
+            2 -> by == 1
+            3 -> by == -1 || by == 0
+            _ -> by == 1 || by == 0
         }
         if !ok { return boolean(me, false) }
     }
     return boolean(me, true)
 }
 
-pair_part(me: *Turn, v: *Val, who: string) -> *Val {
-    if v.kind != PAIR { return fail(me, "${who}: ${show_val(v)} is not a pair") }
-    return v
+// The i-th argument if it is a whole number; or null, and what is wrong is said.
+whole_arg(me: *Turn, args: ptr[], i: int, who: string) -> *Val {
+    v = at(args, i)
+    return if is_whole(v) { v } else { fail(me, "${who}: ${show_val(v)} is not an integer") }
+}
+// Those of rational.divided.
+whole_op(me: *Turn, e: *Env, name: string, which: int) {
+    give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+        a = whole_arg(me, args, 0, name)
+        b = if a == null { a } else { whole_arg(me, args, 1, name) }
+        return if b == null { b } else { whole_divided(me, a, b, which, name) }
+    }
+}
+whole_divided(me: *Turn, a: *Val, b: *Val, which: int, who: string) -> *Val {
+    if is_zero(b) { return fail(me, "${who}: undefined for 0") }
+    if a.more == null && b.more == null && math.abs_float(a.number) < SMALL && math.abs_float(b.number) < SMALL {
+        let x: long = a.number as long
+        let y: long = b.number as long
+        let q: long = x / y
+        let r: long = x - q * y
+        off = if which == 2 || which == 5 { r != 0 && (r < 0) != (y < 0) } else { which > 2 && r < 0 }
+        if off {
+            down = which == 2 || which == 5 || y > 0
+            r = if down { r + y } else { r - y }
+            q = if down { q - 1 } else { q + 1 }
+        }
+        return num(me, (if which == 0 || which > 3 { q } else { r }) as float, a.exact && b.exact)
+    }
+    p = exactly(a)
+    q2 = exactly(b)
+    me.heavy = me.heavy + (rational.bits_of(p) / 1024) * (rational.bits_of(q2) / 1024)
+    out = exact_val(me, rational.divided(p, q2, which))
+    done(a, p)
+    done(b, q2)
+    return if a.exact && b.exact || out == null { out } else { num(me, out.number, false) }
 }
 
-math_call(me: *Turn, e: *Env, name: string, which: int) {
+// how: as rational.rounded has it.
+rounded(me: *Turn, v: *Val, how: int) -> *Val {
+    if v.more != null { return exact_val(me, rational.rounded(v.more as *rational.Exact, how)) }
+    if v.exact { return v }
+    x = v.number
+    return num(me, match how {
+        0 -> math.floor(x)
+        1 -> math.ceil(x)
+        2 -> if x < 0.0 { round_even(0.0 - x) * -1.0 } else { round_even(x) }
+        _ -> if x < 0.0 { math.ceil(x) } else { math.floor(x) }
+    }, false)
+}
+
+square_root(me: *Turn, v: *Val) -> *Val {
+    y = math.sqrt(v.number)
+    if !v.exact || v.number < 0.0 { return num(me, y, false) }
+    if v.more == null { return num(me, y, y == math.floor(y) && y * y == v.number) }
+    // exact if both its parts' are
+    x = v.more as *rational.Exact
+    n = rational.numerator(x)
+    d = rational.denominator(x)
+    p = rational.root(n)
+    q = rational.root(d)
+    pp = rational.multiply(p, p)
+    qq = rational.multiply(q, q)
+    good = pp != null && qq != null && rational.compare(pp, n) == 0 && rational.compare(qq, d) == 0
+    out = if good { rational.divide(p, q) } else { null }
+    for used in [n, d, p, q, pp, qq] { rational.drop(used) }
+    return if good { exact_val(me, out) } else { num(me, y, false) }
+}
+
+// What is exact of an exact one: (sin 0) and (exp 0), but no other.
+transcendent(me: *Turn, e: *Env, name: string, at_: float, gives: int, run: @keep fn) {
     give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
         x = number_of(me, at(args, 0), name)
         if failed(me) { return null as *Val }
-        y = match which {
-            0 -> math.sin(x)
-            1 -> math.cos(x)
-            2 -> math.sqrt(x)
-            3 -> math.floor(x)
-            4 -> round_even(x)
-            5 -> math.abs_float(x)
-            6 -> math.exp(x)
-            7 -> math.ceil(x)
-            8 -> if x < 0.0 { math.ceil(x) } else { math.floor(x) }
-            9 -> math.log(x)
-            10 -> math.tan(x)
-            _ -> math.atan(x)
-        }
-        keep = at(args, 0).exact && (which >= 2 && which <= 5 || which == 7 || which == 8) &&
-            y == math.floor(y)
-        return num(me, y, keep)
+        if at(args, 0).exact && x == at_ && at(args, 0).more == null { return whole(me, gives) }
+        let y: float = call(run, x)
+        return num(me, y, false)
     }
 }
-
-test_kind(me: *Turn, e: *Env, name: string, kind: int) {
-    give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
-        return boolean(me, at(args, 0).kind == kind)
+log_of(me: *Turn, v: *Val) -> float {
+    _n = number_of(me, v, "log")
+    if failed(me) { return 0.0 }
+    if v.exact && is_zero(v) {
+        _f = fail(me, "log: undefined for 0")
+        return 0.0
     }
+    if v.more == null || v.number < 0.0 { return math.log(v.number) }
+    return rational.natural_log(v.more as *rational.Exact)
+}
+
+exponential(me: *Turn, a: *Val, b: *Val) -> *Val {
+    if b.exact && is_zero(b) { return whole(me, 1) }
+    if a.exact && b.exact && is_whole(b) {
+        if is_zero(a) {
+            return if b.number < 0.0 { fail(me, "expt: undefined for 0 and ${show_val(b)}") } else { whole(me, 0) }
+        }
+        if math.abs_float(b.number) > 2.0e9 && !(a.more == null && math.abs_float(a.number) == 1.0) {
+            return fail(me, "the number is too big")
+        }
+        // (of 1 and -1, which have any, it is only whether it is even)
+        k = if math.abs_float(b.number) > 2.0e9 { whole_divided(me, b, whole(me, 2), 3, "expt").number as int } else {
+            b.number as int }
+        x = exactly(a)
+        out = rational.power(x, k)
+        done(a, x)
+        v = exact_val(me, out)
+        if v != null && v.more != null { me.heavy = me.heavy + bulk_of(v) * bulk_of(v) }
+        return v
+    }
+    if a.exact && b.exact && b.number == 0.5 && a.number >= 0.0 { return square_root(me, a) }
+    return num(me, math.pow(a.number, b.number), false)
+}
+
+exact_of(me: *Turn, v: *Val) -> *Val {
+    if v.exact { return v }
+    if !is_finite(v.number) { return fail(me, "exact: no exact representation for ${show_val(v)}") }
+    return exact_val(me, rational.of_float(v.number))
+}
+
+// The greatest common divisor, of whole numbers, never below 0.
+common(me: *Turn, a: *Val, b: *Val) -> *Val {
+    x = exactly(a)
+    y = exactly(b)
+    me.heavy = me.heavy + (rational.bits_of(x) / 32) * (rational.bits_of(y) / 1024)
+    g = exact_val(me, rational.common(x, y))
+    done(a, x)
+    done(b, y)
+    return if g == null || a.exact && b.exact { g } else { num(me, g.number, false) }
+}
+
+// A whole number from 0 and below v, which is above 0.
+random_below(me: *Turn, v: *Val) -> *Val {
+    if v.more == null { return num(me, math.floor(v.number * math.math_random_float()), true) }
+    // 32 bits more than it has, and what is left of them by it
+    let acc: *rational.Exact = rational.of_long(0)
+    for (i = 0; i < rational.bits_of(v.more as *rational.Exact) / 24 + 2; i++) {
+        up = rational.shifted(acc, 24)
+        some = rational.of_long(math.math_random_int(0, 16777215))
+        rational.drop(acc)
+        acc = if up == null { null } else { rational.add(up, some) }
+        rational.drop(up)
+        rational.drop(some)
+        if acc == null { return fail(me, "the number is too big") }
+    }
+    out = rational.divided(acc, v.more as *rational.Exact, 3)
+    rational.drop(acc)
+    return exact_val(me, out)
+}
+
+bits_op(me: *Turn, e: *Env, name: string, op: int) {
+    give(me, e, name, 0, -1) callback |me: *Turn, args: ptr[]| {
+        acc = whole(me, if op == 0 { -1 } else { 0 })
+        for (i = 0; i < args.len; i++) {
+            v = exact_arg(me, args, i, name)
+            if v == null { return v }
+            x = exactly(acc)
+            y = exactly(v)
+            out = rational.bitwise(x, y, op)
+            done(acc, x)
+            done(v, y)
+            acc = exact_val(me, out)
+        }
+        return acc
+    }
+}
+exact_arg(me: *Turn, args: ptr[], i: int, who: string) -> *Val {
+    v = at(args, i)
+    return if is_whole(v) && v.exact { v } else { fail(me, "${who}: ${show_val(v)} is not an exact integer") }
 }
 
 arithmetic(me: *Turn, e: *Env) {
     give(me, e, "+", 0, -1) callback |me: *Turn, args: ptr[]| {
-        if args.len == 0 { return whole(me, 0) }
-        return fold(me, args, "+", 0)
+        return if args.len == 0 { whole(me, 0) } else { fold(me, args, "+", 0) }
     }
     give(me, e, "*", 0, -1) callback |me: *Turn, args: ptr[]| {
-        if args.len == 0 { return whole(me, 1) }
-        return fold(me, args, "*", 1)
+        return if args.len == 0 { whole(me, 1) } else { fold(me, args, "*", 1) }
     }
     give(me, e, "-", 1, -1) callback |me: *Turn, args: ptr[]| {
-        if args.len == 1 {
-            x = number_of(me, at(args, 0), "-")
-            return num(me, 0.0 - x, at(args, 0).exact)
-        }
-        return fold(me, args, "-", 2)
+        if args.len > 1 { return fold(me, args, "-", 2) }
+        x = number_of(me, at(args, 0), "-")
+        if failed(me) { return null as *Val }
+        return if at(args, 0).exact { two_op(me, whole(me, 0), at(args, 0), 2) } else { num(me, x * -1.0, false) }
     }
-    give(me, e, "/", 2, -1) callback |me: *Turn, args: ptr[]| {
-        for (i = 1; i < args.len; i++) {
-            if at(args, i).kind == NUMBER && at(args, i).number == 0.0 {
-                return fail(me, "/: undefined for 0")
-            }
-        }
-        return fold(me, args, "/", 5)
+    give(me, e, "/", 1, -1) callback |me: *Turn, args: ptr[]| {
+        if args.len > 1 { return fold(me, args, "/", 5) }
+        _n = number_of(me, at(args, 0), "/")
+        return if failed(me) { null } else { two_op(me, whole(me, 1), at(args, 0), 5) }
     }
-    give(me, e, "min", 1, -1) callback |me: *Turn, args: ptr[]| { return fold(me, args, "min", 3) }
-    give(me, e, "max", 1, -1) callback |me: *Turn, args: ptr[]| { return fold(me, args, "max", 4) }
+    give(me, e, "min", 1, -1) callback |me: *Turn, args: ptr[]| { return extreme(me, args, "min", -1) }
+    give(me, e, "max", 1, -1) callback |me: *Turn, args: ptr[]| { return extreme(me, args, "max", 1) }
     give(me, e, "=", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, "=", 0) }
     give(me, e, "<", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, "<", 1) }
     give(me, e, ">", 1, -1) callback |me: *Turn, args: ptr[]| { return ordered(me, args, ">", 2) }
@@ -3140,16 +3407,65 @@ arithmetic(me: *Turn, e: *Env) {
     whole_op(me, e, "remainder", 1)
     whole_op(me, e, "modulo", 2)
     whole_op(me, e, "mod", 3)
-    names = ["sin", "cos", "sqrt", "floor", "round", "abs", "exp", "ceiling", "truncate", "log",
-             "tan", "atan"]
-    for (i = 0; i < names.len; i++) { math_call(me, e, names[i], i) }
-    give(me, e, "expt", 2, 2) callback |me: *Turn, args: ptr[]| {
-        x = number_of(me, at(args, 0), "expt")
-        n = number_of(me, at(args, 1), "expt")
+    whole_op(me, e, "div", 4)
+    // (R7RS's names)
+    whole_op(me, e, "truncate-quotient", 0)
+    whole_op(me, e, "truncate-remainder", 1)
+    whole_op(me, e, "floor-remainder", 2)
+    whole_op(me, e, "floor-quotient", 5)
+    roundings = ["floor", "ceiling", "round", "truncate"]
+    for (i = 0; i < roundings.len; i++) {
+        name = roundings[i]
+        how = i
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            _n = number_of(me, at(args, 0), name)
+            return if failed(me) { null } else { rounded(me, at(args, 0), how) }
+        }
+    }
+    give(me, e, "abs", 1, 1) callback |me: *Turn, args: ptr[]| {
+        x = number_of(me, at(args, 0), "abs")
         if failed(me) { return null as *Val }
-        y = math.pow(x, n)
-        whole_ = at(args, 0).exact && at(args, 1).exact && n >= 0.0 && math.abs_float(y) < 9.0e15
-        return num(me, y, whole_)
+        if !at(args, 0).exact { return num(me, math.abs_float(x), false) }
+        return if x < 0.0 { two_op(me, whole(me, 0), at(args, 0), 2) } else { at(args, 0) }
+    }
+    give(me, e, "sqrt", 1, 1) callback |me: *Turn, args: ptr[]| {
+        _n = number_of(me, at(args, 0), "sqrt")
+        return if failed(me) { null } else { square_root(me, at(args, 0)) }
+    }
+    transcendent(me, e, "sin", 0.0, 0, |x: float| { return math.sin(x) })
+    transcendent(me, e, "cos", 0.0, 1, |x: float| { return math.cos(x) })
+    transcendent(me, e, "tan", 0.0, 0, |x: float| { return math.tan(x) })
+    transcendent(me, e, "asin", 0.0, 0, |x: float| { return math.asin(x) })
+    transcendent(me, e, "acos", 1.0, 0, |x: float| { return math.acos(x) })
+    transcendent(me, e, "exp", 0.0, 1, |x: float| { return math.exp(x) })
+    give(me, e, "log", 1, 2) callback |me: *Turn, args: ptr[]| {
+        x = log_of(me, at(args, 0))
+        y = if args.len > 1 { log_of(me, at(args, 1)) } else { 1.0 }
+        if failed(me) { return null as *Val }
+        if args.len == 1 && at(args, 0).exact && x == 0.0 { return whole(me, 0) }
+        return num(me, x / y, false)
+    }
+    give(me, e, "atan", 1, 2) callback |me: *Turn, args: ptr[]| {
+        x = number_of(me, at(args, 0), "atan")
+        y = if args.len > 1 { number_of(me, at(args, 1), "atan") } else { 1.0 }
+        if failed(me) { return null as *Val }
+        if at(args, 0).exact && is_zero(at(args, 0)) && (args.len == 1 || at(args, 1).exact && y > 0.0) { return whole(me, 0) }
+        return num(me, if args.len > 1 { math.atan2(x, y) } else { math.atan(x) }, false)
+    }
+    give(me, e, "expt", 2, 2) callback |me: *Turn, args: ptr[]| {
+        _x = number_of(me, at(args, 0), "expt")
+        _y = number_of(me, at(args, 1), "expt")
+        return if failed(me) { null } else { exponential(me, at(args, 0), at(args, 1)) }
+    }
+    give(me, e, "%integer-sqrt", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = at(args, 0)
+        if !is_whole(v) || !v.exact || v.number < 0.0 {
+            return fail(me, "exact-integer-sqrt: ${show_val(v)} is not a nonnegative exact integer")
+        }
+        x = exactly(v)
+        out = rational.root(x)
+        done(v, x)
+        return exact_val(me, out)
     }
     for name in ["exact->inexact", "inexact"] {
         give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
@@ -3159,35 +3475,158 @@ arithmetic(me: *Turn, e: *Env) {
     }
     for name in ["inexact->exact", "exact"] {
         give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
-            x = number_of(me, at(args, 0), "exact")
-            if failed(me) { return null as *Val }
-            if x != math.floor(x) { return fail(me, "exact: ${show_val(at(args, 0))} is no whole number") }
-            return num(me, x, true)
+            _n = number_of(me, at(args, 0), "exact")
+            return if failed(me) { null } else { exact_of(me, at(args, 0)) }
+        }
+    }
+    for name in ["numerator", "denominator"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            _n = number_of(me, at(args, 0), name)
+            v = if failed(me) { null } else { exact_of(me, at(args, 0)) }
+            if v == null { return v }
+            x = exactly(v)
+            out = exact_val(me, if name == "numerator" { rational.numerator(x) } else { rational.denominator(x) })
+            done(v, x)
+            return if at(args, 0).exact { out } else { num(me, out.number, false) }
+        }
+    }
+    give(me, e, "gcd", 0, -1) callback |me: *Turn, args: ptr[]| {
+        acc = whole(me, 0)
+        for (i = 0; i < args.len; i++) {
+            v = whole_arg(me, args, i, "gcd")
+            acc = if v == null { v } else { common(me, acc, v) }
+            if acc == null { return acc }
+        }
+        return acc
+    }
+    give(me, e, "lcm", 0, -1) callback |me: *Turn, args: ptr[]| {
+        acc = whole(me, 1)
+        for (i = 0; i < args.len; i++) {
+            v = whole_arg(me, args, i, "lcm")
+            if v == null { return v }
+            if is_zero(v) { return v }
+            g = common(me, acc, v)
+            part = if g == null { g } else { whole_divided(me, v, g, 0, "lcm") }
+            acc = if part == null { part } else { two_op(me, acc, part, 1) }
+            if acc == null { return acc }
+            if acc.number < 0.0 { acc = two_op(me, whole(me, 0), acc, 2) }
+        }
+        return acc
+    }
+    for name in ["number?", "real?", "complex?", "rational?", "integer?", "exact?", "inexact?", "nan?",
+            "infinite?", "finite?", "zero?", "positive?", "negative?", "even?", "odd?"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| { return boolean(me, number_is(me, at(args, 0), name)) }
+    }
+    bits_op(me, e, "bitwise-and", 0)
+    bits_op(me, e, "bitwise-ior", 1)
+    bits_op(me, e, "bitwise-xor", 2)
+    for name in ["bitwise-arithmetic-shift", "bitwise-arithmetic-shift-left", "bitwise-arithmetic-shift-right"] {
+        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+            v = exact_arg(me, args, 0, name)
+            by = if v == null { v } else { exact_arg(me, args, 1, name) }
+            if by == null { return by }
+            k = math.max_float(-2.0e9, math.min_float(2.0e9, by.number)) as int
+            x = exactly(v)
+            out = rational.shifted(x, if name == "bitwise-arithmetic-shift-right" { 0 - k } else { k })
+            done(v, x)
+            return exact_val(me, out)
         }
     }
     give(me, e, "random", 1, 1) callback |me: *Turn, args: ptr[]| {
         x = number_of(me, at(args, 0), "random")
         if failed(me) { return null as *Val }
-        if at(args, 0).exact { return whole(me, math.math_random_int(0, math.max_int(1, x as int) - 1)) }
-        return num(me, x * math.math_random_float(), false)
+        if x <= 0.0 || at(args, 0).exact && !is_whole(at(args, 0)) {
+            return fail(me, "random: invalid argument ${show_val(at(args, 0))}")
+        }
+        return if at(args, 0).exact { random_below(me, at(args, 0)) } else { num(me, x * math.math_random_float(), false) }
+    }
+    // a number as it is read, or #f
+    give(me, e, "string->number", 1, 2) callback |me: *Turn, args: ptr[]| {
+        s = text_arg(me, args, 0, "string->number")
+        radix = radix_arg(me, args, "string->number")
+        if failed(me) { return null as *Val }
+        v = number_read(me, s, radix)
+        return if v == null { boolean(me, false) } else { v }
+    }
+    give(me, e, "number->string", 1, 2) callback |me: *Turn, args: ptr[]| {
+        v = at(args, 0)
+        _n = number_of(me, v, "number->string")
+        radix = radix_arg(me, args, "number->string")
+        if failed(me) { return null as *Val }
+        if radix == 10 { return str(me, number_text(v)) }
+        if !v.exact { return fail(me, "number->string: ${show_val(v)} is written by tens alone") }
+        x = exactly(v)
+        s = rational.text(x, radix)
+        done(v, x)
+        return str(me, s)
+    }
+}
+radix_arg(me: *Turn, args: ptr[], who: string) -> int {
+    if args.len < 2 { return 10 }
+    r = int_of(me, at(args, 1), who)
+    if !failed(me) && (r < 2 || r > 36) { _f = fail(me, "${who}: ${show_val(at(args, 1))} is not a valid radix") }
+    return r
+}
+
+number_is(me: *Turn, v: *Val, asked: string) -> bool {
+    x = v.number
+    match asked {
+        "number?" -> { return v.kind == NUMBER }
+        "real?" -> { return v.kind == NUMBER }
+        "complex?" -> { return v.kind == NUMBER }
+        "rational?" -> { return v.kind == NUMBER && (v.exact || is_finite(x)) }
+        "integer?" -> { return is_whole(v) }
+        _ -> { }
+    }
+    _n = number_of(me, v, asked)
+    if failed(me) { return false }
+    match asked {
+        "exact?" -> { return v.exact }
+        "inexact?" -> { return !v.exact }
+        "nan?" -> { return x != x }
+        "infinite?" -> { return !v.exact && !is_finite(x) && x == x }
+        "finite?" -> { return v.exact || is_finite(x) }
+        "zero?" -> { return is_zero(v) }
+        "positive?" -> { return x > 0.0 }
+        "negative?" -> { return x < 0.0 }
+        _ -> { }
+    }
+    if !is_whole(v) {
+        _f = fail(me, "${asked}: ${show_val(v)} is not an integer")
+        return false
+    }
+    odd = whole_divided(me, v, whole(me, 2), 3, asked).number == 1.0
+    return if asked == "odd?" { odd } else { !odd }
+}
+
+// The number that a word is, or null.
+number_read(me: *Turn, w: string, radix: int) -> *Val {
+    r = rational.read(w, radix)
+    if r.kind == rational.IS_FLOAT { return num(me, r.x, false) }
+    return if r.kind == rational.IS_EXACT { exact_val(me, r.exact) } else { null }
+}
+
+round_even(v: float) -> float {
+    low = math.floor(v)
+    over = v - low
+    if over < 0.5 { return low }
+    if over > 0.5 { return low + 1.0 }
+    return if low / 2.0 == math.floor(low / 2.0) { low } else { low + 1.0 }
+}
+
+pair_part(me: *Turn, v: *Val, who: string) -> *Val {
+    if v.kind != PAIR { return fail(me, "${who}: ${show_val(v)} is not a pair") }
+    return v
+}
+
+
+test_kind(me: *Turn, e: *Env, name: string, kind: int) {
+    give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+        return boolean(me, at(args, 0).kind == kind)
     }
 }
 
-whole_op(me: *Turn, e: *Env, name: string, which: int) {
-    give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
-        a = int_of(me, at(args, 0), name)
-        b = int_of(me, at(args, 1), name)
-        if failed(me) { return null as *Val }
-        if b == 0 { return fail(me, "${name}: undefined for 0") }
-        return whole(me, match which {
-            0 -> a / b
-            1 -> a % b
-            2 -> modulo(a, b)
-            // (never below 0)
-            _ -> modulo(a, if b < 0 { 0 - b } else { b })
-        })
-    }
-}
+
 
 lists(me: *Turn, e: *Env) {
     give(me, e, "cons", 2, 2) callback |me: *Turn, args: ptr[]| {
@@ -3318,21 +3757,11 @@ texts(me: *Turn, e: *Env) {
         rest = string.substring(s, string.length(first_letters(s, from)), string.length(s))
         return str(me, first_letters(rest, to - from))
     }
-    // a number as it is read, or #f
-    give(me, e, "string->number", 1, 1) callback |me: *Turn, args: ptr[]| {
-        s = text_arg(me, args, 0, "string->number")
-        if failed(me) { return null as *Val }
-        v = if s == "" { sym(me, "") } else { word_value(me, s) }
-        return if v.kind == NUMBER { v } else { boolean(me, false) }
-    }
     give(me, e, "symbol->string", 1, 1) callback |me: *Turn, args: ptr[]| {
         return str(me, at(args, 0).text)
     }
     give(me, e, "string->symbol", 1, 1) callback |me: *Turn, args: ptr[]| {
         return sym(me, at(args, 0).text)
-    }
-    give(me, e, "number->string", 1, 1) callback |me: *Turn, args: ptr[]| {
-        return str(me, show_val(at(args, 0)))
     }
     // (raise v): what a guard's variable is then; with no guard, an error
     for name in ["raise", "raise-continuable"] {
@@ -3396,9 +3825,10 @@ kind_arg(me: *Turn, args: ptr[], i: int, kind: int, who: string) -> *Val {
 
 // An index below n, or -1, and what is wrong is said.
 index_arg(me: *Turn, args: ptr[], i: int, n: int, who: string) -> int {
-    k = int_of(me, at(args, i), who)
+    v = at(args, i)
+    k = int_of(me, v, who)
     if failed(me) { return -1 }
-    if k >= 0 && k < n { return k }
+    if v.exact && is_whole(v) && v.number < 2.0e9 && k >= 0 && k < n { return k }
     _f = fail(me, "${who}: ${show_val(at(args, i))} is not a valid index for ${show_val(at(args, 0))}")
     return -1
 }
@@ -3633,6 +4063,17 @@ hash_of(v: *Val, by_looks: bool) -> long {
     k = v.kind
     if k == SYMBOL || k == STRING && by_looks {
         for (i = 0; i < string.length(v.text); i++) { h = mixed(h, v.text[i]) }
+        return h
+    }
+    if v.more != null && k == NUMBER {
+        s = rational.text(v.more as *rational.Exact, 16)
+        for (i = 0; i < string.length(s); i++) { h = mixed(h, s[i]) }
+        return h
+    }
+    if k == NUMBER && math.abs_float(v.number) > 1.0e15 {
+        // (more than fits a long, or no number)
+        t = float_text(v.number)
+        for (i = 0; i < string.length(t); i++) { h = mixed(h, t[i]) }
         return h
     }
     if k == NUMBER || k == CHAR || k == BOOL || k == OBJECT {
@@ -4335,7 +4776,6 @@ builtins(me: *Turn, e: *Env) {
     test_kind(me, e, "pair?", PAIR)
     test_kind(me, e, "string?", STRING)
     test_kind(me, e, "symbol?", SYMBOL)
-    test_kind(me, e, "number?", NUMBER)
     test_kind(me, e, "boolean?", BOOL)
     give(me, e, "procedure?", 1, 1) callback |me: *Turn, args: ptr[]| {
         return boolean(me, is_procedure(at(args, 0)))
@@ -4368,13 +4808,6 @@ modulo(a: int, b: int) -> int {
 }
 
 // To the nearest whole number, the even one from halfway.
-round_even(v: float) -> float {
-    low = math.floor(v)
-    over = v - low
-    if over < 0.5 { return low }
-    if over > 0.5 { return low + 1.0 }
-    return if low / 2.0 == math.floor(low / 2.0) { low } else { low + 1.0 }
-}
 
 // How many letters a text of UTF-8 has, and its first n.
 letters(s: string) -> int {

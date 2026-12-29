@@ -1,0 +1,589 @@
+// schaeme.rational: exact numbers, whole or fractions, of any size up to a
+// most, on std.bignum. It knows nothing of Scheme's values.
+//
+// One is never changed; what gives one gives a new one, which whoever asked
+// drops. What would be bigger than MOST_BITS is null instead: an operation on
+// ones as big as that is some tenths of a second, in which nothing can stop it.
+
+exports (
+    Exact, Read, NO_NUMBER, NO_VALUE, IS_EXACT, IS_FLOAT, MOST_BITS,
+    of_long, of_float, to_float, copy, drop, is_whole, is_small, sign, bits_of, compare,
+    add, subtract, multiply, divide, numerator, denominator, magnitude, rounded, divided,
+    common, power, root, shifted, bitwise, text, read, natural_log
+)
+
+import std.bignum
+import std.math
+import std.strbuilder
+import std.string
+
+// n/d in its lowest terms, d more than 1; or n, where d is null.
+struct Exact { n: ptr, d: ptr }
+
+const MOST_BITS: int = 262144
+// The greatest common divisor of two is found by as many divisions as they have
+// digits, so what needs one takes less.
+const MOST_COMMON: int = 65536
+
+made(n: @keep ptr, d: @keep ptr) -> *Exact {
+    x = heap.new(Exact)
+    x.n = n
+    x.d = d
+    return x
+}
+of_long(v: long) -> *Exact { return made(bignum.from_int(v), null) }
+copy(x: *Exact) -> *Exact {
+    return made(bignum.clone(x.n), if x.d == null { null } else { bignum.clone(x.d) })
+}
+drop(x: *Exact) {
+    if x == null { return }
+    bignum.free(x.n)
+    if x.d != null { bignum.free(x.d) }
+    heap.free(x)
+}
+
+is_whole(x: *Exact) -> bool { return x.d == null }
+// Whether a float has it exactly, and so does each whole number below it.
+is_small(x: *Exact) -> bool { return x.d == null && bignum.bit_length(x.n) <= 53 }
+sign(x: *Exact) -> int { return bignum.sign(x.n) }
+bits_of(x: *Exact) -> int {
+    return bignum.bit_length(x.n) + (if x.d == null { 0 } else { bignum.bit_length(x.d) })
+}
+
+// A whole number, or null if it is too big; n is taken.
+whole(n: @keep ptr) -> *Exact {
+    if bignum.bit_length(n) > MOST_BITS {
+        bignum.free(n)
+        return null
+    }
+    return made(n, null)
+}
+// n/d in its lowest terms, both taken; d isn't 0.
+fraction(n: @keep ptr, d: @keep ptr) -> *Exact {
+    if math.min_int(bignum.bit_length(n), bignum.bit_length(d)) > MOST_COMMON ||
+            bignum.bit_length(n) > MOST_BITS || bignum.bit_length(d) > MOST_BITS {
+        bignum.free(n)
+        bignum.free(d)
+        return null
+    }
+    g = bignum.gcd(n, d)
+    if bignum.sign(d) < 0 {
+        h = bignum.negate(g)
+        bignum.free(g)
+        g = h
+    }
+    p = bignum.divide(n, g)
+    q = bignum.divide(d, g)
+    bignum.free(g)
+    bignum.free(n)
+    bignum.free(d)
+    if bignum.bit_length(q) == 1 {
+        bignum.free(q)
+        return made(p, null)
+    }
+    return made(p, q)
+}
+// a times b, where null is 1.
+times(a: ptr, b: ptr) -> ptr {
+    if b == null { return if a == null { bignum.from_int(1) } else { bignum.clone(a) } }
+    return if a == null { bignum.clone(b) } else { bignum.multiply(a, b) }
+}
+fits(a: *Exact, b: *Exact) -> bool { return bits_of(a) + bits_of(b) <= MOST_BITS }
+
+add(a: *Exact, b: *Exact) -> *Exact { return summed(a, b, false) }
+subtract(a: *Exact, b: *Exact) -> *Exact { return summed(a, b, true) }
+summed(a: *Exact, b: *Exact, less: bool) -> *Exact {
+    if a.d == null && b.d == null {
+        return whole(if less { bignum.subtract(a.n, b.n) } else { bignum.add(a.n, b.n) })
+    }
+    if !fits(a, b) { return null }
+    p = times(a.n, b.d)
+    q = times(b.n, a.d)
+    n = if less { bignum.subtract(p, q) } else { bignum.add(p, q) }
+    bignum.free(p)
+    bignum.free(q)
+    return fraction(n, times(a.d, b.d))
+}
+multiply(a: *Exact, b: *Exact) -> *Exact {
+    if !fits(a, b) { return null }
+    n = bignum.multiply(a.n, b.n)
+    return if a.d == null && b.d == null { whole(n) } else { fraction(n, times(a.d, b.d)) }
+}
+// b isn't 0.
+divide(a: *Exact, b: *Exact) -> *Exact {
+    if !fits(a, b) { return null }
+    return fraction(times(a.n, b.d), times(b.n, a.d))
+}
+compare(a: *Exact, b: *Exact) -> int {
+    if a.d == null && b.d == null { return bignum.compare(a.n, b.n) }
+    p = times(a.n, b.d)
+    q = times(b.n, a.d)
+    by = bignum.compare(p, q)
+    bignum.free(p)
+    bignum.free(q)
+    return by
+}
+numerator(x: *Exact) -> *Exact { return made(bignum.clone(x.n), null) }
+denominator(x: *Exact) -> *Exact { return made(times(x.d, null), null) }
+magnitude(x: *Exact) -> *Exact {
+    return made(bignum.abs(x.n), if x.d == null { null } else { bignum.clone(x.d) })
+}
+
+// ---- whole numbers of it, and by it
+
+// n/d as a whole number below it (d more than 0).
+floored(n: ptr, d: ptr) -> ptr {
+    q = bignum.divide(n, d)
+    if bignum.sign(n) >= 0 { return q }
+    r = bignum.remainder(n, d)
+    exact = bignum.is_zero(r) == 1
+    bignum.free(r)
+    if exact { return q }
+    one = bignum.from_int(1)
+    less = bignum.subtract(q, one)
+    bignum.free(one)
+    bignum.free(q)
+    return less
+}
+// how: 0 below it, 1 above it, 2 the nearest (the even one of two), 3 towards 0.
+rounded(x: *Exact, how: int) -> *Exact {
+    if x.d == null { return copy(x) }
+    if how == 3 { return made(bignum.divide(x.n, x.d), null) }
+    low = made(floored(x.n, x.d), null)
+    if how == 0 { return low }
+    up = how == 1
+    if how == 2 {
+        over = subtract(x, low)
+        half = made(bignum.from_int(1), bignum.from_int(2))
+        by = compare(over, half)
+        up = by > 0 || by == 0 && bignum.test_bit(low.n, 0) == 1
+        drop(over)
+        drop(half)
+    }
+    if !up { return low }
+    one = of_long(1)
+    out = add(low, one)
+    drop(one)
+    drop(low)
+    return out
+}
+
+// Of two whole numbers, b not 0: which is 0 the quotient towards 0 and 1 what is
+// left of it, 2 what is left of the one below (with b's sign), 3 what is left
+// that is never below 0, 4 the quotient that leaves that, and 5 the one below.
+divided(a: *Exact, b: *Exact, which: int) -> *Exact {
+    if which == 0 { return made(bignum.divide(a.n, b.n), null) }
+    r = bignum.remainder(a.n, b.n)
+    if which == 1 { return made(r, null) }
+    s = bignum.sign(r)
+    off = if which == 2 || which == 5 { s != 0 && s != bignum.sign(b.n) } else { s < 0 }
+    if off {
+        // (what is never below 0 goes by b's size)
+        size = if which == 2 || which == 5 { bignum.clone(b.n) } else { bignum.abs(b.n) }
+        more = bignum.add(r, size)
+        bignum.free(size)
+        bignum.free(r)
+        r = more
+    }
+    if which < 4 { return made(r, null) }
+    rest = bignum.subtract(a.n, r)
+    q = bignum.divide(rest, b.n)
+    bignum.free(rest)
+    bignum.free(r)
+    return made(q, null)
+}
+common(a: *Exact, b: *Exact) -> *Exact {
+    if math.min_int(bits_of(a), bits_of(b)) > MOST_COMMON { return null }
+    return made(bignum.gcd(a.n, b.n), null)
+}
+
+// x to a whole power, which isn't below 0 if x is 0.
+power(x: *Exact, k: int) -> *Exact {
+    n = if k < 0 { 0 - k } else { k }
+    // (0, 1 and -1 may have any)
+    if (bits_of(x) as long) * (n as long) > (2 * MOST_BITS) as long && bits_of(x) > 1 { return null }
+    let base: *Exact = copy(x)
+    let out: *Exact = of_long(1)
+    while n > 0 {
+        if n % 2 == 1 {
+            next = multiply(out, base)
+            drop(out)
+            out = next
+            if out == null { break }
+        }
+        n = n / 2
+        if n > 0 {
+            square = multiply(base, base)
+            drop(base)
+            base = square
+            if base == null { break }
+        }
+    }
+    if out == null || base == null {
+        drop(out)
+        drop(base)
+        return null
+    }
+    drop(base)
+    if k >= 0 { return out }
+    one = of_long(1)
+    under = divide(one, out)
+    drop(one)
+    drop(out)
+    return under
+}
+
+// The whole square root below a whole number that isn't below 0: Newton's way
+// from above, from the root of its first half, which leaves it a step or two.
+root(x: *Exact) -> *Exact {
+    if bignum.is_zero(x.n) == 1 { return copy(x) }
+    size = bignum.bit_length(x.n)
+    one = bignum.from_int(1)
+    let at: ptr = null
+    if size > 64 {
+        low = size / 4
+        first = shifted(x, -2 * low)
+        half = root(first)
+        above = bignum.add(half.n, one)
+        at = bignum.shift_left(above, low)
+        bignum.free(above)
+        drop(first)
+        drop(half)
+    } else { at = bignum.shift_left(one, (size + 1) / 2) }
+    bignum.free(one)
+    while true {
+        q = bignum.divide(x.n, at)
+        s = bignum.add(at, q)
+        next = bignum.shift_right(s, 1)
+        bignum.free(q)
+        bignum.free(s)
+        if bignum.compare(next, at) >= 0 {
+            bignum.free(next)
+            break
+        }
+        bignum.free(at)
+        at = next
+    }
+    return made(at, null)
+}
+
+// ---- the bits of whole numbers, those below 0 as if they went on for ever
+
+shifted(x: *Exact, by: int) -> *Exact {
+    if by > 0 && bits_of(x) + by > MOST_BITS && sign(x) != 0 { return null }
+    return made(bignum.shift_left(x.n, math.max_int(by, 0 - MOST_BITS)), null)
+}
+// op: 0 and, 1 or, 2 one of them alone. By their digits in 16: one below 0 has
+// those of what is one short of its size, each the other way round.
+bitwise(a: *Exact, b: *Exact, op: int) -> *Exact {
+    p = bits_as_hex(a)
+    q = bits_as_hex(b)
+    n = math.max_int(string.length(p), string.length(q))
+    minus = by_bits(if sign(a) < 0 { 15 } else { 0 }, if sign(b) < 0 { 15 } else { 0 }, op) != 0
+    out = strbuilder.new(n + 1)
+    for (i = 0; i < n; i++) {
+        w = by_bits(hex_at(p, i, n, sign(a) < 0), hex_at(q, i, n, sign(b) < 0), op)
+        d = if minus { 15 - w } else { w }
+        _n = strbuilder.append_byte(out, if d < 10 { 48 + d } else { 87 + d })
+    }
+    size = digits_in(strbuilder.finish(out), 0, n, 16)
+    if !minus { return whole(size) }
+    less = bignum.from_int(-1)
+    m = bignum.subtract(less, size)
+    bignum.free(less)
+    bignum.free(size)
+    return whole(m)
+}
+by_bits(p: int, q: int, op: int) -> int { return if op == 0 { p & q } else if op == 1 { p | q } else { p ^ q } }
+bits_as_hex(x: *Exact) -> string {
+    if sign(x) >= 0 { return bignum.to_hex(x.n) }
+    less = bignum.from_int(-1)
+    m = bignum.subtract(less, x.n)
+    out = bignum.to_hex(m)
+    bignum.free(less)
+    bignum.free(m)
+    return out
+}
+// The i-th of n digits, of which s has the last.
+hex_at(s: string, i: int, n: int, minus: bool) -> int {
+    k = i - (n - string.length(s))
+    d = if k < 0 { 0 } else { digit_of(s[k]) }
+    return if minus { 15 - d } else { d }
+}
+
+// ---- floats
+
+long_of(n: ptr) -> long {
+    v, _e = string.to_long(bignum.to_decimal(n))
+    return v
+}
+// x times 2 to the k.
+scaled(x: float, k: int) -> float {
+    out = x
+    left = k
+    while left > 0 && out - out == 0.0 {
+        step = math.min_int(left, 1000)
+        out = out * math.pow(2.0, step as float)
+        left = left - step
+    }
+    while left < 0 && out != 0.0 {
+        step = math.min_int(0 - left, 1000)
+        out = out / math.pow(2.0, step as float)
+        left = left + step
+    }
+    return out
+}
+// The float nearest to it: three bits more than one has, the last of them set if
+// anything is left, so that it is rounded once.
+to_float(x: *Exact) -> float {
+    if sign(x) == 0 { return 0.0 }
+    k = 56 - bignum.bit_length(x.n) + (if x.d == null { 1 } else { bignum.bit_length(x.d) })
+    p = bignum.abs(x.n)
+    q = times(x.d, null)
+    let n: ptr = bignum.shift_left(p, math.max_int(k, 0))
+    let d: ptr = bignum.shift_left(q, math.max_int(0 - k, 0))
+    whole_ = bignum.divide(n, d)
+    left = bignum.remainder(n, d)
+    m = long_of(whole_)
+    if bignum.is_zero(left) != 1 { m = m | 1 }
+    for used in [p, q, n, d, whole_, left] { bignum.free(used) }
+    out = scaled(m as float, 0 - k)
+    return if sign(x) < 0 { 0.0 - out } else { out }
+}
+// What a float is exactly; it is finite.
+of_float(x: float) -> *Exact {
+    y = x
+    down = 0
+    while y != math.floor(y) {
+        y = y * 2.0
+        down = down + 1
+    }
+    up = 0
+    while math.abs_float(y) >= 4611686018427387904.0 {
+        // (as big as that, it has more than so many bits of nothing at its end)
+        y = y / 256.0
+        up = up + 8
+    }
+    n = bignum.from_int(y as long)
+    if down == 0 {
+        out = bignum.shift_left(n, up)
+        bignum.free(n)
+        return made(out, null)
+    }
+    // (n is odd, or it would have been whole before)
+    one = bignum.from_int(1)
+    d = bignum.shift_left(one, down)
+    bignum.free(one)
+    return made(n, d)
+}
+// Also of what is too big to be a float; x is more than 0.
+natural_log(x: *Exact) -> float {
+    k = bignum.bit_length(x.n) - (if x.d == null { 0 } else { bignum.bit_length(x.d) })
+    two = of_long(2)
+    by = power(two, 0 - k)
+    small = if by == null { null } else { multiply(x, by) }
+    out = if small == null { math.log(to_float(x)) } else {
+        math.log(to_float(small)) + (k as float) * 0.6931471805599453 }
+    drop(two)
+    drop(by)
+    drop(small)
+    return out
+}
+
+// ---- as text
+
+// (its digits past 9 are capitals, as Chez's are)
+text(x: *Exact, radix: int) -> string {
+    n = digits_of(x.n, radix)
+    return if x.d == null { n } else { "${n}/${digits_of(x.d, radix)}" }
+}
+digits_of(n: ptr, radix: int) -> string {
+    if radix == 16 { return string.to_upper(bignum.to_hex(n)) }
+    if bignum.is_zero(n) == 1 { return "0" }
+    // as many of its digits at a time as a long has room for, by halves: each
+    // of spans is the one before it by itself
+    let span: long = radix
+    wide = 1
+    while span < 4000000000000000000 / radix / radix {
+        span = span * radix
+        wide = wide + 1
+    }
+    left = bignum.abs(n)
+    spans = make([]ptr, 0)
+    spans.push(bignum.from_int(span))
+    while 2 * bignum.bit_length(spans[spans.len - 1]) <= bignum.bit_length(left) + 1 {
+        spans.push(bignum.multiply(spans[spans.len - 1], spans[spans.len - 1]))
+    }
+    out = strbuilder.new(64)
+    if bignum.sign(n) < 0 { _m = strbuilder.append(out, "-") }
+    put_digits(out, left, spans, spans.len - 1, wide, radix, false)
+    for used in spans { bignum.free(used) }
+    return strbuilder.finish(out)
+}
+// Writes n, which is taken and is below the square of spans[k]; with noughts
+// before it, if it is what is after others.
+put_digits(out: ptr, n: @keep ptr, spans: ptr[], k: int, wide: int, radix: int, after: bool) {
+    if k < 0 {
+        s = string.to_upper(string.string_from_int_radix(long_of(n), radix))
+        _n = strbuilder.append(out, if after { string.string_pad_start(s, wide, 48) } else { s })
+        bignum.free(n)
+        return
+    }
+    high = bignum.divide(n, spans[k])
+    low = bignum.remainder(n, spans[k])
+    bignum.free(n)
+    if !after && bignum.is_zero(high) == 1 {
+        bignum.free(high)
+        put_digits(out, low, spans, k - 1, wide, radix, false)
+        return
+    }
+    put_digits(out, high, spans, k - 1, wide, radix, after)
+    put_digits(out, low, spans, k - 1, wide, radix, true)
+}
+
+// What a word is: no number; one that is none, as 1/0; or a number.
+const NO_NUMBER: int = 0
+const NO_VALUE: int = 1
+const IS_EXACT: int = 2
+const IS_FLOAT: int = 3
+struct Read { kind: int, x: float, exact: *Exact }
+no_number() -> Read { return Read { kind: NO_NUMBER, x: 0.0, exact: null } }
+no_value() -> Read { return Read { kind: NO_VALUE, x: 0.0, exact: null } }
+a_float(x: float) -> Read { return Read { kind: IS_FLOAT, x: x, exact: null } }
+an_exact(x: @keep *Exact) -> Read {
+    return if x == null { no_value() } else { Read { kind: IS_EXACT, x: 0.0, exact: x } }
+}
+
+// #x1F, -3/4, 1.5e3, #e0.1, +inf.0
+read(word: string, radix_: int) -> Read {
+    radix = radix_
+    as_what = 0
+    from = 0
+    n = string.length(word)
+    while from + 1 < n && word[from] == 35 {
+        c = word[from + 1] | 32
+        if c == 120 { radix = 16 } else if c == 98 { radix = 2 } else if c == 111 { radix = 8 } else if c == 100 {
+            radix = 10 } else if c == 101 || c == 105 { as_what = c } else { return no_number() }
+        from = from + 2
+    }
+    got = plain_read(string.substring(word, from, n), radix, as_what == 101)
+    if got.kind == IS_EXACT && as_what == 105 {
+        x = to_float(got.exact)
+        drop(got.exact)
+        return a_float(x)
+    }
+    return got
+}
+plain_read(s: string, radix: int, exactly: bool) -> Read {
+    if s == "+inf.0" || s == "-inf.0" || s == "+nan.0" || s == "-nan.0" {
+        if exactly { return no_value() }
+        inf = 1.0e308 * 10.0
+        return a_float(if s == "+inf.0" { inf } else if s == "-inf.0" { 0.0 - inf } else { inf - inf })
+    }
+    n = string.length(s)
+    from = if n > 0 && (s[0] == 43 || s[0] == 45) { 1 } else { 0 }
+    minus = from == 1 && s[0] == 45
+    a = run_of(s, from, radix)
+    if a == n && a > from { return an_exact(signed(digits_in(s, from, a, radix), minus)) }
+    if a < n && s[a] == 47 && a > from {
+        b = run_of(s, a + 1, radix)
+        if b != n || b == a + 1 { return no_number() }
+        p = digits_in(s, from, a, radix)
+        q = digits_in(s, a + 1, b, radix)
+        if p == null || q == null || bignum.is_zero(q) == 1 {
+            if p != null { bignum.free(p) }
+            if q != null { bignum.free(q) }
+            return no_value()
+        }
+        up = signed(p, minus)
+        out = fraction(bignum.clone(up.n), q)
+        drop(up)
+        return an_exact(out)
+    }
+    if radix != 10 { return no_number() }
+    // digits, a point and digits, and a power of ten
+    at = a
+    places = 0
+    if at < n && s[at] == 46 {
+        end = run_of(s, at + 1, 10)
+        places = end - at - 1
+        at = end
+    }
+    if a - from + places == 0 { return no_number() }
+    mantissa = at
+    if at < n && (s[at] | 32) == 101 {
+        at = at + 1
+        if at < n && (s[at] == 43 || s[at] == 45) { at = at + 1 }
+        end = run_of(s, at, 10)
+        if end == at { return no_number() }
+        at = end
+    }
+    if at != n { return no_number() }
+    if !exactly {
+        x, err = string.to_float(s)
+        return if err == "" { a_float(x) } else { no_number() }
+    }
+    ten = of_long(10)
+    tens = 0
+    if mantissa < n { tens = math.max_int(-99999, math.min_int(99999, small_in(s, mantissa + 1))) }
+    all = string.replace_all(string.substring(s, from, mantissa), ".", "")
+    value = signed(digits_in(all, 0, string.length(all), 10), minus)
+    by = power(ten, tens - places)
+    out = if value == null || by == null { null } else { multiply(value, by) }
+    drop(ten)
+    drop(value)
+    drop(by)
+    return an_exact(out)
+}
+small_in(s: string, from: int) -> int {
+    start = if s[from] == 43 { from + 1 } else { from }
+    v, _e = string.to_int(string.substring(s, start, string.length(s)))
+    return v
+}
+digit_of(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    low = c | 32
+    return if low >= 97 && low <= 122 { low - 87 } else { 99 }
+}
+// Where the digits from there end.
+run_of(s: string, from: int, radix: int) -> int {
+    i = from
+    while i < string.length(s) && digit_of(s[i]) < radix { i = i + 1 }
+    return i
+}
+// Those digits, or null if they are too many.
+digits_in(s: string, from: int, to: int, radix: int) -> ptr {
+    // (by how many bits each has at the least)
+    each = if radix >= 16 { 4 } else if radix >= 8 { 3 } else if radix >= 4 { 2 } else { 1 }
+    if to - from > MOST_BITS / each { return null }
+    if radix == 10 {
+        n, _e = bignum.from_decimal(string.substring(s, from, to))
+        return n
+    }
+    out = bignum.from_int(0)
+    i = from
+    while i < to {
+        // as many at a time as a long has room for
+        let some: long = 0
+        let span: long = 1
+        while i < to && span < 4000000000000000000 / radix / radix {
+            some = some * radix + digit_of(s[i])
+            span = span * radix
+            i = i + 1
+        }
+        by = bignum.from_int(span)
+        d = bignum.from_int(some)
+        more = bignum.multiply(out, by)
+        bignum.free(out)
+        out = bignum.add(more, d)
+        for used in [by, d, more] { bignum.free(used) }
+    }
+    return out
+}
+signed(n: @keep ptr, minus: bool) -> *Exact {
+    if n == null { return null }
+    if !minus { return whole(n) }
+    m = bignum.negate(n)
+    bignum.free(n)
+    return whole(m)
+}

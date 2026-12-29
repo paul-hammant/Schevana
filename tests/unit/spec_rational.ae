@@ -1,0 +1,78 @@
+// spec_rational: Schaeme's exact numbers by themselves. What Scheme makes of
+// them is in lib/schaeme/forms, which Chez is held to as well.
+import std.spec
+import std.string
+import schaeme.rational
+
+// What a word is, as text; "" for no number.
+got(word: string) -> string {
+    r = rational.read(word, 10)
+    if r.kind == rational.IS_FLOAT { return "a float" }
+    if r.kind == rational.NO_VALUE { return "no value" }
+    return if r.kind == rational.NO_NUMBER { "" } else { rational.text(r.exact, 10) }
+}
+number(word: string) -> *rational.Exact {
+    r = rational.read(word, 10)
+    return r.exact
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a word") {
+        spec.it("is a number if all of it is") callback {
+            for word in ["", "+", "-", "...", "1+", "1-", "1x", "1/", "/2", "1/2/3", "1.2.3", "e5", ".", "1e", "-e1", "#", "#t", "#x", "#xg"] {
+                spec.assert_str_eq(got(word), "", "no number: ${word}")
+            }
+            spec.assert_str_eq(got("#x-ff/2"), "-255/2", "a fraction in another radix")
+            spec.assert_str_eq(got("#e-1.25e-1"), "-1/8", "a decimal, exactly")
+            spec.assert_str_eq(got("#x#e10"), "16", "two marks")
+            spec.assert_str_eq(got("1/0"), "no value", "a number that there isn't")
+        }
+    }
+    spec.describe(fw, "a number that would be too big") {
+        spec.it("isn't made, however it is asked for") callback {
+            two = number("2")
+            big = rational.power(two, 200000)
+            spec.assert_true(big != null, "this fits")
+            spec.assert_true(rational.multiply(big, big) == null, "its square doesn't")
+            spec.assert_true(rational.power(two, 2000000000) == null, "nor a power")
+            spec.assert_true(rational.power(two, -2000000000) == null, "nor one below 0")
+            spec.assert_true(rational.shifted(two, 2000000000) == null, "nor a shift")
+            spec.assert_str_eq(got("#e1e99999"), "no value", "nor a word")
+            spec.assert_str_eq(rational.text(rational.power(number("-1"), 2000000001), 10), "-1", "but this is small")
+        }
+    }
+    spec.describe(fw, "one near the most") {
+        spec.it("has the root, the bits and the digits that it should") callback {
+            big = rational.power(number("3"), 82000)
+            r = rational.root(big)
+            spec.assert_eq(rational.compare(r, rational.power(number("3"), 41000)), 0, "a square's root")
+            less = rational.subtract(big, number("1"))
+            spec.assert_eq(rational.compare(rational.root(less), rational.subtract(r, number("1"))), 0, "and of one less")
+            for radix in [2, 7, 16, 36] {
+                back = rational.read(rational.text(big, radix), radix)
+                spec.assert_eq(rational.compare(back.exact, big), 0, "read as it is written")
+            }
+            minus = rational.subtract(number("0"), big)
+            sum = rational.add(rational.bitwise(big, minus, 0), rational.bitwise(big, minus, 1))
+            spec.assert_eq(rational.sign(sum), 0, "and, with or, is their sum")
+            only = rational.subtract(rational.bitwise(big, minus, 1), rational.bitwise(big, minus, 0))
+            spec.assert_eq(rational.compare(only, rational.bitwise(big, minus, 2)), 0, "or, less and, is one alone")
+        }
+    }
+    spec.describe(fw, "the float nearest to one") {
+        spec.it("is rounded once, and to the even one of two") callback {
+            spec.assert_true(rational.to_float(number("9007199254740993")) == 9007199254740992.0, "a tie, down")
+            spec.assert_true(rational.to_float(number("9007199254740995")) == 9007199254740996.0, "a tie, up")
+            spec.assert_true(rational.to_float(number("18014398509481987")) == 18014398509481988.0, "more than half")
+            spec.assert_true(rational.to_float(number("-1/10")) == -0.1, "a fraction")
+        }
+        spec.it("gives the same number back") callback {
+            for word in ["#e0.5", "3602879701896397/36028797018963968", "-11/4", "100000000000000000000", "0"] {
+                x = number(word)
+                spec.assert_eq(rational.compare(rational.of_float(rational.to_float(x)), x), 0, word)
+            }
+        }
+    }
+    return spec.run_summary(fw)
+}

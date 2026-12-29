@@ -43,6 +43,7 @@ line, and what the two write has to be the same.
 | Control | `call/cc` that may be entered again, `dynamic-wind`, `values` and what receives them, `make-parameter` and `parameterize`, `delay` and `force`, `eval`, `apply` |
 | What goes wrong | `error`, `raise`, `raise-continuable`, `guard`, `with-exception-handler`, `assert`, and what an error says and of what |
 | Ports | onto strings, to read from and to write to |
+| Numbers | whole ones of any size and fractions, which are exact, and floats; `exact`, `gcd`, `exact-integer-sqrt`, `div`, the bits of whole ones, and all of these in radixes from 2 to 36 |
 | Data | pairs that change, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
 | Sameness | `eq?`, `eqv?` and `equal?`, each its own |
 | Syntax | quasiquote, also in vectors; `syntax-rules`, by `define-syntax`, `let-syntax` and `letrec-syntax`, and hygienic: a macro's own `tmp` is never its user's, and its `if` is Scheme's whatever is bound where it is used |
@@ -51,7 +52,7 @@ line, and what the two write has to be the same.
 ## What it hasn't yet
 
 - Macros by a procedure (`syntax-case`), and an ellipsis of one's own naming.
-- Whole numbers past 2⁵³, and fractions: `(/ 1 3)` is 0.333….
+- Complex numbers: `(sqrt -1)` is `+nan.0`.
 - Libraries, and files.
 
 And what it does another way: a hashtable takes `equal?`, `string=?`, `eqv?` or
@@ -59,3 +60,7 @@ And what it does another way: a hashtable takes `equal?`, `string=?`, `eqv?` or
 written in a program may be changed. Where Chez and R7RS differ it goes by R7RS:
 a parameter's converter isn't asked again on the way out of `parameterize`, and
 `(force 5)` is 5.
+
+A number has at most 262,144 bits, some 79,000 digits, so that no step takes
+much longer than a third of a second; and what is written stops at a million
+letters, as data that has itself in it would have no end.

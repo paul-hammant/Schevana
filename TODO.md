@@ -24,7 +24,10 @@ it in an actor.
 [Its page](lib/schaeme/README.md) says what it has. It could go into Aether's `contrib/`,
 or be a package for `ae add`, after this:
 
-- [ ] Whole numbers of any size, and fractions: `(/ 1 3)` is 0.333 now.
+- [ ] Data that has itself in it, which `set-cdr!` can make: `equal?`, `length`
+  and `map` have no end on it, inside of one step.
+- [ ] Room by size: a vector or a string of a million counts as one value where
+  the heap's limit is concerned, as big numbers no longer do.
 - [ ] Speed: `(fib 25)` takes some 350 ms, where Chez takes half of one. It walks
   trees, and looks each name up as it comes to it.
 - [ ] A named subset of R7RS-small, with a table of what is in it, and a suite

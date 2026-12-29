@@ -88,6 +88,20 @@ main() {
             _2 = says(e, "(let loop ([i 0]) (if (< i 1000) (loop (+ i 1)) i))")
             spec.assert_str_eq(says(e, "(f)"), "((there) here)", "its variable is there yet")
         }
+        spec.it("stays: a big number and a fraction, while a loop makes and drops others") callback {
+            e = kept_env()
+            _1 = says(e, "(define b (expt 7 40)) (define q 2/3)")
+            _2 = says(e, "(let loop ([i 0] [x b]) (if (< i 5000) (loop (+ i 1) (+ x 1/7)) i))")
+            spec.assert_str_eq(says(e, "(list b q)"), "(6366805760909027985741435139224001 2/3)", "each digit")
+        }
+        spec.it("stops at the room that big numbers take, and not at how many they are") callback {
+            e = kept_env()
+            most = cur().heap.most
+            cur().heap.most = 100000
+            r = eval_text(cur(), e, "(define b (expt 3 160000)) (let loop ([i 0] [l '()]) (if (< i 2000) (loop (+ i 1) (cons (+ b i) l)) i))")
+            cur().heap.most = most
+            spec.assert_str_eq(r.error, "stopped: it ran out of memory", "few, and too much")
+        }
         spec.it("stays while a loop frees the rest") callback {
             e = kept_env()
             _1 = says(e, "(define seen '())")
