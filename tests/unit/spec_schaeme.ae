@@ -173,7 +173,7 @@ main() {
             check("(call/cc (lambda (return) (for-each (lambda (x) (when (> x 1) (return x))) '(1 2 3)) 'none))", "2")
             check("(define k #f) (define n 0) (define out '()) (set! out (cons (call/cc (lambda (c) (set! k c) 0)) out)) (set! n (+ n 1)) (if (< n 3) (k n) out)", "(2 1 0)")
             check("(call/cc (lambda (k) (list (procedure? k) k)))", "(#t #<continuation>)")
-            check("(call-with-current-continuation (lambda (k) (k 1 2)))", "error: incorrect number of arguments 2 to #<continuation>")
+            check("(call-with-current-continuation (lambda (k) (k 1 2)))", "1\n2")
         }
         spec.it("says what a value is called with, for whoever completes its name") callback {
             e = world()
@@ -311,6 +311,21 @@ main() {
         spec.it("defines a record by its constructor's form") callback {
             check("(define-record-type point (make-point y x) point? (x point-x) (y point-y set-y!)) (define p (make-point 1 2)) (set-y! p 9) (list (point? p) (point? 1) (point-x p) (point-y p))",
                   "(#t #f 2 9)")
+        }
+    }
+
+    spec.describe(fw, "control, where R7RS and Chez differ") {
+        spec.it("converts a parameter's value once, and not again on the way out") callback {
+            check("(define p (make-parameter 3 (lambda (x) (* x 2)))) (list (p) (parameterize ([p 10]) (p)) (p))", "(6 20 6)")
+        }
+        spec.it("lets what is no promise be forced") callback { check("(force 5)", "5") }
+        spec.it("writes a text to a port, and all that a procedure writes") callback {
+            check("(let ([p (open-output-string)]) (write-string \"yz\" p) (get-output-string p))", "\"yz\"")
+            check("(call-with-output-string (lambda (p) (write '(1 #\\y) p)))", "\"(1 #\\\\y)\"")
+        }
+        spec.it("tells what a form is that nothing could go on from") callback {
+            check("(with-exception-handler (lambda (x) 1) (lambda () (raise 'no)))",
+                  "error: the handler returned from what can't go on")
         }
     }
 

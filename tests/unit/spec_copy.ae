@@ -48,6 +48,14 @@ main() {
             spec.assert_str_eq(says(w, "(hashtable-ref x '(1) #f)"), "#(#\\a \"b\")", "with all it has")
             spec.assert_contains(sent(w, "(define-record-type p (fields a)) (make-p 1)", false), "only data goes", "a record's type is there alone")
         }
+        spec.it("is of a procedure with its clauses, and of no port, promise or parameter") callback {
+            w = two()
+            spec.assert_str_eq(sent(w, "(case-lambda [() 'none] [(x) (* x x)])", true), "", "a procedure goes")
+            spec.assert_str_eq(says(w, "(list (x) (x 3))"), "(none 9)", "with each clause")
+            for text in ["(open-output-string)", "(delay 1)", "(make-parameter 1)"] {
+                spec.assert_contains(sent(w, text, false), "only data goes", text)
+            }
+        }
         spec.it("is what the value was, and nothing of it") callback {
             w = two()
             spec.assert_str_eq(sent(w, "(define l (list 1 2.5 \"a\\\"b\" 'c #t '() '(d . e))) l", false), "", "data goes")

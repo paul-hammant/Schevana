@@ -58,6 +58,12 @@ const VECTOR: int = 12    // more: its elements
 const CHAR: int = 13      // number: its code point
 const TABLE: int = 14     // more: see Table
 const RECORD: int = 15    // head: its type; more: its fields
+const VALUES: int = 17    // more: several values, on their way to whoever takes them
+const PARAM: int = 18     // head: what it is; tail: its converter, or null
+const PROMISE: int = 19   // number: 1 once it is kept; head: its value, or the thunk that makes it
+const PORT: int = 20      // more: see Port
+const ENDING: int = 21    // the end of what a port has
+const ENVIRON: int = 22   // env
 const RECTYPE: int = 16   // text: its name; head: its parent or null; number: how many fields, its parents' too
 
 // A value. A number is a float that knows whether it is whole. A heap that
@@ -188,7 +194,9 @@ is_string(v: *Val) -> bool { return v.kind == STRING }
 is_number(v: *Val) -> bool { return v.kind == NUMBER }
 // Whether it can stand first in a form: a procedure, or a macro.
 is_callable(v: *Val) -> bool { return is_procedure(v) || v.kind == MACRO }
-is_procedure(v: *Val) -> bool { return v.kind == LAMBDA || v.kind == PRIMITIVE || v.kind == CONT }
+is_procedure(v: *Val) -> bool {
+    return v.kind == LAMBDA || v.kind == PRIMITIVE || v.kind == CONT || v.kind == PARAM
+}
 // All but #f is true.
 is_true(v: *Val) -> bool { return !(v.kind == BOOL && v.number == 0.0) }
 
@@ -218,6 +226,11 @@ kind_name(v: *Val) -> string {
         13 -> "a character"
         14 -> "a hashtable"
         15 -> "a record"
+        17 -> "several values"
+        19 -> "a promise"
+        20 -> "a port"
+        21 -> "the end of a port"
+        22 -> "an environment"
         _ -> "a procedure"
     }
 }
@@ -343,6 +356,12 @@ text_of_val(v: *Val, written: bool) -> string {
         14 -> "#<hashtable>"
         15 -> "#<record ${v.head.text}>"
         16 -> "#<record type ${v.text}>"
+        17 -> values_text(v, written)
+        18 -> "#<procedure>"
+        19 -> "#<promise>"
+        20 -> "#<port>"
+        21 -> "#!eof"
+        22 -> "#<environment>"
         _ -> ""
     }
 }
@@ -351,6 +370,12 @@ quoted(s: string) -> string {
     a = string.replace_all(s, "\\", "\\\\")
     b = string.replace_all(string.replace_all(a, "\"", "\\\""), "\n", "\\n")
     return "\"${string.replace_all(string.replace_all(b, "\t", "\\t"), "\r", "\\r")}\""
+}
+
+values_text(v: *Val, written: bool) -> string {
+    out = ""
+    for x in cells_of(v).xs { out = "${out}${if out == "" { "" } else { "\n" }}${text_of_val(x as *Val, written)}" }
+    return out
 }
 
 // A symbol, with what would end it where it is read written by its number.
@@ -516,6 +541,10 @@ struct Turn {
     req_f: *Val
     req_text: string
     raised: *Val            // what was raised, if a value was
+    goes_on: bool           // what was raised may be answered (raise-continuable)
+    winds: *Val             // what is wound: (before . after) for each, the inner first
+    out: *Val               // the port that is written to, or null for `printed`
+    top: *Env               // what the form was given to
     hard: bool              // what went wrong is nothing that a guard catches
 }
 
@@ -576,6 +605,7 @@ turn_on(h: @keep *Heap) -> *Turn {
     t.vs = make([]ptr, 0)
     t.mode = RETURN
     t.val = h.nothing_
+    t.winds = h.nil_
     return t
 }
 
@@ -612,10 +642,11 @@ sweep(t: *Turn) {
     for o in h.turns { if o != t as ptr { standing.push(o) } }
     for o in standing {
         w = o as *Turn
-        for root in [w.x as ptr, w.val as ptr, w.running as ptr, w.req_x as ptr, w.req_f as ptr] {
+        for root in [w.x as ptr, w.val as ptr, w.running as ptr, w.req_x as ptr, w.req_f as ptr,
+            w.winds as ptr, w.out as ptr] {
             if root != null { vals.push(root) }
         }
-        for root in [w.e as ptr, w.inside as ptr, w.req_e as ptr] { if root != null { envs.push(root) } }
+        for root in [w.e as ptr, w.inside as ptr, w.req_e as ptr, w.top as ptr] { if root != null { envs.push(root) } }
         for (m = 0; m < w.vn; m++) { vals.push(w.vs[m]) }
         for (m = 0; m < w.sp; m++) {
             fr = w.stack[m] as *Pending
@@ -637,7 +668,7 @@ sweep(t: *Turn) {
             if v.head != null { vals.push(v.head as ptr) }
             if v.tail != null { vals.push(v.tail as ptr) }
             if v.env != null { envs.push(v.env as ptr) }
-            if v.kind == VECTOR || v.kind == RECORD { for cell in cells_of(v).xs { vals.push(cell) } }
+            if v.kind == VECTOR || v.kind == RECORD || v.kind == VALUES || v.kind == LAMBDA && v.more != null { for cell in cells_of(v).xs { vals.push(cell) } }
             if v.kind == TABLE {
                 t2 = v.more as *Table
                 for key in t2.keys { if key != null { vals.push(key) } }
@@ -682,7 +713,10 @@ free_val(v: *Val) {
         for fr in s.frames { heap.free(fr as *Pending) }
         heap.free(s)
     }
-    if v.more != null { if v.kind == TABLE { heap.free(v.more as *Table) } else { heap.free(cells_of(v)) } }
+    if v.more != null { 
+        if v.kind == TABLE { heap.free(v.more as *Table) } else if v.kind == PORT { heap.free(v.more as *Port) } else {
+            heap.free(cells_of(v)) }
+     }
     heap.free(v)
 }
 
@@ -949,10 +983,10 @@ names_of(me: *Turn, e: *Env) -> string[] {
     out = make([]string, 0)
     at = e
     while at != null {
-        for n in at.names { if !has_text(n, out) { out.push(n) } }
+        for n in at.names { if !has_text(n, out) && n[0] != 37 { out.push(n) } }
         if at.sealed {
-            for n in at.shares { if !has_text(n, out) { out.push(n) } }
-            for n in scheme_alone(me).names { if !has_text(n, out) { out.push(n) } }
+            for n in at.shares { if !has_text(n, out) && n[0] != 37 { out.push(n) } }
+            for n in scheme_alone(me).names { if !has_text(n, out) && n[0] != 37 { out.push(n) } }
             return out
         }
         at = at.parent
@@ -1023,7 +1057,7 @@ copied(c: *Copying, v: *Val) -> *Val {
     } else if v.kind == NOTHING {
         out = c.heap.nothing_
     } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT || v.kind == MACRO ||
-            v.kind == CONT || v.kind == RECORD || v.kind == RECTYPE {
+            v.kind == CONT || v.kind >= RECORD {
         if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_of(c.heap), v.text) }
         if (v.kind == LAMBDA || v.kind == MACRO) && c.procedures { out = val_in(c.heap, v.kind) }
         if out == null {
@@ -1058,6 +1092,11 @@ copied(c: *Copying, v: *Val) -> *Val {
         out.head = copied(c, v.head)
         out.tail = copied(c, v.tail)
         out.env = copied_env(c, v.env)
+        if v.kind == LAMBDA && v.more != null {
+            cases = make([]ptr, 0)
+            for one in cells_of(v).xs { cases.push(copied(c, one as *Val) as ptr) }
+            with_cells(out, cases)
+        }
     }
     if v.kind != NIL && v.kind != NOTHING && v.kind != PRIMITIVE {
         // (a string knows who has it, and two threads may not count at once)
@@ -1367,6 +1406,13 @@ const F_FILTER: int = 15
 const F_FOLD: int = 16
 const F_NATIVE: int = 17    // hands it to a procedure of the program's own
 const F_GUARD: int = 18     // lets it by; what goes wrong above it is its to catch
+const F_VALUES: int = 19    // hands it, or each of several, to f
+const F_WIND: int = 20      // dynamic-wind's before, thunk and after in turn: n says which
+const F_REWIND: int = 21    // the thunks at `at`, and then on: f's continuation, or the form x
+const F_HANDLER: int = 22   // lets it by; what is raised above it is asked of f
+const F_HANDLING: int = 23  // it is a handler's answer: that of the frame n, which what it raises passes over
+const F_FORCE: int = 24     // it is the promise f's value
+const F_PARAM: int = 25     // it is what the parameter f is from now on
 
 // What a built-in asks of the machine in place of a value (later, call_later,
 // wait_until).
@@ -1382,6 +1428,10 @@ const OP_FOR_EACH: int = 3
 const OP_FILTER: int = 4
 const OP_FOLD: int = 5
 const OP_CALLCC: int = 6
+const OP_VALUES: int = 7
+const OP_WIND: int = 8
+const OP_HANDLER: int = 9
+const OP_FORCE: int = 10
 
 struct Pending {
     kind: int
@@ -1410,6 +1460,9 @@ reset(me: *Turn) {
     me.waiting = false
     me.req = 0
     me.raised = null
+    me.goes_on = false
+    me.winds = me.heap.nil_
+    me.out = null
 }
 
 begin_turn(me: *Turn) {
@@ -1427,11 +1480,13 @@ begin_turn(me: *Turn) {
 // already: advance does it.
 begin_text(me: *Turn, e: @keep *Env, text: string) {
     begin_turn(me)
+    me.top = e
     fr = frame(me, F_TEXT, null, e)
     fr.text = string.copy(text)
 }
 begin_form(me: *Turn, e: @keep *Env, form: @keep *Val) {
     begin_turn(me)
+    me.top = e
     tail(me, form, e)
 }
 
@@ -1755,9 +1810,35 @@ return_step(me: *Turn) {
         filter_next(me, fr)
     } else if k == F_FOLD {
         fold_next(me, fr, v)
-    } else if k == F_GUARD {
+    } else if k == F_GUARD || k == F_HANDLER {
         me.sp = me.sp - 1
         give_back(me, v)
+    } else if k == F_VALUES {
+        me.sp = me.sp - 1
+        enter(me, fr.f, values_in(v))
+    } else if k == F_WIND {
+        wind_step(me, fr, v)
+    } else if k == F_REWIND {
+        rewind_next(me, fr)
+    } else if k == F_HANDLING {
+        // (what may not go on goes wrong again, for the handler outside)
+        if fr.flag {
+            me.sp = me.sp - 1
+            give_back(me, v)
+        } else { _h = fail(me, "the handler returned from what can't go on") }
+    } else if k == F_FORCE {
+        me.sp = me.sp - 1
+        p = fr.f
+        // (it may have been kept while it was being made)
+        if p.number != 1.0 {
+            p.number = 1.0
+            p.head = v
+        }
+        give_back(me, p.head)
+    } else if k == F_PARAM {
+        me.sp = me.sp - 1
+        fr.f.head = v
+        give_back(me, nothing(me))
     } else {
         me.sp = me.sp - 1
         then_ = fr.k
@@ -1800,12 +1881,30 @@ run_built_in(me: *Turn, f: *Val, args: ptr[]) -> *Val {
 // Calls f, in place of whoever asked: its value is theirs.
 enter(me: *Turn, f: *Val, args: ptr[]) {
     if f.kind == CONT {
-        if args.len > 1 {
-            _c = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+        v = several(me, args)
+        to = (f.kept as *Snap).winds
+        if to == me.winds {
+            resume_at(me, f.kept as *Snap)
+            give_back(me, v)
             return
         }
-        resume_at(me, f.kept as *Snap)
-        give_back(me, if args.len == 1 { args[0] as *Val } else { nothing(me) })
+        fr = frame(me, F_REWIND, v, null)
+        fr.f = f
+        fr.at = winds_between(me, me.winds, to)
+        rewind_next(me, fr)
+        return
+    }
+    if f.kind == PARAM && args.len < 2 {
+        if args.len == 0 {
+            give_back(me, f.head)
+        } else if f.tail == null {
+            f.head = args[0] as *Val
+            give_back(me, nothing(me))
+        } else {
+            fp = frame(me, F_PARAM, null, null)
+            fp.f = f
+            enter(me, f.tail, args)
+        }
         return
     }
     if f.kind == PRIMITIVE {
@@ -1823,6 +1922,13 @@ enter(me: *Turn, f: *Val, args: ptr[]) {
     }
     if f.kind != LAMBDA {
         _g = fail(me, "attempt to apply non-procedure ${show_val(f)}")
+        return
+    }
+    if f.more != null {
+        c = case_for(f, args.len)
+        if c == null {
+            _c = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
+        } else { enter(me, c, args) }
         return
     }
     e = new_env(me, "", f.env)
@@ -1942,6 +2048,22 @@ native_op(me: *Turn, f: *Val, args: ptr[]) {
         for (i = 1; i < args.len - 1; i++) { all.push(args[i]) }
         for x in items(args[args.len - 1] as *Val) { all.push(x) }
         enter(me, args[0] as *Val, all)
+        return
+    }
+    if op == OP_FORCE {
+        force_op(me, args[0] as *Val)
+        return
+    }
+    if op == OP_VALUES || op == OP_HANDLER {
+        // (call-with-values thunk f), and (with-exception-handler f thunk)
+        fv = frame(me, if op == OP_VALUES { F_VALUES } else { F_HANDLER }, null, null)
+        fv.f = args[if op == OP_VALUES { 1 } else { 0 }] as *Val
+        enter(me, args[if op == OP_VALUES { 0 } else { 1 }] as *Val, make([]ptr, 0))
+        return
+    }
+    if op == OP_WIND {
+        _w = frame(me, F_WIND, list_of(me, args), null)
+        enter(me, args[0] as *Val, make([]ptr, 0))
         return
     }
     fr = frame(me, if op == OP_FOLD { F_FOLD } else if op == OP_FILTER { F_FILTER } else { F_MAP },
@@ -2091,6 +2213,14 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
                 star_next(me, fr)
             }
         }
+        "letrec*" -> {
+            if need(me, x, 3) {
+                fr = frame(me, F_STAR, x, new_env(me, "", e))
+                fr.at = second(x)
+                fr.flag = true
+                star_next(me, fr)
+            }
+        }
         "cond" -> {
             fr = frame(me, F_COND, x, e)
             fr.at = x.tail
@@ -2108,6 +2238,20 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
         "unless" -> { when_form(me, x, e, false) }
         "do" -> { do_form(me, x, e) }
         "define-record-type" -> { record_form(me, x, e) }
+        "let-values" -> { let_values_form(me, x, e, false) }
+        "let*-values" -> { let_values_form(me, x, e, true) }
+        "define-values" -> { define_values_form(me, x, e) }
+        "case-lambda" -> { case_lambda_form(me, x, e) }
+        "parameterize" -> { parameterize_form(me, x, e) }
+        "delay" -> { promise(me, x, e) }
+        "let-syntax" -> { let_syntax_form(me, x, e, false) }
+        "letrec-syntax" -> { let_syntax_form(me, x, e, true) }
+        "assert" -> {
+            if need(me, x, 2) {
+                wrong = two(me, own_procedure(me, "%failed-assertion"), quoting(me, second(x)))
+                tail(me, three(me, sym(me, "or"), second(x), wrong), e)
+            }
+        }
         _ -> { return false }
     }
     return true
@@ -2116,7 +2260,7 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
 // ---- continuations, and what goes wrong caught
 
 // What a machine is in the middle of, for a continuation to go back to.
-struct Snap { frames: ptr[], vs: ptr[], running: *Val, inside: *Env }
+struct Snap { frames: ptr[], vs: ptr[], running: *Val, inside: *Env, winds: *Val }
 
 copy_frame(to: *Pending, fr: *Pending) {
     to.kind = fr.kind
@@ -2146,6 +2290,7 @@ snapshot(me: *Turn) -> *Snap {
     for (i = 0; i < me.vn; i++) { s.vs.push(me.vs[i]) }
     s.running = me.running
     s.inside = me.inside
+    s.winds = me.winds
     return s
 }
 
@@ -2160,6 +2305,7 @@ resume_at(me: *Turn, s: *Snap) {
     for v in s.vs { vpush(me, v as *Val) }
     me.running = s.running
     me.inside = s.inside
+    me.winds = s.winds
 }
 
 // What a sweep is to keep for it.
@@ -2173,6 +2319,7 @@ snap_vals(s: *Snap) -> ptr[] {
         }
     }
     if s.running != null { vals.push(s.running as ptr) }
+    vals.push(s.winds as ptr)
     return vals
 }
 snap_envs(s: *Snap) -> ptr[] {
@@ -2194,51 +2341,97 @@ guard_form(me: *Turn, x: *Val, e: *Env) {
         _f = fail(me, "invalid syntax ${show_val(x)}")
         return
     }
-    _g = frame(me, F_GUARD, x, e)
+    g = frame(me, F_GUARD, x, e)
+    g.f = me.winds
     body(me, x.tail.tail, e)
 }
 
-// What went wrong is the innermost guard's: whether there was one.
+// What went wrong is the innermost guard's, or handler's: whether there was one.
 caught(me: *Turn) -> bool {
     at = me.sp - 1
-    while at >= 0 && (me.stack[at] as *Pending).kind != F_GUARD { at = at - 1 }
+    while at >= 0 {
+        k = (me.stack[at] as *Pending).kind
+        if k == F_GUARD || k == F_HANDLER { break }
+        at = if k == F_HANDLING { (me.stack[at] as *Pending).n - 1 } else { at - 1 }
+    }
     if at < 0 { return false }
     fr = me.stack[at] as *Pending
-    x = fr.x
-    was = me.raised
-    says = me.error
-    me.sp = at
-    me.vn = fr.base
-    me.running = fr.running
-    me.inside = fr.inside
+    let v: *Val = me.raised
+    if v == null { v = condition(me, me.error, null) }
+    goes_on = me.goes_on
     me.error = ""
     me.raised = null
+    me.goes_on = false
     me.req = 0
     me.waiting = false
     me.trace = make([]string, 0)
     me.trace_vars = make([]string, 0)
     me.trace_envs = make([]ptr, 0)
+    if fr.kind == F_HANDLER {
+        // where it was raised, whose stack is as it was
+        handler = fr.f
+        fh = frame(me, F_HANDLING, null, null)
+        fh.n = at
+        fh.flag = goes_on
+        one = make([]ptr, 0)
+        one.push(v as ptr)
+        enter(me, handler, one)
+        return true
+    }
+    x = fr.x
+    outer = fr.f
+    has_else = false
+    for c in items(second(x).tail) {
+        clause = c as *Val
+        if clause.kind == PAIR && clause.head.kind == SYMBOL && clause.head.text == "else" { has_else = true }
+    }
+    let back_there: *Val = null
+    if !has_else { back_there = raised_again(me, at) }
+    if failed(me) { return true }
+    me.sp = at
+    me.vn = fr.base
+    me.running = fr.running
+    me.inside = fr.inside
     inner = new_env(me, "", fr.e)
     name = second(x).head
-    let v: *Val = was
-    if v == null {
-        v = object(me, "condition ${says}", 0)
-        v.head = str(me, says)
-    }
     define(inner, name.text, v)
     clauses = items(second(x).tail)
-    other = false
-    for c in clauses {
-        clause = c as *Val
-        if clause.kind == PAIR && clause.head.kind == SYMBOL && clause.head.text == "else" { other = true }
+    if !has_else { clauses.push(two(me, sym(me, "else"), two(me, back_there, name)) as ptr) }
+    form = cons(me, sym(me, "cond"), list_of(me, clauses))
+    if me.winds == outer {
+        tail(me, form, inner)
+        return true
     }
-    if !other {
-        again = cons(me, lookup(me, scheme_of(me.heap), "raise"), cons(me, name, nil(me)))
-        clauses.push(cons(me, sym(me, "else"), cons(me, again, nil(me))) as ptr)
-    }
-    tail(me, cons(me, sym(me, "cond"), list_of(me, clauses)), inner)
+    back = frame(me, F_REWIND, form, inner)
+    back.at = winds_between(me, me.winds, outer)
+    rewind_next(me, back)
     return true
 }
+
+// A continuation for a guard none of whose clauses is it: what it is given is
+// raised again where it was, past the guard, which is the frame `guard_at`.
+raised_again(me: *Turn, guard_at: int) -> *Val {
+    sp = me.sp
+    fh = frame(me, F_HANDLING, null, null)
+    fh.n = guard_at
+    fh.flag = true
+    fv = frame(me, F_VALUES, null, null)
+    fv.f = own_procedure(me, "raise-continuable")
+    k = new_val(me, CONT)
+    k.kept = snapshot(me) as ptr
+    me.sp = sp
+    return k
+}
+
+// What went wrong, as a value: what it says, and for one that (error) made its
+// message and its irritants.
+condition(me: *Turn, says: string, parts: *Val) -> *Val {
+    v = object(me, "condition ${says}", 0)
+    v.head = str(me, says)
+    v.tail = parts
+    return v
+}
+is_condition(v: *Val) -> bool { return v.kind == OBJECT && v.head != null && v.head.kind == STRING }
 
 // ---- quasiquote, and macros
 
@@ -2275,18 +2468,27 @@ quasi(me: *Turn, x: *Val, depth: int) -> *Val {
 
 // (define-syntax name (syntax-rules (literal ...) [pattern template] ...))
 define_syntax(me: *Turn, x: *Val, e: *Env) {
-    if size_of(x) != 3 || second(x).kind != SYMBOL || !is_form_of(third(x), "syntax-rules") ||
-            !is_list(second(third(x))) {
+    if size_of(x) != 3 {
         _f = fail(me, "invalid syntax ${show_val(x)}")
         return
     }
-    m = new_val(me, MACRO)
-    m.text = second(x).text
-    m.head = second(third(x))
-    m.tail = third(x).tail.tail
-    m.env = e
+    m = syntax_of(me, x, second(x), third(x), e)
+    if m == null { return }
     define(e, m.text, m)
     give_back(me, nothing(me))
+}
+// The macro that a word is by (syntax-rules (literal ...) [pattern template] ...),
+// or null, and what is wrong with the form x is said.
+syntax_of(me: *Turn, x: *Val, word: *Val, rules: *Val, e: *Env) -> *Val {
+    if word.kind != SYMBOL || !is_form_of(rules, "syntax-rules") || !is_list(second(rules)) {
+        return fail(me, "invalid syntax ${show_val(x)}")
+    }
+    m = new_val(me, MACRO)
+    m.text = word.text
+    m.head = second(rules)
+    m.tail = rules.tail.tail
+    m.env = e
+    return m
 }
 
 is_list(x: *Val) -> bool {
@@ -2926,18 +3128,6 @@ text_arg(me: *Turn, args: ptr[], i: int, who: string) -> string {
 }
 
 texts(me: *Turn, e: *Env) {
-    give(me, e, "display", 1, 1) callback |me: *Turn, args: ptr[]| {
-        set_printer(me, display_val(at(args, 0)))
-        return nothing(me)
-    }
-    give(me, e, "write", 1, 1) callback |me: *Turn, args: ptr[]| {
-        set_printer(me, show_val(at(args, 0)))
-        return nothing(me)
-    }
-    give(me, e, "newline", 0, 0) callback |me: *Turn, _args: ptr[]| {
-        set_printer(me, "\n")
-        return nothing(me)
-    }
     give(me, e, "string-append", 0, -1) callback |me: *Turn, args: ptr[]| {
         out = strbuilder.new(32)
         for (i = 0; i < args.len; i++) { _n = strbuilder.append(out, text_arg(me, args, i, "string-append")) }
@@ -2983,24 +3173,46 @@ texts(me: *Turn, e: *Env) {
         return str(me, show_val(at(args, 0)))
     }
     // (raise v): what a guard's variable is then; with no guard, an error
-    give(me, e, "raise", 1, 1) callback |me: *Turn, args: ptr[]| {
-        v = at(args, 0)
-        if v.kind == OBJECT && v.head != null && v.head.kind == STRING { return fail(me, v.head.text) }
-        me.raised = v
-        return fail(me, "raised: ${show_val(v)}")
+    for name in ["raise", "raise-continuable"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            me.raised = v
+            me.goes_on = name == "raise-continuable"
+            return fail(me, if is_condition(v) { v.head.text } else { "raised: ${show_val(v)}" })
+        }
     }
-    // what an error says, for the one that a guard caught
-    give(me, e, "condition-message", 1, 1) callback |me: *Turn, args: ptr[]| {
-        v = at(args, 0)
-        if v.kind == OBJECT && v.head != null && v.head.kind == STRING { return v.head }
-        return str(me, display_val(v))
+    // (error? is of what (error) made alone, as in R6RS)
+    for name in ["error?", "error-object?", "condition?"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            return boolean(me, is_condition(v) && (name != "error?" || v.tail != null))
+        }
     }
+    // what an error says, and of what, for the one that a guard caught
+    for name in ["condition-message", "error-object-message"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            if !is_condition(v) { return str(me, display_val(v)) }
+            return if v.tail == null { v.head } else { v.tail.head }
+        }
+    }
+    for name in ["condition-irritants", "error-object-irritants"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            return if is_condition(v) && v.tail != null { v.tail.tail } else { nil(me) }
+        }
+    }
+    // (error who message irritant ...), and (error message irritant ...)
     give(me, e, "error", 1, -1) callback |me: *Turn, args: ptr[]| {
         out = ""
         for a in args {
             gap = if out == "" { "" } else { " " }
             out = "${out}${gap}${display_val(a as *Val)}"
         }
+        first = if args.len > 1 && at(args, 1).kind == STRING { 1 } else { 0 }
+        irritants = make([]ptr, 0)
+        for (i = first + 1; i < args.len; i++) { irritants.push(args[i]) }
+        me.raised = condition(me, out, cons(me, at(args, first), list_of(me, irritants)))
         return fail(me, out)
     }
 }
@@ -3576,6 +3788,376 @@ record_set(me: *Turn, t: @keep *Val, name: string, field: int) -> *Val {
     return f
 }
 
+// ---- several values, promises, parameters, and what is done on the way
+
+// Several values as one, for whoever takes them (call-with-values).
+several(me: *Turn, xs: ptr[]) -> *Val {
+    if xs.len == 1 { return xs[0] as *Val }
+    v = vector(me, xs)
+    v.kind = VALUES
+    return v
+}
+values_in(v: *Val) -> ptr[] {
+    out = make([]ptr, 0)
+    if v.kind == VALUES {
+        for x in cells_of(v).xs { out.push(x) }
+    } else { out.push(v as ptr) }
+    return out
+}
+
+// The thunks to call to come from one place's winds to another's, each with
+// what is wound while it runs: out of the inner ones first, then in from the
+// outer ones.
+winds_between(me: *Turn, from: *Val, to: *Val) -> *Val {
+    a = from
+    b = to
+    steps = make([]ptr, 0)
+    ins = make([]ptr, 0)
+    na = items(a).len
+    nb = items(b).len
+    while na > nb || na > 0 && a != b {
+        if nb > na || na == nb {
+            ins.push(cons(me, b.head.head, b.tail) as ptr)
+            b = b.tail
+            nb = nb - 1
+        }
+        if na > nb {
+            steps.push(cons(me, a.head.tail, a.tail) as ptr)
+            a = a.tail
+            na = na - 1
+        }
+    }
+    while nb > na {
+        ins.push(cons(me, b.head.head, b.tail) as ptr)
+        b = b.tail
+        nb = nb - 1
+    }
+    for (i = ins.len - 1; i >= 0; i--) { steps.push(ins[i]) }
+    return list_of(me, steps)
+}
+
+rewind_next(me: *Turn, fr: *Pending) {
+    if fr.at.kind == PAIR {
+        step = fr.at.head
+        fr.at = fr.at.tail
+        me.winds = step.tail
+        enter(me, step.head, make([]ptr, 0))
+        return
+    }
+    x = fr.x
+    e = fr.e
+    k = fr.f
+    me.sp = me.sp - 1
+    if k != null {
+        resume_at(me, k.kept as *Snap)
+        give_back(me, x)
+    } else { tail(me, x, e) }
+}
+
+wind_step(me: *Turn, fr: *Pending, v: *Val) {
+    before = fr.x.head
+    thunk = fr.x.tail.head
+    after = fr.x.tail.tail.head
+    fr.n = fr.n + 1
+    if fr.n == 1 {
+        me.winds = cons(me, cons(me, before, after), me.winds)
+        enter(me, thunk, make([]ptr, 0))
+    } else if fr.n == 2 {
+        fr.f = v
+        me.winds = me.winds.tail
+        enter(me, after, make([]ptr, 0))
+    } else {
+        me.sp = me.sp - 1
+        give_back(me, fr.f)
+    }
+}
+
+force_op(me: *Turn, p: *Val) {
+    if p.kind != PROMISE {
+        give_back(me, p)
+        return
+    }
+    if p.number == 1.0 {
+        give_back(me, p.head)
+        return
+    }
+    fr = frame(me, F_FORCE, null, null)
+    fr.f = p
+    enter(me, p.head, make([]ptr, 0))
+}
+
+// One of Scheme's own procedures, for a form to have whatever its names mean
+// where it is.
+own_procedure(me: *Turn, name: string) -> *Val { return own_value(scheme_of(me.heap), name) }
+
+form_of(me: *Turn, xs: ptr[]) -> *Val { return list_of(me, xs) }
+lambda_form(me: *Turn, formals: *Val, forms: *Val) -> *Val {
+    return cons(me, sym(me, "lambda"), cons(me, formals, forms))
+}
+two(me: *Turn, a: *Val, b: *Val) -> *Val { return cons(me, a, cons(me, b, nil(me))) }
+three(me: *Turn, a: *Val, b: *Val, c: *Val) -> *Val { return cons(me, a, two(me, b, c)) }
+
+// Whether each of a form's bindings is a list of two.
+are_bindings(me: *Turn, x: *Val) -> bool {
+    good = is_list(x) && size_of(x) >= 3 && is_list(second(x))
+    if good { for b in items(second(x)) { good = good && is_list(b as *Val) && size_of(b as *Val) == 2 } }
+    if !good { _f = fail(me, "invalid syntax ${show_val(x)}") }
+    return good
+}
+
+// (let-values ([(a b) x] ...) body): each x's values as a list, and then a
+// lambda for each list. The lists' names are none that can be read.
+let_values_form(me: *Turn, x: *Val, e: *Env, in_turn: bool) {
+    if !are_bindings(me, x) { return }
+    binds = items(second(x))
+    forms = x.tail.tail
+    let inner: *Val = cons(me, sym(me, "let"), cons(me, nil(me), forms))
+    names = make([]ptr, 0)
+    lists_ = make([]ptr, 0)
+    for (i = binds.len - 1; i >= 0; i--) {
+        b = binds[i] as *Val
+        thunk = lambda_form(me, nil(me), cons(me, second(b), nil(me)))
+        takes = lambda_form(me, b.head, cons(me, inner, nil(me)))
+        if in_turn {
+            inner = three(me, own_procedure(me, "call-with-values"), thunk, takes)
+        } else {
+            name = sym(me, " values ${i}")
+            inner = three(me, own_procedure(me, "apply"), takes, name)
+            names.push(name as ptr)
+            lists_.push(three(me, own_procedure(me, "call-with-values"), thunk, own_procedure(me, "list")) as ptr)
+        }
+    }
+    if !in_turn { inner = cons(me, lambda_form(me, list_of(me, names), cons(me, inner, nil(me))), list_of(me, lists_)) }
+    tail(me, inner, e)
+}
+
+define_values_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 3) { return }
+    sets = make([]ptr, 0)
+    at_ = second(x)
+    names = make([]ptr, 0)
+    while at_.kind == PAIR {
+        names.push(at_.head as ptr)
+        at_ = at_.tail
+    }
+    if at_.kind == SYMBOL { names.push(at_ as ptr) }
+    let formals: *Val = if at_.kind == SYMBOL { sym(me, " ${at_.text}") } else { nil(me) }
+    for (i = names.len - 1; i >= 0; i--) {
+        n = names[i] as *Val
+        define(e, n.text, nothing(me))
+        t = sym(me, " ${n.text}")
+        sets.push(three(me, sym(me, "set!"), n, t) as ptr)
+        if at_.kind != SYMBOL || i < names.len - 1 { formals = cons(me, t, formals) }
+    }
+    sets.push(nothing(me) as ptr)
+    thunk = lambda_form(me, nil(me), cons(me, third(x), nil(me)))
+    tail(me, three(me, own_procedure(me, "call-with-values"), thunk, lambda_form(me, formals, list_of(me, sets))), e)
+}
+
+parameterize_form(me: *Turn, x: *Val, e: *Env) {
+    if !are_bindings(me, x) { return }
+    ps = make([]ptr, 0)
+    vs = make([]ptr, 0)
+    for q in items(second(x)) {
+        ps.push((q as *Val).head as ptr)
+        vs.push(second(q as *Val) as ptr)
+    }
+    a = cons(me, own_procedure(me, "list"), list_of(me, ps))
+    b = cons(me, own_procedure(me, "list"), list_of(me, vs))
+    body_ = cons(me, cons(me, sym(me, "let"), cons(me, nil(me), x.tail.tail)), nil(me))
+    tail(me, cons(me, own_procedure(me, "%with-parameters"), three(me, a, b, lambda_form(me, nil(me), body_))), e)
+}
+
+// (case-lambda [formals body ...] ...): a procedure that is its clauses.
+case_lambda_form(me: *Turn, x: *Val, e: *Env) {
+    cases = make([]ptr, 0)
+    for q in items(x.tail) {
+        c = q as *Val
+        if c.kind != PAIR || c.tail.kind != PAIR {
+            _f = fail(me, "invalid syntax ${show_val(x)}")
+            return
+        }
+        cases.push(make_lambda(me, "", c.head, c.tail, e) as ptr)
+    }
+    v = make_lambda(me, "", nil(me), nil(me), e)
+    with_cells(v, cases)
+    give_back(me, v)
+}
+// The clause that takes so many, or null.
+case_for(f: *Val, n: int) -> *Val {
+    for q in cells_of(f).xs {
+        c = q as *Val
+        at_ = c.head
+        k = 0
+        while at_.kind == PAIR {
+            at_ = at_.tail
+            k = k + 1
+        }
+        if k == n || at_.kind == SYMBOL && k <= n { return c }
+    }
+    return null
+}
+
+promise(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 2) { return }
+    v = new_val(me, PROMISE)
+    v.head = make_lambda(me, "", nil(me), x.tail, e)
+    give_back(me, v)
+}
+
+// (let-syntax ([word rules] ...) body ...)
+let_syntax_form(me: *Turn, x: *Val, e: *Env, sees: bool) {
+    if !are_bindings(me, x) { return }
+    inner = new_env(me, "", e)
+    for q in items(second(x)) {
+        b = q as *Val
+        m = syntax_of(me, x, b.head, second(b), if sees { inner } else { e })
+        if m == null { return }
+        define(inner, m.text, m)
+    }
+    body(me, x.tail.tail, inner)
+}
+
+control(me: *Turn, e: *Env) {
+    machine_op(me, e, "call-with-values", 2, 2, OP_VALUES)
+    machine_op(me, e, "dynamic-wind", 3, 3, OP_WIND)
+    machine_op(me, e, "with-exception-handler", 2, 2, OP_HANDLER)
+    machine_op(me, e, "force", 1, 1, OP_FORCE)
+    give(me, e, "values", 0, -1) callback |me: *Turn, args: ptr[]| { return several(me, args) }
+    test_kind(me, e, "promise?", PROMISE)
+    give(me, e, "make-promise", 1, 1) callback |me: *Turn, args: ptr[]| {
+        if at(args, 0).kind == PROMISE { return at(args, 0) }
+        v = new_val(me, PROMISE)
+        v.number = 1.0
+        v.head = at(args, 0)
+        return v
+    }
+    give(me, e, "%make-parameter", 2, 2) callback |me: *Turn, args: ptr[]| {
+        v = new_val(me, PARAM)
+        v.head = at(args, 0)
+        if is_procedure(at(args, 1)) { v.tail = at(args, 1) }
+        return v
+    }
+    // what one has, with nothing of its converter's
+    give(me, e, "%parameter-converter", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = at(args, 0)
+        if p.kind != PARAM { return fail(me, "parameterize: ${show_val(p)} is not a parameter") }
+        return if p.tail == null { boolean(me, false) } else { p.tail }
+    }
+    give(me, e, "%parameter-set!", 2, 2) callback |me: *Turn, args: ptr[]| {
+        at(args, 0).head = at(args, 1)
+        return nothing(me)
+    }
+    give(me, e, "eval", 1, 2) callback |me: *Turn, args: ptr[]| {
+        if args.len == 1 { return later(me, at(args, 0), me.top) }
+        if at(args, 1).kind != ENVIRON { return fail(me, "eval: ${show_val(at(args, 1))} is not an environment") }
+        return later(me, at(args, 0), at(args, 1).env)
+    }
+    give(me, e, "interaction-environment", 0, 0) callback |me: *Turn, _args: ptr[]| {
+        v = new_val(me, ENVIRON)
+        v.env = me.top
+        return v
+    }
+    give(me, e, "%failed-assertion", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return fail(me, "failed assertion ${show_val(at(args, 0))}")
+    }
+}
+
+// ---- ports onto texts
+
+// What is read is `text` from `at` on; what is written is added to it.
+struct Port { text: string, at: int, writes: bool }
+
+port_of(me: *Turn, text: string, writes: bool) -> *Val {
+    p = heap.new(Port)
+    p.text = text
+    p.writes = writes
+    v = new_val(me, PORT)
+    v.more = p as ptr
+    return v
+}
+port_arg(me: *Turn, args: ptr[], i: int, writes: bool, who: string) -> *Port {
+    v = at(args, i)
+    if v.kind == PORT && (v.more as *Port).writes == writes { return v.more as *Port }
+    _f = fail(me, "${who}: ${show_val(v)} is not ${if writes { "an output" } else { "an input" }} port")
+    return null
+}
+// Writes to the port that is the i-th argument, or to where the program does.
+put_out(me: *Turn, args: ptr[], i: int, s: string, who: string) -> *Val {
+    let p: *Port = null
+    if args.len > i {
+        p = port_arg(me, args, i, true, who)
+        if p == null { return null }
+    } else if me.out != null { p = me.out.more as *Port }
+    if p == null { set_printer(me, s) } else { p.text = "${p.text}${s}" }
+    return nothing(me)
+}
+
+ports(me: *Turn, e: *Env) {
+    for name in ["display", "write", "write-char", "write-string"] {
+        give(me, e, name, 1, 2) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            if name == "write-char" && kind_arg(me, args, 0, CHAR, name) == null { return null as *Val }
+            if name == "write-string" && kind_arg(me, args, 0, STRING, name) == null { return null as *Val }
+            return put_out(me, args, 1, if name == "write" { show_val(v) } else { display_val(v) }, name)
+        }
+    }
+    give(me, e, "newline", 0, 1) callback |me: *Turn, args: ptr[]| { return put_out(me, args, 0, "\n", "newline") }
+    give(me, e, "open-output-string", 0, 0) callback |me: *Turn, _args: ptr[]| { return port_of(me, "", true) }
+    give(me, e, "get-output-string", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = port_arg(me, args, 0, true, "get-output-string")
+        return if p == null { null } else { str(me, p.text) }
+    }
+    give(me, e, "open-input-string", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "open-input-string")
+        return if v == null { v } else { port_of(me, v.text, false) }
+    }
+    // where the program writes from now on: a port, or #f for the program's own
+    give(me, e, "%write-to!", 1, 1) callback |me: *Turn, args: ptr[]| {
+        was = if me.out == null { boolean(me, false) } else { me.out }
+        me.out = if at(args, 0).kind == PORT { at(args, 0) } else { null }
+        return was
+    }
+    give(me, e, "eof-object", 0, 0) callback |me: *Turn, _args: ptr[]| { return new_val(me, ENDING) }
+    test_kind(me, e, "eof-object?", ENDING)
+    for name in ["read-char", "peek-char"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            p = port_arg(me, args, 0, false, name)
+            if p == null { return null as *Val }
+            if p.at >= string.length(p.text) { return new_val(me, ENDING) }
+            end = p.at + 1
+            while end < string.length(p.text) && (p.text[end] & 192) == 128 { end = end + 1 }
+            c = codes_of(string.substring(p.text, p.at, end))[0]
+            if name == "read-char" { p.at = end }
+            return char_of(me, c)
+        }
+    }
+    for name in ["get-line", "read-line"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            p = port_arg(me, args, 0, false, name)
+            if p == null { return null as *Val }
+            n = string.length(p.text)
+            if p.at >= n { return new_val(me, ENDING) }
+            end = p.at
+            while end < n && p.text[end] != 10 { end = end + 1 }
+            line = string.substring(p.text, p.at, end)
+            p.at = end + 1
+            return str(me, line)
+        }
+    }
+    give(me, e, "read", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = port_arg(me, args, 0, false, "read")
+        if p == null { return null as *Val }
+        r = Reader { text: p.text, at: p.at, bad: "" }
+        skip_space(&r)
+        if r.at >= string.length(p.text) { return new_val(me, ENDING) }
+        v = read_one(me, &r)
+        p.at = r.at
+        return if v == null { fail(me, "read: ${if r.bad == "more" { "it ends inside a form" } else { r.bad }}") } else { v }
+    }
+}
+
+
 
 builtins(me: *Turn, e: *Env) {
     arithmetic(me, e)
@@ -3585,6 +4167,8 @@ builtins(me: *Turn, e: *Env) {
     characters(me, e)
     vectors(me, e)
     tables(me, e)
+    control(me, e)
+    ports(me, e)
     test_kind(me, e, "null?", NIL)
     test_kind(me, e, "pair?", PAIR)
     test_kind(me, e, "string?", STRING)

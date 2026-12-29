@@ -21,12 +21,9 @@ another program: the program says how many steps it may take and may stop it,
 gives it procedures of its own with a line each, nests environments, and can run
 it in an actor.
 
-It has proper tail calls, `call/cc` that can be entered again, `guard` and
-`raise`, quasiquotes, and `syntax-rules`. It could go into Aether's `contrib/`,
+[Its page](lib/schaeme/README.md) says what it has. It could go into Aether's `contrib/`,
 or be a package for `ae add`, after this:
 
-- [ ] `values` and what receives them, `dynamic-wind`, parameters,
-  `with-exception-handler`, promises, `eval`, and ports onto strings.
 - [ ] Macros that are hygienic: a macro's own `tmp` is taken for its user's now.
 - [ ] Whole numbers of any size, and fractions: `(/ 1 3)` is 0.333 now.
 - [ ] Speed: `(fib 25)` takes some 350 ms, where Chez takes half of one. It walks

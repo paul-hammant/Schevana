@@ -65,6 +65,23 @@ main() {
             _6 = says(e, "(vector-set! v 0 v)")
             spec.assert_str_eq(says(e, "(eq? v (vector-ref v 0))"), "#t", "and one that has itself")
         }
+        spec.it("stays: what parameters, promises, ports and clauses have") callback {
+            e = kept_env()
+            _1 = says(e, "(define p (make-parameter (list 1) (lambda (x) (cons 'c x))))")
+            _2 = says(e, "(define d (delay (list 'made))) (define k (delay (list 'kept))) (force k)")
+            _3 = says(e, "(define o (open-output-string)) (write 'out o)")
+            _4 = says(e, "(define f (case-lambda [() (list 'none)] [(x) (list x)]))")
+            _5 = says(e, "(let loop ([i 0]) (if (< i 1000) (begin (delay i) (make-parameter i) (open-output-string) (loop (+ i 1))) i))")
+            spec.assert_str_eq(says(e, "(list (p) (force d) (force k) (get-output-string o) (f) (f 2))"),
+                "((c 1) (made) (kept) \"out\" (none) (2))", "all of it")
+        }
+        spec.it("stays: the way out of what is wound, while a loop inside frees the rest") callback {
+            e = kept_env()
+            _1 = says(e, "(define seen '())")
+            r = eval_text(cur(), e, "(dynamic-wind (lambda () (set! seen (list 'in))) (lambda () (let loop ([i 0]) (if (< i 300000) (loop (+ i 1)) i))) (let ([l (list 'out)]) (lambda () (set! seen (append seen l)))))")
+            spec.assert_str_eq(show_val(r.value), "300000", "its value")
+            spec.assert_str_eq(says(e, "seen"), "(in out)", "and both were done")
+        }
         spec.it("stays while a loop frees the rest") callback {
             e = kept_env()
             _1 = says(e, "(define seen '())")

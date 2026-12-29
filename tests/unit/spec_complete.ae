@@ -19,6 +19,12 @@ main() {
             spec.assert_str_eq(told(at_bar("(define x (li|")), "head li in  from 11", "the innermost form's")
             spec.assert_str_eq(told(at_bar("(let ([sq|")), "head sq in  from 7", "a bracket is one too")
         }
+        spec.it("is, of two that fit, first the one whose parts are in the order typed") callback {
+            fit = rank("swt", ["with-output-to-string", "set-window-title!", "string-ref"])
+            spec.assert_eq(fit.len, 2, "each is found by its parts")
+            spec.assert_str_eq(fit[0], "set-window-title!", "the best is first")
+            spec.assert_eq(rank("swti", ["with-output-to-string", "set-window-title!"]).len, 1, "a letter more tells them apart")
+        }
         spec.it("is any name, elsewhere in a form or outside one") callback {
             spec.assert_str_eq(told(at_bar("(map ca|")), "any ca in map from 5", "an argument")
             spec.assert_str_eq(told(at_bar("wi|")), "any wi in  from 0", "at the top")

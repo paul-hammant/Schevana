@@ -39,21 +39,23 @@ line, and what the two write has to be the same.
 
 | | |
 |---|---|
-| Calls | proper tail calls, `lambda` with a rest, internal `define`, named `let`, `let*`, `letrec`, `do`, `case`, `cond` with `=>`, `when`, `unless` |
-| Control | `call/cc` that may be entered again, `guard`, `raise`, `error`, `apply` |
+| Calls | proper tail calls, `lambda` with a rest, `case-lambda`, internal `define`, named `let`, `let*`, `letrec`, `letrec*`, `do`, `case`, `cond` with `=>`, `when`, `unless` |
+| Control | `call/cc` that may be entered again, `dynamic-wind`, `values` and what receives them, `make-parameter` and `parameterize`, `delay` and `force`, `eval`, `apply` |
+| What goes wrong | `error`, `raise`, `raise-continuable`, `guard`, `with-exception-handler`, `assert`, and what an error says and of what |
+| Ports | onto strings, to read from and to write to |
 | Data | pairs that change, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
 | Sameness | `eq?`, `eqv?` and `equal?`, each its own |
-| Syntax | quasiquote, also in vectors; `syntax-rules` |
+| Syntax | quasiquote, also in vectors; `syntax-rules`, by `define-syntax`, `let-syntax` and `letrec-syntax` |
 | Written | `;`, `#| |#` and `#;`, `#\space` and `#\x3bb`, `[ ]` for `( )` |
 
 ## What it hasn't yet
 
-- `values`, `dynamic-wind`, parameters, `with-exception-handler`, promises,
-  `eval`, and ports onto strings.
 - Macros that are hygienic: a macro's own `tmp` is taken for its user's.
 - Whole numbers past 2⁵³, and fractions: `(/ 1 3)` is 0.333….
 - Libraries, and files.
 
 And what it does another way: a hashtable takes `equal?`, `string=?`, `eqv?` or
 `eq?` to tell its keys by, and no procedure of one's own; and a string that is
-written in a program may be changed.
+written in a program may be changed. Where Chez and R7RS differ it goes by R7RS:
+a parameter's converter isn't asked again on the way out of `parameterize`, and
+`(force 5)` is 5.
