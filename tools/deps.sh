@@ -6,7 +6,8 @@
 # To move to another commit, change it here and run this again: git won't
 # overwrite a change made in deps/, and says so.
 #
-# (Aether's own `ae add` takes a tag and no commit, and these have no tags.)
+# (Aether's own `ae add` could since 0.1047.0. It keeps one version of each for
+# all that is built on a machine, and ae3d whole, which is seven times as much.)
 set -e
 cd "$(dirname "$0")/.."
 

@@ -1,7 +1,7 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself:
-Aether's on 2026-12-29 with 0.1045.0, and ae3d's on 2026-12-28 at `f3a22ae`.
+Aether's on 2026-12-29 with 0.1048.0, and ae3d's on 2026-12-28 at `f3a22ae`.
 What aether-ui lacks was looked for in its API at `b5fa34b`. What has been fixed
 is taken out: the history of this file has it.
 
@@ -23,16 +23,6 @@ is taken out: the history of this file has it.
   So `tools/loops.sh` puts a compiler in between that is, and `sch_guard` has
   that call come to it (`-Dsched_yield=`). It counts in one variable for all
   threads, which costs a paint on four of them a fifth of its time.
-
-- **`ae add` takes a tag, and not a commit.** `ae add
-  github.com/aether-lang-dev/aether-ui@d5fc06929d601e62e9327ce7ceaf5b5f9b1b69fd`
-  asks the forge for a tag of that name, and is told 404. aether-ui, ae2d and
-  ae3d have no tags, so `tools/deps.sh` fetches them with git.
-
-- **A dependency's own `[patch]` holds for whoever depends on it.** aether-ui's
-  and ae3d's say that ae2d is in `deps/ae2d`, their submodule, which a forge's
-  archive leaves empty. A project that names ae2d as well is refused: it
-  "resolves to two places". (Tried with a mirror that gave them tags.)
 
 ## aether-ui: missing
 
