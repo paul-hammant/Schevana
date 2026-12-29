@@ -8,9 +8,9 @@
 //       gpu_draw(v)                        // once, or each frame
 //   }
 //
-// It is drawn with OpenGL (sch_gl), or in a panel with Vulkan, or Metal on
-// macOS (sch_panel), as schevana's --gpu or SCHEVANA_GPU says: opengl, which it
-// is if nothing is said, vulkan, or off, for a GPU that draws them wrong.
+// It is drawn in a panel with Vulkan, or Metal on macOS (sch_panel), or with
+// OpenGL (sch_gl), as schevana's --gpu or SCHEVANA_GPU says: vulkan, which it
+// is if nothing is said, opengl, or off, for a GPU that draws them wrong.
 // vulkan-copied is Vulkan with every frame copied, to see what sharing them
 // saves. Where there is no Vulkan it is OpenGL.
 //
@@ -45,10 +45,10 @@ struct GpuView {
 
 // ---- which way
 
-// What may be said, OpenGL first, which it is when nothing is.
+// What may be said, Vulkan first, which it is when nothing is.
 gpu_words() -> string[] {
     out = make([]string, 0)
-    for w in ["opengl", "vulkan", "vulkan-copied", "off"] { out.push(w) }
+    for w in ["vulkan", "opengl", "vulkan-copied", "off"] { out.push(w) }
     return out
 }
 
@@ -58,7 +58,7 @@ gpu_said(flag: string, env: string) -> string {
     for said in [flag, env] {
         for w in gpu_words() { if w == said { return w } }
     }
-    return "opengl"
+    return gpu_words()[0]
 }
 
 var chosen: string = ""

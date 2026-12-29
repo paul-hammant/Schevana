@@ -13,8 +13,8 @@ good is in [CHECK.md](CHECK.md#what-differs-from-schevana).
 - [ ] **Pipeline**: its loupe, its shots that pop out, and the atlas of glyphs.
 - [ ] **The REPL's icon** in its title, by the kind of its environment.
 - [ ] **The backlog's four tasks** whose descriptions Schevana reads from files.
-- [ ] **Vulkan as the way the paints are drawn** if nothing is said, once it has
-  been looked at on a real screen; and then whether OpenGL is still wanted.
+- [ ] **OpenGL**: whether it is still wanted, now that the paints are drawn by
+  Vulkan if nothing is said. It is what they are drawn by where there is none.
 - [ ] **macOS and Windows**: neither has been tried.
 
 ## The Scheme, as a thing of its own

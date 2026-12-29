@@ -23,7 +23,7 @@ Pavel Uvarov, in Chez Scheme.
 
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
-| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,465 lines, 29 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
+| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,477 lines, 29 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
 | [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 5,999 lines, 91 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 28 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
@@ -121,13 +121,14 @@ another style; Settings, or `(set-style! 'genera)` at the REPL, changes it at
 any time. The look is kept in `~/.schevana-in-aether`; `SCHEVANA_LOOK` names
 another file, or `none`.
 
-The paints of Rings, Boids 3D and Prism Relay are drawn by the GPU with OpenGL,
-or with Vulkan if the program is started so. `--gpu off` has the CPU draw them.
+The paints of Rings, Boids 3D and Prism Relay are drawn by the GPU with Vulkan,
+or with OpenGL where there is none or the program is started with
+`--gpu opengl`. `--gpu off` has the CPU draw them.
 `SCHEVANA_GPU` in the environment says the same. Pipeline's Memory says which it
-is, and whether Vulkan's frames are shared with GTK or copied:
+is, and whether Vulkan's frames are shared with GTK or copied. To compare:
 
 ```bash
-build/schevana --gpu vulkan Rings "Boids 3D" Pipeline
+build/schevana --gpu opengl Rings "Boids 3D" Pipeline
 ```
 
 An app runs by itself too, as a program of the host's desktop, with no Schevana

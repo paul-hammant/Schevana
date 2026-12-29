@@ -53,7 +53,7 @@ gpu() {
   [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
     screen="xvfb-run -a -s '-screen 0 400x300x24'"
   # each way in its turn, as the drivers here may be the processor's
-  for way in opengl vulkan; do
+  for way in vulkan opengl; do
     for paint in rings glass evening steer; do
       eval "$screen timeout 60 $out/gpu $paint $way" 2>/dev/null \
         >$out/gpu_$paint.$way &
@@ -79,7 +79,8 @@ desktop() {
     { cat $out/trouble.log; fail "building trouble"; return; }
   # each drives a desktop of its own
   each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) \
-    vulkan:$((port + 3)) trouble:$((port + 4)) pointer:$((port + 5)) || fail desktop
+    vulkan:$((port + 3)) trouble:$((port + 4)) pointer:$((port + 5)) \
+    opengl:$((port + 6)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -117,7 +118,8 @@ if [ "$1" = --one ]; then
       starts="Clock REPL"
       [ $name = host ] && starts="--app Tasks --size 1180x700"
       [ $name = trouble ] && { runs=trouble; starts=; }
-      [ $name = vulkan ] && starts="--gpu vulkan Boids\ 3D"
+      [ $name = vulkan ] && starts="Boids\ 3D"
+      [ $name = opengl ] && starts="--gpu opengl Boids\ 3D"
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; echo \$DISPLAY \$XAUTHORITY >$out/screen_$name; exec \"\$@\"' sh \
         env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
