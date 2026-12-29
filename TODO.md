@@ -4,9 +4,10 @@ What the port hasn't yet, or could become. What stands in the way in Aether,
 aether-ui and ae3d is in [GAPS.md](GAPS.md), and what differs from Schevana for
 good is in [CHECK.md](CHECK.md#what-differs-from-schevana).
 
-## To finish the port
+## The port
 
-- [ ] **The backlog's four tasks** whose descriptions Schevana reads from files.
+Every part of Schevana that can be is ported. What is left to settle:
+
 - [ ] **OpenGL**: whether it is still wanted, now that the paints are drawn by
   Vulkan if nothing is said.
 - [ ] **macOS and Windows**: neither has been tried.

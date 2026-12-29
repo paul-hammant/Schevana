@@ -1,0 +1,37 @@
+// sch_long_text: two texts as long as a task's may be, for the backlog's tasks
+// that show Tasks at its largest: a paragraph, and one that isn't words.
+
+exports (titles_over_and_over, pasted_base64)
+
+import std.encoding (base64_encode)
+import std.strbuilder
+import std.string
+import sch_tasks (Board, Task, MOST_ABOUT)
+
+// The titles of the board's tasks as one paragraph, again and again.
+titles_over_and_over(b: *Board) -> string {
+    if b.tasks.len == 0 { return "" }
+    out = strbuilder.new(2 * MOST_ABOUT)
+    while strbuilder.length(out) < MOST_ABOUT {
+        for q in b.tasks { _n = strbuilder.append(out, "${(q as *Task).title}. ") }
+    }
+    return cut_to(strbuilder.finish(out), MOST_ABOUT)
+}
+
+// A text in base64, as much of it as there is room for, in lines of 64 letters
+// as such things are pasted. (Schevana's is one word; GTK takes a minute or so
+// to lay one of that length out.)
+pasted_base64(s: string) -> string {
+    lines = MOST_ABOUT / 65
+    all = base64_encode(string.bytes(cut_to(s, lines * 48)))
+    out = strbuilder.new(MOST_ABOUT)
+    for (at = 0; at < string.length(all); at += 64) {
+        if at > 0 { _n = strbuilder.append(out, "\n") }
+        _m = strbuilder.append(out, string.substring(all, at, at + 64))
+    }
+    return strbuilder.finish(out)
+}
+
+cut_to(s: string, most: int) -> string {
+    return if string.length(s) > most { string.substring(s, 0, most) } else { s }
+}

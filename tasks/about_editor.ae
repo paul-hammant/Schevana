@@ -1,0 +1,75 @@
+// about_editor: a task's description in a window of its own, over Tasks, which
+// waits on it: a text to type in, how much there is of it, Cancel (Escape),
+// which asks first if anything was changed, and Save (Ctrl+S).
+
+exports (edit_about)
+
+import std.heap
+import std.string
+import ui
+import sch_ears
+import ui (Widget, vstack, hstack, spacer)
+import sch_core (*)
+import sch_desktop (*)
+import sch_dialog (ask)
+import sch_draw (ink)
+import sch_kit (*)
+import sch_label (*)
+import sch_tasks (MOST_ABOUT)
+import sch_write (*)
+
+struct Draft { pane: *Pane, area: *Writing, was: string, saved: fn, count: Widget }
+
+edit_about(asks: *Pane, title: string, text_: string, saved: @keep fn) {
+    if is_waiting(asks) { return }
+    d = heap.new(Draft)
+    d.was = string.copy(text_)
+    d.saved = saved
+    d.pane = open_waited(asks, title, 700, 480)
+    show_draft(d, text_)
+    on_keys(content(d.pane)) callback |k: string| { if k == "escape" { gives_up(d) } }
+    on_chord(content(d.pane)) callback |k: string, mods: int| { if k == "s" && (mods & 2) != 0 { saves(d) } }
+    on_look(content(d.pane)) callback {
+        now = string.copy(written(d.area))
+        ui.clear_children(body(d.pane) as Widget)
+        show_draft(d, now)
+    }
+}
+
+show_draft(d: *Draft, text_: string) {
+    all = panel(body(d.pane))
+    d.area = writing(all as int, "lines", "Add a description…", "ui")
+    area = writing_widget(d.area)
+    ui.style_weight(area, 1)
+    if !draws_text() { _a = tint(ground(area, ink("bg-0"), 6.0), ink("text")) }
+    write(d.area, text_)
+    foot = hstack(all as int, 8)
+    d.count = faintly(foot as int, "")
+    _s = spacer(foot as int)
+    press(foot as int, "Cancel") callback { gives_up(d) }
+    primary(foot as int, "Save") callback { saves(d) }
+    counts(d)
+    on_written(d.area) callback |_s: string| { counts(d) }
+    ui.focus(area)
+}
+
+counts(d: *Draft) {
+    label_set(d.count, "${letters(written(d.area))} of ${MOST_ABOUT} characters")
+}
+
+saves(d: *Draft) {
+    now = string.copy(written(d.area))
+    saved = d.saved
+    close_pane(d.pane)
+    call(saved, now)
+}
+
+gives_up(d: *Draft) {
+    if string.equals(written(d.area), d.was) == 1 {
+        close_pane(d.pane)
+        return
+    }
+    labels = strings(["Keep editing", "Discard"])
+    ask(writing_widget(d.area), "Discard your changes?", "What you changed in the description will be gone.", labels, 1)
+        callback |i: int| { if i == 1 { close_pane(d.pane) } }
+}

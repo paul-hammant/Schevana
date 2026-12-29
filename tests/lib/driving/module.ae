@@ -11,7 +11,7 @@ exports (
     CLOSE, MINIMIZE, MAXIMIZE, TITLE,
     f, settle, named, pane, windows_open, box, on_spine, at_control, shown,
     named_like, search_field, canvas_named, write_there, tasks_shown, menus_open,
-    launch, press, of_type, text_area, field_flag, run_form, said, typed
+    launch, press, of_type, text_area, text_in, field_flag, run_form, said, typed
 , gpu_paints, grows_by, paints_in)
 
 import std.spec
@@ -160,12 +160,17 @@ press(combo: string) {
 
 // The REPL's two texts: what was said, which is only read, and the form.
 text_area(read_only: int) -> int {
+    return text_in(if read_only == 1 { "What was said" } else { "A form to run" })
+}
+
+// The last text to type in that has this name, which is its scroller's.
+text_in(name: string) -> int {
+    around = named(name)
     v, _e = json.parse(uidriver.get_body("/widgets"))
     found = 0
     for (i = 0; i < json.json_array_size(v); i++) {
         w = json.json_array_get_raw(v, i)
-        is_text = uidriver.field_str(w, "type") == "textarea"
-        if is_text && field_flag(w, "read_only") == read_only { found = uidriver.field_int(w, "id") }
+        if around != 0 && uidriver.field_int(w, "parent") == around { found = uidriver.field_int(w, "id") }
     }
     json.json_free(v)
     return found

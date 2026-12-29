@@ -28,6 +28,8 @@ import sch_task_cells
 import sch_task_cells (*)
 import sch_scrollbar (bar_width)
 import sch_look (look_text)
+import sch_write (*)
+import tasks.about_editor (edit_about)
 
 struct View {
     pane: *Pane
@@ -502,8 +504,20 @@ show_details(v: *View, t: *Task) {
         field_grows(who)
         field_set(who, t.assignee)
     }
-    if t.about != "" {
-        _a = paragraph(side, t.about, "ui-small", ink("text-dim"), 236)
+    hstack(side, 6) {
+        faintly("Description")
+        spacer()
+        quiet(glyph_button("Edit in a window", "expand") callback { edit_in_window(v, t) })
+    }
+    // (a box, as one may be of 64,000 characters, which a label is slow to lay out)
+    area = writing(side as int, "lines", "Add a description…", "ui-small")
+    ui.style_height(writing_widget(area), if t.about == "" { 60 } else { 150 })
+    if !draws_text() { _g = tint(ground(writing_widget(area), ink("bg-0"), 6.0), ink("text")) }
+    write(area, t.about)
+    on_written(area) callback |s: string| {
+        if string.equals(s, t.about) == 1 { return }
+        sch_tasks.about(t as ptr, string.copy(s))
+        sch_tasks.touch(t)
     }
     for (i = 0; i < t.checks.len; i++) {
         at = i
@@ -521,6 +535,21 @@ show_details(v: *View, t: *Task) {
 }
 
 // The titles on the cards, a moment after the last key.
+edit_in_window(v: *View, t: *Task) {
+    id = t.id
+    edit_about(v.pane, "${sch_tasks.label_of(t)} — Description", t.about) callback |s: string| {
+        // (it may have been deleted meanwhile)
+        now = sch_tasks.find_task(v.board, id)
+        if now == null {
+            note(shell(), "${sch_tasks.label_of(t)} was deleted meanwhile", "red")
+            return
+        }
+        sch_tasks.about(now as ptr, s)
+        sch_tasks.touch(now)
+        v.stale = true
+    }
+}
+
 sketch_title(v: *View) {
     _t = sch_ears.timer_once(600) callback {
         if the_view == v as ptr && v.shows != "" { v.stale = !ui_typing(v) }

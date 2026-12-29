@@ -19,7 +19,7 @@ exports (
     priorities, status_title, title_of, matches, any_filter, blockers, blocks,
     open_blockers, done_note, cycle_of, names, tags, tag_of, words_of, due_label,
     is_overdue, checks_done, label_of, set_status, toggle_check, board_order,
-    today, neighbor, rank, NO_DATE, touch, time_label,
+    today, neighbor, rank, NO_DATE, MOST_ABOUT, touch, time_label,
     duplicate, Node, forest, sorted_by
 )
 
@@ -49,6 +49,8 @@ struct Task {
 // The tasks, in board order within each column. An id is never used again.
 struct Board { tasks: ptr[], next_id: int }
 
+// How long what is said of a task may be.
+const MOST_ABOUT: int = 65536
 const NO_DATE: int = -2147483647
 
 new_board() -> *Board {
@@ -146,7 +148,7 @@ tagged(_ctx: ptr, s: string) {
 }
 about(_ctx: ptr, s: string) {
     t = _ctx as *Task
-    t.about = s
+    t.about = if string.length(s) > MOST_ABOUT { string.substring(s, 0, MOST_ABOUT) } else { s }
 }
 check(_ctx: ptr, s: string) {
     t = _ctx as *Task

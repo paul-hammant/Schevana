@@ -1574,7 +1574,7 @@
              ((eval 'ui-draw-glyph) 10 20 16 12 '(hover) name))
            '(check cross plus minus chevron-down chevron-up chevron-left
              chevron-right up down left right search home
-             file folder drive globe box gear))
+             file folder drive expand globe box gear))
           (for-each
            (lambda (kind)
              (for-each

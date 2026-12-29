@@ -2,6 +2,7 @@
 // what in it, are what Schevana's own Tasks said of the same backlog
 // (`./desktop --headless demo`).
 import std.spec
+import std.string
 import sch_tasks (*)
 import sch_backlog
 
@@ -48,6 +49,18 @@ main() {
             b = backlog()
             spec.assert_str_eq(ids(blocks(b, find_task(b, 10))), "13 19 20 21", "10 blocks")
             spec.assert_str_eq(ids(blockers(b, find_task(b, 13))), "31 10", "13 waits for")
+        }
+        spec.it("has two as long as a task's text may be: a paragraph, and base64") callback {
+            b = backlog()
+            long_ = find_task(b, 29).about
+            word = find_task(b, 30).about
+            spec.assert_eq(string.length(long_), MOST_ABOUT, "the paragraph")
+            spec.assert_true(string.starts_with(long_, "Switch from SDL2 to SDL3. Add nine window styles. ") == 1, "of the titles")
+            spec.assert_true(string.length(word) > MOST_ABOUT - 100 && string.length(word) <= MOST_ABOUT, "the other")
+            spec.assert_eq(string.index_of(word, "\n"), 64, "in lines of 64")
+            spec.assert_true(string.starts_with(word, "U3dpdGNoIGZyb20gU0RMMiB0byBTREwz") == 1, "which says the same")
+            about(new_task(b, "longer") as ptr, "${long_}.")
+            spec.assert_eq(string.length(find_task(b, 34).about), MOST_ABOUT, "and one that is longer is cut")
         }
         spec.it("never uses the deleted task's number again") callback {
             b = backlog()

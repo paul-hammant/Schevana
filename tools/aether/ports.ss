@@ -562,14 +562,25 @@
                            (say "check" (text c))))
                      v))]
         [(due) (say "due_in" (cadr v))]
-        ;; a description made from the tree's own files is left out
-        [(description) (if (string? v) (say "about" (text v)) '())]
+        ;; a description made of one of the tree's files says where it is
+        [(description)
+         (case (if (pair? v) (car v) 'text)
+           [(backlog-paragraph) (say "about" "titles")]
+           [(backlog-blob) (say "about" "pasted_base64(titles)")]
+           [(backlog-file)
+            (say "about"
+                 (text (string-append "https://github.com/paul-hammant/Schevana"
+                                      "/blob/upstream/" (cadr v))))]
+           [else (say "about" (text v))])]
         [else (say key (text (format "~a" v)))]))
     (define (task x)
       (let ([fields (pairs-of (cddr x))])
         (if (null? fields)
             (list (format "    _t = new_task(b, ~a)" (text (cadr x))))
             (append
+             (if (member '(backlog-paragraph) (cddr x))
+                 '("    titles = titles_over_and_over(b)")
+                 '())
              (list (format "    task(b, ~a) {" (text (cadr x))))
              (apply append
                     (map (lambda (f)
@@ -581,7 +592,8 @@
       (data-header "demo/backlog.sls"
                    "Schevana's own backlog as it once stood, for Tasks to"
                    "show.")
-      '("" "exports (fill)" "" "import sch_tasks (*)" ""
+      '("" "exports (fill)" "" "import sch_tasks (*)"
+        "import sch_long_text (*)" ""
         "fill(b: *Board) {")
       (apply append
              (map (lambda (x)

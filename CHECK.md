@@ -124,7 +124,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   loop that has had the processor for two seconds, where Schevana gives a
   handler a tenth of one. A read through a null pointer still ends the program,
   and so does a call of itself without end.
-- Four of the backlog's tasks, whose descriptions Schevana reads from files,
-  are left out.
+- Two of the backlog's tasks, whose descriptions Schevana reads from its own
+  files, say where those are instead, and the base64 of a third is in lines: a
+  word of tens of thousands of letters with no break holds up GTK's text, and
+  the desktop with it, for a minute or so.
 
 What Aether and aether-ui made hard, and is still open, is in [GAPS.md](GAPS.md).

@@ -29,6 +29,20 @@ times_said(says: string) -> int {
     return n
 }
 
+describe_(what: string) {
+    at = text_in("Add a description…")
+    uidriver.focus_widget(at)
+    uidriver.post_ok("/widget/${at}/set_text?v=${url.encode(what)}", "type ${what}")
+    settle()
+}
+// Runs a form in the Debug REPL's own box.
+run_in_frame(form: string) {
+    at = text_in("A form for this frame")
+    uidriver.focus_widget(at)
+    uidriver.post_ok("/widget/${at}/set_text?v=${url.encode(form)}", "type ${form}")
+    press("Return")
+    settle()
+}
 opens_load() {
     uidriver.focus_widget(named("Load…"))
     press("space")
@@ -136,6 +150,23 @@ main() {
     }
 
     spec.describe(fw, "what lies over a window") {
+        spec.it("has a description to type in, here or in a window of its own") callback {
+            describe_("typed here")
+            at_control("Edit in a window", 0, 0)
+            sleep(500)
+            spec.assert_true(named_like("Waiting for TASK-") != 0, "Tasks waits on it")
+            spec.assert_true(shown("10 of 65536 characters"), "it has what was typed, and says how much")
+            describe_("and there")
+            at_control("Cancel", 0, 0)
+            settle()
+            spec.assert_true(named_like("Waiting for TASK-") != 0, "it asks before a change is gone")
+            press("Escape")
+            settle()
+            at_control("Save", 0, 0)
+            sleep(500)
+            spec.assert_eq(named_like("Waiting for TASK-"), 0, "saved, it closes")
+            spec.assert_str_eq(uidriver.widget_text_by_id(text_in("Add a description…")), "and there", "and the task has it")
+        }
         spec.it("asks before a task is deleted, and Escape keeps it") callback {
             // (Tasks is in front, with one chosen)
             n = tasks_shown()
@@ -580,9 +611,9 @@ main() {
             spec.assert_true(shown("x = cake"), "and its variable")
             uidriver.focus_widget(named_like("Frame 1: #<procedure half>"))
             press("space")
-            run_form("(list x 'cut)")
+            run_in_frame("(list x 'cut)")
             spec.assert_true(shown("(cake cut)"), "which a form can use")
-            run_form("(/ 9 3)")
+            run_in_frame("(/ 9 3)")
             spec.assert_true(shown("3"), "and the world's too")
             on_spine("Debug REPL", CLOSE, 0, 0)
         }
