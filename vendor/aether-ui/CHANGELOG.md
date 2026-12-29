@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Blend modes on a canvas and in vg.** `canvas_group_end_blend(c, alpha,
+  "multiply")` lays a group down by one of the twelve modes of the W3C (screen,
+  overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light,
+  difference, exclusion), and `canvas_invert_rect` inverts part of a canvas. In
+  vg, `blend("multiply")` in a shape's block or a `g()`'s, in vg's own renderer
+  too. On macOS and iOS soft-light, and see-through color-dodge and color-burn,
+  are Core Graphics' own and differ a little. ae2d's scene records do not carry
+  a mode. `examples/blend_demo`.
+- **Told when the app is put aside and taken up again**: `on_app_pause`,
+  `on_app_resume` and `app_is_paused`: a phone gone to another app, a desktop
+  app minimised or hidden. `POST /app/pause` and `/app/resume` on the driver.
+- **Opened by a link of its own**: `on_open_link("folio")` gets `folio://...`
+  links, those that start the app and those that come while it runs. On Linux
+  and Windows, where the system starts a second copy for a link, that copy hands
+  it to the first and ends. `IOS_LINK_SCHEME` and `ANDROID_LINK_SCHEME` claim a
+  scheme in the phone builds; `docs/guide/app-links.md` has the rest, and
+  `POST /app/link?url=` brings one in a test. `examples/applink_demo`.
+
 - **A press can be passed on to a canvas that opened under it**:
   `canvas_pass_press(from, to)`. Its moves and its release then go to `to`, in
   its own units, so a menu opened by a press is chosen from by letting go.
@@ -1109,6 +1127,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A grid's cell icons change about twice as fast on Windows**: 54 ms for a
+  screenful of 32 mixed ones where it was 106, on the lab machine. A cell keeps
+  its icon's window shape when the next icon has the same one, and the old
+  picture is not taken out before the new one goes in. Asked for by Grove.
 - **A canvas that is taken away gives its memory back**, on every backend. Its
   commands and their images, the picture kept for reading pixels, its painted
   surface (GTK4, Android) and its input method (GTK4) were kept for as long as
