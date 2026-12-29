@@ -1574,7 +1574,27 @@
              ((eval 'ui-draw-glyph) 10 20 16 12 '(hover) name))
            '(check cross plus minus chevron-down chevron-up chevron-left
              chevron-right up down left right search home
-             file folder drive))
+             file folder drive globe box gear))
+          (for-each
+           (lambda (kind)
+             (for-each
+              (lambda (flag)
+                (say "environment" kind flag)
+                ((eval 'ui-draw-env-icon) 10 20 16 (list flag) kind))
+              '(hover dim)))
+           '(root thread sandbox world private pure none))
+          (for-each
+           (lambda (x)
+             (when (and (pair? x)
+                        (or (and (eq? (car x) 'define) (pair? (cadr x))
+                                 (eq? (caadr x) 'envs-draw-app-icon))
+                            (and (eq? (car x) 'define-syntax)
+                                 (eq? (cadr x) 'ui-icon-grid))))
+               (eval x)))
+           (append (library-forms "schevana/kits/ui.sls")
+                   (library-forms "schevana/apps/envs.sls")))
+          (say "environments")
+          ((eval 'envs-draw-app-icon) 10 20 32 '())
           (for-each
            (lambda (t w flags)
              (let-values ([(cw ch) ((eval 'tasks-card-size) w t)])

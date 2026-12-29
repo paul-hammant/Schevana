@@ -7,7 +7,7 @@ exports (
     Frame, Region, Mark, Shadow, no_region, region_of, region_named, box, mark_ink, mark_width,
     window_w, window_h, window_title, window_app, window_bg, is_maximized,
     is_shaded, is_covered, is_pop_up, window_shadow, take_shadow, no_shadow,
-    draw_shadow,
+    draw_shadow, draw_env_icon, envs_draw_icon,
     title_height, app_color, draw_icon, frame_glyph, ui_draw_glyph,
     ui_control_height, ui_glyph_size, ui_frame_scrollbar, has_title_icon,
     draw_title_icon, faded, flag_glyph, without_flag, soft_shadow, ink_parts,
@@ -25,6 +25,7 @@ import glyphs_open_look
 import sch_bitmap (bitmap_face, face_glyph)
 
 struct Frame {
+    mark: string        // its icon's name: its app's, or one of its own
     app: string
     title: string
     w: float
@@ -335,6 +336,40 @@ ui_draw_glyph(x: float, y: float, w: float, h: float, marks: Mark[],
             draw_polyline([at(0.42, 0.86, ox, oy, s), at(0.42, 0.62, ox, oy, s),
                            at(0.58, 0.62, ox, oy, s), at(0.58, 0.86, ox, oy, s)], c, lw)
         }
+        "globe" -> {
+            // a circle, a meridian and the equator
+            stroke_circle(ox + 0.5 * s, oy + 0.5 * s, 0.4 * s, c, lw)
+            meridian = make([]Pt, 0)
+            for (i = 0; i < 17; i++) {
+                a = PI * (i / 8.0)
+                meridian.push(at(0.5 + 0.17 * math.cos(a), 0.5 + 0.4 * math.sin(a), ox, oy, s))
+            }
+            draw_polyline(meridian, c, lw)
+            draw_polyline([at(0.1, 0.5, ox, oy, s), at(0.9, 0.5, ox, oy, s)], c, lw)
+        }
+        "box" -> {
+            // a cube from above: its outline, and its near edges
+            draw_polyline([at(0.5, 0.1, ox, oy, s), at(0.86, 0.3, ox, oy, s),
+                           at(0.86, 0.7, ox, oy, s), at(0.5, 0.9, ox, oy, s),
+                           at(0.14, 0.7, ox, oy, s), at(0.14, 0.3, ox, oy, s),
+                           at(0.5, 0.1, ox, oy, s)], c, lw)
+            draw_polyline([at(0.14, 0.3, ox, oy, s), at(0.5, 0.5, ox, oy, s), at(0.86, 0.3, ox, oy, s)], c, lw)
+            draw_polyline([at(0.5, 0.5, ox, oy, s), at(0.5, 0.9, ox, oy, s)], c, lw)
+        }
+        "gear" -> {
+            // six teeth around a hub
+            teeth = make([]Pt, 0)
+            for (k = 0; k < 6; k++) {
+                a = PI * (k / 3.0)
+                teeth.push(around(0.32, a - 0.42, ox, oy, s))
+                teeth.push(around(0.47, a - 0.2, ox, oy, s))
+                teeth.push(around(0.47, a + 0.2, ox, oy, s))
+                teeth.push(around(0.32, a + 0.42, ox, oy, s))
+            }
+            teeth.push(around(0.32, -0.42, ox, oy, s))
+            draw_polyline(teeth, c, lw)
+            stroke_circle(ox + 0.5 * s, oy + 0.5 * s, 0.13 * s, c, lw)
+        }
         "file" -> {
             // a page, its corner folded
             draw_polyline([at(0.22, 0.1, ox, oy, s), at(0.6, 0.1, ox, oy, s),
@@ -385,6 +420,47 @@ at(fx: float, fy: float, x: float, y: float, s: float) -> Pt {
     return Pt { x: x + fx * s, y: y + fy * s }
 }
 
+// The same, r of the side from its middle at the angle a.
+around(r: float, a: float, x: float, y: float, s: float) -> Pt {
+    return at(0.5 + r * math.cos(a), 0.5 + r * math.sin(a), x, y, s)
+}
+
+// An environment's icon by its kind: the world's globe, a namespace's folder, a
+// sandbox's box and a thread's gear, each in its kind's color. ("" is the top.)
+draw_env_icon(x: float, y: float, s: float, flags: string[], kind: string) {
+    glyph = match kind {
+        "" -> "globe"
+        "thread" -> "gear"
+        "sandbox" -> "box"
+        _ -> "folder"
+    }
+    color = match kind {
+        "" -> "accent"
+        "thread" -> "orange"
+        "sandbox" -> "teal"
+        "world" -> "accent"
+        "private" -> "accent-2"
+        "pure" -> "green"
+        _ -> "text-dim"
+    }
+    ui_draw_glyph(x, y, s, s, [mark_ink(icon_ink(flags, ink(color)))], glyph)
+}
+
+// The icon of Environments: the world's globe over a namespace's folder and a
+// sandbox's box, as its rows show them.
+envs_draw_icon(x: float, y: float, s: float, flags: string[]) {
+    line_ = icon_ink(flags, ink("text-dim"))
+    push_shift(x, y)
+    push_scale(s / 24.0)
+    draw_line(10.5, 9.5, 6.5, 14.5, line_, 1.25)
+    draw_line(13.5, 9.5, 17.5, 14.0, line_, 1.25)
+    draw_env_icon(7.0, 0.5, 10.0, flags, "")
+    draw_env_icon(1.0, 13.0, 10.0, flags, "world")
+    draw_env_icon(13.0, 13.0, 10.0, flags, "sandbox")
+    pop_frame()
+    pop_frame()
+}
+
 // The one character of an OLGX glyph font that is the glyph named.
 glyph_string(name: string) -> string? {
     c = glyphs_open_look.glyph_code(name)
@@ -403,7 +479,7 @@ draw_title_icon(win: Frame, x: float, y: float, s: float, is_focused: bool) {
         note_shape("icon", [x, y, s], ink("text"))
         return
     }
-    draw_icon(win.app, x, y, s, !is_focused)
+    draw_icon(win.mark, x, y, s, !is_focused)
 }
 
 app_colors() -> string[] {
@@ -420,6 +496,11 @@ app_color(name: string) -> Ink {
 draw_icon(name: string, x: float, y: float, s: float, away: bool) {
     flags = make([]string, 0)
     if away { flags.push("dim") }
+    // (a window's own, in place of its app's: "env:sandbox")
+    if string.starts_with(name, "env:") == 1 {
+        draw_env_icon(x, y, s, flags, string.substring(name, 4, string.length(name)))
+        return
+    }
     match name {
         "clock" -> { sch_icons.clock_draw_icon(x, y, s, flags) }
         "repl" -> { sch_icons.repl_draw_icon(x, y, s, flags) }
@@ -427,6 +508,7 @@ draw_icon(name: string, x: float, y: float, s: float, away: bool) {
         "settings" -> { sch_icons.settings_draw_icon(x, y, s, flags) }
         "monitor" -> { sch_icons.monitor_draw_icon(x, y, s, flags) }
         "pipeline" -> { sch_icons.pipeline_draw_icon(x, y, s, flags) }
+        "environments" -> { envs_draw_icon(x, y, s, flags) }
         "debug-repl" -> { sch_icons.debug_repl_draw_icon(x, y, s, flags) }
         "boids" -> { sch_icons.boids_draw_icon(x, y, s, flags) }
         "boids-3d" -> { sch_icons.boids3d_draw_icon(x, y, s, flags) }

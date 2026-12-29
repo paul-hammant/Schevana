@@ -30,7 +30,7 @@ exports (
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_let_go, on_look, body, pane_size,
-    repaint, close_pane, set_title, focus_pane, launch, open_beside, open_waited, is_waiting, on_chord,
+    repaint, close_pane, set_title, set_icon, focus_pane, launch, open_beside, open_waited, is_waiting, on_chord,
     look_changed, ring_bell, alone, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
@@ -719,7 +719,7 @@ wait_no_more(p: *Pane) {
 // The window as its style's frame sees it.
 frame_of(p: *Pane) -> Frame {
     w = p.win
-    return Frame { app: w.app, title: w.title, w: w.w as float, h: w.h as float,
+    return Frame { mark: w.icon, app: w.app, title: w.title, w: w.w as float, h: w.h as float,
                    maximized: w.state == sch_wm.MAXIMIZED,
                    covered: sch_wm.is_under(p.shell.desk, w),
                    pop_up: w.owner != 0, icon: w.owner == 0,
@@ -728,7 +728,7 @@ frame_of(p: *Pane) -> Frame {
 
 // How much of a new window is its frame, by the style in use.
 measure_frame(d: *Desktop) {
-    plain = Frame { app: "", title: "", w: 400.0, h: 300.0, maximized: false,
+    plain = Frame { mark: "", app: "", title: "", w: 400.0, h: 300.0, maximized: false,
                     covered: false, pop_up: false, icon: false }
     l, t, r, b = insets_of(d, plain)
     sch_wm.set_frame(d.desk, l as int, t as int, r as int, b as int)
@@ -861,7 +861,7 @@ paint_icon(i: *DeskIcon) {
     } else {
         fill_box(0.0, 0.0, w, h, ink("window-bg"))
         stroke_box(0.0, 0.0, w, h, ink("window-border"))
-        draw_icon(i.pane.win.app, (w - 32.0) / 2.0, 8.0, 32.0, false)
+        draw_icon(i.pane.win.icon, (w - 32.0) / 2.0, 8.0, 32.0, false)
         fitted = text_fit(title, w - 8.0, small)
         _e = draw_text((w - text_width(fitted, small)) / 2.0, 46.0, fitted, ink("text"), small)
     }
@@ -1333,6 +1333,13 @@ next_pane(d: *Desktop) {
     sch_wm.cycle(d.desk)
     show(d)
     take_keyboard(d)
+}
+
+// Has a window show an icon of its own, in place of its app's: "env:sandbox".
+set_icon(p: *Pane, name: string) {
+    p.win.icon = name
+    paint_frame(p)
+    paint_bars(p.shell)
 }
 
 set_title(p: *Pane, title: string) {
@@ -1849,7 +1856,7 @@ show_bars(d: *Desktop, h: int) {
     windows = make([]Shown, 0)
     for q in sch_wm.by_age(d.desk) {
         w = q as *sch_wm.Win
-        windows.push(Shown { name: "#${w.id}", title: w.title, app: w.app,
+        windows.push(Shown { name: "#${w.id}", title: w.title, app: w.icon,
                              away: !sch_wm.is_visible(w) })
     }
     said = make([]string, 0)

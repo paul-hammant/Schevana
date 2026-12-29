@@ -17,6 +17,7 @@ import sch_desktop (*)
 import sch_dialog (ask)
 import sch_file_dialog (pick_file)
 import sch_draw (*)
+import sch_frame (draw_env_icon, ui_glyph_size)
 import sch_kit (*)
 import sch_label (*)
 import sch_lisp
@@ -191,8 +192,15 @@ build_tree(l: *Look, _ctx: ptr) {
     ui.style_weight(table_canvas(t), 1)
     on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
         e = sch_envs.env_by_id(sch_world.world(), id)
-        if e != null { cell(x, y, w, h, if k == "name" { env_title(e) } else {
-            if at_work(e) { "…" } else { "${sch_lisp.own_names(e).len}" } }, if k == "name" { "text" } else { "text-dim" }) }
+        if e == null { return }
+        if k != "name" {
+            cell(x, y, w, h, if at_work(e) { "…" } else { "${sch_lisp.own_names(e).len}" }, "text-dim")
+            return
+        }
+        g = ui_glyph_size()
+        in_ = sch_tables.cell_inset()
+        draw_env_icon(x + in_, y + (h - g) / 2.0, g, make([]string, 0), e.kind)
+        cell(x + g + 8.0, y, w - g - 8.0, h, env_title(e), "text")
     }
     on_row(t) callback |id: int| {
         e = sch_envs.env_by_id(sch_world.world(), id)

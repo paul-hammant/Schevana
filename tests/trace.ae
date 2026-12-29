@@ -196,7 +196,7 @@ say_rules(rules: Plist) {
 }
 
 a_frame(app: string, title: string, w: float, h: float, state: string) -> Frame {
-    return Frame { app: app, title: title, w: w, h: h,
+    return Frame { mark: app, app: app, title: title, w: w, h: h,
                    maximized: string.contains(state, "m") == 1,
                    covered: string.contains(state, "c") == 1,
                    pop_up: string.contains(state, "p") == 1,
@@ -675,12 +675,25 @@ cards() {
     _u = use_style("spine")
     for name in ["check", "cross", "plus", "minus", "chevron-down",
                  "chevron-up", "chevron-left", "chevron-right", "up", "down",
-                 "left", "right", "search", "home", "file", "folder", "drive"] {
+                 "left", "right", "search", "home", "file", "folder", "drive", "globe", "box", "gear"] {
         println("glyph ${name} ")
         record_drawing()
         flag_glyph(10.0, 20.0, 16.0, 12.0, words_of("hover"), name)
         print_drawing()
     }
+    kinds = ["", "thread", "sandbox", "world", "private", "pure", "none"]
+    for k in kinds {
+        for flag in ["hover", "dim"] {
+            println("environment ${if k == "" { "root" } else { k }} ${flag} ")
+            record_drawing()
+            draw_env_icon(10.0, 20.0, 16.0, words_of(flag), k)
+            print_drawing()
+        }
+    }
+    println("environments ")
+    record_drawing()
+    envs_draw_icon(10.0, 20.0, 32.0, make([]string, 0))
+    print_drawing()
     d = civildate.date_of(2026, 12, 24)
     card(1, "Plan", "todo", "chore", "low", "", "", NO_DATE, 0, 0, 200.0, "")
     card(2, "Fix the menu that opens in the wrong place at times", "doing",
