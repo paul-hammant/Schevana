@@ -54,6 +54,17 @@ main() {
             spec.assert_str_eq(says(e, "s"), "\"text\"", "a string")
             spec.assert_str_eq(says(e, "(car (reverse xs))"), "9", "and Scheme itself")
         }
+        spec.it("stays: what vectors, tables, records and changed pairs have") callback {
+            e = kept_env()
+            _1 = says(e, "(define v (vector (list 1) \"two\"))")
+            _2 = says(e, "(define h (make-eq-hashtable)) (define k (list 'key)) (hashtable-set! h k (list 'value))")
+            _3 = says(e, "(define-record-type point (fields (mutable x))) (define p (make-point (list 3)))")
+            _4 = says(e, "(define l (list 1 2)) (set-cdr! l (list 'new))")
+            _5 = says(e, "(let loop ([i 0]) (if (< i 1000) (begin (vector i (make-eq-hashtable)) (loop (+ i 1))) i))")
+            spec.assert_str_eq(says(e, "(list v (hashtable-ref h k #f) (point-x p) l)"), "(#((1) \"two\") (value) (3) (1 new))", "all of it")
+            _6 = says(e, "(vector-set! v 0 v)")
+            spec.assert_str_eq(says(e, "(eq? v (vector-ref v 0))"), "#t", "and one that has itself")
+        }
         spec.it("stays while a loop frees the rest") callback {
             e = kept_env()
             _1 = says(e, "(define seen '())")

@@ -2120,6 +2120,29 @@
              (tell)))
          '((1200.0 . 800.0) (1600.0 . 950.0) (100.0 . 80.0) (333.0 . 777.0))
          '((420.0 . 300.0) (928.0 . 601.0) (420.0 . 300.0) (211.0 . 95.0)))))
+    (schaeme .
+     ,(lambda ()
+        ;; a line's form, and what it gives, or that it fails; by itself each
+        (for-each
+         (lambda (file)
+           (call-with-input-file
+            (string-append (getenv "PORT") "/lib/schaeme/forms/" file)
+            (lambda (p)
+              (let loop ()
+                (let ([line (get-line p)])
+                  (unless (eof-object? line)
+                    (unless (or (string=? line "")
+                                (char=? (string-ref line 0) #\;))
+                      (printf "~a\n  ~a\n" line
+                              (guard (c [#t "an error"])
+                                (let ([v (eval (read (open-input-string line))
+                                               (copy-environment
+                                                (scheme-environment) #t))])
+                                  (if (eq? v (void)) "" (format "~s" v))))))
+                    (loop)))))))
+         (sort string<? (directory-list
+                         (string-append (getenv "PORT")
+                                        "/lib/schaeme/forms"))))))
     (floats .
      ,(lambda ()
         ;; numbers that only +, -, * and / make, which are the same bits

@@ -24,7 +24,7 @@ exports (
     num, whole, str, sym, boolean, nothing, nil, cons, list_of, is_null,
     is_pair, is_symbol, is_string, is_number, is_procedure, is_true, items,
     number_of, int_of, text_of_val, forget, trace_of, trace_with, NIL, BOOL, NUMBER,
-    STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, object, kind_name, env_path, own_value,
+    STRING, SYMBOL, PAIR, LAMBDA, PRIMITIVE, NOTHING, OBJECT, VECTOR, CHAR, TABLE, RECORD, vector, char_of, object, kind_name, env_path, own_value,
     nest, share, shared_names, shared_from,
     child_named, drop,
     children_of, set_printer, stop_after, Turn, Heap, new_turn, turn_on, turn_apart,
@@ -36,6 +36,8 @@ exports (
 
 import std.heap
 import std.math
+import std.mem
+import std.strbuilder
 import std.string
 import std.map
 import schaeme.prelude
@@ -52,6 +54,11 @@ const NOTHING: int = 8
 const OBJECT: int = 9
 const MACRO: int = 10     // head: its literals; tail: its rules
 const CONT: int = 11      // a continuation: kept is what the machine was in the middle of
+const VECTOR: int = 12    // more: its elements
+const CHAR: int = 13      // number: its code point
+const TABLE: int = 14     // more: see Table
+const RECORD: int = 15    // head: its type; more: its fields
+const RECTYPE: int = 16   // text: its name; head: its parent or null; number: how many fields, its parents' too
 
 // A value. A number is a float that knows whether it is whole. A heap that
 // knows what was made on it (keeps) is swept (see sweep); on another, a value is
@@ -66,6 +73,7 @@ struct Val {
     env: *Env
     run: fn
     kept: ptr           // a continuation's *Snap
+    more: ptr           // a hashtable's *Table; a vector's elements, or a record's, a *Cells
     least: int
     most: int
     op: int             // not 0 for one that the machine does itself
@@ -81,6 +89,7 @@ struct Env {
     children: ptr[]
     names: string[]
     values: ptr[]
+    index: ptr          // see place_of
     kind: string        // a word of the program's own for what it is, or ""
     inner: bool         // it changes nothing above it
     sealed: bool        // it has Scheme and its shares, and nothing else
@@ -91,6 +100,15 @@ struct Env {
     seen: int
     twin: *Env          // as a value's
     twin_of: int
+}
+
+// (Apart from Val, which every number has to pay for.)
+struct Cells { xs: ptr[] }
+cells_of(v: *Val) -> *Cells { return v.more as *Cells }
+with_cells(v: *Val, xs: ptr[]) {
+    c = heap.new(Cells)
+    c.xs = xs
+    v.more = c as ptr
 }
 
 struct Result { value: *Val, printed: string, error: string }
@@ -196,6 +214,10 @@ kind_name(v: *Val) -> string {
         8 -> "nothing"
         9 -> "an object"
         10 -> "a syntax"
+        12 -> "a vector"
+        13 -> "a character"
+        14 -> "a hashtable"
+        15 -> "a record"
         _ -> "a procedure"
     }
 }
@@ -309,13 +331,18 @@ text_of_val(v: *Val, written: bool) -> string {
         1 -> if v.number == 0.0 { "#f" } else { "#t" }
         2 -> number_text(v)
         3 -> if written { quoted(v.text) } else { v.text }
-        4 -> v.text
+        4 -> if written { symbol_text(v.text) } else { v.text }
         5 -> list_text(v, written)
         6 -> if v.text == "" { "#<procedure>" } else { "#<procedure ${v.text}>" }
         7 -> "#<procedure ${v.text}>"
         9 -> "#<${v.text}>"
         10 -> "#<syntax ${v.text}>"
         11 -> "#<continuation>"
+        12 -> vector_text(v, written)
+        13 -> if written { char_text(v.number as int) } else { utf8_of(v.number as int) }
+        14 -> "#<hashtable>"
+        15 -> "#<record ${v.head.text}>"
+        16 -> "#<record type ${v.text}>"
         _ -> ""
     }
 }
@@ -323,7 +350,108 @@ text_of_val(v: *Val, written: bool) -> string {
 quoted(s: string) -> string {
     a = string.replace_all(s, "\\", "\\\\")
     b = string.replace_all(string.replace_all(a, "\"", "\\\""), "\n", "\\n")
-    return "\"${b}\""
+    return "\"${string.replace_all(string.replace_all(b, "\t", "\\t"), "\r", "\\r")}\""
+}
+
+// A symbol, with what would end it where it is read written by its number.
+symbol_text(s: string) -> string {
+    plain = true
+    for (i = 0; i < string.length(s); i++) { if is_end_of_word(s[i]) { plain = false } }
+    if plain { return s }
+    out = strbuilder.new(32)
+    for c in codes_of(s) {
+        _n = if is_end_of_word(c) { strbuilder.append(out, "\\x${string.string_from_int_radix(c, 16)};") } else {
+            strbuilder.append_codepoint(out, c) }
+    }
+    return strbuilder.finish(out)
+}
+
+vector_text(v: *Val, written: bool) -> string {
+    out = "#("
+    for (i = 0; i < cells_of(v).xs.len; i++) {
+        gap = if i == 0 { "" } else { " " }
+        out = "${out}${gap}${text_of_val(cells_of(v).xs[i] as *Val, written)}"
+    }
+    return "${out})"
+}
+
+// A character as it is written: by its name if it is one that can't be seen.
+char_text(c: int) -> string {
+    name = match c {
+        0 -> "nul"
+        7 -> "alarm"
+        8 -> "backspace"
+        9 -> "tab"
+        10 -> "newline"
+        11 -> "vtab"
+        12 -> "page"
+        13 -> "return"
+        27 -> "esc"
+        32 -> "space"
+        127 -> "delete"
+        _ -> ""
+    }
+    return if name != "" { "#\\${name}" } else { "#\\${utf8_of(c)}" }
+}
+char_named(name: string) -> int {
+    return match name {
+        "nul" -> 0
+        "null" -> 0
+        "alarm" -> 7
+        "backspace" -> 8
+        "tab" -> 9
+        "newline" -> 10
+        "linefeed" -> 10
+        "vtab" -> 11
+        "page" -> 12
+        "return" -> 13
+        "esc" -> 27
+        "escape" -> 27
+        "space" -> 32
+        "delete" -> 127
+        "rubout" -> 127
+        _ -> -1
+    }
+}
+
+// ---- letters: a text is in UTF-8, and Scheme counts its code points
+
+utf8_of(c: int) -> string {
+    b = strbuilder.new(8)
+    _n = strbuilder.append_codepoint(b, c)
+    return strbuilder.finish(b)
+}
+codes_of(s: string) -> int[] {
+    out = make([]int, 0)
+    n = string.length(s)
+    i = 0
+    while i < n {
+        c = s[i]
+        more = if c >= 240 { 3 } else if c >= 224 { 2 } else if c >= 192 { 1 } else { 0 }
+        code = if more == 3 { c & 7 } else if more == 2 { c & 15 } else if more == 1 { c & 31 } else { c }
+        for (k = 1; k <= more && i + k < n; k++) { code = code * 64 + (s[i + k] & 63) }
+        out.push(code)
+        i = i + 1 + more
+    }
+    return out
+}
+text_of_codes(codes: int[]) -> string {
+    b = strbuilder.new(codes.len + 8)
+    for c in codes { _n = strbuilder.append_codepoint(b, c) }
+    return strbuilder.finish(b)
+}
+
+char_of(me: *Turn, code: int) -> *Val {
+    v = new_val(me, CHAR)
+    v.number = code as float
+    return v
+}
+vector(me: *Turn, xs: ptr[]) -> *Val {
+    v = new_val(me, VECTOR)
+    own = make([]ptr, 0)
+    for x in xs { own.push(x) }
+    with_cells(v, own)
+    return v
 }
 
 list_text(v: *Val, written: bool) -> string {
@@ -509,6 +637,12 @@ sweep(t: *Turn) {
             if v.head != null { vals.push(v.head as ptr) }
             if v.tail != null { vals.push(v.tail as ptr) }
             if v.env != null { envs.push(v.env as ptr) }
+            if v.kind == VECTOR || v.kind == RECORD { for cell in cells_of(v).xs { vals.push(cell) } }
+            if v.kind == TABLE {
+                t2 = v.more as *Table
+                for key in t2.keys { if key != null { vals.push(key) } }
+                for one in t2.vals { if one != null { vals.push(one) } }
+            }
             if v.kept != null {
                 for root in snap_vals(v.kept as *Snap) { vals.push(root) }
                 for root in snap_envs(v.kept as *Snap) { envs.push(root) }
@@ -532,7 +666,10 @@ sweep(t: *Turn) {
     h.vals = kept
     left = make([]ptr, 0)
     for made in h.envs {
-        if (made as *Env).seen == h.sweeps { left.push(made) } else { heap.free(made as *Env) }
+        if (made as *Env).seen == h.sweeps { left.push(made) } else {
+            if (made as *Env).index != null { heap.free((made as *Env).index as *Index) }
+            heap.free(made as *Env)
+        }
     }
     h.envs = left
     h.live = h.vals.len + h.envs.len
@@ -545,6 +682,7 @@ free_val(v: *Val) {
         for fr in s.frames { heap.free(fr as *Pending) }
         heap.free(s)
     }
+    if v.more != null { if v.kind == TABLE { heap.free(v.more as *Table) } else { heap.free(cells_of(v)) } }
     heap.free(v)
 }
 
@@ -650,22 +788,68 @@ env_path(e: *Env) -> string {
 }
 
 define(e: *Env, name: string, v: *Val) {
-    for (i = 0; i < e.names.len; i++) {
-        if e.names[i] == name {
-            e.values[i] = v as ptr
-            return
-        }
+    i = place_of(e, name)
+    if i >= 0 {
+        e.values[i] = v as ptr
+        return
     }
     e.names.push(name)
     e.values.push(v as ptr)
 }
 
+// Where a name is among an environment's own, or -1. A call has a few, which
+// are looked through; one with more than that has an index of them by hash,
+// each slot one more than where its name is, or 0.
+struct Index { slots: int[], count: int }
+const FEW: int = 8
+place_of(e: *Env, name: string) -> int {
+    n = e.names.len
+    if n <= FEW {
+        for (i = 0; i < n; i++) { if e.names[i] == name { return i } }
+        return -1
+    }
+    x = e.index as *Index
+    if x == null || x.count != n { x = indexed(e) }
+    size = x.slots.len
+    at_ = hash_of_text(name) % size
+    while x.slots[at_] != 0 {
+        i = x.slots[at_] - 1
+        if e.names[i] == name { return i }
+        at_ = (at_ + 1) % size
+    }
+    return -1
+}
+indexed(e: *Env) -> *Index {
+    x = e.index as *Index
+    n = e.names.len
+    from = 0
+    if x != null && x.count < n && 2 * n <= x.slots.len {
+        from = x.count
+    } else {
+        size = 32
+        while size < 4 * n { size = 2 * size }
+        if x == null { x = heap.new(Index) }
+        x.slots = make([]int, size)
+        e.index = x as ptr
+    }
+    for (i = from; i < n; i++) {
+        at_ = hash_of_text(e.names[i]) % x.slots.len
+        while x.slots[at_] != 0 { at_ = (at_ + 1) % x.slots.len }
+        x.slots[at_] = i + 1
+    }
+    x.count = n
+    return x
+}
+hash_of_text(s: string) -> int {
+    h = 5381
+    for (i = 0; i < string.length(s); i++) { h = (h * 33 + s[i]) & 16777215 }
+    return h
+}
+
 // The value that e itself has for a name, or null.
 own_value(e: *Env, name: string) -> *Val {
-    for (i = 0; i < e.names.len; i++) {
-        if e.names[i] == name { return e.values[i] as *Val }
-    }
-    return null
+    i = place_of(e, name)
+    return if i < 0 { null } else { e.values[i] as *Val }
 }
 
 lookup(me: *Turn, e: *Env, name: string) -> *Val {
@@ -689,11 +873,10 @@ lookup(me: *Turn, e: *Env, name: string) -> *Val {
 assign(me: *Turn, e: *Env, name: string, v: *Val) -> string {
     at = e
     while at != null {
-        for (i = 0; i < at.names.len; i++) {
-            if at.names[i] == name {
-                at.values[i] = v as ptr
-                return ""
-            }
+        i = place_of(at, name)
+        if i >= 0 {
+            at.values[i] = v as ptr
+            return ""
         }
         if at.inner && lookup(me, at, name) != null {
             return "attempt to assign read-only variable ${name}"
@@ -788,6 +971,7 @@ forget(e: *Env, name: string) {
     }
     e.names = names
     e.values = values
+    e.index = null
 }
 
 // Gives the environment a procedure of the program's own, which takes from
@@ -839,7 +1023,7 @@ copied(c: *Copying, v: *Val) -> *Val {
     } else if v.kind == NOTHING {
         out = c.heap.nothing_
     } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT || v.kind == MACRO ||
-            v.kind == CONT {
+            v.kind == CONT || v.kind == RECORD || v.kind == RECTYPE {
         if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_of(c.heap), v.text) }
         if (v.kind == LAMBDA || v.kind == MACRO) && c.procedures { out = val_in(c.heap, v.kind) }
         if out == null {
@@ -854,6 +1038,21 @@ copied(c: *Copying, v: *Val) -> *Val {
     }
     v.twin = out
     v.twin_of = c.of
+    if v.kind == VECTOR {
+        xs = make([]ptr, 0)
+        for cell in cells_of(v).xs { xs.push(copied(c, cell as *Val) as ptr) }
+        with_cells(out, xs)
+    }
+    if v.kind == TABLE {
+        from = v.more as *Table
+        to = new_table(from.how)
+        out.more = to as ptr
+        for (i = 0; i < from.keys.len; i++) {
+            if from.keys[i] != null {
+                table_put(to, copied(c, from.keys[i] as *Val), copied(c, from.vals[i] as *Val))
+            }
+        }
+    }
     if v.kind == LAMBDA || v.kind == MACRO {
         // (its own copy is known by now, as it may be among its variables)
         out.head = copied(c, v.head)
@@ -915,6 +1114,20 @@ skip_space(r: *Reader) {
         c = r.text[r.at]
         if c == 59 {
             while r.at < n && r.text[r.at] != 10 { r.at = r.at + 1 }
+        } else if c == 35 && r.at + 1 < n && r.text[r.at + 1] == 124 {
+            // #| one inside of another too |#
+            deep = 1
+            r.at = r.at + 2
+            while r.at < n && deep > 0 {
+                next = if r.at + 1 < n { r.text[r.at + 1] } else { 0 }
+                if r.text[r.at] == 124 && next == 35 {
+                    deep = deep - 1
+                    r.at = r.at + 2
+                } else if r.text[r.at] == 35 && next == 124 {
+                    deep = deep + 1
+                    r.at = r.at + 2
+                } else { r.at = r.at + 1 }
+            }
         } else if is_space(c) {
             r.at = r.at + 1
         } else {
@@ -929,25 +1142,64 @@ is_end_of_word(c: int) -> bool {
 }
 
 read_string(me: *Turn, r: *Reader) -> *Val {
-    out = ""
+    out = strbuilder.new(32)
+    n = string.length(r.text)
     r.at = r.at + 1
-    while r.at < string.length(r.text) {
+    while r.at < n {
         c = r.text[r.at]
-        if c == 34 {
-            r.at = r.at + 1
-            return str(me, out)
-        }
-        if c == 92 && r.at + 1 < string.length(r.text) {
-            r.at = r.at + 1
-            next = string.substring(r.text, r.at, r.at + 1)
-            out = if next == "n" { "${out}\n" } else { "${out}${next}" }
-        } else {
-            out = "${out}${string.substring(r.text, r.at, r.at + 1)}"
-        }
         r.at = r.at + 1
+        if c == 34 { return str(me, strbuilder.finish(out)) }
+        if c != 92 {
+            _a = strbuilder.append_byte(out, c)
+            continue
+        }
+        if r.at >= n { break }
+        d = r.text[r.at]
+        r.at = r.at + 1
+        if d == 120 {
+            // \x3bb;
+            to = r.at
+            while to < n && r.text[to] != 59 { to = to + 1 }
+            _b = strbuilder.append_codepoint(out, math.max_int(0, hex_of(string.substring(r.text, r.at, to))))
+            r.at = to + 1
+        } else if d == 10 {
+            // a line that goes on, without what the next begins with
+            while r.at < n && (r.text[r.at] == 32 || r.text[r.at] == 9) { r.at = r.at + 1 }
+        } else {
+            _c = strbuilder.append_byte(out, match d {
+                110 -> 10
+                116 -> 9
+                114 -> 13
+                97 -> 7
+                _ -> d
+            })
+        }
     }
     r.bad = "more"
     return null
+}
+
+// #\a, #\space or #\x3bb: at least a letter, and all that goes on from it.
+read_char(me: *Turn, r: *Reader) -> *Val {
+    from = r.at + 2
+    n = string.length(r.text)
+    if from >= n {
+        r.bad = "more"
+        return null
+    }
+    r.at = from + 1
+    while r.at < n && (r.text[r.at] & 192) == 128 { r.at = r.at + 1 }
+    while r.at < n && !is_end_of_word(r.text[r.at]) { r.at = r.at + 1 }
+    word = string.substring(r.text, from, r.at)
+    codes = codes_of(word)
+    if codes.len == 1 { return char_of(me, codes[0]) }
+    code = char_named(word)
+    if code < 0 && word[0] == 120 { code = hex_of(string.substring(word, 1, string.length(word))) }
+    if code < 0 {
+        r.bad = "no character is named ${word}"
+        return null
+    }
+    return char_of(me, code)
 }
 
 hex_of(s: string) -> int {
@@ -1032,6 +1284,21 @@ read_one(me: *Turn, r: *Reader) -> *Val {
         return null
     }
     if c == 34 { return read_string(me, r) }
+    if c == 35 && r.at + 1 < string.length(r.text) {
+        d = r.text[r.at + 1]
+        if d == 92 { return read_char(me, r) }
+        if d == 40 {
+            r.at = r.at + 1
+            l = read_list(me, r, 41)
+            return if l == null { null } else { vector(me, items(l)) }
+        }
+        if d == 59 {
+            // #; and the form after it is as if it weren't there
+            r.at = r.at + 2
+            if read_one(me, r) == null { return null }
+            return read_one(me, r)
+        }
+    }
     if c == 39 || c == 96 || c == 44 {
         // 'x, `x, ,x and ,@x are lists of two
         r.at = r.at + 1
@@ -1500,7 +1767,7 @@ return_step(me: *Turn) {
 }
 
 has_same(those: *Val, v: *Val) -> bool {
-    for d in items(those) { if same(d as *Val, v) { return true } }
+    for d in items(those) { if is_it(d as *Val, v) { return true } }
     return false
 }
 
@@ -1840,6 +2107,7 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
         "when" -> { when_form(me, x, e, true) }
         "unless" -> { when_form(me, x, e, false) }
         "do" -> { do_form(me, x, e) }
+        "define-record-type" -> { record_form(me, x, e) }
         _ -> { return false }
     }
     return true
@@ -1988,6 +2256,9 @@ is_form_of(x: *Val, word: string) -> bool {
 // ,@c) is (cons 'a (cons b (append c '()))). One quasiquote inside another
 // leaves what its own commas unquote.
 quasi(me: *Turn, x: *Val, depth: int) -> *Val {
+    if x.kind == VECTOR {
+        return cons(me, sym(me, "list->vector"), cons(me, quasi(me, list_of(me, cells_of(x).xs), depth), nil(me)))
+    }
     if x.kind != PAIR { return quoting(me, x) }
     if is_form_of(x, "unquote") {
         if depth == 1 { return second(x) }
@@ -2343,19 +2614,47 @@ do_form(me: *Turn, x: *Val, e: *Env) {
 
 // ---- the built-in procedures
 
+// equal?: whether they look the same.
 same(a: *Val, b: *Val) -> bool {
+    p = a
+    q = b
+    while p.kind == PAIR && q.kind == PAIR {
+        if p == q { return true }
+        if !same(p.head, q.head) { return false }
+        p = p.tail
+        q = q.tail
+    }
+    if p.kind != q.kind { return false }
+    if p.kind == STRING { return p.text == q.text }
+    if p.kind == VECTOR {
+        if cells_of(p).xs.len != cells_of(q).xs.len { return false }
+        for (i = 0; i < cells_of(p).xs.len; i++) {
+            if !same(cells_of(p).xs[i] as *Val, cells_of(q).xs[i] as *Val) { return false }
+        }
+        return true
+    }
+    return is_it(p, q)
+}
+
+alike(by_looks: bool, a: *Val, b: *Val) -> bool { return if by_looks { same(a, b) } else { is_it(a, b) } }
+
+// eq? and eqv?: whether they are the same thing. (Numbers, characters and
+// symbols are the same if they look it.)
+is_it(a: *Val, b: *Val) -> bool {
+    if a == b { return true }
     if a.kind != b.kind { return false }
     return match a.kind {
         0 -> true
         1 -> a.number == b.number
         2 -> a.number == b.number && a.exact == b.exact
-        3 -> a.text == b.text
         4 -> a.text == b.text
+        8 -> true
         9 -> a.text == b.text && a.number == b.number
-        5 -> same(a.head, b.head) && same(a.tail, b.tail)
-        _ -> a == b
+        13 -> a.number == b.number
+        _ -> false
     }
 }
+
 
 number_of(me: *Turn, v: *Val, who: string) -> float {
     if v.kind != NUMBER {
@@ -2578,12 +2877,12 @@ lists(me: *Turn, e: *Env) {
         }
         return list_of(me, out)
     }
-    // (the three kinds of same are one here, as eq?, eqv? and equal? are)
+    // memq and memv go by the thing itself, and member by its looks
     for name in ["memq", "memv", "member"] {
         give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
             rest = at(args, 1)
             while rest.kind == PAIR {
-                if same(rest.head, at(args, 0)) { return rest }
+                if alike(name == "member", rest.head, at(args, 0)) { return rest }
                 rest = rest.tail
             }
             return boolean(me, false)
@@ -2593,7 +2892,7 @@ lists(me: *Turn, e: *Env) {
         give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
             for p in items(at(args, 1)) {
                 pair = p as *Val
-                if pair.kind == PAIR && same(pair.head, at(args, 0)) { return pair }
+                if pair.kind == PAIR && alike(name == "assoc", pair.head, at(args, 0)) { return pair }
             }
             return boolean(me, false)
         }
@@ -2640,12 +2939,14 @@ texts(me: *Turn, e: *Env) {
         return nothing(me)
     }
     give(me, e, "string-append", 0, -1) callback |me: *Turn, args: ptr[]| {
-        out = ""
-        for a in args { out = "${out}${display_val(a as *Val)}" }
-        return str(me, out)
+        out = strbuilder.new(32)
+        for (i = 0; i < args.len; i++) { _n = strbuilder.append(out, text_arg(me, args, i, "string-append")) }
+        s = strbuilder.finish(out)
+        return if failed(me) { null } else { str(me, s) }
     }
     give(me, e, "string-length", 1, 1) callback |me: *Turn, args: ptr[]| {
-        return whole(me, letters(at(args, 0).text))
+        s = text_arg(me, args, 0, "string-length")
+        return if failed(me) { null } else { whole(me, letters(s)) }
     }
     give(me, e, "string-upcase", 1, 1) callback |me: *Turn, args: ptr[]| {
         return str(me, string.to_upper(at(args, 0).text))
@@ -2664,16 +2965,6 @@ texts(me: *Turn, e: *Env) {
         }
         rest = string.substring(s, string.length(first_letters(s, from)), string.length(s))
         return str(me, first_letters(rest, to - from))
-    }
-    for name in ["string=?", "string<?", "string>?"] {
-        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
-            a = text_arg(me, args, 0, name)
-            b = text_arg(me, args, 1, name)
-            if failed(me) { return null as *Val }
-            order = string.compare(a, b)
-            return boolean(me, if name == "string=?" { order == 0 } else if name == "string<?" {
-                order < 0 } else { order > 0 })
-        }
     }
     // a number as it is read, or #f
     give(me, e, "string->number", 1, 1) callback |me: *Turn, args: ptr[]| {
@@ -2714,11 +3005,586 @@ texts(me: *Turn, e: *Env) {
     }
 }
 
+// ---- characters, and texts by their letters
+
+// The i-th argument if it is of that kind; or null, and what is wrong is said.
+kind_arg(me: *Turn, args: ptr[], i: int, kind: int, who: string) -> *Val {
+    v = at(args, i)
+    if v.kind == kind { return v }
+    what = match kind {
+        12 -> "a vector"
+        13 -> "a character"
+        14 -> "a hashtable"
+        _ -> "a string"
+    }
+    return fail(me, "${who}: ${show_val(v)} is not ${what}")
+}
+
+// An index below n, or -1, and what is wrong is said.
+index_arg(me: *Turn, args: ptr[], i: int, n: int, who: string) -> int {
+    k = int_of(me, at(args, i), who)
+    if failed(me) { return -1 }
+    if k >= 0 && k < n { return k }
+    _f = fail(me, "${who}: ${show_val(at(args, i))} is not a valid index for ${show_val(at(args, 0))}")
+    return -1
+}
+
+lower(c: int) -> int {
+    if c < 128 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
+    if c >= 192 && c <= 222 && c != 215 || c >= 913 && c <= 937 || c >= 1040 && c <= 1071 { return c + 32 }
+    return if c >= 1024 && c <= 1039 { c + 80 } else { c }
+}
+upper(c: int) -> int {
+    if c < 128 { return if c >= 97 && c <= 122 { c - 32 } else { c } }
+    if c >= 224 && c <= 254 && c != 247 || c >= 945 && c <= 969 && c != 962 || c >= 1072 && c <= 1103 { return c - 32 }
+    return if c >= 1104 && c <= 1119 { c - 80 } else { c }
+}
+is_letter(c: int) -> bool { return lower(c) != upper(c) || c > 255 }
+
+// One that is asked of characters, or of texts: whether each stands so to the
+// next, by itself or (-ci) whatever its case.
+compares(me: *Turn, e: *Env, of: string, texts_: bool) {
+    for sign in ["=?", "<?", ">?", "<=?", ">=?"] {
+        for ci in ["", "-ci"] {
+            name = "${of}${ci}${sign}"
+            give(me, e, name, 1, -1) callback |me: *Turn, args: ptr[]| {
+                good = true
+                for (i = 0; i < args.len; i++) {
+                    if kind_arg(me, args, i, if texts_ { STRING } else { CHAR }, name) == null { return null as *Val }
+                }
+                for (i = 0; i + 1 < args.len; i++) {
+                    by = if texts_ { compare_texts(at(args, i).text, at(args, i + 1).text, ci != "") } else {
+                        compare_codes(at(args, i).number as int, at(args, i + 1).number as int, ci != "") }
+                    good = good && match sign {
+                        "=?" -> by == 0
+                        "<?" -> by < 0
+                        ">?" -> by > 0
+                        "<=?" -> by <= 0
+                        _ -> by >= 0
+                    }
+                }
+                return boolean(me, good)
+            }
+        }
+    }
+}
+compare_codes(a: int, b: int, ci: bool) -> int { return if ci { lower(a) - lower(b) } else { a - b } }
+compare_texts(a: string, b: string, ci: bool) -> int {
+    if !ci { return string.compare(a, b) }
+    x = codes_of(a)
+    y = codes_of(b)
+    for (i = 0; i < x.len && i < y.len; i++) {
+        d = lower(x[i]) - lower(y[i])
+        if d != 0 { return d }
+    }
+    return x.len - y.len
+}
+
+characters(me: *Turn, e: *Env) {
+    test_kind(me, e, "char?", CHAR)
+    compares(me, e, "char", false)
+    compares(me, e, "string", true)
+    for name in ["char-upcase", "char-downcase", "char->integer", "char-alphabetic?", "char-numeric?",
+        "char-whitespace?", "char-upper-case?", "char-lower-case?"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = kind_arg(me, args, 0, CHAR, name)
+            if v == null { return v }
+            c = v.number as int
+            return match name {
+                "char-upcase" -> char_of(me, upper(c))
+                "char-downcase" -> char_of(me, lower(c))
+                "char->integer" -> whole(me, c)
+                "char-alphabetic?" -> boolean(me, is_letter(c))
+                "char-numeric?" -> boolean(me, c >= 48 && c <= 57)
+                "char-whitespace?" -> boolean(me, c >= 9 && c <= 13 || c == 32 || c == 160)
+                "char-upper-case?" -> boolean(me, lower(c) != c)
+                _ -> boolean(me, upper(c) != c)
+            }
+        }
+    }
+    give(me, e, "integer->char", 1, 1) callback |me: *Turn, args: ptr[]| {
+        c = int_of(me, at(args, 0), "integer->char")
+        if failed(me) { return null as *Val }
+        if c < 0 || c > 1114111 || c >= 55296 && c <= 57343 { return fail(me, "integer->char: ${c} is no character's") }
+        return char_of(me, c)
+    }
+    give(me, e, "string-ref", 2, 2) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-ref")
+        if v == null { return v }
+        codes = codes_of(v.text)
+        i = index_arg(me, args, 1, codes.len, "string-ref")
+        return if i < 0 { null } else { char_of(me, codes[i]) }
+    }
+    give(me, e, "string-set!", 3, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-set!")
+        if v == null || kind_arg(me, args, 2, CHAR, "string-set!") == null { return null as *Val }
+        codes = codes_of(v.text)
+        i = index_arg(me, args, 1, codes.len, "string-set!")
+        if i < 0 { return null as *Val }
+        codes[i] = at(args, 2).number as int
+        v.text = text_of_codes(codes)
+        return nothing(me)
+    }
+    give(me, e, "string-fill!", 2, 2) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-fill!")
+        if v == null || kind_arg(me, args, 1, CHAR, "string-fill!") == null { return null as *Val }
+        codes = codes_of(v.text)
+        for (i = 0; i < codes.len; i++) { codes[i] = at(args, 1).number as int }
+        v.text = text_of_codes(codes)
+        return nothing(me)
+    }
+    give(me, e, "make-string", 1, 2) callback |me: *Turn, args: ptr[]| {
+        n = int_of(me, at(args, 0), "make-string")
+        if failed(me) || args.len > 1 && kind_arg(me, args, 1, CHAR, "make-string") == null { return null as *Val }
+        codes = make([]int, math.max_int(0, n))
+        for (i = 0; i < codes.len; i++) { codes[i] = if args.len > 1 { at(args, 1).number as int } else { 32 } }
+        return str(me, text_of_codes(codes))
+    }
+    give(me, e, "string", 0, -1) callback |me: *Turn, args: ptr[]| { return text_of_chars(me, args, "string") }
+    give(me, e, "list->string", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return text_of_chars(me, items(at(args, 0)), "list->string")
+    }
+    give(me, e, "string->list", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string->list")
+        if v == null { return v }
+        out = make([]ptr, 0)
+        for c in codes_of(v.text) { out.push(char_of(me, c) as ptr) }
+        return list_of(me, out)
+    }
+    give(me, e, "string-copy", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-copy")
+        return if v == null { v } else { str(me, v.text) }
+    }
+}
+text_of_chars(me: *Turn, chars: ptr[], who: string) -> *Val {
+    codes = make([]int, 0)
+    for (i = 0; i < chars.len; i++) {
+        c = kind_arg(me, chars, i, CHAR, who)
+        if c == null { return null }
+        codes.push(c.number as int)
+    }
+    return str(me, text_of_codes(codes))
+}
+
+// ---- pairs that change, and vectors
+
+vectors(me: *Turn, e: *Env) {
+    for name in ["set-car!", "set-cdr!"] {
+        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+            p = pair_part(me, at(args, 0), name)
+            if p == null { return p }
+            if name == "set-car!" { p.head = at(args, 1) } else { p.tail = at(args, 1) }
+            return nothing(me)
+        }
+    }
+    test_kind(me, e, "vector?", VECTOR)
+    give(me, e, "vector", 0, -1) callback |me: *Turn, args: ptr[]| { return vector(me, args) }
+    give(me, e, "make-vector", 1, 2) callback |me: *Turn, args: ptr[]| {
+        n = int_of(me, at(args, 0), "make-vector")
+        if failed(me) { return null as *Val }
+        if n < 0 { return fail(me, "make-vector: ${n} is not a valid length") }
+        fill = if args.len > 1 { at(args, 1) } else { whole(me, 0) }
+        v = new_val(me, VECTOR)
+        xs = make([]ptr, n)
+        for (i = 0; i < n; i++) { xs[i] = fill as ptr }
+        with_cells(v, xs)
+        return v
+    }
+    give(me, e, "vector-length", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-length")
+        return if v == null { v } else { whole(me, cells_of(v).xs.len) }
+    }
+    give(me, e, "vector-ref", 2, 2) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-ref")
+        if v == null { return v }
+        i = index_arg(me, args, 1, cells_of(v).xs.len, "vector-ref")
+        return if i < 0 { null } else { cells_of(v).xs[i] as *Val }
+    }
+    give(me, e, "vector-set!", 3, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-set!")
+        if v == null { return v }
+        i = index_arg(me, args, 1, cells_of(v).xs.len, "vector-set!")
+        if i < 0 { return null as *Val }
+        cells_of(v).xs[i] = args[2]
+        return nothing(me)
+    }
+    give(me, e, "vector-fill!", 2, 2) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-fill!")
+        if v == null { return v }
+        for (i = 0; i < cells_of(v).xs.len; i++) { cells_of(v).xs[i] = args[1] }
+        return nothing(me)
+    }
+    give(me, e, "vector->list", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector->list")
+        return if v == null { v } else { list_of(me, cells_of(v).xs) }
+    }
+    give(me, e, "list->vector", 1, 1) callback |me: *Turn, args: ptr[]| { return vector(me, items(at(args, 0))) }
+    give(me, e, "vector-copy", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-copy")
+        return if v == null { v } else { vector(me, cells_of(v).xs) }
+    }
+    give(me, e, "vector-append", 0, -1) callback |me: *Turn, args: ptr[]| {
+        all = make([]ptr, 0)
+        for (i = 0; i < args.len; i++) {
+            v = kind_arg(me, args, i, VECTOR, "vector-append")
+            if v == null { return v }
+            for x in cells_of(v).xs { all.push(x) }
+        }
+        return vector(me, all)
+    }
+}
+
+// ---- hashtables
+
+// Its keys in the order they came, null for one that is gone, and beside each
+// its value; slots has where in them a key is, one on, by its hash: 0 is a slot
+// that never was one's, and -1 one that was.
+struct Table { keys: ptr[], vals: ptr[], slots: int[], live: int, how: bool }
+
+// how: whether two keys that look the same are the same (equal?).
+new_table(how: bool) -> *Table {
+    t = heap.new(Table)
+    t.keys = make([]ptr, 0)
+    t.vals = make([]ptr, 0)
+    t.slots = make([]int, 16)
+    t.how = how
+    return t
+}
+
+mixed(h: long, n: long) -> long { return ((h ^ (n & 4294967295)) * 16777619) & 2147483647 }
+
+hash_of(v: *Val, by_looks: bool) -> long {
+    let h: long = 2166136261
+    h = mixed(h, v.kind)
+    k = v.kind
+    if k == SYMBOL || k == STRING && by_looks {
+        for (i = 0; i < string.length(v.text); i++) { h = mixed(h, v.text[i]) }
+        return h
+    }
+    if k == NUMBER || k == CHAR || k == BOOL || k == OBJECT {
+        n = v.number as long
+        return mixed(mixed(h, n), ((v.number - (n as float)) * 1000003.0) as long)
+    }
+    if k == NIL || k == NOTHING { return h }
+    if by_looks && k == PAIR {
+        // (of its first few alone)
+        at_ = v
+        for (i = 0; i < 8 && at_.kind == PAIR; i++) {
+            h = mixed(h, if at_.head.kind == PAIR { 7 } else { hash_of(at_.head, true) })
+            at_ = at_.tail
+        }
+        return h
+    }
+    if by_looks && k == VECTOR { return mixed(h, cells_of(v).xs.len) }
+    where_ = mem.ptr_to_long(v as ptr) / 16
+    return mixed(mixed(h, where_), where_ / 4294967296)
+}
+
+// Where a key is among t's, or -1.
+table_at(t: *Table, key: *Val) -> int {
+    n = t.slots.len
+    s = (hash_of(key, t.how) % n) as int
+    while t.slots[s] != 0 {
+        i = t.slots[s] - 1
+        if i >= 0 && alike(t.how, t.keys[i] as *Val, key) { return i }
+        s = (s + 1) % n
+    }
+    return -1
+}
+table_put(t: *Table, key: @keep *Val, v: @keep *Val) {
+    i = table_at(t, key)
+    if i >= 0 {
+        t.vals[i] = v as ptr
+        return
+    }
+    if 2 * (t.keys.len + 1) > t.slots.len { table_grow(t) }
+    t.keys.push(key as ptr)
+    t.vals.push(v as ptr)
+    t.live = t.live + 1
+    table_place(t, t.keys.len - 1)
+}
+table_place(t: *Table, i: int) {
+    n = t.slots.len
+    s = (hash_of(t.keys[i] as *Val, t.how) % n) as int
+    while t.slots[s] > 0 { s = (s + 1) % n }
+    t.slots[s] = i + 1
+}
+// Without those that are gone, and with room for as many again.
+table_grow(t: *Table) {
+    keys = make([]ptr, 0)
+    vals = make([]ptr, 0)
+    for (i = 0; i < t.keys.len; i++) {
+        if t.keys[i] != null {
+            keys.push(t.keys[i])
+            vals.push(t.vals[i])
+        }
+    }
+    t.keys = keys
+    t.vals = vals
+    n = 16
+    while n < 4 * (t.live + 1) { n = 2 * n }
+    t.slots = make([]int, n)
+    for (i = 0; i < t.live; i++) { table_place(t, i) }
+}
+table_drop(t: *Table, key: *Val) {
+    n = t.slots.len
+    s = (hash_of(key, t.how) % n) as int
+    while t.slots[s] != 0 {
+        i = t.slots[s] - 1
+        if i >= 0 && alike(t.how, t.keys[i] as *Val, key) {
+            t.slots[s] = -1
+            t.keys[i] = null
+            t.vals[i] = null
+            t.live = t.live - 1
+            return
+        }
+        s = (s + 1) % n
+    }
+}
+
+table_val(me: *Turn, how: bool) -> *Val {
+    v = new_val(me, TABLE)
+    v.more = new_table(how) as ptr
+    return v
+}
+table_arg(me: *Turn, args: ptr[], who: string) -> *Table {
+    v = kind_arg(me, args, 0, TABLE, who)
+    return if v == null { null } else { v.more as *Table }
+}
+
+tables(me: *Turn, e: *Env) {
+    test_kind(me, e, "hashtable?", TABLE)
+    for name in ["make-eq-hashtable", "make-eqv-hashtable"] {
+        give(me, e, name, 0, 1) callback |me: *Turn, _args: ptr[]| { return table_val(me, false) }
+    }
+    // (make-hashtable hash equal): by one of Scheme's own ways to be the same
+    give(me, e, "make-hashtable", 2, 3) callback |me: *Turn, args: ptr[]| {
+        by = at(args, 1)
+        if by.kind == PRIMITIVE {
+            if by.text == "equal?" || by.text == "string=?" { return table_val(me, true) }
+            if by.text == "eq?" || by.text == "eqv?" || by.text == "=" || by.text == "char=?" { return table_val(me, false) }
+        }
+        return fail(me, "make-hashtable: only equal?, string=?, eqv?, eq?, = or char=?, and not ${show_val(by)}")
+    }
+    for name in ["equal-hash", "string-hash", "symbol-hash"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| { return whole(me, hash_of(at(args, 0), true) as int) }
+    }
+    give(me, e, "hashtable-set!", 3, 3) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-set!")
+        if t == null { return null as *Val }
+        table_put(t, at(args, 1), at(args, 2))
+        return nothing(me)
+    }
+    give(me, e, "hashtable-ref", 3, 3) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-ref")
+        if t == null { return null as *Val }
+        i = table_at(t, at(args, 1))
+        return if i < 0 { at(args, 2) } else { t.vals[i] as *Val }
+    }
+    give(me, e, "hashtable-contains?", 2, 2) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-contains?")
+        return if t == null { null } else { boolean(me, table_at(t, at(args, 1)) >= 0) }
+    }
+    give(me, e, "hashtable-delete!", 2, 2) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-delete!")
+        if t == null { return null as *Val }
+        table_drop(t, at(args, 1))
+        return nothing(me)
+    }
+    give(me, e, "hashtable-clear!", 1, 2) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-clear!")
+        if t == null { return null as *Val }
+        t.keys = make([]ptr, 0)
+        t.vals = make([]ptr, 0)
+        t.slots = make([]int, 16)
+        t.live = 0
+        return nothing(me)
+    }
+    give(me, e, "hashtable-size", 1, 1) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-size")
+        return if t == null { null } else { whole(me, t.live) }
+    }
+    for name in ["hashtable-keys", "hashtable-values"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            t = table_arg(me, args, name)
+            if t == null { return null as *Val }
+            out = make([]ptr, 0)
+            for (i = 0; i < t.keys.len; i++) {
+                if t.keys[i] != null { out.push(if name == "hashtable-keys" { t.keys[i] } else { t.vals[i] }) }
+            }
+            return vector(me, out)
+        }
+    }
+    give(me, e, "hashtable-copy", 1, 2) callback |me: *Turn, args: ptr[]| {
+        t = table_arg(me, args, "hashtable-copy")
+        if t == null { return null as *Val }
+        out = table_val(me, t.how)
+        for (i = 0; i < t.keys.len; i++) {
+            if t.keys[i] != null { table_put(out.more as *Table, t.keys[i] as *Val, t.vals[i] as *Val) }
+        }
+        return out
+    }
+}
+
+// ---- records
+
+// (define-record-type name (fields x (mutable y) (mutable z get-z set-z!))
+//   (parent p)), and (define-record-type (name make is?) ...); or as R7RS has
+// it, (define-record-type name (make x) is? (x get-x) (y get-y set-y!)).
+record_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 2) { return }
+    head = second(x)
+    all = head.kind == PAIR
+    name = if all { head.head } else { head }
+    if name.kind != SYMBOL || all && (size_of(head) != 3 || !are_symbols(items(head))) {
+        _f = fail(me, "invalid syntax ${show_val(x)}")
+        return
+    }
+    t = new_val(me, RECTYPE)
+    t.text = name.text
+    clauses = items(x.tail.tail)
+    // R7RS's has the constructor's form, or its name, and then what tells one
+    first = if clauses.len > 1 { clauses[0] as *Val } else { null }
+    if first != null && !is_clause(first) && (clauses[1] as *Val).kind == SYMBOL {
+        r7_record(me, t, clauses, e)
+        give_back(me, nothing(me))
+        return
+    }
+    base = 0
+    for c in clauses {
+        clause = c as *Val
+        if is_form_of(clause, "parent") {
+            up = lookup(me, e, second(clause).text)
+            if up == null || up.kind != RECTYPE {
+                _g = fail(me, "${show_val(second(clause))} is not a record type")
+                return
+            }
+            t.head = up
+            base = up.number as int
+        }
+    }
+    n = base
+    for c in clauses {
+        clause = c as *Val
+        if !is_clause(clause) || clause.head.text != "fields" { continue }
+        for f in items(clause.tail) {
+            field = f as *Val
+            word = if field.kind == PAIR { second(field) } else { field }
+            if word.kind != SYMBOL {
+                _h = fail(me, "invalid syntax ${show_val(x)}")
+                return
+            }
+            named = items(field)
+            getter = if named.len > 2 { (named[2] as *Val).text } else { "${t.text}-${word.text}" }
+            define(e, getter, record_get(me, t, getter, n))
+            if field.kind == PAIR && field.head.text == "mutable" {
+                setter = if named.len > 3 { (named[3] as *Val).text } else { "${t.text}-${word.text}-set!" }
+                define(e, setter, record_set(me, t, setter, n))
+            }
+            n = n + 1
+        }
+    }
+    t.number = n as float
+    makes = if all { second(head).text } else { "make-${t.text}" }
+    tells = if all { third(head).text } else { "${t.text}?" }
+    every = make([]int, n)
+    for (i = 0; i < n; i++) { every[i] = i }
+    define(e, makes, record_new(me, t, makes, every))
+    define(e, tells, record_is(me, t, tells))
+    define(e, t.text, t)
+    give_back(me, nothing(me))
+}
+is_clause(v: *Val) -> bool {
+    return v.kind == PAIR && v.head.kind == SYMBOL &&
+        has_text(v.head.text, ["fields", "parent", "nongenerative", "sealed", "opaque", "protocol"])
+}
+are_symbols(xs: ptr[]) -> bool {
+    for x in xs { if (x as *Val).kind != SYMBOL { return false } }
+    return true
+}
+
+r7_record(me: *Turn, t: *Val, clauses: ptr[], e: *Env) {
+    names = make([]string, 0)
+    for (i = 2; i < clauses.len; i++) {
+        spec_ = items(clauses[i] as *Val)
+        n = names.len
+        names.push((spec_[0] as *Val).text)
+        if spec_.len > 1 { define(e, (spec_[1] as *Val).text, record_get(me, t, (spec_[1] as *Val).text, n)) }
+        if spec_.len > 2 { define(e, (spec_[2] as *Val).text, record_set(me, t, (spec_[2] as *Val).text, n)) }
+    }
+    t.number = names.len as float
+    made = clauses[0] as *Val
+    order = make([]int, 0)
+    if made.kind == PAIR {
+        for f in items(made.tail) {
+            for (i = 0; i < names.len; i++) { if names[i] == (f as *Val).text { order.push(i) } }
+        }
+    }
+    makes = if made.kind == PAIR { made.head.text } else { made.text }
+    if makes != "" { define(e, makes, record_new(me, t, makes, order)) }
+    tells = (clauses[1] as *Val).text
+    define(e, tells, record_is(me, t, tells))
+    define(e, t.text, t)
+}
+
+// Makes one, each argument the field of the number that order has for it.
+record_new(me: *Turn, t: @keep *Val, name: string, order: int[]) -> *Val {
+    n = t.number as int
+    which = make([]int, 0)
+    for i in order { which.push(i) }
+    f = built_in(me, name, which.len, which.len) callback |me: *Turn, args: ptr[]| {
+        r = new_val(me, RECORD)
+        r.head = t
+        xs = make([]ptr, n)
+        for (i = 0; i < n; i++) { xs[i] = nothing(me) as ptr }
+        for (i = 0; i < args.len; i++) { xs[which[i]] = args[i] }
+        with_cells(r, xs)
+        return r
+    }
+    f.tail = t
+    return f
+}
+is_of(v: *Val, t: *Val) -> bool {
+    if v.kind != RECORD { return false }
+    up = v.head
+    while up != null {
+        if up == t { return true }
+        up = up.head
+    }
+    return false
+}
+record_is(me: *Turn, t: @keep *Val, name: string) -> *Val {
+    f = built_in(me, name, 1, 1) callback |me: *Turn, args: ptr[]| { return boolean(me, is_of(at(args, 0), t)) }
+    f.tail = t
+    return f
+}
+record_get(me: *Turn, t: @keep *Val, name: string, field: int) -> *Val {
+    f = built_in(me, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+        if !is_of(at(args, 0), t) { return fail(me, "${name}: ${show_val(at(args, 0))} is not of type ${t.text}") }
+        return cells_of(at(args, 0)).xs[field] as *Val
+    }
+    f.tail = t
+    return f
+}
+record_set(me: *Turn, t: @keep *Val, name: string, field: int) -> *Val {
+    f = built_in(me, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+        if !is_of(at(args, 0), t) { return fail(me, "${name}: ${show_val(at(args, 0))} is not of type ${t.text}") }
+        cells_of(at(args, 0)).xs[field] = args[1]
+        return nothing(me)
+    }
+    f.tail = t
+    return f
+}
+
+
 builtins(me: *Turn, e: *Env) {
     arithmetic(me, e)
     lists(me, e)
     callers(me, e)
     texts(me, e)
+    characters(me, e)
+    vectors(me, e)
+    tables(me, e)
     test_kind(me, e, "null?", NIL)
     test_kind(me, e, "pair?", PAIR)
     test_kind(me, e, "string?", STRING)
@@ -2733,7 +3599,7 @@ builtins(me: *Turn, e: *Env) {
     }
     for name in ["eq?", "eqv?", "equal?"] {
         give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
-            return boolean(me, same(at(args, 0), at(args, 1)))
+            return boolean(me, alike(name == "equal?", at(args, 0), at(args, 1)))
         }
     }
     define(e, "pi", num(me, math.math_pi(), false))

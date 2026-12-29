@@ -1,0 +1,59 @@
+# Schaeme
+
+A Scheme to put into an Aether program, for scripts that its people write. It is
+all Aether, on the standard library alone.
+
+```aether
+import schaeme (*)
+
+main() {
+    me = new_turn()
+    env = new_env(me, "/", null)
+    builtins(me, env)
+    give(me, env, "beep", 1, 1) callback |me: *Turn, args: ptr[]| {
+        n = int_of(me, args[0] as *Val, "beep")
+        if failed(me) { return null as *Val }
+        for (i = 0; i < n; i++) { println("beep") }
+        return nothing(me)
+    }
+    out = eval_text(me, env, "(let ([v (vector 1 2)]) (beep (vector-length v)) v)")
+    println(if out.error != "" { out.error } else { show_val(out.value) })
+}
+```
+
+What it is for, that calling out to a bigger Scheme isn't:
+
+- **A script can't hold the program up.** It is a machine that is advanced so many
+  steps at a time (`begin_text`, `advance`, `result_of`), so that one that never
+  ends is stopped between any two, and many may take turns on one thread.
+- **A script has what it is given.** A procedure of the program's is a line and a
+  block. Environments nest, and a sealed one sees Scheme and what is shared with
+  it (`nest`, `share`).
+- **Its memory is its own.** What a script no longer reaches is freed, and the heap
+  has a limit. A copy of a value, and of a procedure, can go to another thread's.
+
+## What it has
+
+Checked by [forms](forms/): the oracle has Chez Scheme and this evaluate each
+line, and what the two write has to be the same.
+
+| | |
+|---|---|
+| Calls | proper tail calls, `lambda` with a rest, internal `define`, named `let`, `let*`, `letrec`, `do`, `case`, `cond` with `=>`, `when`, `unless` |
+| Control | `call/cc` that may be entered again, `guard`, `raise`, `error`, `apply` |
+| Data | pairs that change, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
+| Sameness | `eq?`, `eqv?` and `equal?`, each its own |
+| Syntax | quasiquote, also in vectors; `syntax-rules` |
+| Written | `;`, `#| |#` and `#;`, `#\space` and `#\x3bb`, `[ ]` for `( )` |
+
+## What it hasn't yet
+
+- `values`, `dynamic-wind`, parameters, `with-exception-handler`, promises,
+  `eval`, and ports onto strings.
+- Macros that are hygienic: a macro's own `tmp` is taken for its user's.
+- Whole numbers past 2⁵³, and fractions: `(/ 1 3)` is 0.333….
+- Libraries, and files.
+
+And what it does another way: a hashtable takes `equal?`, `string=?`, `eqv?` or
+`eq?` to tell its keys by, and no procedure of one's own; and a string that is
+written in a program may be changed.

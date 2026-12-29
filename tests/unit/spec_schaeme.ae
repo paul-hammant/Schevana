@@ -303,6 +303,40 @@ main() {
         }
     }
 
+    // (what Chez says of the rest is in lib/schaeme/forms, which the oracle has)
+    spec.describe(fw, "what R7RS has and Chez hasn't") {
+        spec.it("takes a vector as it is, with no quote") callback {
+            check("#(1 (2 x))", "#(1 (2 x))")
+        }
+        spec.it("defines a record by its constructor's form") callback {
+            check("(define-record-type point (make-point y x) point? (x point-x) (y point-y set-y!)) (define p (make-point 1 2)) (set-y! p 9) (list (point? p) (point? 1) (point-x p) (point-y p))",
+                  "(#t #f 2 9)")
+        }
+    }
+
+    spec.describe(fw, "data that isn't a list") {
+        spec.it("is written so that people know it") callback {
+            check("(define-record-type point (fields x)) (list (make-point 1) (make-eq-hashtable))", "(#<record point> #<hashtable>)")
+        }
+        spec.it("says what is wrong with what it is given") callback {
+            check("(vector-ref (vector 1 2) 2)", "error: vector-ref: 2 is not a valid index for #(1 2)")
+            check("(vector-length '(1))", "error: vector-length: (1) is not a vector")
+            check("(string-append \"a\" 'b)", "error: string-append: b is not a string")
+            check("(define-record-type point (fields x)) (point-x 7)", "error: point-x: 7 is not of type point")
+            check("(make-hashtable equal-hash (lambda (a b) #t))",
+                  "error: make-hashtable: only equal?, string=?, eqv?, eq?, = or char=?, and not #<procedure>")
+        }
+    }
+
+    spec.describe(fw, "comments") {
+        spec.it("may be of lines, of a part, one in another, and of a form") callback {
+            check("(+ 1 #| two #| three |# |# 4)", "5")
+            check("(list 1 #;(2 3) 4)", "(1 4)")
+            spec.assert_true(!is_complete(cur(), "(+ 1 #| 2"), "one that isn't closed isn't whole")
+            spec.assert_true(!is_complete(cur(), "(list #\\("), "a parenthesis that is a character opens nothing")
+        }
+    }
+
     spec.describe(fw, "the tree of environments") {
         spec.it("lets a node see what is above it, and keep its own") callback {
             top = world()

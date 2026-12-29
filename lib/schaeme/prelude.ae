@@ -57,5 +57,12 @@ prelude() -> string {
     (cond [(null? ls) '()]
           [(null? (cdr ls)) (car ls)]
           [else (loop (pass ls))])))
+(define (vector-map f v . more)
+  (list->vector (apply map f (vector->list v) (map vector->list more))))
+(define (vector-for-each f v . more)
+  (apply for-each f (vector->list v) (map vector->list more)))
+(define (vector-sort less v) (list->vector (sort less (vector->list v))))
+(define (hashtable-update! h k f d)
+  (hashtable-set! h k (f (hashtable-ref h k d))))
 "
 }

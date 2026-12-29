@@ -42,6 +42,12 @@ says(w: *Two, text: string) -> string {
 main() {
     fw = spec.init()
     spec.describe(fw, "a copy") {
+        spec.it("is of a vector, a character and a table too, and of no record") callback {
+            w = two()
+            spec.assert_str_eq(sent(w, "(define h (make-hashtable equal-hash equal?)) (hashtable-set! h '(1) (vector #\\a \"b\")) h", false), "", "a table goes")
+            spec.assert_str_eq(says(w, "(hashtable-ref x '(1) #f)"), "#(#\\a \"b\")", "with all it has")
+            spec.assert_contains(sent(w, "(define-record-type p (fields a)) (make-p 1)", false), "only data goes", "a record's type is there alone")
+        }
         spec.it("is what the value was, and nothing of it") callback {
             w = two()
             spec.assert_str_eq(sent(w, "(define l (list 1 2.5 \"a\\\"b\" 'c #t '() '(d . e))) l", false), "", "data goes")

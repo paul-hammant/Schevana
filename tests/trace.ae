@@ -3,6 +3,7 @@
 //
 //   trace <name>
 
+import std.fs
 import std.os
 import std.string
 import sch_core (*)
@@ -54,6 +55,7 @@ import sch_viewer (View)
 import sch_files (Browse, Crumb)
 import sch_scrollbar
 import schaeme
+import schaeme (new_turn)
 import sch_syntax
 
 n2(v: float) -> string { return fixed(v, 2) }
@@ -1101,6 +1103,24 @@ viewers() {
     }
 }
 
+schaeme_forms() {
+    names = sch_files.browse("${os.getcwd()}/lib/schaeme/forms", "/", "", "files")
+    me = new_turn()
+    top = schaeme.new_env(me, "/", null)
+    schaeme.builtins(me, top)
+    for one in sch_files.shown(names) {
+        text, _e = fs.read(one.path)
+        all = string.split(text, "\n")
+        for (i = 0; i < string.array_size(all); i++) {
+            line = string.array_get(all, i)
+            if line == "" || string.starts_with(line, ";") == 1 { continue }
+            got = schaeme.eval_text(me, schaeme.nest(me, top, "", false), line)
+            println("${line}\n  ${if got.error != "" { "an error" } else { "" }}${if got.error == "" { schaeme.show_val(got.value) } else { "" }}")
+        }
+        string.array_free(all)
+    }
+}
+
 look_at(b: *Browse) {
     line = "at ${b.folder}:"
     for e in sch_files.shown(b) { line = "${line} ${e.name}" }
@@ -1335,6 +1355,7 @@ main() {
         "floats" -> { float_texts() }
         "syntax" -> { syntax() }
         "files" -> { files() }
+        "schaeme" -> { schaeme_forms() }
         "viewer" -> { viewers() }
         "palettes" -> { palettes() }
         _ -> { println("no scenario")

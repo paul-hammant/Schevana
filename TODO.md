@@ -25,12 +25,11 @@ It has proper tail calls, `call/cc` that can be entered again, `guard` and
 `raise`, quasiquotes, and `syntax-rules`. It could go into Aether's `contrib/`,
 or be a package for `ae add`, after this:
 
-- [ ] Vectors, characters, hashtables, `set-car!` and records.
 - [ ] `values` and what receives them, `dynamic-wind`, parameters,
   `with-exception-handler`, promises, `eval`, and ports onto strings.
 - [ ] Macros that are hygienic: a macro's own `tmp` is taken for its user's now.
 - [ ] Whole numbers of any size, and fractions: `(/ 1 3)` is 0.333 now.
-- [ ] Speed: `(fib 25)` takes some 570 ms, where Chez takes half of one. It walks
-  trees; what it knows of a name before it runs could be worked out once.
+- [ ] Speed: `(fib 25)` takes some 350 ms, where Chez takes half of one. It walks
+  trees, and looks each name up as it comes to it.
 - [ ] A named subset of R7RS-small, with a table of what is in it, and a suite
   that Chez is held to as well.
