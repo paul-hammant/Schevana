@@ -61,7 +61,7 @@ gpu() {
     done
     wait
     # a machine with no GPU has nothing to hold: it says so, and that is no
-    # failure; and one with no Vulkan says OpenGL twice
+    # failure
     for paint in rings glass evening steer; do
       said=$out/gpu_$paint.$way
       echo "$way, $paint: $(grep "pixels\|numbers" $said | tail -1)" \
@@ -81,7 +81,7 @@ desktop() {
   # each drives a desktop of its own
   each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) \
     vulkan:$((port + 3)) trouble:$((port + 4)) pointer:$((port + 5)) \
-    opengl:$((port + 6)) || fail desktop
+    opengl:$((port + 6)) no_vulkan:$((port + 7)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -116,14 +116,17 @@ if [ "$1" = --one ]; then
       mkdir -p $out/pictures_$name
       # the desktop with two apps; or one app alone, as a program of the host's
       runs=driven
+      without=
       starts="Clock REPL"
       [ $name = host ] && starts="--app Tasks --size 1180x700"
       [ $name = trouble ] && { runs=trouble; starts=; }
       [ $name = vulkan ] && starts="Boids\ 3D"
+      [ $name = no_vulkan ] &&
+        starts="Rings" && without=VK_DRIVER_FILES=/none
       [ $name = opengl ] && starts="--gpu opengl Boids\ 3D"
       # the program's own process, not the screen's, is the one to end
       eval "$screen sh -c 'echo \$\$ >$out/pid_$name; echo \$DISPLAY \$XAUTHORITY >$out/screen_$name; exec \"\$@\"' sh \
-        env AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
+        env $without AETHER_UI_TEST_PORT=$port AETHER_UI_TEST_CLIPBOARD=1 SCHEVANA_LOOK=$out/look_$name \
         SCHEVANA_PICTURES=$out/pictures_$name \
         SCHEVANA_DEBUG_SOCK=$root/$out/debug_$name.sock SCHEVANA_DEBUG_LIMIT_MS=1200 \
         $out/$runs $starts" >$out/desktop_$name.log 2>&1 &

@@ -10,18 +10,19 @@
 //
 // It is drawn in a panel with Vulkan, or Metal on macOS (sch_panel), or with
 // OpenGL (sch_gl), as schevana's --gpu or SCHEVANA_GPU says: vulkan, which it
-// is if nothing is said, opengl, or off, for a GPU that draws them wrong.
+// is if nothing is said, opengl, or off, to paint without the GPU.
 // vulkan-copied is Vulkan with every frame copied, to see what sharing them
-// saves. Where there is no Vulkan it is OpenGL.
+// saves. None of them stands in for another: where the one that is asked for
+// isn't there, gpu_missing says so and what to start with instead.
 //
 // A list that the shader reads is a Floats that it captures; gpu_buffer gives
 // it what it holds now.
 //
-// Where there is no GPU or a shader that it can't take, gpu_failed says what is
-// wrong, and the program paints on the CPU as if this weren't here.
+// A shader that the GPU can't take, or one that it stops drawing, is a failure:
+// gpu_failed says why.
 
 exports (
-    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_size, gpu_source, gpu_pixel, gpu_choose, gpu_close, gpu_how, gpu_words, gpu_said)
+    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_size, gpu_source, gpu_pixel, gpu_choose, gpu_close, gpu_how, gpu_words, gpu_said, gpu_off, gpu_missing, missing_words, failed_words)
 
 import std.heap
 import std.os
@@ -71,13 +72,34 @@ way() -> string {
         env = os.getenv("SCHEVANA_GPU")
         chosen = gpu_said("", if env == null { "" } else { env })
     }
-    if chosen != "off" && chosen != "opengl" && !pn_here() { chosen = "opengl" }
     return chosen
 }
 
-gpu_here() -> bool {
+// Whether it was asked that the GPU draw nothing.
+gpu_off() -> bool { return way() == "off" }
+
+// Why what was asked for can't be had, for people to read, or "".
+gpu_missing() -> string {
     w = way()
-    return if w == "off" { false } else if w == "opengl" { gl_here() } else { true }
+    if w == "off" { return "" }
+    if w == "opengl" { return if gl_here() { "" } else { missing_words(w, "") } }
+    return if pn_here() { "" } else { missing_words(w, pn_why_not()) }
+}
+gpu_here() -> bool { return !gpu_off() && gpu_missing() == "" }
+
+// What to start with in place of a way of drawing that isn't there, or that has
+// failed. (why may be "")
+missing_words(asked: string, why: string) -> string {
+    return "There is no ${named(asked)} here${because(why)}.\n${instead_of(asked)}"
+}
+failed_words(asked: string, why: string) -> string {
+    return "${named(asked)} can't draw this${because(why)}.\n${instead_of(asked)}"
+}
+named(asked: string) -> string { return if asked == "opengl" { "OpenGL" } else { "Vulkan" } }
+because(why: string) -> string { return if why == "" { "" } else { " (${why})" } }
+instead_of(asked: string) -> string {
+    other = if asked == "opengl" { "vulkan" } else { "opengl" }
+    return "Start Schevana again with --gpu ${other}, or with --gpu off to draw without the GPU."
 }
 
 // How a view is drawn, for people to read.
@@ -171,7 +193,10 @@ gpu_draw(v: *GpuView) { if v.pn != null { pn_draw(v.pn) } else { gl_draw(v.gl) }
 gpu_size(v: *GpuView) -> (int, int) { return (v.w, v.h) }
 gpu_widget(v: *GpuView) -> Widget { return if v.pn != null { pn_widget(v.pn) } else { gl_widget(v.gl) } }
 // What went wrong, or "".
-gpu_failed(v: *GpuView) -> string { return if v.pn != null { pn_failed(v.pn) } else { gl_failed(v.gl) } }
+gpu_failed(v: *GpuView) -> string {
+    why = if v.pn != null { pn_failed(v.pn) } else { gl_failed(v.gl) }
+    return if why == "" { "" } else { failed_words(way(), why) }
+}
 // How many times it has been drawn.
 gpu_drawn(v: *GpuView) -> int { return if v.pn != null { pn_drawn(v.pn) } else { gl_drawn(v.gl) } }
 // A pixel of it, 0xRRGGBB.

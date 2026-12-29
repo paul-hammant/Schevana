@@ -122,8 +122,9 @@ any time. The look is kept in `~/.schevana-in-aether`; `SCHEVANA_LOOK` names
 another file, or `none`.
 
 The paints of Rings, Boids 3D and Prism Relay are drawn by the GPU with Vulkan,
-or with OpenGL where there is none or the program is started with
-`--gpu opengl`. `--gpu off` has the CPU draw them.
+or with OpenGL if the program is started with `--gpu opengl`. `--gpu off` has the
+CPU draw them. None stands in for another: where there is no Vulkan their windows
+say so, and what to start with.
 `SCHEVANA_GPU` in the environment says the same. Pipeline's Memory says which it
 is, and whether Vulkan's frames are shared with GTK or copied. To compare:
 

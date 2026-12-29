@@ -1,0 +1,27 @@
+// spec_no_vulkan: schevana Rings on a machine with no driver of Vulkan's: what
+// it says, as nothing else is drawn with in its place.
+
+import std.spec
+import uidriver
+import driving (*)
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(1500)
+
+    spec.describe(fw, "with no Vulkan") {
+        spec.it("a paint's window says so, and what to start with") callback {
+            spec.assert_true(named_like("There is no Vulkan here") != 0, "it isn't there")
+            spec.assert_true(named_like("Start Schevana again with --gpu opengl") != 0, "and what is")
+            spec.assert_true(!paints_in("gpuview") && !paints_in("frameview"), "nothing stands in for it")
+        }
+        spec.it("the rest of the desktop is as ever") callback {
+            launch(["c", "l", "o", "c", "k"])
+            settle()
+            spec.assert_true(pane("Clock") != 0, "Clock opens")
+            spec.assert_eq(named_like("in its 'draw handler"), 0, "and draws")
+        }
+    }
+    return spec.run_summary(fw)
+}

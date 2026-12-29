@@ -103,7 +103,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_checklist` | the checklist of Schevana's window-demo, as data | yes |
 | `sch_prelude` | the part of that Scheme that is written in Scheme: `sort`, `find`, `fold-right` and the like | by `spec_lisp` |
 | `sch_gpu`, `sch_gl`, `sch_panel`, `sch_shade` | a shader over a box of a window, drawn by the GPU with OpenGL or Vulkan, and the words and lists a paint needs besides ae3d's | yes |
-| `sch_paint` | a window drawn over a paint, on the GPU or, where there is none, here | yes |
+| `sch_paint` | a window drawn over a paint, on the GPU or, with `--gpu off`, here | yes |
 | `sch_proc` | processes: forms that run a turn at a time, each a machine of `sch_lisp`'s | yes |
 | `sch_envs` | what a form says of environments and their threads: `env-fork`, `vat-send!`, `proc-wait` | yes |
 | `sch_vat` | an environment whose forms an actor of its own evaluates, a slice for each message, and its jobs | yes |

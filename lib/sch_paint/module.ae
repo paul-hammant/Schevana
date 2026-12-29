@@ -29,10 +29,9 @@ import sch_guard (run_as)
 
 struct Under {
     pane: *Pane
-    view: *GpuView      // null where there is no GPU
+    view: *GpuView      // null where the GPU isn't to draw
     give: fn
     gives: bool
-    was_here: bool      // who painted it last
     gone: bool          // its window is closed
     number: int         // which of the paints it is, for a record of it
 }
@@ -44,10 +43,12 @@ paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
     u.pane = _ctx as *Pane
     u.number = paints.len
     paints.push(u as ptr)
-    if !gpu_here() {
+    if gpu_off() {
         surface(_ctx, draw)
         return u
     }
+    // (the window shows it, as it does any failure)
+    if gpu_missing() != "" { panic(gpu_missing()) }
     surface_over(_ctx, |below: ptr| {
         u.view = gpu_view(below, shader)
         before_each(u.view) callback {
@@ -57,6 +58,7 @@ paint_under(_ctx: @keep ptr, shader: *GpuShader, draw: @keep fn) -> *Under {
             if u.gives { _r = run_as(u.pane as ptr, "draw", || { call(u.give, k) }) }
         }
     }, |w: float, h: float| {
+        if u.view != null && gpu_failed(u.view) != "" { panic(gpu_failed(u.view)) }
         // where the drawing is recorded, the GPU's paint is a record too
         if !paints_here(u) { note_box("paint#${u.number}", 0.0, 0.0, w, h) }
         call(draw, w, h)
@@ -104,13 +106,9 @@ paint_given(u: *Under, give: @keep fn) {
 
 // Whether the window has to paint it itself.
 // (Not before it is made.)
-paints_here(u: *Under) -> bool { return u != null && (u.view == null || gpu_failed(u.view) != "") }
+paints_here(u: *Under) -> bool { return u != null && u.view == null }
 
 // The paint has changed.
 paint_again(u: *Under) {
-    here = paints_here(u)
-    // what lies over the paint may have the CPU's in it
-    if here != u.was_here { repaint(u.pane) }
-    u.was_here = here
-    if here { repaint(u.pane) } else { gpu_draw(u.view) }
+    if paints_here(u) || gpu_failed(u.view) != "" { repaint(u.pane) } else { gpu_draw(u.view) }
 }

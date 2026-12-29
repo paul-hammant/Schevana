@@ -130,21 +130,17 @@ fly(f: *Flock) {
 
 // Whether the GPU steps the flock as well as painting it.
 steps_there(f: *Flock) -> bool {
-    return f.under != null && !paints_here(f.under) && step_failed(f.steering) == ""
+    return f.under != null && !paints_here(f.under)
 }
 
 most_birds(f: *Flock) -> int { return if steps_there(f) { MOST } else { MOST_HERE } }
 
-// The step that is owed, by the GPU; by the crew if it turns out that it
-// can't.
+// The step that is owed, by the GPU.
 step_owed(f: *Flock) {
     if f.owed <= 0.0 { return }
     next = step_there(f.steering, f.birds, f.book.rules, f.owed)
-    if next.len > 0 {
-        f.birds = next
-    } else {
-        f.birds = flight.step_flock(f.birds, f.book.rules, f.owed)
-    }
+    if step_failed(f.steering) != "" { panic(step_failed(f.steering)) }
+    f.birds = next
     f.owed = 0.0
 }
 

@@ -32,8 +32,9 @@ From the bottom of the pyramid up:
   each with a desktop of its own, one of an app that runs alone, one of apps
   that fail (`tests/trouble.ae`), one dragged by a real pointer, as the driver's
   drags aren't measured by the toolkit, and two of the paints, by Vulkan and by
-  OpenGL, which want a driver of each (Mesa's software ones will do), side by
-  side. They have a clipboard of their own too, never the machine's.
+  OpenGL, which want a driver of each (Mesa's software ones will do), and one of
+  what is said where there is no Vulkan, side by side. They have a clipboard of
+  their own too, never the machine's.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.
