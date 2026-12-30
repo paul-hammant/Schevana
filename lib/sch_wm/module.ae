@@ -9,7 +9,7 @@ exports (
     Win, Desk, NORMAL, MINIMIZED, MAXIMIZED,
     new_desk, resize_desk, open_win, close_win, find_win, window_at_rank,
     window_count, focus_win, focused, cycle, minimize, restore,
-    toggle_maximize, is_visible, move_win, resize_win, tile, cascade,
+    toggle_maximize, is_visible, move_win, resize_win, least_size, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
     set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at, bell_box, BELL_MS,
     Box, wants_icon, icon_in_row, icon_by_window, icon_put
@@ -195,8 +195,7 @@ open_win(d: *Desk, app: string, title: string, cw: int, ch: int) -> *Win {
     w.title = title
     w.w = cw + d.left + d.right
     w.h = ch + d.top + d.bottom
-    w.min_w = 120
-    w.min_h = 80
+    least_size(w, 160, 80)
     place(d, w)
     d.wins.push(w as ptr)
     d.focus = w.id
@@ -338,10 +337,16 @@ move_win(d: *Desk, w: *Win, x: int, y: int) {
     w.y = clamp(y, d.y, d.y + d.h - 24)
 }
 
+// What w holds is never made smaller than this.
+least_size(w: *Win, width: int, height: int) {
+    w.min_w = width
+    w.min_h = height
+}
+
 resize_win(d: *Desk, w: *Win, width: int, height: int) {
     if w.state == MAXIMIZED || is_shaded(w) { return }
     w.w = imax(w.min_w + d.left + d.right, width)
-    w.h = imax(w.min_h, height)
+    w.h = imax(w.min_h + d.top + d.bottom, height)
 }
 
 // ---- icons for minimized windows, from (schevana desktop icons)

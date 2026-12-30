@@ -78,6 +78,13 @@ main() {
             spec.assert_eq(f(clock, "w"), w + 60, "wider")
             spec.assert_eq(f(named("Content of Clock"), "w"), w + 60 - 28, "its content too")
         }
+        spec.it("make it no smaller than what it holds can be") callback {
+            corner = named("Corner of Clock")
+            uidriver.post_ok("/widget/${corner}/drag?x=5&y=5&dx=-900&dy=-900", "drag the corner in")
+            settle()
+            held = named("Content of Clock")
+            spec.assert_str_eq("${f(held, "w")} ${f(held, "h")}", "120 140", "a clock's least")
+        }
     }
 
     spec.describe(fw, "the REPL") {

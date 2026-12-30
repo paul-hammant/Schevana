@@ -26,7 +26,7 @@
 exports (
     works_by_key, works_by_arrows, takes_keys, key_name, open_choices, hold_choices, held_goes, held_ends, by_release, open_menu_over, open_found,
     open_over, close_over, over_stack, rect_in_layer, drawing_says, tip_shows, tip_goes,
-    on_look_change, profile_of,
+    on_look_change, profile_of, least_size, screen_hz,
     begins_in, restyle, next_pane,    Desktop, Pane, desktop, app, starts, use_palette, shell,
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_let_go, on_look, body, pane_size,
@@ -77,6 +77,10 @@ import sch_complete
 const EDGE: int = 6
 // How far behind a window its shadow and its frame's glow may reach.
 const REACH: int = 44
+
+// The toolkit's window, as its window_... calls number them. (To
+// set_window_title it is 1.)
+const MAIN_WINDOW: int = 0
 
 struct App { name: string, title: string, w: int, h: int, open: fn }
 
@@ -332,7 +336,7 @@ begin(d: *Desktop) {
         if p != null && d.alone {
             ui.set_window_title(1, p.win.title)
             // no smaller than what it shows can be
-            ui.window_min_size(1, p.win.min_w, p.win.min_h)
+            ui.window_min_size(MAIN_WINDOW, p.win.min_w, p.win.min_h)
             maximize_pane(p)
         }
     }
@@ -349,7 +353,7 @@ listen(d: *Desktop) {
     if d.alone {
         // no wallpaper shows there, and the app is as big as the window is
         ui.set_hidden(ui.canvas_widget(d.wall), 1)
-        ui.window_on_resize(1) callback |w: int, h: int| {
+        ui.window_on_resize(MAIN_WINDOW) callback |w: int, h: int| {
             sch_wm.resize_desk(d.desk, 0, 0, w, h)
             for p in d.panes { settle(p as *Pane) }
         }
@@ -970,6 +974,7 @@ expand_icon(d: *Desktop, i: *DeskIcon) {
 // Rings the bell: for a moment the colors of the screen, or of the window with
 // the keys, are their opposites, as Schevana's are, where the toolkit can turn
 // a widget's; and where it can't, a veil of the text's color lies over them.
+extern aether_ui_frame_clock_hz_impl() -> int
 extern aether_ui_widget_apply_css_impl(handle: Widget, property_css: string)
 
 inverts() -> bool { return ui.backend_name() == "gtk4" }
@@ -1322,6 +1327,12 @@ move_pane(p: *Pane, x: int, y: int) {
     settle(p)
 }
 
+// What p shows needs so much room, and gets no less: as an app says as it opens.
+least_size(p: *Pane, w: int, h: int) { sch_wm.least_size(p.win, w, h) }
+
+// How many frames a second the screen shows that the window is on.
+screen_hz() -> int { return aether_ui_frame_clock_hz_impl() }
+
 resize_pane(p: *Pane, w: int, h: int) {
     sch_wm.resize_win(p.shell.desk, p.win, w, h)
     settle(p)
@@ -1332,8 +1343,8 @@ settle_all(d: *Desktop) {
     show(d)
 }
 
-is_whole_screen() -> bool { return ui.window_state(1) == "fullscreen" }
-whole_screen() { ui.window_fullscreen(1, if is_whole_screen() { 0 } else { 1 }) }
+is_whole_screen() -> bool { return ui.window_state(MAIN_WINDOW) == "fullscreen" }
+whole_screen() { ui.window_fullscreen(MAIN_WINDOW, if is_whole_screen() { 0 } else { 1 }) }
 
 // Saves the screen as a PNG in the home folder, and says where.
 save_picture(d: *Desktop) {
@@ -1606,7 +1617,8 @@ pane_id(p: *Pane) -> int { return p.win.id }
 // draws, and then the bars. A window of widgets is the toolkit's to draw, so
 // only its frame is here.
 
-// What the toolkit's stall journal is asked to keep: a tick and a half.
+// What the toolkit's stall journal is asked to keep: one and a half sixtieths of
+// a second, on any screen, as its own watch beats every 20 ms.
 const STALL_MS: int = 25
 
 const PART_WALL: int = 0

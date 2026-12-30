@@ -10,7 +10,7 @@
 //   for c in consumers(p, 5) { ... }      // who spent it, the most first
 
 exports (
-    Profile, Consumer, EVENT, TIMERS, FRAME, RENDER, PROCESS, PHASES, PERIOD_NS,
+    Profile, Consumer, EVENT, TIMERS, FRAME, RENDER, PROCESS, PHASES, period_of,
     new_profile, tick, charge, clear, sample_memory, memory_kept,
     newest, oldest, tick_ns, tick_at, tick_phase, tick_subject, tick_waited,
     is_late, late_ticks, biggest_in, consumers, measured, parts_of, minute_spent, ns_label,
@@ -27,9 +27,11 @@ const RENDER: int = 3
 const PROCESS: int = 4         // whose subject is less than 0
 const PHASES: int = 5
 
-// A frame of a screen that shows 60 a second: a tick is late against it.
-const PERIOD_NS: long = 16666667
 const SECOND: long = 1000000000
+
+// How long a screen that shows so many frames a second shows each, in ns: a
+// tick is late against it. One that says nothing of itself is taken to show 60.
+period_of(hz: int) -> long { return if hz > 0 { SECOND / hz } else { SECOND / 60 } }
 
 // As many ticks as a minute has at 60 a second, and some; each has a few
 // charges. What is older is written over.

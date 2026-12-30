@@ -125,6 +125,7 @@ const INSIDE: int = 3
 const MEMORY: int = 4
 
 open(p: *Pane) {
+    least_size(p, 640, 560)
     t = heap.new(Tape)
     t.pane = p
     t.upto = -1
@@ -569,6 +570,7 @@ pop_out(t: *Tape) {
     high = POPPED * screen_h() / fmax(1.0, screen_w())
     q = open_above(t.pane, "Pipeline — the screen", POPPED + 60, high as int + 110)
     t.popped = q
+    least_size(q, 320, 240)
     all = vstack(body(q), 0)
     ui.style_weight(all, 1)
     ui.edge_insets(all, 10.0, 12.0, 10.0, 12.0)
@@ -794,7 +796,7 @@ paint_course(t: *Tape) {
     }
     whole = fmax(1.0, sch_profile.tick_ns(p, seq) as float)
     which = if t.tick < 0 { "The last tick" } else { "The tick that the River is held at" }
-    late = if sch_profile.is_late(p, seq, sch_profile.PERIOD_NS) { ", late" } else { "" }
+    late = if sch_profile.is_late(p, seq, sch_profile.period_of(screen_hz())) { ", late" } else { "" }
     _h = draw_text(4.0, 4.0, "${which}: ${sch_profile.ns_label(whole as long)}${late}", ink("text"), f)
     names = ["heard", "timers", "frames", "drawing", "processes"]
     colors = ["accent", "teal", "green", "orange", "magenta"]
@@ -877,7 +879,7 @@ paint_river(t: *Tape) {
                 fill_box(x, y, COLUMN - 1.0, part, ink(colors[phase]))
             }
         }
-        if sch_profile.is_late(p, seq, sch_profile.PERIOD_NS) { fill_box(x, 1.0, COLUMN - 1.0, 2.0, ink("red")) }
+        if sch_profile.is_late(p, seq, sch_profile.period_of(screen_hz())) { fill_box(x, 1.0, COLUMN - 1.0, 2.0, ink("red")) }
         if t.tick >= 0 && seq == held { stroke_box(x - 1.0, 0.5, COLUMN + 1.0, RIVER_H - 1.0, ink("text")) }
     }
     ui.canvas_redraw(t.river)

@@ -1,0 +1,35 @@
+// spec_whole_screen: a window that has the screen to itself: schevana --app
+// Clock --fullscreen. It runs with AETHER_UI_HEADLESS, where the toolkit tells
+// what a window has asked for, as there is no one here to grant it. (It draws no
+// frame there, so nothing here waits for one.)
+
+import std.spec
+import std.json
+import uidriver
+import driving (*)
+
+asked_for() -> string {
+    v, _e = json.parse(uidriver.get_body("/windows"))
+    return uidriver.field_str(json.json_array_get_raw(v, 0), "state")
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(700)
+
+    spec.describe(fw, "the whole screen") {
+        spec.it("is an app's that starts with --fullscreen") callback {
+            spec.assert_str_eq(asked_for(), "fullscreen", "from the start")
+        }
+        spec.it("is given back by F11, and taken by it") callback {
+            press("F11")
+            sleep(200)
+            spec.assert_str_eq(asked_for(), "normal", "a window again")
+            press("F11")
+            sleep(200)
+            spec.assert_str_eq(asked_for(), "fullscreen", "and all of it")
+        }
+    }
+    return spec.run_summary(fw)
+}

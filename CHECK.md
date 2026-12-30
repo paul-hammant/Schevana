@@ -29,8 +29,8 @@ From the bottom of the pyramid up:
   the toolkit may make a view's OpenGL anew while it runs. Where there is no GPU
   it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
-  each with a desktop of its own, one of an app that runs alone, one of apps
-  that fail (`tests/trouble.ae`), one dragged by a real pointer, as the driver's
+  each with a desktop of its own, one of an app that runs alone, one of an app
+  with the whole screen, one of apps that fail (`tests/trouble.ae`), one dragged by a real pointer, as the driver's
   drags aren't measured by the toolkit, and two of the paints, by Vulkan and by
   OpenGL, which want a driver of each (Mesa's software ones will do), and one of
   what is said where there is no Vulkan, side by side. They have a clipboard of
@@ -100,8 +100,9 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
 - Monitor tells a window's time by its events, timers, frames and drawing.
   What a control in it does, the toolkit's own work and the wait are one band
   of a tick; its Stalls tab has the toolkit's own journal of what held its
-  thread, which names a timer, a frame or its own work, and how long. Late is
-  past one and a half sixtieths of a second on any screen.
+  thread, which names a timer, a frame or its own work, and how long: of what
+  took 25 ms or more, on any screen. The screen's rate is the toolkit's word for
+  it, to the whole frame a second.
 - Pipeline has the screen's records by drawer, but of a window of widgets only
   the frame, as the toolkit draws the rest. A drawer's time is its window's
   drawing; the frames and bars are the desktop's, in one. Its River is of the
@@ -112,8 +113,8 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   the screen was taken. There is no atlas of glyphs to look into: GTK keeps its
   own.
 - An app that runs alone (`--app`) is in the toolkit's window, whose title bar
-  is the host's on every desktop; Schevana draws its own where the host draws
-  none. The window may be made smaller than the app needs.
+  is the host's, or GTK's where the host draws none; there Schevana draws its
+  own, in its style.
 - The file dialog's places are Home, the program's folder in place of Schevana's
   tree, your folder and the computer, and in its name Tab goes on as far as what
   is suggested agrees. The launcher has all that Schevana's does but "Reload

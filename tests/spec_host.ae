@@ -6,6 +6,12 @@ import std.json
 import uidriver
 import driving (*)
 
+// The toolkit's window as the driver tells of it.
+host_window() -> ptr {
+    v, _e = json.parse(uidriver.get_body("/windows"))
+    return json.json_array_get_raw(v, 0)
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -13,8 +19,7 @@ main() {
 
     spec.describe(fw, "an app alone") {
         spec.it("gives the window its title and its size") callback {
-            v, _e = json.parse(uidriver.get_body("/windows"))
-            w = json.json_array_get_raw(v, 0)
+            w = host_window()
             spec.assert_str_eq(uidriver.field_str(w, "title"), "Tasks", "the title")
             spec.assert_eq(uidriver.field_int(w, "w"), 1180, "as wide as --size says")
             spec.assert_eq(uidriver.field_int(w, "h"), 700, "and as high")
@@ -28,6 +33,19 @@ main() {
                                "what Tasks shows begins where the window does")
             spec.assert_true(f(content, "w") >= f(tasks, "w"), "and is as wide: no frame takes of it")
             spec.assert_eq(windows_open(), 1, "and it is the only one")
+        }
+        spec.it("is as big as the window is made") callback {
+            uidriver.post_ok("/window/resize?w=1100&h=640", "resize")
+            sleep(400)
+            tasks = pane("Tasks")
+            spec.assert_str_eq("${f(tasks, "w")} ${f(tasks, "h")}", "1100 640", "it follows")
+        }
+        spec.it("may be made no smaller than the app needs") callback {
+            uidriver.post_ok("/window/resize?w=300&h=200", "resize")
+            settle()
+            w = host_window()
+            spec.assert_true(uidriver.field_int(w, "w") >= 640, "four columns fit")
+            spec.assert_true(uidriver.field_int(w, "h") >= 420, "and most of a task")
         }
         spec.it("is the app as it is on the desktop") callback {
             spec.assert_true(search_field() != 0, "with its search field")

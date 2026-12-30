@@ -11,7 +11,7 @@ import sch_ears
 import ui (Widget, NO_WIDGET, vstack, hstack, scrollview, spacer, weight,
     width, height, btn)
 import sch_core (*)
-import sch_draw (Ink, text_fit, ink, faint, blend, readable_on, font)
+import sch_draw (Ink, text_fit, ink, faint, blend, readable_on, font, font_line_height)
 import sch_desktop (*)
 import sch_kit
 import sch_kit (*)
@@ -74,7 +74,15 @@ tasks_changed() {
     if the_view != null { (the_view as *View).stale = true }
 }
 
+// Room for the four columns, each as narrow as it can be read.
+least_of(p: *Pane) {
+    line = font_line_height(font("ui"))
+    column = fmax(160.0, 11.0 * line)
+    least_size(p, (4.0 * column + 3.0 * gap() + 2.0 * pad()) as int, fmax(420.0, 28.0 * line) as int)
+}
+
 open(p: *Pane) {
+    least_of(p)
     v = heap.new(View)
     v.pane = p
     v.board = the_tasks()

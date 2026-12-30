@@ -113,11 +113,11 @@ main() {
             drag_to(d, clock, 520, 110, 10, 10, true)
             spec.assert_str_eq(box(clock), "930 60 230 290", "the window stays")
             spec.assert_eq(d.outline_of, clock.id, "the outline is its")
-            spec.assert_str_eq("${d.ox} ${d.oy} ${d.ow} ${d.oh}", "520 110 ${clock.min_w + 28} ${clock.min_h}",
+            spec.assert_str_eq("${d.ox} ${d.oy} ${d.ow} ${d.oh}", "520 110 188 80",
                                "no smaller than the window may be")
             spec.assert_true(!drag_end(d, repl), "another window's release is not its")
             spec.assert_true(drag_end(d, clock), "its own is")
-            spec.assert_str_eq(box(clock), "520 110 ${clock.min_w + 28} ${clock.min_h}", "the window is in it")
+            spec.assert_str_eq(box(clock), "520 110 188 80", "the window is in it")
             spec.assert_eq(d.outline_of, 0, "and the outline is gone")
         }
         spec.it("keeps an outline on the desktop, as it does a window") callback {
@@ -258,7 +258,13 @@ main() {
         spec.it("is never smaller than its least") callback {
             d, clock, _repl = schevana_desk()
             resize_win(d, clock, 10, 10)
-            spec.assert_str_eq(box(clock), "930 60 148 80", "the least")
+            spec.assert_str_eq(box(clock), "930 60 188 80", "what any window has")
+            least_size(clock, 120, 140)
+            set_frame(d, 1, 24, 3, 5)
+            resize_win(d, clock, 10, 10)
+            spec.assert_str_eq(box(clock), "930 60 124 169", "what it asks for, inside its frame")
+            resize_win(d, clock, 10, 300)
+            spec.assert_str_eq(box(clock), "930 60 124 300", "one side at a time")
         }
         spec.it("follows the desktop's size when maximized") callback {
             d, clock, repl = schevana_desk()

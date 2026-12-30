@@ -12,7 +12,7 @@ import ui (Widget, vstack, hstack, spacer)
 import sch_core (*)
 import sch_desktop (*)
 import sch_dialog (ask)
-import sch_draw (ink)
+import sch_draw (ink, font, font_line_height)
 import sch_kit (*)
 import sch_label (*)
 import sch_tasks (MOST_ABOUT)
@@ -26,6 +26,8 @@ edit_about(asks: *Pane, title: string, text_: string, saved: @keep fn) {
     d.was = string.copy(text_)
     d.saved = saved
     d.pane = open_waited(asks, title, 700, 480)
+    line = font_line_height(font("ui"))
+    least_size(d.pane, (24.0 * line) as int, (14.0 * line) as int)
     show_draft(d, text_)
     on_keys(content(d.pane)) callback |k: string| { if k == "escape" { gives_up(d) } }
     on_chord(content(d.pane)) callback |k: string, mods: int| { if k == "s" && (mods & 2) != 0 { saves(d) } }
