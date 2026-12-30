@@ -13,6 +13,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_kit (panel)
 import sch_look (look_text)
+import sch_outside (works_outside, is_outside)
 import sch_scrollbar (*)
 
 struct Page {
@@ -37,6 +38,10 @@ scroll_page(_ctx: ptr) -> Widget {
     ui.style_weight(g.all, 1)
     ui.scrollview_bar(g.all, 0)
     if !left { add_bar(g, row as int) }
+    works_outside(g.all) callback |top: float| {
+        g.bar.top = top
+        go(g)
+    }
     sch_ears.scrollview_on_scroll(g.all) callback |_pos: int, _range: int| { look(g) }
     _h = sch_ears.on_hover(row) callback |inside: int| {
         g.over = inside != 0
@@ -88,7 +93,7 @@ go(g: *Page) {
 
 // Has the bar say what the page shows.
 look(g: *Page) {
-    high = ui.canvas_height(g.cid) as float
+    high = ui.get_height(g.all) as float
     if high < 1.0 { return }
     top = ui.scrollview_pos(g.all) as float
     b = scroll_bar(0.0, 0.0, high, high + ui.scrollview_range(g.all), high, top)
@@ -96,12 +101,14 @@ look(g: *Page) {
     b.grip = g.bar.grip
     // while it is held, it is where the pointer has it, between the points
     if b.held { b.top = held_top(b, g.bar.top) }
+    b.outside = is_outside(g.all, b)
+    if b.outside != g.bar.outside { ui.set_hidden(ui.canvas_widget(g.cid), if b.outside { 1 } else { 0 }) }
     g.bar = b
     paint(g)
 }
 
 paint(g: *Page) {
-    if ui.canvas_height(g.cid) < 1 { return }
+    if g.bar.outside || ui.canvas_height(g.cid) < 1 { return }
     _p = painting(g.cid)
     if bar_shows(g.bar, g.over) { draw_bar(g.bar, is_on_bar(g.bar, g.x, g.y)) }
     ui.canvas_redraw(g.cid)

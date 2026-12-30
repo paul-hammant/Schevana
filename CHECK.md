@@ -68,7 +68,7 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   Interlisp), the text in a field and in the REPL is drawn in them; a screen
   reader hears such a text's name and not what is in it, so the other styles
   keep the toolkit's; labels are drawn in them too, where their name is all
-  they say. Medley's outside scroll bar stands inside.
+  they say.
 - The REPL runs [`schaeme`](lib/schaeme/README.md), not Chez: a Scheme with [307
   of R7RS-small's 334 names](lib/schaeme/R7RS.md) and some of Chez's, which
   opens, moves and paints windows, but has no libraries, no `syntax-case` and no

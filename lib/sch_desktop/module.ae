@@ -63,6 +63,7 @@ import sch_clock
 import sch_frame (*)
 import sch_grid_view (*)
 import sch_look (look, look_text, look_number)
+import sch_outside (margin_is, margin_goes)
 import sch_style (*)
 import sch_menu (*)
 import sch_menus (*)
@@ -1159,6 +1160,20 @@ settle(p: *Pane) {
             paint_wrong(p)
         }
     }
+    // the margin that a frame may leave for a scroll bar outside
+    mx = 0
+    my = 0
+    mw = 0
+    mh = 0
+    for r in frame_regions(frame_of(p)) {
+        if r.kind == "scrollbar" && !shaded {
+            mx = r.x as int
+            my = r.y as int
+            mw = r.w as int
+            mh = r.h as int
+        }
+    }
+    margin_is(p as ptr, p.root, p.hold, mx, my, mw, mh)
     put_pane(p)
     place_edge(p.right, w - EDGE, title_height(), EDGE,
                imax(1, h - title_height() - 14))
@@ -1264,6 +1279,7 @@ forget_closed(d: *Desktop) {
             // (what it holds is given back even if it has failed)
             if p.lets_go { _g = run_as(null, "close", p.let_go) }
             start_again(p as ptr)
+            margin_goes(p as ptr)
             sch_ears.detach(p.root)
             sch_ears.detach(ui.canvas_widget(p.back))
         }

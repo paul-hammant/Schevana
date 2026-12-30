@@ -1,0 +1,163 @@
+// sch_outside: scroll bars outside of a window, in the margin that a style's
+// frame leaves for one, as Medley's are (scrollbar-side outside). The desktop
+// says where each window has its margin; a view that lies against the window's
+// left edge has its bar there, and shows none of its own. It is there while the
+// pointer is over the margin.
+
+exports (margin_is, margin_goes, works_outside, is_outside)
+
+import std.heap
+import std.math
+import ui
+import ui (Widget, NO_WIDGET)
+import sch_core (*)
+import sch_draw (painting)
+import sch_ears
+import sch_guard (running)
+import sch_scrollbar (*)
+
+// How far in from the edge a view still lies against it.
+const NEAR: int = 16
+
+struct Margin {
+    who: ptr            // the window's
+    root: Widget        // what holds its parts, and the one that holds its content
+    hold: Widget
+    w: int
+    h: int
+    cid: int
+    face: Widget
+    view: Widget        // whose bar is in it, or NO_WIDGET
+    set: fn             // has the view show from there on
+    bar: ScrollBar
+    over: bool
+    x: float
+    y: float
+}
+struct Viewed { view: Widget, who: ptr, set: fn }
+var margins: ptr[] = []
+var viewed: ptr[] = []
+
+margin_of(who: ptr) -> *Margin {
+    for q in margins { if (q as *Margin).who == who { return q as *Margin } }
+    return null
+}
+
+// A window's margin, from x, y in it; 0 wide where its frame leaves none.
+margin_is(who: @keep ptr, root: Widget, hold: Widget, x: int, y: int, w: int, h: int) {
+    m = margin_of(who)
+    if m == null {
+        if w <= 0 { return }
+        m = made(who, root, hold)
+    }
+    m.w = w
+    m.h = h
+    ui.set_hidden(m.face, if w <= 0 || h <= 0 { 1 } else { 0 })
+    if w <= 0 || h <= 0 {
+        m.view = NO_WIDGET
+        return
+    }
+    ui.canvas_size(m.cid, w, h)
+    _p = ui.zstack_place(m.face, x, y)
+    paint(m)
+}
+// The window is closed.
+margin_goes(who: ptr) {
+    left = make([]ptr, 0)
+    for q in margins { if (q as *Margin).who != who { left.push(q) } }
+    margins = left
+    kept = make([]ptr, 0)
+    for q in viewed { if (q as *Viewed).who != who { kept.push(q) } }
+    viewed = kept
+}
+
+made(who: @keep ptr, root: Widget, hold: Widget) -> *Margin {
+    m = heap.new(Margin)
+    m.who = who
+    m.root = root
+    m.hold = hold
+    m.view = NO_WIDGET
+    m.set = |_top: float| { }
+    m.bar = scroll_bar(0.0, 0.0, 1.0, 0.0, 1.0, 0.0)
+    m.cid = ui.canvas_create(root as int, 10, 10)
+    m.face = ui.canvas_widget(m.cid)
+    sch_ears.canvas_on_move(m.cid) callback |x: float, y: float| {
+        m.over = true
+        m.x = x
+        m.y = y
+        if m.bar.held {
+            m.bar = bar_drag(m.bar, y)
+            goes(m)
+        } else { paint(m) }
+    }
+    sch_ears.canvas_on_click(m.cid) callback |x: float, y: float| { press(m, x, y, "left") }
+    sch_ears.canvas_on_right_click(m.cid) callback |x: float, y: float| { press(m, x, y, "right") }
+    sch_ears.on_middle_click(m.face) callback |x: float, y: float| { press(m, x, y, "middle") }
+    sch_ears.canvas_on_release(m.cid) callback |_x: float, _y: float| {
+        m.bar = bar_release(m.bar)
+        paint(m)
+    }
+    // the wheel scrolls as over the view
+    sch_ears.canvas_on_scroll(m.cid) callback |_dx: float, dy: float| {
+        if m.view == NO_WIDGET { return }
+        step = if ui.scroll_in_points() { 1.0 } else { 3.0 * m.bar.line }
+        m.bar.top = held_top(m.bar, m.bar.top + dy * step)
+        goes(m)
+    }
+    _h = sch_ears.on_hover(m.face) callback |inside: int| {
+        m.over = inside != 0
+        paint(m)
+    }
+    margins.push(m as ptr)
+    return m
+}
+
+press(m: *Margin, x: float, y: float, button: string) {
+    if m.view == NO_WIDGET || !is_on_bar(m.bar, x, y) { return }
+    m.bar = bar_button(m.bar, y, button, (ui.modifiers() & 1) != 0)
+    goes(m)
+}
+goes(m: *Margin) {
+    call(m.set, m.bar.top)
+    paint(m)
+}
+paint(m: *Margin) {
+    if m.w <= 0 || m.h <= 0 { return }
+    _c = painting(m.cid)
+    if m.view != NO_WIDGET && bar_shows(m.bar, m.over) { draw_bar(m.bar, m.over && is_on_bar(m.bar, m.x, m.y)) }
+    ui.canvas_redraw(m.cid)
+    ui.a11y_label(m.face, if m.view == NO_WIDGET { "Margin" } else {
+        "Scroll bar outside, at ${round_even(100.0 * m.bar.top / fmax(1.0, most_top(m.bar))) as int}%" })
+}
+
+// A view, for when it lies against the edge: set(top) has it show from there on.
+works_outside(view: Widget, set: @keep fn) {
+    v = heap.new(Viewed)
+    v.view = view
+    v.who = running()
+    v.set = set
+    viewed.push(v as ptr)
+}
+// Whether the view's bar, which is this now, is in its window's margin.
+is_outside(view: Widget, b: ScrollBar) -> bool {
+    let v: *Viewed = null
+    for q in viewed { if (q as *Viewed).view == view { v = q as *Viewed } }
+    if v == null { return false }
+    m = margin_of(v.who)
+    if m == null || m.w <= 0 || m.h <= 0 || !lies_at_edge(m, view) { return false }
+    if m.view != view {
+        // (of two that lie there, the first that shows has it)
+        if m.view != NO_WIDGET && lies_at_edge(m, m.view) { return false }
+        m.view = view
+        m.set = v.set
+        m.over = false
+    }
+    m.bar = bar_within(b, 0.0, 0.0, m.w as float, m.h as float, m.bar)
+    paint(m)
+    return true
+}
+lies_at_edge(m: *Margin, view: Widget) -> bool {
+    x, _y, w, h = ui.widget_rect(view)
+    hx, _hy, _hw, _hh = ui.widget_rect(m.hold)
+    return w > 0 && h > 0 && x - hx <= NEAR && x >= hx
+}

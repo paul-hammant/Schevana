@@ -757,6 +757,23 @@ main() {
             press("Return")
             settle()
         }
+        spec.it("has Medley's scroll bar in the margin outside the window") callback {
+            run_form("(set-style! 'interlisp)")
+            uidriver.focus_widget(named("A form to run"))
+            write_there("(for-each (lambda (i) (display i) (newline)) (iota 90))")
+            press("Return")
+            settle()
+            bar = named("Scroll bar outside, at 100%")
+            spec.assert_true(bar != 0 && uidriver.widget_bool_by_id(bar, "shown") == 1, "at the end of what was said")
+            spec.assert_true(f(bar, "x") + f(bar, "w") <= f(named("What was said"), "x"), "left of it")
+            uidriver.post_ok("/canvas/${f(bar, "canvas")}/scroll?dx=0&dy=-9999", "the wheel over it")
+            settle()
+            spec.assert_true(named("Scroll bar outside, at 0%") != 0, "scrolls to the start")
+            write_there("(set-style! 'spine)")
+            press("Return")
+            settle()
+            spec.assert_eq(uidriver.widget_bool_by_id(bar, "shown"), 0, "and there is none where the style has no margin")
+        }
         spec.it("goes back and again, a word at a time") callback {
             run_form("(set-style! 'cadr)")
             uidriver.focus_widget(named("A form to run"))

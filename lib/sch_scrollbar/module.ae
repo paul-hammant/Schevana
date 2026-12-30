@@ -2,7 +2,7 @@
 // and what a press or a drag of it scrolls to. The style draws it.
 
 exports (ScrollBar, scroll_bar, thumb, lispm_offset, bar_click, is_lispm, bar_button, bar_width, bar_x, bar_shows, most_top, held_top,
-         bar_press, bar_drag, bar_release, is_on_bar, draw_bar)
+         bar_press, bar_drag, bar_release, is_on_bar, draw_bar, bar_within)
 
 import std.math
 import sch_core (*)
@@ -22,12 +22,14 @@ struct ScrollBar {
     held: bool
     grip: float         // where in the thumb it is held
     line: float         // how high a line of what it scrolls is
+    outside: bool       // it is in the window's margin (sch_outside), not here
 }
 
 bar_width() -> float { return theme("scrollbar-width") }
 
 // Where a bar stands in a view from x on that is w wide: a style may have it
-// at the left. (Medley's stands outside the window, and here at the right.)
+// at the left. (Medley's stands outside the window, for a view at its left edge,
+// and otherwise at the right.)
 bar_x(x: float, w: float) -> float {
     return if look_text("scrollbar-side") == "left" { x } else {
         x + w - bar_width() }
@@ -37,7 +39,22 @@ scroll_bar(x: float, y: float, h: float, content: float, view: float,
            top: float) -> ScrollBar {
     return ScrollBar { x: x, y: y, w: bar_width(), h: h, content: content,
                        view: view, top: top, held: false, grip: 0.0,
-                       line: 16.0 }
+                       line: 16.0, outside: false }
+}
+
+// The same bar elsewhere, with a hold on it as `was` had: as much of what it
+// scrolls shows, however high it is itself.
+bar_within(b: ScrollBar, x: float, y: float, w: float, h: float, was: ScrollBar) -> ScrollBar {
+    out = b
+    out.x = x
+    out.y = y
+    out.w = w
+    out.h = h
+    out.held = was.held
+    out.grip = was.grip
+    out.outside = false
+    if out.held { out.top = held_top(b, was.top) }
+    return out
 }
 
 most_top(b: ScrollBar) -> float { return fmax(0.0, b.content - b.view) }
@@ -49,12 +66,13 @@ held_top(b: ScrollBar, top: float) -> float {
 // the pointer is over the view, as the style has it; and where all of it
 // fits too, in a style whose bars are there whether they are needed or not.
 bar_shows(b: ScrollBar, over: bool) -> bool {
+    if b.outside { return false }
     if most_top(b) <= 0.0 && look_text("scrollbar-full") != "yes" { return false }
     return b.held || over || look_text("scrollbar-show") == "always"
 }
 
 is_on_bar(b: ScrollBar, x: float, y: float) -> bool {
-    return most_top(b) > 0.0 && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+    return !b.outside && most_top(b) > 0.0 && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
 }
 
 // The thumb's top and height.

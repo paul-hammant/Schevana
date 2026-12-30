@@ -22,6 +22,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_frame (theme, region_named)
 import sch_look (look_text)
+import sch_outside (works_outside, is_outside)
 import sch_scrollbar (*)
 import sch_tables
 
@@ -85,6 +86,10 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
     t.fit = || { nothing_yet() }
     t.menu = || { nothing_yet() }
     t.cid = ui.canvas_create(_ctx, LEAST, LEAST)
+    works_outside(ui.canvas_widget(t.cid)) callback |top: float| {
+        t.bar.top = top
+        paint(t)
+    }
     sch_ears.canvas_on_resize(t.cid) callback |w: float, h: float| {
         t.w = w
         t.h = h
@@ -193,6 +198,8 @@ lay(t: *Table) {
     b.top = held_top(b, top)
     b.held = held
     b.grip = grip
+    b.line = row_height()
+    b.outside = is_outside(ui.canvas_widget(t.cid), b)
     t.bar = b
     room = t.w - (if bar_shows(b, false) { bar_width() } else { 0.0 })
     t.columns = fit_columns(room, t.asked, make([]string, 0), 0.0)

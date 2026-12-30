@@ -28,6 +28,7 @@ import sch_edit
 import sch_edit (Edit, Layout, Undo, SHIFT, CTRL)
 import sch_menu
 import sch_menu (Entry)
+import sch_outside (works_outside, is_outside)
 import sch_scrollbar (*)
 import sch_tables
 import sch_text (part_of)
@@ -241,6 +242,7 @@ lay_bar(b: *TextBox) {
     bar.top = held_top(bar, b.top)
     bar.held = b.bar.held
     bar.grip = b.bar.grip
+    bar.outside = has_lines(b) && is_outside(b.face, bar)
     b.top = bar.top
     b.bar = bar
 }
@@ -420,6 +422,10 @@ open_text_menu(b: *TextBox, x: float, y: float) {
 }
 
 listen(b: *TextBox) {
+    works_outside(b.face) callback |top: float| {
+        b.top = top
+        paint(b)
+    }
     // several may be in a window: only one that is asked for has the keyboard
     ui.canvas_waits_for_focus(b.cid)
     sch_ears.canvas_on_text(b.cid) callback |s: string| { put(b, s) }
