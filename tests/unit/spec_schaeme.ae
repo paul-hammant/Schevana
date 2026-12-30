@@ -146,8 +146,8 @@ main() {
             check("(define-syntax while (syntax-rules () [(_ c body ...) (let loop () (when c body ... (loop)))])) (define i 0) (while (< i 5) (set! i (+ i 1))) i", "5")
             check("(define-syntax two (syntax-rules () [(_ a b) (list a b)])) (two 1)", "error: invalid syntax (two 1)")
             check("(define-syntax bad (syntax-rules () [(_ a ...) (list a)])) (bad 1 2)", "error: a is to be followed by ...")
-            check("(define-syntax m (syntax-rules () [(_ a) a])) m", "#<syntax m>")
-            check("(define-syntax m 5)", "error: invalid syntax (define-syntax m 5)")
+            check("(define-syntax m (syntax-rules () [(_ a) a])) m", "error: invalid syntax m")
+            check("(define-syntax m 5)", "error: define-syntax: 5 is no procedure, which m would be a macro by")
         }
         spec.it("catches what goes wrong in a guard, or lets it go on up") callback {
             check("(guard (e [#t (list 'caught (condition-message e))]) (car 5))", "(caught \"car: 5 is not a pair\")")

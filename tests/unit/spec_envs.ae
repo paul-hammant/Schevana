@@ -93,6 +93,37 @@ main() {
             spec.assert_contains(says(w, "(env-fork (env-root) 'sandbox 'name 'q 'share '(nobody))"), "nobody", "a share")
             spec.assert_str_eq(says(w, "(env-find \"/q\")"), "#f", "which leaves none behind")
         }
+        spec.it("has macros by a procedure but in a sandbox or a thread, whoever hands it a name") callback {
+            w = world(told())
+            for made in ["(let () (define-syntax m (lambda (x) #'1)) (m))", "(datum->syntax 1 2)", "(map syntax->datum '())",
+                    "(with-syntax ([a 1]) #'a)", "(let () (define-syntax m (identifier-syntax 1)) m)"] {
+                _d = says(w, "(define e (env-fork (env-root) 'sandbox))")
+                spec.assert_contains(says(w, "(env-eval e '${made})"), "is not bound", "a sandbox: ${made}")
+                text = says(w, "(define heard #f) (define t (env-fork (env-root) 'thread)) (vat-eval! t '${made} (lambda (v) (set! heard v)) (lambda (e) (set! heard e)))")
+                spec.assert_contains(says(w, "(format \"~s\" heard)"), "is not bound", "a thread: ${made} ${text}")
+            }
+            _p = says(w, "(define p (env-fork (env-root) 'private))")
+            spec.assert_str_eq(says(w, "(env-eval p '(let () (define-syntax m (lambda (x) (syntax-case x () [(_ a) #'(list a a)]))) (m 1)))"), "(1 1)", "a private one has them")
+            // the world's macro hands the sandbox's a name that is the world's
+            _m = says(w, "(define secret 42) (define-syntax hand (syntax-rules () [(_ to) (to secret)])) (define box (env-fork (env-root) 'sandbox 'share '(hand)))")
+            spec.assert_contains(says(w, "(env-eval box '(let () (define-syntax m (lambda (x) (syntax-case x () [(_ s) (datum->syntax #'s 'secret)]))) (hand m)))"), "is not bound", "and it can't be taken further")
+for form in ["(eval 'secret)", "(environment '(scheme base))", "(interaction-environment)", "(map eval '(secret))"] {
+                spec.assert_contains(says(w, "(env-eval box '${form})"), "is not bound", "nor has it ${form}")
+            }
+            spec.assert_contains(says(w, "(eval '(datum->syntax 1 2) (environment '(scheme base)))"), "is not bound", "nor has R7RS alone these")
+        }
+        spec.it("evaluates a form where the code that asks for it is, whoever calls that") callback {
+            w = world(told())
+            _s = says(w, "(define secret 42) (define box (env-fork (env-root) 'private))")
+            for form in ["(eval 'secret)", "(eval 'secret (interaction-environment))", "(let ([x 1]) (eval 'secret))", "(car (map eval '(secret)))",
+                    "(begin (eval '(define mine 5)) (map eval '(mine secret)))", "(eval '(eval 'secret))",
+                    "(apply eval '(secret))", "(call/cc (lambda (k) (k (eval 'secret))))"] {
+                spec.assert_contains(says(w, "(env-eval box '${form})"), "secret is not bound", form)
+            }
+            spec.assert_contains(says(w, "((env-eval box '(lambda () (eval 'secret))))"), "secret is not bound", "a procedure of its, called from the world")
+            spec.assert_str_eq(says(w, "(list (env-eval box '(begin (define own 7) (eval 'own))) (eval 'secret) (let ([secret 1]) (eval 'secret)))"), "(7 42 42)", "and the world's in the world")
+            spec.assert_contains(says(w, "(eval '(set! car 1) (environment '(scheme base)))"), "read-only", "Scheme's own is nobody's to change")
+        }
         spec.it("shares names, live with a sandbox, and evaluates in it") callback {
             w = world(told())
             _1 = says(w, "(define base 10) (define lab (env-fork (env-root) 'sandbox 'share '(base (b base))))")

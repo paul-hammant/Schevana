@@ -44,8 +44,9 @@ lookup(me: *Turn, e: *Env, name: string) -> *Val {
         if at.sealed {
             target = shared_from(at, name)
             // (what one that is apart was given is among its own)
-            return if target != "" && !at.apart { lookup(me, at.parent, target) } else {
-                own_value(scheme_alone(me), name) }
+            if target != "" && !at.apart { return lookup(me, at.parent, target) }
+            v = own_value(scheme_alone(me), name)
+            return if v != null && is_held_back(v) && is_confined(e) { null as *Val } else { v }
         }
         at = at.parent
     }
@@ -55,6 +56,7 @@ lookup(me: *Turn, e: *Env, name: string) -> *Val {
 nest(me: *Turn, parent: *Env, name: string, sealed: bool) -> *Env {
     e = new_env(me, name, parent)
     e.sealed = sealed
+    e.confined = sealed
     e.inner = true
     return e
 }
@@ -76,7 +78,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_env` tries to get out of a sandbox: by a name, from inside a procedure, through a fork of its own, by setting what it was given. The desktop spec forks, shares and drops. `spec_vat` holds a thread's jobs to their order, their answers and being killed, most of it with a double in place of the thread. `spec_envs` says the forms of Schevana's guide to real threads: `env-fork`, `vat-eval!`, `vat-send!`, `proc-wait`. `spec_worklets` has a pool's threads do jobs side by side, and refuses a worklet that names anything of the world's. What is shared with a thread's is a copy, and a name is shared under itself.
+`spec_env` tries to get out of a sandbox: by a name, from inside a procedure, through a fork of its own, by setting what it was given; and `spec_envs`, by `eval` and by a macro that is handed a name. The desktop spec forks, shares and drops. `spec_vat` holds a thread's jobs to their order, their answers and being killed, most of it with a double in place of the thread. `spec_envs` says the forms of Schevana's guide to real threads: `env-fork`, `vat-eval!`, `vat-send!`, `proc-wait`. `spec_worklets` has a pool's threads do jobs side by side, and refuses a worklet that names anything of the world's. What is shared with a thread's is a copy, and a name is shared under itself.
 
 ## The picture
 

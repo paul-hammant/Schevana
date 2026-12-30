@@ -71,8 +71,8 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   they say.
 - The REPL runs [`schaeme`](lib/schaeme/README.md), not Chez: a Scheme with [307
   of R7RS-small's 334 names](lib/schaeme/R7RS.md) and some of Chez's, which
-  opens, moves and paints windows, but has no libraries, no `syntax-case` and no
-  live redefinition of the system. Its environments are of Schevana's kinds: a
+  opens, moves and paints windows, and macros by `syntax-case`, but has no
+  libraries and no live redefinition of the system. Its environments are of Schevana's kinds: a
   sandbox, a private and a pure namespace have Scheme and what is shared with
   them, and none changes what it was given. What is shared with a thread's
   environment is a copy of what it is then, where another's is live. A worklet

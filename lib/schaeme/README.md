@@ -50,11 +50,11 @@ not the end of the program that Schaeme is in.
 | Data | pairs that change, bytevectors, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
 | Sameness | `eq?`, `eqv?` and `equal?`, each its own |
 | Syntax | quasiquote, also in vectors; `syntax-rules`, by `define-syntax`, `let-syntax` and `letrec-syntax`, and hygienic: a macro's own `tmp` is never its user's, and its `if` is Scheme's whatever is bound where it is used |
+| Macros by a procedure | `syntax-case` with fenders, `#'` and `` #` ``, `with-syntax`, `datum->syntax`, `generate-temporaries`, `identifier-syntax` and `make-variable-transformer`, as R6RS has them. A name on its own in a template is where the macro is; one of the procedure's own variables is said to be out of reach. A confined environment has none of these, and no `eval` |
 | Written | `;`, `#\| \|#` and `#;`, `#\space` and `#\x3bb`, `#0=(a . #0#)`, `\|a name\|`, `[ ]` for `( )` |
 
 ## What it hasn't yet
 
-- Macros by a procedure (`syntax-case`).
 - Complex numbers: `(sqrt -1)` is `+nan.0`.
 - Libraries of one's own (`define-library`), and files.
 

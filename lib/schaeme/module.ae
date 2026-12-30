@@ -31,7 +31,7 @@ exports (
     sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
     begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
     later, call_later, wait_until, then, float_text, fail_hard, text_later, signature_of,
-    is_callable, own_words
+    is_callable, own_words, words_in
 )
 
 import std.heap
@@ -54,6 +54,7 @@ const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
 const MACRO: int = 10     // head: what stands for ... in it, and its literals; tail: its rules; env: where it is defined
+                          // (op 1: one by a procedure, its head; least 1: which takes set! too)
 const CONT: int = 11      // a continuation: kept is what the machine was in the middle of
 const VECTOR: int = 12    // more: its elements
 const CHAR: int = 13      // number: its code point
@@ -66,6 +67,8 @@ const PORT: int = 20      // more: see Port
 const ENDING: int = 21    // the end of what a port has
 const ENVIRON: int = 22   // env
 const BYTES: int = 23     // more: see Bytes
+const IDENT: int = 24     // head: the symbol; env: where it is one; number: the use of a macro it is of, or 0
+const PATVAR: int = 25    // head: what it stands for; number: under how many ellipses, or -1 for out of reach
 const RECTYPE: int = 16   // text: its name; head: its parent or null; number: how many fields, its parents' too
 
 // A value. A number is a float that knows whether it is whole. A heap that
@@ -105,6 +108,7 @@ struct Env {
     kind: string        // a word of the program's own for what it is, or ""
     inner: bool         // it changes nothing above it
     sealed: bool        // it has Scheme and its shares, and nothing else
+    confined: bool      // it has no macros by a procedure, and no eval (see is_confined)
     apart: bool         // what it was given are copies, among its own (turn_apart)
     shares: string[]    // the names it was given, and what each is above it
     targets: string[]
@@ -280,6 +284,7 @@ kind_name(v: *Val) -> string {
         21 -> "the end of a port"
         22 -> "an environment"
         23 -> "a bytevector"
+        24 -> "a syntax"
         _ -> "a procedure"
     }
 }
@@ -560,6 +565,7 @@ atom_text(v: *Val, written: bool) -> string {
         7 -> "#<procedure ${v.text}>"
         9 -> "#<${v.text}>"
         10 -> "#<syntax ${v.text}>"
+        24 -> "#<syntax ${word_of(v.head)}>"
         11 -> "#<continuation>"
         13 -> if written { char_text(v.number as int) } else { utf8_of(v.number as int) }
         14 -> "#<hashtable>"
@@ -1280,8 +1286,9 @@ lookup(me: *Turn, e: *Env, name: string) -> *Val {
         if at.sealed {
             target = shared_from(at, name)
             // (what one that is apart was given is among its own)
-            return if target != "" && !at.apart { lookup(me, at.parent, target) } else {
-                own_value(scheme_alone(me), name) }
+            if target != "" && !at.apart { return lookup(me, at.parent, target) }
+            v = own_value(scheme_alone(me), name)
+            return if v != null && is_held_back(v) && is_confined(e) { null as *Val } else { v }
         }
         at = at.parent
     }
@@ -1324,6 +1331,7 @@ scheme_of(h: *Heap) -> *Env {
 nest(me: *Turn, parent: *Env, name: string, sealed: bool) -> *Env {
     e = new_env(me, name, parent)
     e.sealed = sealed
+    e.confined = sealed
     e.inner = true
     return e
 }
@@ -1379,7 +1387,12 @@ names_of(me: *Turn, e: *Env) -> string[] {
         for n in at.shape.names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
         if at.sealed {
             for n in at.shares { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
-            for n in scheme_alone(me).shape.names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
+            all = scheme_alone(me)
+            for n in all.shape.names {
+                if has_text(n, out) || n[0] == 37 || mark_in(n) >= 0 { continue }
+                if is_held_back(own_value(all, n)) && is_confined(e) { continue }
+                out.push(n)
+            }
             return out
         }
         at = at.parent
@@ -1510,6 +1523,10 @@ copied_one(c: *Copying, v: *Val) -> *Val {
         out.head = copied(c, v.head)
         out.tail = copied(c, v.tail)
         out.env = copied_env(c, v.env)
+        if v.kind == MACRO {
+            out.op = v.op
+            out.least = v.least
+        }
         if v.kind == LAMBDA && v.more != null {
             cases = make([]ptr, 0)
             for one in cells_of(v).xs { cases.push(copied(c, one as *Val) as ptr) }
@@ -1811,6 +1828,17 @@ read_here(me: *Turn, r: *Reader) -> *Val {
     if c == 35 && r.at + 1 < string.length(r.text) {
         d = r.text[r.at + 1]
         if d == 92 { return read_char(me, r) }
+        if d == 39 || d == 96 || d == 44 {
+            // #'x, #`x, #,x and #,@x
+            r.at = r.at + 2
+            word = if d == 39 { "syntax" } else if d == 96 { "quasisyntax" } else { "unsyntax" }
+            if d == 44 && r.at < string.length(r.text) && r.text[r.at] == 64 {
+                r.at = r.at + 1
+                word = "unsyntax-splicing"
+            }
+            v = read_one(me, r)
+            return if v == null { v } else { cons(me, sym(me, word), cons(me, v, nil(me))) }
+        }
         if d >= 48 && d <= 57 { return read_labelled(me, r) }
         for mark in ["#u8(", "#vu8("] {
             n = string.length(mark)
@@ -1920,6 +1948,11 @@ const F_HANDLER: int = 22   // lets it by; what is raised above it is asked of f
 const F_HANDLING: int = 23  // it is a handler's answer: that of the frame n, which what it raises passes over
 const F_FORCE: int = 24     // it is the promise f's value
 const F_PARAM: int = 25     // it is what the parameter f is from now on
+const F_EXPAND: int = 26    // it is the form that the macro f made of x, in its use n
+const F_SYNTAX: int = 27    // it is the macro that x defines
+const F_LETSYNTAX: int = 28 // or that a let-syntax does, whose others are at `at`
+const F_MATCH: int = 29     // it is what the clauses of a syntax-case are for
+const F_FENDER: int = 30    // whether the clause at `at` is taken for f, by its fender
 
 // What a built-in asks of the machine in place of a value (later, call_later,
 // wait_until).
@@ -2166,7 +2199,8 @@ make_lambda(me: *Turn, name: string, params: *Val, body_: *Val, e: *Env) -> *Val
 quick(me: *Turn, a: *Val, e: *Env) -> *Val {
     if a.kind == SYMBOL {
         v = meaning(me, e, a)
-        return if v == null { fail(me, "variable ${word_of(a)} is not bound") } else { v }
+        if v == null { return fail(me, "variable ${word_of(a)} is not bound") }
+        return if v.kind == MACRO || v.kind == PATVAR { no_variable(me, a, v) } else { v }
     }
     if a.kind != PAIR { return a }
     return if a.fast == 0 { direct(me, a, e) } else { null }
@@ -2263,7 +2297,7 @@ eval_step(me: *Turn) {
     e = me.e
     if x.kind != PAIR {
         v = quick(me, x, e)
-        if v != null { give_back(me, v) }
+        if v != null { give_back(me, v) } else if !failed(me) { expand(me, meaning(me, e, x), x, e) }
         return
     }
     let f: *Val = null
@@ -2278,11 +2312,19 @@ eval_step(me: *Turn) {
         if f.kind == MACRO {
             // the form that its rules make of this one is evaluated in its place
             made = made_of(x, f)
+            if made == null && f.op == 1 {
+                expand(me, f, x, e)
+                return
+            }
             if made == null {
                 made = expanded(me, f, x, e)
                 if made != null { remember(x, f, made) }
             }
             if made != null { tail(me, made, e) }
+            return
+        }
+        if f.kind == PATVAR {
+            _n = no_variable(me, x.head, f)
             return
         }
     }
@@ -2416,6 +2458,28 @@ return_step(me: *Turn) {
     } else if k == F_GUARD || k == F_HANDLER {
         me.sp = me.sp - 1
         give_back(me, v)
+    } else if k == F_EXPAND {
+        expanded_to(me, fr, v)
+    } else if k == F_SYNTAX {
+        me.sp = me.sp - 1
+        m = macro_by(me, second(x), v, e)
+        if m != null {
+            define(e, second(x).text, m)
+            give_back(me, nothing(me))
+        }
+    } else if k == F_LETSYNTAX {
+        m = macro_by(me, at.head.head, v, if fr.flag { e } else { e.parent })
+        if m != null {
+            define(e, at.head.head.text, m)
+            fr.at = at.tail
+            let_syntax_next(me, fr)
+        }
+    } else if k == F_MATCH {
+        me.sp = me.sp - 1
+        match_from(me, x, x.tail.tail.tail, v, e)
+    } else if k == F_FENDER {
+        me.sp = me.sp - 1
+        if is_true(v) { tail(me, third(at.head), e) } else { match_from(me, x, at.tail, fr.f, e.parent) }
     } else if k == F_VALUES {
         me.sp = me.sp - 1
         enter(me, fr.f, values_in(v))
@@ -2574,6 +2638,11 @@ after_native(me: *Turn, v: *Val, f: *Val, args: ptr[]) {
     me.req_x = null
     me.req_e = null
     me.req_f = null
+    if asks == REQ_TEXT || asks == REQ_EVAL {
+        // (what runs from here on is e's: see whose_place)
+        me.running = null
+        me.inside = e
+    }
     if asks == REQ_TEXT {
         // its forms in turn, as a text's that is evaluated
         fr = frame(me, F_TEXT, null, e)
@@ -2589,6 +2658,16 @@ after_native(me: *Turn, v: *Val, f: *Val, args: ptr[]) {
         me.waiting = true
     }
 }
+
+// The tree's environment that e is, or is in.
+node_of(e: @keep *Env) -> *Env {
+    at = e
+    while !at.inner && at.parent != null && at.name == "" { at = at.parent }
+    return at
+}
+// That of the code that is running: a procedure's is where it was made, whoever
+// calls it, so that a sandbox's has no more by (eval ...) than it has without.
+whose_place(me: *Turn) -> *Env { return if me.inside == null { me.top } else { node_of(me.inside) } }
 
 // For a built-in to return, in place of a value: the value of a form in e, or
 // of a call of f with a list of arguments, is its value.
@@ -2847,6 +2926,11 @@ own_word(me: *Turn, w: int, x: *Val, e: *Env) -> bool {
         until_form(me, x.tail, e, w == W_AND)
     } else if w == W_SET {
         if !need(me, x, 3) || !formed(me, x, second(x).kind == SYMBOL) { return true }
+        was = meaning(me, e, second(x))
+        if was != null && (was.kind == MACRO || was.kind == PATVAR) {
+            set_by_macro(me, was, x, e)
+            return true
+        }
         _s = frame(me, F_SET, x, e)
         tail(me, third(x), e)
     } else if w == W_LAMBDA {
@@ -2936,6 +3020,17 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
             says = ""
             for q in items(x.tail) { says = "${says}${if says == "" { "" } else { " " }}${display_val(q as *Val)}" }
             _f = fail(me, says)
+        }
+        "syntax-rules" -> {
+            m = syntax_of(me, x, sym(me, ""), x, e)
+            if m != null { give_back(me, m) }
+        }
+        "syntax" -> { if !is_confined(e) { syntax_form(me, x, e) } else { return false } }
+        "syntax-case" -> { if !is_confined(e) { syntax_case_form(me, x, e) } else { return false } }
+        "quasisyntax" -> {
+            if is_confined(e) { return false }
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else if need(me, x, 2) { instead(me, x, quasi_syntax(me, second(x)), e) }
         }
         "let-syntax" -> { let_syntax_form(me, x, e, false) }
         "letrec-syntax" -> { let_syntax_form(me, x, e, true) }
@@ -3331,6 +3426,11 @@ found(me: *Turn, e: *Env, s: *Val) -> *Val {
         if jump >= 0 && jump < ids.len - 1 { break }
     }
     if v == null && at != null { return lookup(me, e, s.text) }
+    if v != null && is_held_back(v) && at == me.heap.scheme {
+        // (never remembered, as another environment of the same shape may be confined)
+        me.word = 0
+        return if is_confined(e) { null as *Val } else { v }
+    }
     me.word = if v == null { word_number(s.text) } else { 0 }
     c = s.kept as *Spot
     if c == null {
@@ -3396,6 +3496,7 @@ plain_data(me: *Turn, x: *Val, deep: int) -> *Val {
         return x
     }
     if x.kind == SYMBOL { return if x.head == null { x } else { sym(me, word_of(x)) } }
+    if x.kind == IDENT { return sym(me, word_of(x.head)) }
     if x.kind == VECTOR {
         xs = make([]ptr, 0)
         for one in cells_of(x).xs { xs.push(plain_data(me, one as *Val, deep + 1) as ptr) }
@@ -3412,9 +3513,11 @@ plain_data(me: *Turn, x: *Val, deep: int) -> *Val {
     for (i = firsts.len - 1; i >= 0; i--) { out = cons(me, firsts[i] as *Val, out) }
     return out
 }
+// Whether it is a name that knows more than its letters.
+is_named_apart(x: *Val) -> bool { return x.kind == IDENT || x.kind == SYMBOL && x.head != null }
 // (each part is looked at once, however often it is there or in itself)
 has_alias(x: *Val) -> bool {
-    if x.kind != PAIR && x.kind != VECTOR { return x.kind == SYMBOL && x.head != null }
+    if x.kind != PAIR && x.kind != VECTOR { return is_named_apart(x) }
     copyings = copyings + 1
     once = copyings
     left = make([]ptr, 0)
@@ -3423,12 +3526,11 @@ has_alias(x: *Val) -> bool {
         at = left[i] as *Val
         while at.kind == PAIR && at.twin_of != once {
             at.twin_of = once
-            if at.head.kind == SYMBOL {
-                if at.head.head != null { return true }
-            } else if at.head.kind == PAIR || at.head.kind == VECTOR { left.push(at.head as ptr) }
+            if is_named_apart(at.head) { return true }
+            if at.head.kind == PAIR || at.head.kind == VECTOR { left.push(at.head as ptr) }
             at = at.tail
         }
-        if at.kind == SYMBOL && at.head != null { return true }
+        if is_named_apart(at) { return true }
         if at.kind == VECTOR && at.twin_of != once {
             at.twin_of = once
             for one in cells_of(at).xs { left.push(one) }
@@ -3476,6 +3578,12 @@ define_syntax(me: *Turn, x: *Val, e: *Env) {
         _f = fail(me, "invalid syntax ${show_val(x)}")
         return
     }
+    if !formed(me, x, second(x).kind == SYMBOL) { return }
+    if !is_form_of(third(x), "syntax-rules") {
+        _p = frame(me, F_SYNTAX, x, e)
+        tail(me, third(x), e)
+        return
+    }
     m = syntax_of(me, x, second(x), third(x), e)
     if m == null { return }
     define(e, second(x).text, m)
@@ -3509,7 +3617,9 @@ struct Bound { name: string, depth: int, v: *Val }
 // (from: the macro, e: where the form is, and mark: what its own names have)
 // used: what was made for one use of a macro, to be freed after it.
 struct Used { binds: ptr[], bounds: ptr[] }
-struct Binds { all: ptr[], from: *Val, e: *Env, mark: string, used: *Used, dots: string }
+// (use: for a template that a macro's own procedure fills, which use it is, and 0
+// for none; -1 for one of syntax-rules')
+struct Binds { all: ptr[], from: *Val, e: *Env, mark: string, used: *Used, dots: string, use: int }
 
 binds_for(m: *Val, e: *Env, mark: string, used: *Used) -> *Binds {
     b = heap.new(Binds)
@@ -3519,12 +3629,14 @@ binds_for(m: *Val, e: *Env, mark: string, used: *Used) -> *Binds {
     b.mark = mark
     b.used = used
     b.dots = word_of(m.head.head)
+    b.use = -1
     used.binds.push(b as ptr)
     return b
 }
 no_binds(like: *Binds) -> *Binds {
     b = binds_for(like.from, like.e, like.mark, like.used)
     b.dots = like.dots
+    b.use = like.use
     return b
 }
 
@@ -3547,10 +3659,24 @@ bind(binds: *Binds, name: string, depth: int, v: *Val) {
     binds.used.bounds.push(b as ptr)
 }
 
+// The names that are in a pattern or a template, whatever they are.
+names_in(x: *Val, binds: *Binds) {
+    at = x
+    while at.kind == PAIR {
+        names_in(at.head, binds)
+        at = at.tail
+    }
+    if at.kind == VECTOR { for one in cells_of(at).xs { names_in(one as *Val, binds) } }
+    if at.kind == SYMBOL && !is_dots(at, binds) && word_of(at) != "_" && bound(binds, at.text) == null { bind(binds, at.text, 0, at) }
+}
+
 // Whether form is of the pattern's shape; its variables are added to binds.
 matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
     if pat.kind == SYMBOL {
-        if has_same(lits, pat) { return form.kind == SYMBOL && one_meaning(me, pat, binds.from.env, form, binds.e) }
+        if has_same(lits, pat) {
+            if form.kind == IDENT { return one_meaning(me, pat, binds.from.env, form.head, form.env) }
+            return form.kind == SYMBOL && one_meaning(me, pat, binds.from.env, form, binds.e)
+        }
         if word_of(pat) != "_" { bind(binds, pat.text, 0, form) }
         return true
     }
@@ -3572,7 +3698,7 @@ matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
     if have < least { return false }
     each = make([]ptr, 0)
     names = no_binds(binds)
-    if !matches(me, pat.head, pat.head, nil(me), names) { return false }
+    names_in(pat.head, names)
     rest = form
     for (i = 0; i < have - least; i++) {
         one = no_binds(binds)
@@ -3601,7 +3727,7 @@ matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
 filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
     if t.kind == SYMBOL {
         b = bound(binds, t.text)
-        if b == null { return alias(me, t, binds) }
+        if b == null { return if binds.use < 0 { alias(me, t, binds) } else { introduced(me, t, binds) } }
         if b.depth > 0 { return fail(me, "${word_of(t)} is to be followed by ...") }
         return b.v
     }
@@ -3624,9 +3750,22 @@ filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
         tail_ = filled(me, t.tail, binds)
         return if tail_ == null { null as *Val } else { cons(me, head, tail_) }
     }
+    // (x ... ...): what each of (x ...) gives, one after another
+    let what: *Val = t.head
+    let after: *Val = t.tail.tail
+    more = after.kind == PAIR && is_dots(after.head, binds)
+    if more {
+        // (all but the last of the ellipses are the inner one's)
+        inner_dots = nil(me)
+        while after.kind == PAIR && is_dots(after.head, binds) {
+            inner_dots = cons(me, after.head, inner_dots)
+            after = after.tail
+        }
+        what = cons(me, t.head, inner_dots)
+    }
     // once for each of what its variables under the ellipsis stand for
     names = no_binds(binds)
-    _m = matches(me, t.head, t.head, nil(me), names)
+    names_in(t.head, names)
     count = -1
     for n in names.all {
         b = bound(binds, (n as *Bound).name)
@@ -3646,11 +3785,11 @@ filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
                 bind(inner, b.name, b.depth - 1, at.head)
             }
         }
-        one = filled(me, t.head, inner)
+        one = filled(me, what, inner)
         if one == null { return null }
-        out.push(one as ptr)
+        if more { for part in items(one) { out.push(part) } } else { out.push(one as ptr) }
     }
-    rest = filled(me, t.tail.tail, binds)
+    rest = filled(me, after, binds)
     if rest == null { return null }
     for (i = out.len - 1; i >= 0; i--) { rest = cons(me, out[i] as *Val, rest) }
     return rest
@@ -3662,11 +3801,15 @@ expanded(me: *Turn, m: *Val, x: *Val, e: *Env) -> *Val {
     used = heap.new(Used)
     used.binds = make([]ptr, 0)
     used.bounds = make([]ptr, 0)
-    out = expanded_by(me, m, x, binds_for(m, e, "${me.serial}.${me.marks}", used))
+    out = expanded_by(me, m, x, binds_for(m, e, mark_of(me, me.marks), used))
+    used_up(used)
+    return out
+}
+mark_of(me: *Turn, use: int) -> string { return "${me.serial}.${use}" }
+used_up(used: *Used) {
     for b in used.bounds { heap.free(b as *Bound) }
     for b in used.binds { heap.free(b as *Binds) }
     heap.free(used)
-    return out
 }
 expanded_by(me: *Turn, m: *Val, x: *Val, none_yet: *Binds) -> *Val {
     for r in items(m.tail) {
@@ -3679,6 +3822,427 @@ expanded_by(me: *Turn, m: *Val, x: *Val, none_yet: *Binds) -> *Val {
         }
     }
     return fail(me, "invalid syntax ${show_val(x)}")
+}
+
+// ---- macros by a procedure
+//
+// (define-syntax word (lambda (x) ...)): the procedure is given the form that the
+// word is used in, and gives the form to be in its place. A name in it is an
+// identifier (IDENT), which knows where it is a name; the rest is lists, vectors
+// and other data as they are. #'template makes a form as a template of
+// syntax-rules does: a name in it is what it is where the macro is.
+
+// Schevana's sandboxes have none of this, nor eval, and so neither have ours: a
+// macro of the world's may hand one a name, by which (datum->syntax name 'other)
+// would have whatever the world has; and one may hand eval to a procedure of the
+// world's, which would call it there.
+is_confined(e: *Env) -> bool {
+    at = e
+    while at != null {
+        if at.confined { return true }
+        if at.sealed { return false }
+        at = at.parent
+    }
+    return false
+}
+// Whether it is of Scheme's own that they are without (held_back).
+is_held_back(v: *Val) -> bool { return (v.kind == PRIMITIVE || v.kind == MACRO) && v.number == 1.0 }
+
+ident(me: *Turn, s: *Val, e: *Env, use: int) -> *Val {
+    v = new_val(me, IDENT)
+    v.head = s
+    v.env = e
+    v.number = use as float
+    return v
+}
+
+// What stands where a value should: null, and it is said to be wrong unless it is
+// a macro that a name alone may use.
+no_variable(me: *Turn, name: *Val, v: *Val) -> *Val {
+    if v.kind == MACRO && v.op == 1 { return null }
+    if v.kind == MACRO { return fail(me, "invalid syntax ${word_of(name)}") }
+    if v.number < 0.0 {
+        return fail(me, "${word_of(name)} is a variable of the macro's procedure, which is over once its form is evaluated")
+    }
+    return fail(me, "${word_of(name)} is a pattern's variable, which is only for a template (#'${word_of(name)})")
+}
+// (set! word v) of a word that is no variable: a macro's that has said it takes that.
+set_by_macro(me: *Turn, m: *Val, x: *Val, e: *Env) {
+    if m.kind != MACRO || m.least != 1 {
+        _f = fail(me, "invalid syntax ${show_val(x)}")
+        return
+    }
+    made = made_of(x, m)
+    if made != null { tail(me, made, e) } else { expand(me, m, x, e) }
+}
+
+// Has the macro's procedure make another form of x.
+expand(me: *Turn, m: *Val, x: *Val, e: *Env) {
+    me.marks = me.marks + 1
+    form = as_syntax(me, x, e, me.marks)
+    fr = frame(me, F_EXPAND, x, e)
+    if failed(me) { return }
+    fr.f = m
+    fr.n = me.marks
+    one = make([]ptr, 0)
+    one.push(form as ptr)
+    enter(me, m.head, one)
+}
+// A form as the procedure has it: its names know where they are.
+as_syntax(me: *Turn, x: *Val, e: *Env, use: int) -> *Val {
+    if x.kind == SYMBOL { return ident(me, x, e, use) }
+    if x.kind == VECTOR {
+        xs = make([]ptr, 0)
+        for one in cells_of(x).xs { xs.push(as_syntax(me, one as *Val, e, use) as ptr) }
+        return vector(me, xs)
+    }
+    if x.kind != PAIR { return x }
+    parts = make([]ptr, 0)
+    at = x
+    while at.kind == PAIR {
+        parts.push(as_syntax(me, at.head, e, use) as ptr)
+        at = at.tail
+    }
+    me.heavy = me.heavy + parts.len
+    out = as_syntax(me, at, e, use)
+    for (i = parts.len - 1; i >= 0; i--) { out = cons(me, parts[i] as *Val, out) }
+    return out
+}
+// The procedure gave v, which is evaluated where x was.
+expanded_to(me: *Turn, fr: *Pending, v: *Val) {
+    x = fr.x
+    e = fr.e
+    m = fr.f
+    if !is_finite_form(v) {
+        _f = fail(me, "${word_of(if x.kind == PAIR { x.head } else { x })}: the form it made has itself in it, or is nested too deep")
+        return
+    }
+    made = as_form(me, v, fr.n)
+    if made == null { return }
+    me.sp = me.sp - 1
+    // (what is known of a name is where it was found)
+    if x.kind == PAIR { remember(x, m, made) }
+    tail(me, made, e)
+}
+// What a procedure gave as a form again; null, once it is said what is wrong. A name
+// that isn't of this use of the macro is marked as put in by it.
+as_form(me: *Turn, v: *Val, use: int) -> *Val {
+    if v.kind == IDENT {
+        if v.number == use as float { return v.head }
+        a = sym(me, "${v.head.text}\x01${mark_of(me, use)}")
+        a.head = v.head
+        a.env = v.env
+        return a
+    }
+    if v.kind == SYMBOL { return fail(me, "invalid syntax: a macro's procedure gave the symbol ${word_of(v)}, which is no identifier") }
+    if v.kind == VECTOR {
+        xs = make([]ptr, 0)
+        for one in cells_of(v).xs {
+            f = as_form(me, one as *Val, use)
+            if f == null { return null }
+            xs.push(f as ptr)
+        }
+        return vector(me, xs)
+    }
+    if v.kind != PAIR { return v }
+    parts = make([]ptr, 0)
+    at = v
+    while at.kind == PAIR {
+        f = as_form(me, at.head, use)
+        if f == null { return null }
+        parts.push(f as ptr)
+        at = at.tail
+    }
+    me.heavy = me.heavy + parts.len
+    out = as_form(me, at, use)
+    if out == null { return null }
+    for (i = parts.len - 1; i >= 0; i--) { out = cons(me, parts[i] as *Val, out) }
+    return out
+}
+
+// The macro that a word is by the value of its definition, in e; or null, and what
+// is wrong is said.
+macro_by(me: *Turn, word: *Val, v: *Val, e: *Env) -> *Val {
+    if !is_procedure(v) && v.kind != MACRO {
+        return fail(me, "define-syntax: ${short_val(v)} is no procedure, which ${word_of(word)} would be a macro by")
+    }
+    m = new_val(me, MACRO)
+    m.text = word_of(word)
+    m.env = e
+    m.head = v
+    m.op = 1
+    if v.kind == MACRO {
+        // syntax-rules', or make-variable-transformer's
+        m.head = v.head
+        m.tail = v.tail
+        m.op = v.op
+        m.least = v.least
+        if v.op != 1 { m.env = v.env }
+    }
+    return m
+}
+
+// The use of a macro that is being worked out, or null.
+expanding(me: *Turn) -> *Pending {
+    for (i = me.sp - 1; i >= 0; i--) { if (me.stack[i] as *Pending).kind == F_EXPAND { return me.stack[i] as *Pending } }
+    return null
+}
+
+// What a template or a pattern in e goes by: no rules, but where it is.
+stands_in(me: *Turn, e: *Env, lits: *Val) -> *Val {
+    m = new_val(me, MACRO)
+    m.head = cons(me, sym(me, "..."), lits)
+    m.tail = nil(me)
+    m.env = e
+    return m
+}
+
+// (syntax template)
+syntax_form(me: *Turn, x: *Val, e: *Env) {
+    if !formed(me, x, size_of(x) == 2) { return }
+    fr = expanding(me)
+    used = heap.new(Used)
+    used.binds = make([]ptr, 0)
+    used.bounds = make([]ptr, 0)
+    binds = binds_for(stands_in(me, e, nil(me)), e, "", used)
+    binds.use = if fr == null { 0 } else { fr.n }
+    take_variables(me, second(x), e, binds)
+    v = filled(me, second(x), binds)
+    used_up(used)
+    if v != null { give_back(me, v) }
+}
+// The patterns' variables that are in a template.
+take_variables(me: *Turn, t: *Val, e: *Env, binds: *Binds) {
+    at = t
+    while at.kind == PAIR {
+        take_variables(me, at.head, e, binds)
+        at = at.tail
+    }
+    if at.kind == VECTOR { for one in cells_of(at).xs { take_variables(me, one as *Val, e, binds) } }
+    if at.kind != SYMBOL || bound(binds, at.text) != null { return }
+    v = meaning(me, e, at)
+    if v != null && v.kind == PATVAR && v.number >= 0.0 { bind(binds, at.text, v.number as int, v.head) }
+}
+
+// A name that a template puts in. In a macro's procedure it is what it is where the
+// macro is, and marked by its use; the procedure's own variables are nothing to it,
+// as they are over by the time the form is evaluated.
+introduced(me: *Turn, t: *Val, binds: *Binds) -> *Val {
+    e = binds.from.env
+    fr = expanding(me)
+    if fr == null { return ident(me, t, e, 0) }
+    base = e
+    while base != null && base != fr.f.env { base = base.parent }
+    if base == null {
+        // (a procedure of elsewhere made it)
+        base = node_of(e)
+    }
+    let from: *Env = base
+    at = e
+    while at != base {
+        if place_of(at, t.text) >= 0 {
+            from = new_env(me, "", base)
+            gone = new_val(me, PATVAR)
+            gone.number = -1.0
+            define(from, t.text, gone)
+            break
+        }
+        at = at.parent
+    }
+    a = sym(me, "${t.text}\x01${mark_of(me, binds.use)}")
+    a.head = t
+    a.env = from
+    return ident(me, a, from, binds.use)
+}
+
+// (syntax-case form (literal ...) [pattern fender template] ...), the fender or not
+syntax_case_form(me: *Turn, x: *Val, e: *Env) {
+    if !need(me, x, 3) || !formed(me, x, is_list(x) && is_list(third(x))) { return }
+    for l in items(third(x)) { if !formed(me, x, (l as *Val).kind == SYMBOL) { return } }
+    for c in items(x.tail.tail.tail) {
+        n = if is_list(c as *Val) { size_of(c as *Val) } else { 0 }
+        if !formed(me, x, n == 2 || n == 3) { return }
+    }
+    _p = frame(me, F_MATCH, x, e)
+    tail(me, second(x), e)
+}
+// The first of the clauses that v is of the shape of, and that its fender takes.
+match_from(me: *Turn, x: *Val, clauses: *Val, v: *Val, e: *Env) {
+    lits = third(x)
+    at = clauses
+    while at.kind == PAIR {
+        clause = at.head
+        used = heap.new(Used)
+        used.binds = make([]ptr, 0)
+        used.bounds = make([]ptr, 0)
+        binds = binds_for(stands_in(me, e, lits), e, "", used)
+        fits = matches(me, clause.head, v, lits, binds)
+        inner = new_env(me, "", e)
+        if fits {
+            for q in binds.all {
+                b = q as *Bound
+                if own_value(inner, b.name) != null {
+                    _f = fail(me, "syntax-case: ${plain_name(b.name)} is twice in ${show_val(clause.head)}")
+                    break
+                }
+                stands = new_val(me, PATVAR)
+                stands.number = b.depth as float
+                stands.head = b.v
+                define(inner, b.name, stands)
+            }
+        }
+        used_up(used)
+        if failed(me) { return }
+        if fits {
+            if clause.tail.tail.kind != PAIR {
+                tail(me, second(clause), inner)
+                return
+            }
+            fr = frame(me, F_FENDER, x, inner)
+            fr.at = at
+            fr.f = v
+            tail(me, second(clause), inner)
+            return
+        }
+        me.heavy = me.heavy + 1
+        at = at.tail
+    }
+    _g = fail(me, "invalid syntax ${show_val(datum(me, v))}")
+}
+
+// #`template: a syntax-case of what is after each #, in it, whose patterns are names
+// that stand in the template for them.
+struct Unsyntax { pats: ptr[], forms: ptr[] }
+quasi_syntax(me: *Turn, t: *Val) -> *Val {
+    u = heap.new(Unsyntax)
+    u.pats = make([]ptr, 0)
+    u.forms = make([]ptr, 0)
+    whole_ = unsyntaxed(me, t, 1, u)
+    clause = two(me, list_of(me, u.pats), two(me, core(me, "syntax"), whole_))
+    forms = cons(me, own_procedure(me, "list"), list_of(me, u.forms))
+    out = cons(me, core(me, "syntax-case"), three(me, forms, nil(me), clause))
+    heap.free(u)
+    return out
+}
+unsyntaxed(me: *Turn, t: *Val, depth: int, u: *Unsyntax) -> *Val {
+    if t.kind == VECTOR { return vector(me, items(unsyntaxed(me, list_of(me, cells_of(t).xs), depth, u))) }
+    if t.kind != PAIR { return t }
+    if is_form_of(t, "unsyntax") {
+        if depth > 1 { return cons(me, t.head, unsyntaxed(me, t.tail, depth - 1, u)) }
+        name = stand_in(me)
+        u.pats.push(name as ptr)
+        u.forms.push(second(t) as ptr)
+        return name
+    }
+    if is_form_of(t, "quasisyntax") { return cons(me, t.head, unsyntaxed(me, t.tail, depth + 1, u)) }
+    if is_form_of(t.head, "unsyntax-splicing") {
+        rest = unsyntaxed(me, t.tail, depth, u)
+        if depth > 1 { return cons(me, cons(me, t.head.head, unsyntaxed(me, t.head.tail, depth - 1, u)), rest) }
+        name = stand_in(me)
+        dots = sym(me, "...")
+        u.pats.push(two(me, name, dots) as ptr)
+        u.forms.push(second(t.head) as ptr)
+        return cons(me, name, cons(me, dots, rest))
+    }
+    return cons(me, unsyntaxed(me, t.head, depth, u), unsyntaxed(me, t.tail, depth, u))
+}
+// A name that nobody else has.
+stand_in(me: *Turn) -> *Val {
+    me.marks = me.marks + 1
+    return sym(me, "t\x01${mark_of(me, me.marks)}")
+}
+
+// Another name, as if it had stood where s does.
+named_like(me: *Turn, s: *Val, name: string) -> *Val {
+    v = sym(me, marked_as(s, name))
+    if s.head != null {
+        v.head = named_like(me, s.head, name)
+        v.env = s.env
+    }
+    return v
+}
+like_ident(me: *Turn, like: *Val, x: *Val, deep: int) -> *Val {
+    if deep > DEEPEST_DATA { return fail(me, TOO_DEEP) }
+    if x.kind == SYMBOL { return ident(me, named_like(me, like.head, word_of(x)), like.env, like.number as int) }
+    if x.kind == VECTOR {
+        xs = make([]ptr, 0)
+        for one in cells_of(x).xs { xs.push(like_ident(me, like, one as *Val, deep + 1) as ptr) }
+        return if failed(me) { null as *Val } else { vector(me, xs) }
+    }
+    if x.kind != PAIR { return x }
+    parts = make([]ptr, 0)
+    at = x
+    while at.kind == PAIR {
+        parts.push(like_ident(me, like, at.head, deep + 1) as ptr)
+        at = at.tail
+    }
+    out = like_ident(me, like, at, deep + 1)
+    if failed(me) { return null }
+    for (i = parts.len - 1; i >= 0; i--) { out = cons(me, parts[i] as *Val, out) }
+    return out
+}
+
+ident_arg(me: *Turn, args: ptr[], i: int, who: string) -> *Val {
+    v = at(args, i)
+    return if v.kind == IDENT { v } else { fail(me, "${who}: ${short_val(v)} is not an identifier") }
+}
+parts_of_macros(me: *Turn, e: *Env) {
+    test_kind(me, e, "identifier?", IDENT)
+    give(me, e, "syntax->datum", 1, 1) callback |me: *Turn, args: ptr[]| { return datum(me, at(args, 0)) }
+    give(me, e, "datum->syntax", 2, 2) callback |me: *Turn, args: ptr[]| {
+        like = ident_arg(me, args, 0, "datum->syntax")
+        if like == null { return like }
+        if !is_finite_form(at(args, 1)) { return fail(me, "datum->syntax: the data has itself in it, or is nested too deep") }
+        return like_ident(me, like, at(args, 1), 0)
+    }
+    give(me, e, "bound-identifier=?", 2, 2) callback |me: *Turn, args: ptr[]| {
+        a = ident_arg(me, args, 0, "bound-identifier=?")
+        if a == null { return a }
+        b = ident_arg(me, args, 1, "bound-identifier=?")
+        return if b == null { b } else { boolean(me, a.head.text == b.head.text && a.number == b.number) }
+    }
+    give(me, e, "free-identifier=?", 2, 2) callback |me: *Turn, args: ptr[]| {
+        a = ident_arg(me, args, 0, "free-identifier=?")
+        if a == null { return a }
+        b = ident_arg(me, args, 1, "free-identifier=?")
+        return if b == null { b } else { boolean(me, one_meaning(me, a.head, a.env, b.head, b.env)) }
+    }
+    give(me, e, "generate-temporaries", 1, 1) callback |me: *Turn, args: ptr[]| {
+        if !list_checked(me, at(args, 0), "generate-temporaries") { return null }
+        fr = expanding(me)
+        out = make([]ptr, 0)
+        for _q in items(at(args, 0)) {
+            t = stand_in(me)
+            t.head = sym(me, "t")
+            t.env = scheme_of(me.heap)
+            out.push(ident(me, t, t.env, if fr == null { 0 } else { fr.n }) as ptr)
+        }
+        me.heavy = me.heavy + out.len
+        return list_of(me, out)
+    }
+    give(me, e, "syntax->list", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return if list_checked(me, at(args, 0), "syntax->list") { at(args, 0) } else { null as *Val }
+    }
+    give(me, e, "syntax->vector", 1, 1) callback |me: *Turn, args: ptr[]| { return kind_arg(me, args, 0, VECTOR, "syntax->vector") }
+    give(me, e, "syntax-violation", 3, 4) callback |me: *Turn, args: ptr[]| {
+        who = at(args, 0)
+        sub = if args.len > 3 { "${show_val(datum(me, at(args, 3)))} in " } else { "" }
+        said = "${display_val(at(args, 1))} ${sub}${show_val(datum(me, at(args, 2)))}"
+        return fail(me, if is_true(who) { "${display_val(datum(me, who))}: ${said}" } else { said })
+    }
+    give(me, e, "make-variable-transformer", 1, 1) callback |me: *Turn, args: ptr[]| {
+        if !is_procedure(at(args, 0)) { return fail(me, "make-variable-transformer: ${short_val(at(args, 0))} is not a procedure") }
+        v = new_val(me, MACRO)
+        v.head = at(args, 0)
+        v.op = 1
+        v.least = 1
+        return v
+    }
+}
+held_back() -> string[] {
+    return strings(["identifier?", "syntax->datum", "datum->syntax", "bound-identifier=?", "free-identifier=?",
+        "generate-temporaries", "syntax->list", "syntax->vector", "syntax-violation", "make-variable-transformer",
+        "with-syntax", "identifier-syntax", "eval", "environment", "interaction-environment"])
 }
 
 define_form(me: *Turn, x: *Val, e: *Env) {
@@ -5629,12 +6193,27 @@ promise(me: *Turn, x: *Val, e: *Env, of_one: bool) {
 let_syntax_form(me: *Turn, x: *Val, e: *Env, sees: bool) {
     if !are_bindings(me, x) { return }
     inner = new_env(me, "", e)
-    for q in items(second(x)) {
-        b = q as *Val
-        m = syntax_of(me, x, b.head, second(b), if sees { inner } else { e })
+    fr = frame(me, F_LETSYNTAX, x, inner)
+    fr.at = second(x)
+    fr.flag = sees
+    let_syntax_next(me, fr)
+}
+let_syntax_next(me: *Turn, fr: *Pending) {
+    x = fr.x
+    inner = fr.e
+    from = if fr.flag { inner } else { inner.parent }
+    while fr.at.kind == PAIR {
+        b = fr.at.head
+        if !is_form_of(second(b), "syntax-rules") {
+            if formed(me, x, b.head.kind == SYMBOL) { tail(me, second(b), from) }
+            return
+        }
+        m = syntax_of(me, x, b.head, second(b), from)
         if m == null { return }
         define(inner, b.head.text, m)
+        fr.at = fr.at.tail
     }
+    me.sp = me.sp - 1
     body(me, x.tail.tail, inner)
 }
 
@@ -5705,7 +6284,7 @@ control(me: *Turn, e: *Env) {
     give(me, e, "eval", 1, 2) callback |me: *Turn, args: ptr[]| {
         if !is_finite_form(at(args, 0)) { return fail(me, "eval: the form has itself in it, or is nested too deep") }
         form = code_of(me, at(args, 0))
-        if args.len == 1 { return later(me, form, me.top) }
+        if args.len == 1 { return later(me, form, whose_place(me)) }
         if at(args, 1).kind != ENVIRON { return fail(me, "eval: ${show_val(at(args, 1))} is not an environment") }
         return later(me, form, at(args, 1).env)
     }
@@ -5719,11 +6298,14 @@ control(me: *Turn, e: *Env) {
         for a in args { if !is_library(a as *Val) { return fail(me, "environment: there is no ${show_val(a as *Val)}") } }
         v = new_val(me, ENVIRON)
         v.env = new_env(me, "", scheme_alone(me))
+        // (no library of R7RS has macros by a procedure)
+        v.env.confined = true
+        v.env.inner = true
         return v
     }
     give(me, e, "interaction-environment", 0, 0) callback |me: *Turn, _args: ptr[]| {
         v = new_val(me, ENVIRON)
-        v.env = me.top
+        v.env = whose_place(me)
         return v
     }
     give(me, e, "%failed-assertion", 1, 1) callback |me: *Turn, args: ptr[]| {
@@ -6324,7 +6906,18 @@ own_words() -> string[] {
         "let-values", "let*-values", "define-values", "case-lambda", "parameterize", "delay", "delay-force",
         "let-syntax", "letrec-syntax", "assert", "cond-expand", "import", "syntax-error",
         // and those that mean something inside of the others
-        "else", "=>", "_", "...", "unquote", "unquote-splicing", "syntax-rules"])
+        "else", "=>", "_", "...", "unquote", "unquote-splicing", "syntax-rules", "syntax", "syntax-case",
+        "quasisyntax", "unsyntax", "unsyntax-splicing"])
+}
+// Those that e has.
+words_in(e: *Env) -> string[] {
+    confined = is_confined(e)
+    out = make([]string, 0)
+    for w in own_words() {
+        if confined && has_text(w, ["syntax", "syntax-case", "quasisyntax", "unsyntax", "unsyntax-splicing"]) { continue }
+        out.push(w)
+    }
+    return out
 }
 features() -> string[] { return strings(["r7rs", "exact-closed", "ieee-float", "ratios", "schaeme"]) }
 
@@ -6396,6 +6989,7 @@ builtins(me: *Turn, e: *Env) {
     control(me, e)
     ports(me, e)
     parts(me, e)
+    parts_of_macros(me, e)
     test_kind(me, e, "null?", NIL)
     test_kind(me, e, "pair?", PAIR)
     test_kind(me, e, "string?", STRING)
@@ -6423,6 +7017,7 @@ builtins(me: *Turn, e: *Env) {
     r = eval_text(turn_on(h), e, prelude.prelude())
     h.keeps = keeps
     if r.error != "" { println("schaeme: the prelude: ${r.error}") }
+    for name in held_back() { own_value(e, name).number = 1.0 }
 }
 
 // ---- words that the standard library hasn't

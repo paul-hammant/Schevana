@@ -108,5 +108,23 @@ prelude() -> string {
     (cond [(positive? lo) (simplest lo hi)]
           [(negative? hi) (- (simplest (- hi) (- lo)))]
           [else (* 0 lo)])))
+(define-syntax with-syntax
+  (syntax-rules ()
+    [(_ ([p e] ...) b1 b2 ...)
+     (syntax-case (list e ...) () [(p ...) (let () b1 b2 ...)])]))
+(define-syntax identifier-syntax
+  (syntax-rules (set!)
+    [(_ e)
+     (lambda (x)
+       (syntax-case x ()
+         [(id a (... ...)) (identifier? #'id) #'(e a (... ...))]
+         [id (identifier? #'id) #'e]))]
+    [(_ [id e] [(set! var v) to])
+     (make-variable-transformer
+      (lambda (x)
+        (syntax-case x (set!)
+          [(set! var v) #'to]
+          [(id a (... ...)) #'(e a (... ...))]
+          [id (identifier? #'id) #'e])))]))
 "
 }
