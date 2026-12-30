@@ -14,13 +14,18 @@
 // and each gets its answer on the window's own thread, which is also where all
 // of this is called. While a vat isn't busy, its environment may be read here.
 //
+// The pool is a vat on the environment that worklets live in, with several
+// threads, which each have a job at a time, whichever is free, and copies of all
+// the worklets there are. It calls worklets, and nothing else.
+//
 // A job that is killed never answers. If it runs, its actor hears of it between
 // two slices, and only then does the next begin.
 
 exports (
     Vat, Job, vat_start, vat_start_by, vat_of, vat_send, jobs_of, is_busy,
     job_kill, kill_jobs_from, vat_drop_env,
-    job_keep, find_job, vat_eval, vat_result, vat_share, vat_send_in, vat_frames
+    job_keep, find_job, vat_eval, vat_result, vat_share, vat_send_in, vat_frames,
+    vat_pool, pool_size, pool_resize, pool_running, worklet_is, is_worklet
 )
 
 import std.heap
@@ -40,11 +45,17 @@ struct Vat {
     who: actor_ref  // its actor; or, for a spec, a hand in its place
     by_hand: bool
     hand: fn(@keep fn, @keep fn)
+    is_pool: bool
+    threads: ptr[]  // the pool's: a Vat each, with an environment of its own
+    names: string[] // the worklets, and what each is, the later ones last
+    worklets: ptr[]
+    known: int      // how many of the pool's worklets one of its threads has
 }
 
 struct Job {
     id: int
     vat: *Vat
+    on: *Vat        // whose actor has it: the vat's own, or a thread of the pool
     text: string    // what it runs: this, or form when it isn't null
     form: *Val      // the sender's, until it begins
     env: *Env       // where: the vat's environment, or a frame's
@@ -118,8 +129,78 @@ new_vat(me: *Turn, e: @keep *Env) -> *Vat {
     v.above = me.heap
     v.turn = schaeme.turn_apart(me, e)
     v.waiting = make([]ptr, 0)
+    v.threads = make([]ptr, 0)
     vats.push(v as ptr)
     return v
+}
+
+// The pool, on the worklets' environment, with so many threads; they begin with
+// its first job.
+vat_pool(me: *Turn, e: @keep *Env, size: int) -> *Vat {
+    v = heap.new(Vat)
+    v.env = e
+    v.above = me.heap
+    v.is_pool = true
+    v.known = size
+    v.waiting = make([]ptr, 0)
+    v.threads = make([]ptr, 0)
+    v.names = make([]string, 0)
+    v.worklets = make([]ptr, 0)
+    vats.push(v as ptr)
+    return v
+}
+pool_size(v: *Vat) -> int { return v.known }
+// More threads begin with the next job, and those too many end once they have
+// done theirs.
+pool_resize(v: *Vat, size: int) {
+    v.known = size
+    kept = make([]ptr, 0)
+    for q in v.threads {
+        t = q as *Vat
+        if kept.len < size { kept.push(q) } else {
+            t.dropped = true
+            retire(t)
+        }
+    }
+    v.threads = kept
+    next(v)
+}
+pool_running(v: *Vat) -> int { return v.threads.len }
+
+pool_thread(v: *Vat) -> *Vat {
+    main_ = schaeme.turn_on(v.above)
+    // (it is in no tree: nobody looks into it)
+    e = schaeme.nest(main_, null, "worklets", true)
+    e.apart = true
+    t = heap.new(Vat)
+    t.env = e
+    t.above = v.above
+    t.turn = schaeme.turn_apart(main_, e)
+    t.waiting = make([]ptr, 0)
+    t.threads = make([]ptr, 0)
+    t.by_hand = v.by_hand
+    if v.by_hand { t.hand = v.hand } else { t.who = spawn(VatActor()) }
+    v.threads.push(t as ptr)
+    return t
+}
+
+// A worklet, by its name, or none for "": its value is one from then on.
+worklet_is(v: *Vat, name: string, p: @keep *Val) {
+    p.number = 1.0
+    if name == "" { return }
+    schaeme.define(v.env, name, p)
+    v.names.push(name)
+    v.worklets.push(p as ptr)
+}
+is_worklet(p: *Val) -> bool { return p.kind == schaeme.LAMBDA && p.number == 1.0 }
+
+// Has a thread have the worklets that were defined since it had its last job.
+has_all(v: *Vat, t: *Vat) {
+    while t.known < v.worklets.len {
+        c, _none = schaeme.copy_to(t.turn.heap, t.env, v.worklets[t.known] as *Val, true)
+        if c != null { schaeme.define(t.env, string.copy(v.names[t.known]), c) }
+        t.known = t.known + 1
+    }
 }
 
 vat_of(e: *Env) -> *Vat {
@@ -141,7 +222,8 @@ vat_send_in(v: *Vat, e: @keep *Env, text: string, from: int, answer: @keep fn) -
 vat_eval(v: *Vat, form: @keep *Val, from: int, answer: @keep fn) -> (*Job, string) {
     if v.dropped { return (null, "it was dropped") }
     stray = stray_in(form)
-    if stray != null { return (null, "a job has no procedure in it: ${schaeme.show_val(stray)}") }
+    if stray != null { return (null, "a job has no procedure in it but worklets: ${schaeme.show_val(stray)}") }
+    if v.is_pool && !(form.kind == schaeme.PAIR && is_worklet(form.head)) { return (null, "the pool runs worklets only") }
     return (post(v, v.env, "", form, from, answer), "")
 }
 
@@ -153,6 +235,7 @@ stray_in(v: *Val) -> *Val {
         if found != null { return found }
         at = at.tail
     }
+    if is_worklet(at) { return null }
     return if at.kind == schaeme.LAMBDA || at.kind == schaeme.PRIMITIVE || at.kind == schaeme.OBJECT {
         at } else { null }
 }
@@ -166,6 +249,7 @@ vat_result(j: *Job) -> (*Val, string) {
 // What target is above the vat is from now on `name` in it too: a copy of what
 // it is now. "", or why not.
 vat_share(me: *Turn, v: *Vat, name: string, target: string) -> string {
+    if v.is_pool { return "it holds worklets only: define-worklet puts them there" }
     if v.dropped { return "it was dropped" }
     if is_busy(v) { return "its thread is at work" }
     e = v.env
@@ -180,11 +264,11 @@ vat_share(me: *Turn, v: *Vat, name: string, target: string) -> string {
 // The variables of the procedures that were running when a job went wrong last,
 // the innermost first: null for a built-in's, and none while it is busy.
 vat_frames(v: *Vat) -> ptr[] {
-    return if is_busy(v) { make([]ptr, 0) } else { schaeme.kept_frames(v.turn.heap) }
+    return if v.is_pool || is_busy(v) { make([]ptr, 0) } else { schaeme.kept_frames(v.turn.heap) }
 }
 
 post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: @keep fn) -> *Job {
-    if v.dropped { return null }
+    if v.dropped || v.is_pool && form == null { return null }
     j = heap.new(Job)
     j.id = next_job
     next_job = next_job + 1
@@ -207,30 +291,56 @@ post(v: *Vat, e: @keep *Env, text: string, form: @keep *Val, from: int, answer: 
 
 // Hands over the oldest job, if none is being done.
 next(v: *Vat) {
-    if v.running != null || v.waiting.len == 0 { return }
+    if !v.is_pool {
+        if v.running == null && v.waiting.len > 0 { hand_over(v, v) }
+        return
+    }
+    while v.waiting.len > 0 {
+        let free: *Vat = null
+        for t in v.threads { if (t as *Vat).running == null { free = t as *Vat } }
+        if free == null {
+            if v.threads.len >= v.known { return }
+            free = pool_thread(v)
+        }
+        has_all(v, free)
+        hand_over(v, free)
+    }
+}
+// The oldest job of v's, to one that has none.
+hand_over(v: *Vat, on: *Vat) {
     j = v.waiting[0] as *Job
     v.waiting = without(v.waiting, j)
-    v.running = j
+    on.running = j
+    j.on = on
+    if v.is_pool { j.env = on.env }
     // nobody is at work there, so it can have its own copy
     if j.form != null {
         mine = j.form
-        c, _none = schaeme.copy_to(v.turn.heap, v.env, mine, false)
+        c, _none = schaeme.copy_to(on.turn.heap, on.env, mine, has_worklet(mine))
         j.form = c
         schaeme.let_go(v.above, mine)
     }
-    if v.by_hand {
-        hand = v.hand
+    if on.by_hand {
+        hand = on.hand
         call(hand, || { whole(j) }, || { finished(j) })
     } else {
-        v.who ! Run { job: j as ptr }
+        on.who ! Run { job: j as ptr }
     }
+}
+has_worklet(v: *Val) -> bool {
+    at = v
+    while at.kind == schaeme.PAIR {
+        if has_worklet(at.head) { return true }
+        at = at.tail
+    }
+    return is_worklet(at)
 }
 
 // ---- on the vat's side: its actor, or the hand
 
 begin_job(job: ptr) {
     j = job as *Job
-    me = j.vat.turn
+    me = j.on.turn
     if j.form != null { schaeme.begin_form(me, j.env, j.form) } else {
         schaeme.begin_text(me, j.env, j.text) }
 }
@@ -238,7 +348,7 @@ begin_job(job: ptr) {
 // A slice of the job; whether there is more of it.
 slice_more(job: @keep ptr, kill: ptr) -> bool {
     j = job as *Job
-    me = j.vat.turn
+    me = j.on.turn
     if kill == job {
         schaeme.abandon(me)
         _f = schaeme.fail(me, "stopped")
@@ -260,7 +370,7 @@ give_up_waiting(me: *Turn) {
 
 // All of a job at once.
 whole(j: *Job) {
-    me = j.vat.turn
+    me = j.on.turn
     begin_job(j as ptr)
     state = schaeme.MORE
     // (a hand is on the thread that kills)
@@ -271,7 +381,7 @@ whole(j: *Job) {
 }
 
 end_job(j: *Job) {
-    me = j.vat.turn
+    me = j.on.turn
     r = schaeme.result_of(me)
     j.printed = r.printed
     j.error = r.error
@@ -279,7 +389,7 @@ end_job(j: *Job) {
     // (the machine keeps the value until its next form)
     j.result = r.value
     // a look into the frames of what went wrong leaves them as they are
-    if r.error != "" && j.env as ptr == j.vat.env as ptr { schaeme.keep_frames(me) }
+    if r.error != "" && j.env as ptr == j.on.env as ptr { schaeme.keep_frames(me) }
     schaeme.sweep_all(me)
 }
 
@@ -287,13 +397,15 @@ end_job(j: *Job) {
 
 finished(j: *Job) {
     v = j.vat
-    v.running = null
+    on = j.on
+    on.running = null
     if !j.killed {
         answer = j.answer
         call(answer, j)
     }
     let_kept_go(j)
-    if v.dropped { retire(v) } else { next(v) }
+    if on.dropped { retire(on) }
+    if !v.dropped { next(v) }
 }
 
 // Its actor ends, once it has no job.
@@ -305,6 +417,10 @@ retire(v: *Vat) {
 jobs_of(v: *Vat) -> ptr[] {
     out = make([]ptr, 0)
     if v.running != null && !v.running.killed { out.push(v.running as ptr) }
+    for t in v.threads {
+        r = (t as *Vat).running
+        if r != null && !r.killed { out.push(r as ptr) }
+    }
     for j in v.waiting { out.push(j) }
     return out
 }
@@ -333,13 +449,16 @@ find_job(id: int) -> *Job {
 job_kill(j: *Job) {
     if j.killed { return }
     j.killed = true
-    if j.vat.running as ptr != j as ptr {
+    at_work = j.on != null && j.on.running as ptr == j as ptr
+    if !at_work {
         if j.form != null { schaeme.let_go(j.vat.above, j.form) }
         let_kept_go(j)
     }
     j.vat.waiting = without(j.vat.waiting, j)
-    v = j.vat
-    if v.running as ptr == j as ptr && !v.by_hand { v.who ! Kill { job: j as ptr } }
+    if at_work && !j.on.by_hand {
+        on = j.on
+        on.who ! Kill { job: j as ptr }
+    }
 }
 
 without(jobs: ptr[], j: *Job) -> ptr[] {

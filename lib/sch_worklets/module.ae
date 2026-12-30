@@ -1,0 +1,148 @@
+// sch_worklets: what a worklet may name. It runs on any thread of the pool, so
+// it has Scheme, the other worklets and what it is handed, and no more: one that
+// names anything else is refused when it is defined, and so is one that sets a
+// name that is not its own, which threads would set at once. From (schevana core
+// processes), which asks Chez's expander what a form refers to. Here a name is
+// the form's own if any form in it binds one so called.
+
+exports (out_of_reach)
+
+import std.string
+import sch_core (*)
+import schaeme (*)
+
+struct Names { own: string[], used: string[], set: string[] }
+
+// Why the form, a lambda, is no worklet for the environment they live in; or "".
+// called is its own name, or "".
+out_of_reach(me: *Turn, form: *Val, worklets: *Env, called: string) -> string {
+    n = Names { own: make([]string, 0), used: make([]string, 0), set: make([]string, 0) }
+    if called != "" { n.own.push(called) }
+    walk(&n, form)
+    words = own_words()
+    for s in n.set { if !has_text(s, n.own) || s == called { return "a worklet sets no top-level name: ${s}" } }
+    for s in n.used {
+        if has_text(s, n.own) || has_text(s, words) || lookup(me, worklets, s) != null { continue }
+        return "${s} is out of a worklet's reach"
+    }
+    return ""
+}
+
+own(n: *Names, v: *Val) { if is_symbol(v) && !has_text(v.text, n.own) { n.own.push(v.text) } }
+// The names in (a b . c), or in c alone.
+formals(n: *Names, v: *Val) {
+    at = v
+    while is_pair(at) {
+        own(n, at.head)
+        at = at.tail
+    }
+    own(n, at)
+}
+all_of(n: *Names, v: *Val) {
+    at = v
+    while is_pair(at) {
+        all_of(n, at.head)
+        at = at.tail
+    }
+    own(n, at)
+}
+each(n: *Names, v: *Val) {
+    at = v
+    while is_pair(at) {
+        walk(n, at.head)
+        at = at.tail
+    }
+}
+part(v: *Val, i: int) -> *Val {
+    at = v
+    for (k = 0; k < i; k++) { if is_pair(at) { at = at.tail } }
+    return if is_pair(at) { at.head } else { v.tail }
+}
+
+walk(n: *Names, v: *Val) {
+    if is_symbol(v) {
+        n.used.push(v.text)
+        return
+    }
+    if !is_pair(v) { return }
+    if !is_symbol(v.head) {
+        each(n, v)
+        return
+    }
+    match v.head.text {
+        "quote" -> { }
+        "quasiquote" -> { unquoted(n, v.tail) }
+        "set!" -> {
+            if is_symbol(part(v, 1)) { n.set.push(part(v, 1).text) }
+            each(n, v.tail)
+        }
+        "lambda" -> {
+            formals(n, part(v, 1))
+            each(n, rest_of(v, 2))
+        }
+        "define" -> {
+            formals(n, part(v, 1))
+            each(n, rest_of(v, 2))
+        }
+        "define-values" -> {
+            formals(n, part(v, 1))
+            each(n, rest_of(v, 2))
+        }
+        "case-lambda" -> {
+            for c in items(v.tail) {
+                if !is_pair(c as *Val) { continue }
+                formals(n, (c as *Val).head)
+                each(n, (c as *Val).tail)
+            }
+        }
+        "case" -> {
+            walk(n, part(v, 1))
+            // (a clause's first is data)
+            for c in items(rest_of(v, 2)) { if is_pair(c as *Val) { each(n, (c as *Val).tail) } }
+        }
+        "guard" -> {
+            own(n, if is_pair(part(v, 1)) { part(v, 1).head } else { part(v, 1) })
+            if is_pair(part(v, 1)) { for c in items(part(v, 1).tail) { each(n, c as *Val) } }
+            each(n, rest_of(v, 2))
+        }
+        "define-record-type" -> { all_of(n, v.tail) }
+        // (what its rules put in is seen where it is used, once that is run)
+        "define-syntax" -> { all_of(n, v.tail) }
+        "let-syntax" -> {
+            all_of(n, part(v, 1))
+            each(n, rest_of(v, 2))
+        }
+        "letrec-syntax" -> {
+            all_of(n, part(v, 1))
+            each(n, rest_of(v, 2))
+        }
+        _ -> {
+            if has_text(v.head.text, ["let", "let*", "letrec", "letrec*", "do", "let-values", "let*-values"]) {
+                named = is_symbol(part(v, 1))
+                if named { own(n, part(v, 1)) }
+                k = if named { 2 } else { 1 }
+                for b in items(part(v, k)) {
+                    if !is_pair(b as *Val) { continue }
+                    formals(n, (b as *Val).head)
+                    each(n, (b as *Val).tail)
+                }
+                if v.head.text == "do" { for c in items(rest_of(v, 2)) { walk(n, c as *Val) } } else { each(n, rest_of(v, k + 1)) }
+            } else { each(n, v) }
+        }
+    }
+}
+rest_of(v: *Val, k: int) -> *Val {
+    at = v
+    for (i = 0; i < k; i++) { if is_pair(at) { at = at.tail } }
+    return at
+}
+// Of a quasiquote, only what is unquoted.
+unquoted(n: *Names, v: *Val) {
+    if !is_pair(v) { return }
+    if is_symbol(v.head) && (v.head.text == "unquote" || v.head.text == "unquote-splicing") {
+        each(n, v.tail)
+        return
+    }
+    unquoted(n, v.head)
+    unquoted(n, v.tail)
+}

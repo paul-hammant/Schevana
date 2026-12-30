@@ -256,6 +256,10 @@ processes(me: *Turn, e: *Env) {
 // The environment the next REPL opens in, when one is chosen for it.
 var next_env: ptr = null
 open_repl_in(e: *Env) {
+    if e.kind == "worklets" {
+        note(shell(), "No REPL in /worklets: the pool's threads run there, worklets only", "yellow")
+        return
+    }
     next_env = e as ptr
     _p = launch(shell(), "repl")
 }

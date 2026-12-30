@@ -26,7 +26,7 @@ APPS = [
     ("monitor", "Monitor", "Charts and a profiler of the desktop's own frames",
      ["charts"], ["profile", "proc", "stalls", "desktop"], "schevana/apps/monitor.sls"),
     ("environments", "Environments", "Sandboxes, namespaces and threads of that Scheme, in a tree",
-     [], ["env", "envs", "vat", "desktop"], "schevana/apps/envs.sls"),
+     [], ["env", "envs", "vat", "worklets", "desktop"], "schevana/apps/envs.sls"),
     ("pipeline", "Pipeline", "The screen's records by who drew them: played back, asked of a point, costed",
      [], ["records", "desktop"], "schevana/apps/pipeline.sls"),
     ("debug_repl", "Debug REPL", "A socket for programs outside; what was running when a form failed, and a form among its variables",

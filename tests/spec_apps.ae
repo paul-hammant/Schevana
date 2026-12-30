@@ -369,6 +369,24 @@ main() {
             settle()
             spec.assert_true(shown("1 name"), "but what it is given")
         }
+        spec.it("shows the pool that runs worklets, and has as many threads as it is told") callback {
+            press("F1")
+            settle()
+            for k in ["r", "e", "p", "l"] { press(k) }
+            press("Return")
+            settle()
+            run_form("(define-worklet (sum n) (let loop ([i 0] [s 0]) (if (< i n) (loop (+ i 1) (+ s i)) s)))")
+            run_form("(proc-wait 'sums (lambda (done) (vat-send! (vat-pool) sum '(100000) done)))")
+            sleep(600)
+            spec.assert_contains(said(), "4999950000", "a job's answer")
+            run_form("(vat-pool-size-set! 3) (repl \"/worklets\")")
+            settle()
+            spec.assert_true(named_like("No REPL in /worklets") != 0, "nobody types there")
+            run_form("(vat-pool-size)")
+            spec.assert_contains(said(), "3", "and it has three threads")
+            press("ctrl%2Bshift%2Bw")
+            settle()
+        }
         spec.it("is as high as its window") callback {
             settle()
             hold = named("Content of Environments")

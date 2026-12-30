@@ -64,7 +64,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_schaeme` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts, and stops an endless form, in the world and on a thread. What isn't there: macros, libraries, and redefining the running system.
+1,160 random edits and the completions' ranking are held to Schevana's. The Scheme's answers in `spec_schaeme` are Chez's. The desktop spec types, runs, completes, undoes, copies and pastes, in Spine and in the bitmap fonts, and stops an endless form, in the world and on a thread. What isn't there: libraries, `syntax-case`, and redefining the running system.
 
 ## The pictures
 

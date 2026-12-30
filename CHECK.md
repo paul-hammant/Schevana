@@ -75,11 +75,11 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   live redefinition of the system. Its environments are of Schevana's kinds: a
   sandbox, a private and a pure namespace have Scheme and what is shared with
   them, and none changes what it was given. What is shared with a thread's
-  environment is a copy of what it is then, where another's is live. `vat-send!`
-  calls a procedure of the vat's by its name: there are no worklets, and no pool
-  of threads to set the size of. The Debug REPL has Schevana's socket for
-  programs outside, and besides it shows what went wrong last, and evaluates
-  among the variables of any procedure that was running.
+  environment is a copy of what it is then, where another's is live. A worklet
+  is seen to be one by the names in its form, where Schevana asks Chez's
+  expander, and may print, which goes nowhere. The Debug REPL has Schevana's
+  socket for programs outside, and besides it shows what went wrong last, and
+  evaluates among the variables of any procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
   between frames. `schaeme` evaluates with a machine that keeps its own stack,
   so a process is no thread: it is stopped between any two steps. A thread's

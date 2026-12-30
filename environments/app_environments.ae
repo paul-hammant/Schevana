@@ -110,18 +110,22 @@ build(l: *Look) {
     l.tabs = make([]Widget, 0)
     root = l.env.parent == null
     kinds = sch_envs.kinds_for(l.env)
+    // (the pool's threads run there, and nobody types)
+    pooled = l.env.kind == "worklets"
     panel(body(l.pane)) {
         hstack(6) {
             name = field("The fork's name", "plain") callback |s: string| { l.name = s }
             field_width(name, 150)
             fork = press("Fork…") callback { fork_menu(l) }
             turn_off(fork, kinds == "")
-            press("REPL") callback { sch_world.open_repl_in(l.env) }
+            typed = press("REPL") callback { sch_world.open_repl_in(l.env) }
+            turn_off(typed, pooled)
             shared = press("Share…") callback { share_menu(l) }
-            turn_off(shared, root || !l.env.sealed)
-            press("Load…") callback { load_into(l) }
+            turn_off(shared, root || !l.env.sealed || pooled)
+            loads = press("Load…") callback { load_into(l) }
+            turn_off(loads, pooled)
             gone = press("Drop…") callback { ask_drop(l) }
-            turn_off(gone, root)
+            turn_off(gone, root || pooled)
         }
         hstack(12) {
             weight(1)
@@ -136,6 +140,13 @@ build(l: *Look) {
                 faintly(forks_text(kinds))
                 if vat_of(l.env) != null {
                     hstack(6) {
+                        if pooled {
+                            faintly("Pool")
+                            stepper(pool_size(vat_of(l.env)), 1, 64, "Threads of the pool") callback |n: int| {
+                                pool_resize(vat_of(l.env), n)
+                                refresh(l)
+                            }
+                        }
                         l.jobs = faintly("")
                         spacer()
                         l.halt = press("Stop its jobs") callback {
@@ -269,7 +280,8 @@ refresh(l: *Look) {
     v = vat_of(l.env)
     if v != null {
         n = jobs_of(v).len
-        label_set(l.jobs, jobs_text(n))
+        label_set(l.jobs, if l.env.kind != "worklets" { jobs_text(n) } else if pool_running(v) == 0 {
+            "Not started: it starts with its first job" } else { "${pool_running(v)} running, ${n} jobs" })
         turn_off(l.halt, n == 0)
     }
     for (i = 0; i < l.tabs.len; i++) {

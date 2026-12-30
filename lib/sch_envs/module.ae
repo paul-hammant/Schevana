@@ -8,8 +8,11 @@
 //   (vat-send! v 'add! '(5) (lambda (n) (notify n)))
 //   (proc-wait 'tally (lambda (done) (vat-send! v 'add! '(2) done)))
 //
-// A job and what it gives are copies, and hold no procedure. A name that is
-// shared with a thread is a copy too, of what it is then: another one's is live.
+//   (define-worklet (twice x) (* 2 x))
+//   (vat-send! (vat-pool) twice '(21) (lambda (n) (notify n)))
+//
+// A job and what it gives are copies, and hold no procedure but worklets, which
+// live in /worklets and run on any thread of the pool. A name that is shared with a thread is a copy too, of what it is then: another one's is live.
 
 exports (fork, kinds_for, kind_title, kind_doc, env_words, env_of, fork_named, allows, share_name, env_by_id, file_text)
 
@@ -19,6 +22,7 @@ import sch_core (*)
 import schaeme (*)
 import sch_proc (*)
 import sch_vat (*)
+import sch_worklets (out_of_reach)
 
 // What a private namespace is shared: all that reads the world and changes
 // nothing.
@@ -51,6 +55,7 @@ kind_title(kind: string) -> string {
         "world" -> "World namespace"
         "pure" -> "Pure namespace"
         "thread" -> "Thread"
+        "worklets" -> "Worklets"
         _ -> "Sandbox"
     }
 }
@@ -62,6 +67,7 @@ kind_doc(kind: string) -> string {
         "world" -> "Scheme, and every name of the world's, those it gains later too"
         "pure" -> "Scheme, and nothing of the world's"
         "thread" -> "A sandbox with a thread of its own, which runs what is sent to it"
+        "worklets" -> "Where the worklets live (define-worklet); the pool's threads run them"
         _ -> "Scheme, and only what is shared with it"
     }
 }
@@ -154,6 +160,7 @@ asker(me: *Turn) -> int {
 // begins is called once a process was begun, and ended with each when it is
 // done.
 env_words(me: *Turn, top: @keep *Env, begins: @keep fn, ended: @keep fn) {
+    worklet_words(me, top)
     give(me, top, "env-root", 0, 0) callback |me: *Turn, _a: ptr[]| { return env_val(me, top) }
     give(me, top, "env-find", 1, 1) callback |me: *Turn, a: ptr[]| {
         e = env_at(top, display_val(at(a, 0)))
@@ -186,12 +193,14 @@ env_words(me: *Turn, top: @keep *Env, begins: @keep fn, ended: @keep fn) {
         e = env_of(me, top, at(a, 0), "env-drop!")
         if e == null { return null as *Val }
         if e.parent == null { return fail(me, "env-drop!: / stays") }
+        if e.kind == "worklets" { return fail(me, "env-drop!: /worklets is not dropped: the worklets live there") }
         vat_drop_env(e)
         return nothing(me)
     }
     give(me, top, "env-eval", 2, 2) callback |me: *Turn, a: ptr[]| {
         e = env_of(me, top, at(a, 0), "env-eval")
         if e == null { return null as *Val }
+        if e.kind == "worklets" { return fail(me, "env-eval: /worklets holds worklets only: define-worklet puts them there") }
         if vat_of(e) != null { return fail(me, "env-eval: ${env_path(e)} is its thread's: vat-eval! sends it a form") }
         return later(me, at(a, 1), e)
     }
@@ -221,7 +230,9 @@ env_words(me: *Turn, top: @keep *Env, begins: @keep fn, ended: @keep fn) {
     }
     give(me, top, "vat-send!", 4, 5) callback |me: *Turn, a: ptr[]| {
         name = at(a, 1)
-        if name.kind != SYMBOL { return fail(me, "vat-send!: ${show_val(name)} is not the name of a procedure of the vat's") }
+        if name.kind != SYMBOL && !is_worklet(name) {
+            return fail(me, "vat-send!: ${show_val(name)} is neither a worklet nor the name of a procedure of the vat's")
+        }
         form = make([]ptr, 0)
         form.push(name as ptr)
         for v in items(at(a, 2)) { form.push(quoted(me, v as *Val) as ptr) }
@@ -245,6 +256,41 @@ env_words(me: *Turn, top: @keep *Env, begins: @keep fn, ended: @keep fn) {
         return proc_wait(me, at(a, 1), "proc-wait")
     }
 }
+
+// How many threads the pool has, unless it is told otherwise.
+const POOL: int = 4
+
+worklet_words(me: *Turn, top: @keep *Env) {
+    live = nest(me, top, "worklets", true)
+    live.kind = "worklets"
+    pool = vat_pool(me, live, POOL)
+    give(me, top, "vat-pool", 0, 0) callback |me: *Turn, _a: ptr[]| { return vat_val(me, pool) }
+    give(me, top, "vat-pool-size", 0, 0) callback |me: *Turn, _a: ptr[]| { return whole(me, pool_size(pool)) }
+    give(me, top, "vat-pool-size-set!", 1, 1) callback |me: *Turn, a: ptr[]| {
+        n = at(a, 0)
+        if n.kind != NUMBER || !n.exact || n.number < 1.0 || n.number > 64.0 || n.number != (n.number as int) as float {
+            return fail(me, "vat-pool-size-set!: the pool needs a thread or more, up to 64, not ${show_val(n)}")
+        }
+        pool_resize(pool, n.number as int)
+        return nothing(me)
+    }
+    give(me, top, "worklet?", 1, 1) callback |me: *Turn, a: ptr[]| { return boolean(me, is_worklet(at(a, 0))) }
+    // the lambda, as it is where worklets live, once it was seen to be one
+    give(me, top, "%worklet-of", 2, 2) callback |me: *Turn, a: ptr[]| {
+        name = if at(a, 0).kind == SYMBOL { at(a, 0).text } else { "" }
+        why = out_of_reach(me, at(a, 1), live, name)
+        return if why != "" { fail(me, "${if name == "" { "worklet" } else { name }}: ${why}") } else { later(me, at(a, 1), live) }
+    }
+    give(me, top, "%worklet-is", 2, 2) callback |me: *Turn, a: ptr[]| {
+        name = at(a, 0)
+        worklet_is(pool, if name.kind == SYMBOL { name.text } else { "" }, at(a, 1))
+        if name.kind == SYMBOL { at(a, 1).text = name.text }
+        return at(a, 1)
+    }
+    r = eval_text(me, top, WORKLET_FORMS)
+    if r.error != "" { println("sch_envs: ${r.error}") }
+}
+const WORKLET_FORMS: string = "(define-syntax worklet (syntax-rules () [(_ formals body ...) (%worklet-is #f (%worklet-of #f '(lambda formals body ...)))])) (define-syntax define-worklet (syntax-rules () [(_ (name . formals) body ...) (define name (%worklet-is 'name (%worklet-of 'name '(lambda formals body ...))))]))"
 
 quoted(me: *Turn, v: *Val) -> *Val { return cons(me, sym(me, "quote"), cons(me, v, nil(me))) }
 

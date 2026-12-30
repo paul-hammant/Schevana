@@ -1,6 +1,6 @@
 # Environments
 
-The tree of the REPLs' environments: what each one is, the names it was given and its own. A child is forked here, shared more names, given a REPL, loaded a file of Scheme or dropped. A thread's says how many jobs it has, and can be told to stop them.
+The tree of the REPLs' environments: what each one is, the names it was given and its own. A child is forked here, shared more names, given a REPL, loaded a file of Scheme or dropped. A thread's says how many jobs it has, and can be told to stop them. In `/worklets` live the procedures that `define-worklet` makes, which any thread of a pool runs: `(vat-send! (vat-pool) f '(1 2) show)`; how many threads it has is set here.
 
 The original is [schevana/apps/envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/ENVIRONMENTS.md)).
 
@@ -12,8 +12,8 @@ The original is [schevana/apps/envs.sls](https://github.com/paul-hammant/Schevan
 |---|---|
 | Original | `schevana/apps/envs.sls` |
 | Port | [`app_environments.ae`](app_environments.ae), by hand; the environments are [`schaeme`](../lib/schaeme/module.ae)'s |
-| Stands on | `schaeme`, `sch_vat`, `sch_world`, `sch_table`, `sch_menu`, `sch_dialog` |
-| Checked by | unit `spec_env`, `spec_envs`, `spec_vat`; desktop |
+| Stands on | `schaeme`, `sch_vat`, `sch_worklets`, `sch_world`, `sch_table`, `sch_menu`, `sch_dialog` |
+| Checked by | unit `spec_env`, `spec_envs`, `spec_vat`, `spec_worklets`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -76,7 +76,7 @@ Building makes no checks, so this is the fast way too.
 
 ## How it is checked
 
-`spec_env` tries to get out of a sandbox: by a name, from inside a procedure, through a fork of its own, by setting what it was given. The desktop spec forks, shares and drops. `spec_vat` holds a thread's jobs to their order, their answers and being killed, most of it with a double in place of the thread. `spec_envs` says the forms of Schevana's guide to real threads: `env-fork`, `vat-eval!`, `vat-send!`, `proc-wait`. What is shared with a thread's is a copy, and a name is shared under itself.
+`spec_env` tries to get out of a sandbox: by a name, from inside a procedure, through a fork of its own, by setting what it was given. The desktop spec forks, shares and drops. `spec_vat` holds a thread's jobs to their order, their answers and being killed, most of it with a double in place of the thread. `spec_envs` says the forms of Schevana's guide to real threads: `env-fork`, `vat-eval!`, `vat-send!`, `proc-wait`. `spec_worklets` has a pool's threads do jobs side by side, and refuses a worklet that names anything of the world's. What is shared with a thread's is a copy, and a name is shared under itself.
 
 ## The picture
 

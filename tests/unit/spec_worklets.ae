@@ -1,0 +1,132 @@
+// spec_worklets: what a worklet may name, and that a pool of threads runs them.
+import std.heap
+import std.os
+import std.spec
+import std.string
+import std.worker
+import turns (*)
+import schaeme
+import schaeme (Env)
+import sch_envs (*)
+import sch_proc (*)
+import sch_vat (*)
+import sch_worklets (*)
+
+struct Told { says: string }
+
+world() -> *Env {
+    use(schaeme.new_turn())
+    cur().heap.keeps = true
+    top = schaeme.new_env(cur(), "/", null)
+    schaeme.builtins(cur(), top)
+    env_words(cur(), top, || { nothing_more() }, |_p: *Proc| { nothing_more() })
+    return top
+}
+nothing_more() { }
+
+// What a form gives, with every job that it began done.
+says(top: *Env, text: string) -> string {
+    o = heap.new(Told)
+    o.says = ""
+    _p = proc_text(cur(), top, "a form", text, 1) callback |p: *Proc| { o.says = "${p.value}${p.error}" }
+    pool = vat_of(schaeme.child_named(top, "worklets"))
+    began = os.now_monotonic_ms()
+    while (procs().len > 0 || jobs_of(pool).len > 0) && os.now_monotonic_ms() - began < 10000 {
+        run_procs(5)
+        _n = worker.drain(0)
+        sleep(1)
+    }
+    return o.says
+}
+// Why a lambda is no worklet.
+why(top: *Env, text: string) -> string {
+    form = schaeme.eval_text(cur(), top, "'${text}").value
+    return out_of_reach(cur(), form, schaeme.child_named(top, "worklets"), "")
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a worklet's reach") {
+        spec.it("is Scheme, what it is handed, and names of its own") callback {
+            top = world()
+            for text in ["(lambda (x y) (+ x (car y)))", "(lambda args (apply + args))", "(lambda (a . b) (cons a b))",
+                "(lambda (x) (let loop ([i 0] [s 0]) (if (< i x) (loop (+ i 1) (+ s i)) s)))",
+                "(lambda (x) (define (f n) (* n x)) (define y 2) (set! y 3) (f y))",
+                "(lambda (x) (do ([i 0 (+ i 1)]) ((= i x) i) (vector-set! (vector 1) 0 i)))",
+                "(lambda (x) (let-values ([(q r) (div-and-mod x 2)]) (guard (e [(symbol? e) e]) (raise q))))",
+                "(lambda (x) (case x [(windows notify) 'data] [else `(windows ,x)]))",
+                "(lambda (x) ((case-lambda [(a) a] [(a b) b]) x))"] {
+                spec.assert_str_eq(why(top, text), "", text)
+            }
+        }
+        spec.it("isn't the world, nor what it might set") callback {
+            top = world()
+            _d = schaeme.eval_text(cur(), top, "(define mine 1)")
+            spec.assert_str_eq(why(top, "(lambda (x) (+ x mine))"), "mine is out of a worklet's reach", "a name of the world's")
+            spec.assert_str_eq(why(top, "(lambda (x) `(a ,(env-root)))"), "env-root is out of a worklet's reach", "within a quasiquote too")
+            spec.assert_str_eq(why(top, "(lambda (x) (set! car x))"), "a worklet sets no top-level name: car", "nor Scheme's")
+        }
+    }
+    spec.describe(fw, "define-worklet") {
+        spec.it("gives a procedure that may be called here as well") callback {
+            top = world()
+            spec.assert_str_eq(says(top, "(define-worklet (twice x) (* 2 x)) (list (twice 21) (worklet? twice) (worklet? car) twice)"),
+                "(42 #t #f #<procedure twice>)", "as any is")
+            spec.assert_str_eq(says(top, "((worklet (x) (+ x 1)) 1)"), "2", "one without a name")
+            spec.assert_str_eq(says(top, "(define y 1) (define-worklet (f) y)"), "f: y is out of a worklet's reach", "or says why not")
+        }
+        spec.it("lets one call itself, and those before it") callback {
+            top = world()
+            spec.assert_str_eq(says(top, "(define-worklet (fact n) (if (= n 0) 1 (* n (fact (- n 1))))) (define-worklet (two n) (list (fact n) n)) (two 5)"), "(120 5)", "here")
+            spec.assert_str_eq(says(top, "(proc-wait 'x (lambda (done) (vat-send! (vat-pool) two '(6) done)))"), "(720 6)", "and on the pool")
+        }
+    }
+    spec.describe(fw, "the pool") {
+        spec.it("runs jobs side by side, on as many threads as it has") callback {
+            top = world()
+            pool = vat_of(schaeme.child_named(top, "worklets"))
+            spec.assert_eq(pool_running(pool), 0, "none until there is a job")
+            spec.assert_str_eq(says(top, "(define got '()) (define-worklet (sum n) (let loop ([i 0] [s 0]) (if (< i n) (loop (+ i 1) (+ s i)) s))) (for-each (lambda (n) (vat-send! (vat-pool) sum (list n) (lambda (s) (set! got (cons s got))))) '(1000 2000 3000 4000 5000 6000)) 'sent"), "sent", "six")
+            spec.assert_str_eq(says(top, "(sort < got)"), "(499500 1999000 4498500 7998000 12497500 17997000)", "each has its answer")
+            spec.assert_eq(pool_running(pool), 4, "of four threads")
+        }
+        spec.it("has what was defined since, and what replaced it") callback {
+            top = world()
+            _1 = says(top, "(define-worklet (f) 'old) (proc-wait 'x (lambda (d) (vat-send! (vat-pool) f '() d)))")
+            _2 = says(top, "(define-worklet (g) (list 'g (f)))")
+            spec.assert_str_eq(says(top, "(proc-wait 'x (lambda (d) (vat-send! (vat-pool) g '() d)))"), "(g old)", "the later one, which calls the first")
+            _3 = says(top, "(define-worklet (f) 'new)")
+            spec.assert_str_eq(says(top, "(proc-wait 'x (lambda (d) (vat-send! (vat-pool) g '() d)))"), "(g new)", "as it is now")
+        }
+        spec.it("may be made larger and smaller") callback {
+            top = world()
+            pool = vat_of(schaeme.child_named(top, "worklets"))
+            spec.assert_str_eq(says(top, "(vat-pool-size-set! 2) (define-worklet (id x) x) (for-each (lambda (n) (vat-send! (vat-pool) id (list n) #f)) (iota 9)) (vat-pool-size)"), "2", "two")
+            spec.assert_eq(pool_running(pool), 2, "and no more than that")
+            _1 = says(top, "(vat-pool-size-set! 1)")
+            spec.assert_eq(pool_running(pool), 1, "one ends")
+            spec.assert_contains(says(top, "(vat-pool-size-set! 0)"), "a thread or more", "never none")
+        }
+        spec.it("takes nothing else, and a vat takes a worklet too") callback {
+            top = world()
+            _d = says(top, "(define-worklet (add a b) (+ a b))")
+            spec.assert_contains(says(top, "(vat-send! (vat-pool) 'add '(1 2) #f)"), "the pool runs worklets only", "no name")
+            spec.assert_contains(says(top, "(vat-eval! (vat-pool) '(+ 1 2) #f)"), "the pool runs worklets only", "no form")
+            spec.assert_contains(says(top, "(vat-send! (vat-pool) add (list 1 car) #f)"), "no procedure in it but worklets", "no procedure among what it is handed")
+            spec.assert_str_eq(says(top, "(define v (vat-of (env-fork (env-root) 'thread 'name 't))) (proc-wait 'x (lambda (d) (vat-send! v add '(1 2) d)))"), "3", "a thread's own vat")
+            spec.assert_contains(says(top, "(env-drop! (env-find \"/worklets\"))"), "the worklets live there", "and it stays")
+        }
+        spec.it("says what went wrong in one, and stops one that is killed") callback {
+            top = world()
+            spec.assert_str_eq(says(top, "(define-worklet (bad) (car 5)) (proc-wait 'x (lambda (d) (vat-send! (vat-pool) bad '() d d)))"), "\"car: 5 is not a pair\"", "to who asked")
+            pool = vat_of(schaeme.child_named(top, "worklets"))
+            _p = proc_text(cur(), top, "a form", "(define-worklet (on-and-on) (on-and-on)) (define j (vat-send! (vat-pool) on-and-on '() #f))", 1) callback |_q: *Proc| { nothing_more() }
+            run_procs(50)
+            spec.assert_eq(jobs_of(pool).len, 1, "one that never ends")
+            job_kill(jobs_of(pool)[0] as *Job)
+            spec.assert_eq(jobs_of(pool).len, 0, "is gone")
+            spec.assert_str_eq(says(top, "(define-worklet (ok) 'ok) (proc-wait 'x (lambda (d) (vat-send! (vat-pool) ok '() d)))"), "ok", "and its thread is of use again")
+        }
+    }
+    return spec.run_summary(fw)
+}
