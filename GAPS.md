@@ -8,7 +8,23 @@ is taken out: the history of this file has it.
 ## Aether: missing
 
 - **A read through a null pointer is no panic**, so `try` doesn't see it: it ends
-  the program by SIGSEGV. A window here that does so takes the desktop with it.
+  the program by SIGSEGV. `AETHER_CATCH_SIGNALS=1` makes it one in an actor's
+  step alone. `sch_guard` has a handler of its own ([fault.c](lib/sch_guard/fault.c)),
+  for the program's own code on Linux on x86-64.
+
+- **Calls that go too deep are no panic either**, and one that is last in its
+  function isn't seen at all: the C compiler makes it a loop, in which
+  `--preempt` has put nothing, so that it goes round for good. `sch_guard`
+  builds with `-fno-optimize-sibling-calls`, and with GCC's `-fsplit-stack`, for
+  which it has a `__morestack` that panics.
+
+- **Inside of a `try`, what owns something takes longer to call the deeper it
+  is.** `journal_at` (aether_unwind.c) looks through all that is held for the
+  pointer that it notes, each time: calls 2 MB deep that hold a few strings each
+  took 2.6 s, and half as deep 0.2.
+
+- **A `try` within 32 others ends the program**, by "nesting exceeded 32,
+  aborting", which no `try` sees, where a panic would do.
 
 - **A quote doesn't take a cast.** `x as float` in one is E0800, "can't be
   quoted", and its guide says so: the tree has no node for it. A shader written

@@ -7,7 +7,7 @@ import sch_kit (*)
 import sch_ears
 import sch_label (*)
 
-struct Tally { n: int, bad: bool, pane: *Pane }
+struct Tally { n: int, bad: bool, pane: *Pane, next: *Tally }
 
 var opened: int = 0
 
@@ -21,6 +21,13 @@ round_and_round(n: int) -> int {
     x = n
     while x >= 0 { x = (x * 7 + 1) % 1000003 }
     return x
+}
+
+// One that never comes back, with something to free in each.
+deeper(n: int) -> int {
+    xs = make([]int, 0)
+    for (i = 0; i < 9; i++) { xs.push(n + i) }
+    return xs[3] + deeper(n + 1)
 }
 
 main() {
@@ -93,6 +100,24 @@ main() {
                 }
                 on_keys() callback |k: string| {
                     if k == "l" { t.n = round_and_round(1) }
+                    t.bad = k == "d"
+                    repaint(p)
+                }
+            }
+        }
+        app("Falls", 300, 200) callback |p: *Pane| {
+            t = heap.new(Tally)
+            content(p) {
+                surface() callback |w: float, h: float| {
+                    fill_box(0.0, 0.0, w, h, ink("bg-2"))
+                    if t.bad {
+                        t.bad = false
+                        t.n = deeper(1)
+                    }
+                }
+                on_keys() callback |k: string| {
+                    if k == "f" { t.n = deeper(1) }
+                    if k == "n" { t.n = t.next.n }
                     t.bad = k == "d"
                     repaint(p)
                 }

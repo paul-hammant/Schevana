@@ -1,8 +1,8 @@
 // sch_guard: runs a window's code so that a failure in it is that window's and
 // not the program's, as Schevana's safe-call does. What fails is a panic: a bad
 // index, `x!` of none, a call through an empty closure, a panic of its own, or a
-// loop that never ends. (A read through a null pointer is no panic, and ends the
-// program still; and so does a call of itself without end.)
+// loop that never ends. A read through a null pointer and a call of itself without
+// end are none to Aether, and are made ones here (fault.c), on Linux on x86-64.
 //
 // A loop says every 10,000 times around that it goes on (tools/loops.sh has the
 // compiler write that), and one of a window's code that has had the processor
@@ -16,8 +16,21 @@ exports (run_as, running, when_wrong, is_stopped, start_again, quietly, time_lim
 import std.string
 import sch_core (lmax)
 
-@cflags("-Dsched_yield=loop_goes_on")
+// (A call of itself that comes last would be made a loop by the C compiler, which
+// uses no stack to run out of, and says nothing as it goes around.)
+@cflags("-Dsched_yield=loop_goes_on -fno-optimize-sibling-calls")
+when target.platform == "linux" && target.arch == "x86_64" {
+    // each function looks at how deep it is as it begins: see fault.c
+    @cflags("-fsplit-stack")
+}
 @source("thread_time.c")
+@source("fault.c")
+extern sch_guard_opens() -> int
+extern sch_guard_closes(were: int)
+@c_callback("sch_fell") fell(kind: int) {
+    panic(if kind == 1 { "used a null pointer" } else { "ran out of stack (does it call itself without end?)" })
+}
+
 // The time that this thread has had the processor, in ms: what waits, for a
 // slow disk or while the machine is busy, isn't what never ends.
 extern sch_thread_ms() -> long
@@ -71,10 +84,19 @@ quietly(does: fn) {
     quiet = quiet - 1
 }
 
+// How many may be one inside of another: a handler that has itself called has no
+// end either, and Aether ends the program at 32.
+const DEEPEST: int = 20
+
 // Runs does() as who's, unless who has failed: whether it ran to its end.
 run_as(who: @keep ptr, kind: string, does: fn) -> bool {
     if quiet > 0 { return false }
     if who != null && is_stopped(who) { return false }
+    were = sch_guard_opens()
+    if were >= DEEPEST {
+        sch_guard_closes(were)
+        panic("handlers within handlers (does one call itself?)")
+    }
     was = now_running
     now_running = who
     // (what runs inside of another's code takes none of its time)
@@ -91,6 +113,7 @@ run_as(who: @keep ptr, kind: string, does: fn) -> bool {
         failed = true
         why = string.copy(reason)
     }
+    sch_guard_closes(were)
     now_running = was
     until = 0
     if left != 0 { until = sch_thread_ms() + left }

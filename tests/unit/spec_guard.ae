@@ -1,10 +1,26 @@
 // spec_guard: a window's code that fails, and what goes on.
 import std.os
 import std.spec
+import std.string
 import std.heap
 import sch_guard (*)
 
-struct Log { ones: bool, says: string, runs: int }
+struct Log { ones: bool, says: string, runs: int, next: *Log, said: string }
+
+// Three that never end: one that has more to do once it is back, one that has
+// not, which might be a loop, and one that holds on to a few things.
+deeper(n: int) -> int { return 1 + deeper(n + 1) }
+round_again(n: int) -> int { return round_again((n * 7 + 1) % 1000003) }
+wordy(n: int, s: string) -> string {
+    t = "${s}${n}"
+    u = wordy(n + 1, string.substring(t, 0, string.length(t) % 40))
+    return "${t}${u}"
+}
+down_to(n: int) -> int { return if n == 0 { 0 } else { 1 + down_to(n - 1) } }
+runs_itself(who: @keep ptr, n: int) -> int {
+    _r = run_as(who, "press", || { _n = runs_itself(who, n + 1) })
+    return n
+}
 
 round_and_round(n: int) -> int {
     x = n
@@ -85,6 +101,50 @@ main() {
             time_limit(20)
             spec.assert_true(run_as(null, "timer", || { log.runs = for_a_while(60) }), "that has no limit")
             time_limit(2000)
+        }
+    }
+    spec.describe(fw, "a call of itself that never ends") {
+        spec.it("is stopped, whatever is still to do in each") callback {
+            time_limit(5000)
+            for i in [0, 1, 2] {
+                log.says = ""
+                ran = run_as(one, "key", || {
+                    if i == 0 { log.runs = deeper(1) } else if i == 1 { log.runs = round_again(1) } else { log.said = wordy(1, "a") }
+                })
+                spec.assert_true(!ran, "it didn't get to its end: ${i}")
+                spec.assert_str_eq(log.says, "key: ran out of stack (does it call itself without end?)", "as is said")
+                start_again(one)
+            }
+        }
+        spec.it("may be stopped as often as it comes, and leaves nothing broken") callback {
+            for (k = 0; k < 40; k++) {
+                _r = run_as(one, "key", || { log.said = wordy(1, "a") })
+                start_again(one)
+            }
+            spec.assert_true(run_as(one, "key", || { log.runs = down_to(3000) }), "what goes deep and comes back is let")
+            spec.assert_eq(log.runs, 3000, "and is right")
+        }
+        spec.it("may be of handlers, one within another") callback {
+            log.says = ""
+            _r = run_as(two, "press", || { _n = runs_itself(two, 1) })
+            spec.assert_contains(log.says, "handlers within handlers", "as is said")
+            spec.assert_true(is_stopped(two), "and that window is stopped")
+            start_again(two)
+        }
+        spec.it("has no end but the stack's own outside of a guard") callback {
+            spec.assert_eq(down_to(30000), 30000, "deeper than a window's code may go")
+        }
+    }
+    spec.describe(fw, "a null pointer") {
+        spec.it("is a failure where it is read through, and where it is written to") callback {
+            log.next = null
+            for i in [0, 1] {
+                log.says = ""
+                ran = run_as(one, "draw", || { if i == 0 { log.runs = log.next.runs } else { log.next.runs = 1 } })
+                spec.assert_true(!ran, "it didn't get to its end: ${i}")
+                spec.assert_str_eq(log.says, "draw: used a null pointer", "as is said")
+                start_again(one)
+            }
         }
     }
     spec.describe(fw, "a window's code, as the window is taken away") {
