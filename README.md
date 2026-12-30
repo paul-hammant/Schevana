@@ -4,9 +4,9 @@ A desktop in one window, its eighteen apps and its seventeen looks, in
 [Aether](https://github.com/aether-lang-dev/aether) on
 [aether-ui](https://github.com/aether-lang-dev/aether-ui): windows that overlap,
 each with its title turned up its left side like a book's spine; two bars, a
-launcher, and a REPL that acts on it all. About half was written by a program
-that reads the original's Scheme, and what the two compute and draw is compared
-line by line.
+launcher, and a REPL that acts on it all. Two fifths of it was written by a
+program that reads the original's Scheme, and what the two compute and draw is
+compared line by line.
 
 ![Four apps on the desktop: Rings, Tasks, the REPL and Life](desktop.png)
 
@@ -24,7 +24,7 @@ Pavel Uvarov, in Chez Scheme.
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
 | [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 37 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
-| [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 5,999 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
+| [REPL](repl/) | 2 | Schaeme, a Scheme in Aether; a text editor drawn in bitmap fonts, completion | 7,171 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 29 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
 | [Environments](environments/) | 1 | Sandboxes, namespaces and threads of that Scheme, in a tree | 52 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls) |
@@ -163,7 +163,7 @@ build/schevana --app Tasks
 |---|---|
 | [`schevana.ae`](schevana.ae) | the program: which apps there are, and what opens first |
 | `tasks/`, `repl/`, `rings/` and the rest | an app each: its window, what was translated for it, its page and its pictures |
-| [`lib/`](lib/) | what they stand on: the desktop, the window manager, the kit, the styles, a small Scheme ([what is in it](TRANSLATOR.md#what-is-written-by-hand)) |
+| [`lib/`](lib/) | what they stand on: the desktop, the window manager, the kit, the styles, and [Schaeme](lib/schaeme/README.md), the REPL's Scheme ([what is in it](TRANSLATOR.md#what-is-written-by-hand)) |
 | [`tools/`](tools/) | the translator, Schevana's own tree, the pictures and these pages' checks |
 | [`tests/`](tests/) | the oracle, the unit specs and the desktop's |
 | [`tools/deps.sh`](tools/deps.sh) | Fetches aether-ui, ae2d and ae3d, each at a commit of its upstream |
@@ -175,11 +175,12 @@ build/schevana --app Tasks
 
 ## How a port is checked
 
-`tests/run.sh` runs four parts. The *translator* writes everything again and
+`tests/run.sh` runs five parts. The *translator* writes everything again and
 finds it the same. The *oracle* runs Schevana's own libraries in Chez Scheme and
 the ports in Aether through the same scenarios, and compares what they compute
 and draw, line by line. *Unit* specs hold what was written by hand, with no
-window. The *desktop* specs drive the real program with presses, drags and keys.
+window. The *gpu* part holds the paints on this machine's GPU to the same
+functions run on the CPU. The *desktop* specs drive the real program with presses, drags and keys.
 [CHECK.md](CHECK.md) has the details, and what none of it covers.
 
 ## Branches

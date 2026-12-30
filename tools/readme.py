@@ -19,8 +19,8 @@ THEIRS = "https://github.com/paul-hammant/Schevana/%s/upstream/"
 APPS = [
     ("tasks", "Tasks", "Board, table and tree on canvases, dialogs, a calendar; its backlog translated",
      ["boards", "cards", "tables"], ["tasks", "lanes", "month", "suggestions", "desktop"], "schevana/apps/tasks.sls"),
-    ("repl", "REPL", "A small Scheme in Aether, a text editor drawn in bitmap fonts, completion",
-     ["edit", "complete", "syntax", "floats"], ["schaeme", "rational", "r7rs", "malformed", "complete", "proc", "vat", "sweep", "undo", "desktop"], "schevana/apps/repl.sls"),
+    ("repl", "REPL", "Schaeme, a Scheme in Aether; a text editor drawn in bitmap fonts, completion",
+     ["edit", "complete", "syntax", "floats", "schaeme"], ["schaeme", "rational", "r7rs", "malformed", "complete", "proc", "vat", "sweep", "undo", "desktop"], "schevana/apps/repl.sls"),
     ("settings", "Settings", "Every style in small, a color editor; the options translated",
      ["palettes", "hues", "controls"], ["looks", "saved", "desktop"], "schevana/apps/settings.sls"),
     ("monitor", "Monitor", "Charts and a profiler of the desktop's own frames",
