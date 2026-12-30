@@ -13,7 +13,7 @@ exports (
     panel, card, heading, says, faintly, mono, press, chosen, primary, choices,
     slide, slide_shows, switch_row, switch_within, tint, ground, ink_of, entry, Slide,
     slide_set, pill, choice, choice_set, date_button, radios, banner, tip, meter, meter_set, field, field_width, field_grows,
-    field_set, check_row, field_on_enter, field_on_key, quiet, with_glyph, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes, tag_field
+    field_set, check_row, field_on_enter, field_on_text, field_text, field_box, RING, field_on_key, quiet, with_glyph, segmented, stepper, glyph_button, status_page, chips, relabel, chips_that_go, chips_in, two_panes, tag_field
 )
 
 import std.heap
@@ -565,6 +565,11 @@ paint_meter(m: *Meter) {
 // secret. The toolkit's text lies over the box, where the style has a field's
 // text; a style with bitmap fonts has a drawn text, box and all.
 struct Field {
+    heard: bool         // whether its keys are heard, for these two
+    key: fn
+    has_key: bool
+    enter: fn
+    has_enter: bool
     box: Widget
     text: *Writing
     cid: int
@@ -931,25 +936,61 @@ check_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {
     return c.face
 }
 
-// Enter in a field: cb(), after which the text is whatever cb left there.
 // cb(key, mods) hears a key before the text does, and says 1 if it took it.
 field_on_key(e: Widget, cb: @keep fn) {
-    t = field_of(e).text
+    f = field_of(e)
+    f.key = cb
+    f.has_key = true
+    hear_field(f)
+}
+// Return in a field that its keys leave alone: cb(), after which the text is
+// whatever cb left there.
+field_on_enter(e: Widget, cb: @keep fn) {
+    f = field_of(e)
+    f.enter = cb
+    f.has_enter = true
+    hear_field(f)
+}
+hear_field(f: *Field) {
+    if f.heard { return }
+    f.heard = true
     if draws_text() {
-        on_written_key(t, cb)
+        on_written_key(f.text) callback |k: string, mods: int| { return field_key(f, k, mods) }
         return
     }
-    // (the toolkit's own line of text has no such call, but the window has)
-    takes_keys(writing_widget(t)) callback |k: string, mods: int| {
-        let took: int = call(cb, k, mods)
-        if took != 0 { ui.key_claim() }
-        return took
+    // (the toolkit's own line of text has no such call, but the window has; and
+    // it keeps Return for itself, which it tells of)
+    takes_keys(writing_widget(f.text)) callback |k: string, mods: int| {
+        return if k == "return" { 0 } else { field_key(f, k, mods) }
     }
+    on_entered(f.text) callback { _k = field_key(f, "return", 0) }
+}
+field_key(f: *Field, k: string, mods: int) -> int {
+    if f.has_key {
+        let took: int = call(f.key, k, mods)
+        if took != 0 {
+            // (or the toolkit goes to the next control by an arrow or Tab)
+            ui.key_claim()
+            return 1
+        }
+    }
+    if k != "return" || !f.has_enter { return 0 }
+    call(f.enter)
+    return 1
 }
 
-field_on_enter(e: Widget, cb: @keep fn) {
-    on_entered(field_of(e).text, cb)
+// What is typed, for whoever hears it besides the one the field was made with.
+field_on_text(e: Widget, cb: @keep fn) {
+    t = field_of(e).text
+    first = t.text
+    on_written(t) callback |s: string| {
+        call(first, s)
+        call(cb, s)
+    }
 }
+// All of it, with its border.
+field_box(e: Widget) -> Widget { return field_of(e).box }
+field_text(e: Widget) -> string { return written(field_of(e).text) }
 
 switch_row(_ctx: ptr, label: string, on: bool, cb: @keep fn) -> Widget {
     return switch_within(_ctx, label, on, 100000.0, cb)

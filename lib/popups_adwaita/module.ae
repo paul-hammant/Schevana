@@ -14,28 +14,33 @@ import sch_frame (*)
 import sch_table_words (*)
 import sch_popup_words (*)
 
-ui_calendar_cell() -> float {
-    return fmax(28.0, round_even(font_line_height(font("ui")) * 1.9))
-}
-
-// ((prev x y w h) (next ..) (title ..) (week x y w h) (grid gx gy cell)
-// (today ..) (clear ..)); day i of the grid lies at gx + (i mod 7)·cell,
-// gy + (i div 7)·cell.
-ui_calendar_areas(x: float, y: float, w: float, h: float) -> Region[] {
-    cell = ui_calendar_cell()
-    sh = font_line_height(font("ui-small"))
-    b = ui_control_height()
-    gy = y + 4 + b + sh + 6
-    fy = gy + 6 * cell + 8
-    items = make([]Region, 0)
-    items.push(Region { kind: "prev", x: x + 8, y: y + 4, w: b as float, h: b as float })
-    items.push(Region { kind: "next", x: x + w - 8 - b, y: y + 4, w: b as float, h: b as float })
-    items.push(Region { kind: "title", x: x + 8 + b, y: y + 4, w: w - 16 - b - b, h: b as float })
-    items.push(Region { kind: "week", x: x + 10, y: y + 4 + b, w: 7 * cell, h: sh + 6 })
-    items.push(Region { kind: "grid", x: x + 10, y: gy, w: cell, h: cell })
-    items.push(Region { kind: "today", x: x + 8, y: fy, w: (w - 24) / 2, h: b as float })
-    items.push(Region { kind: "clear", x: x + 16 + (w - 24) / 2, y: fy, w: (w - 24) / 2, h: b as float })
-    return items
+// A popup's box: a tooltip's (widgets/_tooltip.scss:1-15) is
+// rgb(0 0 6 / 80%) in a hairline of white at 10 %, 9 round; a dialog's
+// sheet (widgets/_dialogs.scss:71-84) is 15 round, with its inner edge
+// white at 7 %; a toast, libadwaita's, is #505053 and round
+// (widgets/_misc.scss:38-69); a menu's and the rest are a popover's
+// (widgets/_popovers.scss:7-33): its color in a hairline of black at
+// 14 %, 15 round, with two soft shadows.
+panel(x: float, y: float, w: float, h: float, flags: string[]) {
+    if has_text("tooltip", flags) {
+        fill_box(x, y, w, h, ink("adwaita-tooltip"), 9.0)
+        stroke_box(x, y, w, h, faint(rgb(0xffffff), 0.1), 1.0, 9.0)
+        return
+    }
+    if has_text("dialog", flags) {
+        soft_shadow(x, y, w, h, 15.0, 16.0)
+        fill_box(x, y, w, h, ink("adwaita-dialog"), 15.0)
+        stroke_box(x, y, w, h, faint(rgb(0xffffff), 0.07), 1.0, 15.0)
+        return
+    }
+    if has_text("toast", flags) {
+        soft_shadow(x, y, w, h, h / 2, 6.0)
+        fill_box(x, y, w, h, ink("adwaita-toast"), h / 2)
+        return
+    }
+    soft_shadow(x, y, w, h, 15.0, 10.0)
+    fill_box(x, y, w, h, ink("adwaita-popover"), 15.0)
+    stroke_box(x, y, w, h, faint(rgb(0x000000), 0.14), 1.0, 15.0)
 }
 
 // draw-text's y for text whose box's top is at top (the ui-text-y
@@ -66,6 +71,40 @@ text_in(x: float, y: float, h: float, s: string, ink_: Ink,
     return text(x, text_top(y, h, font2), s, ink_, font2)
 }
 
+// A suggestion is a menu item (widgets/_menus.scss:130-144).
+suggestion(x: float, y: float, w: float, h: float, flags: string[],
+        label: string) -> float {
+    is_on = has_text("selected", flags) || has_text("hover", flags)
+    if is_on {
+        fill_box(x, y, w, h, faint(ink("text"), 0.1), 9.0)
+    }
+    return text_in(x + 12, y, h, text_fit(label, fmax(0.0, w - 24), font("ui")), if has_text("disabled", flags) { faint(ink("text"), 0.5) } else { ink("text") }, "ui")
+}
+
+ui_calendar_cell() -> float {
+    return fmax(28.0, round_even(font_line_height(font("ui")) * 1.9))
+}
+
+// ((prev x y w h) (next ..) (title ..) (week x y w h) (grid gx gy cell)
+// (today ..) (clear ..)); day i of the grid lies at gx + (i mod 7)·cell,
+// gy + (i div 7)·cell.
+ui_calendar_areas(x: float, y: float, w: float, h: float) -> Region[] {
+    cell = ui_calendar_cell()
+    sh = font_line_height(font("ui-small"))
+    b = ui_control_height()
+    gy = y + 4 + b + sh + 6
+    fy = gy + 6 * cell + 8
+    items = make([]Region, 0)
+    items.push(Region { kind: "prev", x: x + 8, y: y + 4, w: b as float, h: b as float })
+    items.push(Region { kind: "next", x: x + w - 8 - b, y: y + 4, w: b as float, h: b as float })
+    items.push(Region { kind: "title", x: x + 8 + b, y: y + 4, w: w - 16 - b - b, h: b as float })
+    items.push(Region { kind: "week", x: x + 10, y: y + 4 + b, w: 7 * cell, h: sh + 6 })
+    items.push(Region { kind: "grid", x: x + 10, y: gy, w: cell, h: cell })
+    items.push(Region { kind: "today", x: x + 8, y: fy, w: (w - 24) / 2, h: b as float })
+    items.push(Region { kind: "clear", x: x + 16 + (w - 24) / 2, y: fy, w: (w - 24) / 2, h: b as float })
+    return items
+}
+
 // Where something w2 wide starts, centered across x w.
 center(x: float, w: float, w2: float) -> float {
     return x + math.floor((w - w2) / 2)
@@ -75,35 +114,6 @@ center(x: float, w: float, w2: float) -> float {
 text_centered(x: float, y: float, w: float, h: float, s: string, ink_: Ink,
         font2: string) -> float {
     return text_in(center(x, w, text_width(s, font(font2))), y, h, s, ink_, font2)
-}
-
-// A popup's box: a tooltip's (widgets/_tooltip.scss:1-15) is
-// rgb(0 0 6 / 80%) in a hairline of white at 10 %, 9 round; a dialog's
-// sheet (widgets/_dialogs.scss:71-84) is 15 round, with its inner edge
-// white at 7 %; a toast, libadwaita's, is #505053 and round
-// (widgets/_misc.scss:38-69); a menu's and the rest are a popover's
-// (widgets/_popovers.scss:7-33): its color in a hairline of black at
-// 14 %, 15 round, with two soft shadows.
-panel(x: float, y: float, w: float, h: float, flags: string[]) {
-    if has_text("tooltip", flags) {
-        fill_box(x, y, w, h, ink("adwaita-tooltip"), 9.0)
-        stroke_box(x, y, w, h, faint(rgb(0xffffff), 0.1), 1.0, 9.0)
-        return
-    }
-    if has_text("dialog", flags) {
-        soft_shadow(x, y, w, h, 15.0, 16.0)
-        fill_box(x, y, w, h, ink("adwaita-dialog"), 15.0)
-        stroke_box(x, y, w, h, faint(rgb(0xffffff), 0.07), 1.0, 15.0)
-        return
-    }
-    if has_text("toast", flags) {
-        soft_shadow(x, y, w, h, h / 2, 6.0)
-        fill_box(x, y, w, h, ink("adwaita-toast"), h / 2)
-        return
-    }
-    soft_shadow(x, y, w, h, 15.0, 10.0)
-    fill_box(x, y, w, h, ink("adwaita-popover"), 15.0)
-    stroke_box(x, y, w, h, faint(rgb(0x000000), 0.14), 1.0, 15.0)
 }
 
 ui_draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {

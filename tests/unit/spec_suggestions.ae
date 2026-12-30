@@ -1,0 +1,69 @@
+// spec_suggestions: what a field suggests, and which of it is chosen.
+import std.spec
+import std.string
+import sch_core (*)
+import sch_suggestions (*)
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "what is suggested") {
+        spec.it("is what is typed matches by its parts, best first") callback {
+            all = strings(["draw-text", "draw-text-centered", "text-width"])
+            spec.assert_str_eq(suggested("dtc", all)[0], "draw-text-centered", "by the parts")
+            spec.assert_eq(suggested("", all).len, 0, "nothing for nothing")
+            spec.assert_eq(suggested("text-width", all).len, 0, "nor what is typed already")
+            spec.assert_eq(suggested("zzz", all).len, 0, "nor what is none of them")
+        }
+        spec.it("is eight at most") callback {
+            s = none_yet()
+            now_shows(&s, "", strings(["1", "2", "3", "4", "5", "6", "7", "8", "9"]))
+            spec.assert_eq(s.shown.len, 8, "of nine")
+        }
+    }
+    spec.describe(fw, "the chosen one") {
+        spec.it("is none until an arrow is pressed, and goes round") callback {
+            s = none_yet()
+            now_shows(&s, "a", strings(["ab", "ac", "ad"]))
+            spec.assert_str_eq(chosen(&s), "", "none")
+            moves(&s, true)
+            spec.assert_str_eq(chosen(&s), "ab", "Down is the first")
+            moves(&s, false)
+            spec.assert_str_eq(chosen(&s), "ad", "Up from there the last")
+            moves(&s, true)
+            spec.assert_str_eq(chosen(&s), "ab", "and round")
+        }
+        spec.it("is the last, by Up at once") callback {
+            s = none_yet()
+            now_shows(&s, "a", strings(["ab", "ac"]))
+            moves(&s, false)
+            spec.assert_str_eq(chosen(&s), "ac", "from below")
+        }
+        spec.it("is none again once the text is another") callback {
+            s = none_yet()
+            now_shows(&s, "a", strings(["ab", "ac"]))
+            moves(&s, true)
+            now_shows(&s, "ac", strings(["ac"]))
+            spec.assert_str_eq(chosen(&s), "", "as what it was of is gone")
+        }
+    }
+    spec.describe(fw, "a list that was closed") {
+        spec.it("stays so until the text is another") callback {
+            s = none_yet()
+            now_shows(&s, "a", strings(["ab"]))
+            closes(&s)
+            now_shows(&s, "a", strings(["ab"]))
+            spec.assert_true(!is_open(&s), "for the same")
+            now_shows(&s, "ab", strings(["abc"]))
+            spec.assert_true(is_open(&s), "and opens for the next")
+        }
+    }
+    spec.describe(fw, "its place") {
+        spec.it("is under the field, or over it, and on the screen") callback {
+            x, y = place_of(10.0, 60.0, 30.0, 100.0, 50.0, 400.0, 300.0)
+            spec.assert_str_eq("${x} ${y}", "10 60", "under")
+            x2, y2 = place_of(350.0, 270.0, 240.0, 100.0, 50.0, 400.0, 300.0)
+            spec.assert_str_eq("${x2} ${y2}", "300 190", "over, and moved in from the edge")
+        }
+    }
+    return spec.run_summary(fw)
+}

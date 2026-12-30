@@ -14,6 +14,89 @@ import sch_frame (*)
 import sch_table_words (*)
 import sch_popup_words (*)
 
+// A box's lines, lw thick inside it, and every fill below lie on whole
+// device pixels (fill-box), so a cell is crisp wherever it lies, at any
+// scale.
+// A line n thick, but at least a device pixel, in Settings' half-size
+// miniature too.
+thin(n: int) -> float {
+    return fmax(n as float, 1 / draw_scale())
+}
+
+ring(x: float, y: float, w: float, h: float, color: string, lw: int[]) {
+    n = thin(if lw.len > 0 { lw[0] } else { 1 })
+    fill_box(x, y, w, n, ink(color))
+    fill_box(x, y + h + -n, w, n, ink(color))
+    fill_box(x, y + n, n, h - n - n, ink(color))
+    fill_box(x + w + -n, y + n, n, h - n - n, ink(color))
+}
+
+// A popup is an outlined box on the window's background with nothing
+// under it (drawn, not painted): a dialog's in the focused window's
+// border color, a tooltip's faint, and a menu's and a toast's in the
+// plain ink.
+panel(x: float, y: float, w: float, h: float, flags: string[]) {
+    fill_box(x, y, w, h, ink("window-bg"))
+    ring(x, y, w, h, if has_text("dialog", flags) { "window-border-focus" } else if has_text("tooltip", flags) { "text-faint" } else { "cons-ink" }, [])
+}
+
+// Draws the chosen entry or row again, after what is drawn on it:
+// nothing here, but a style that inverts what is chosen does it now
+// (Genera's inverse video: the text on it must turn too).
+ui_draw_highlight_over(x: float, y: float, w: float, h: float, flags: int[]) {
+}
+
+// The chosen entry of a list (Settings', the completion's) has the bold
+// stroke, and the one under the mouse a plain box; a menu's entry,
+// outlined as the kit asks, is inverted while pressed.
+highlight(x: float, y: float, w: float, h: float, flags: string[]) {
+    if has_text("hover", flags) {
+        items = make([]int, 0)
+        items.push(1)
+        ring(x, y, w, h, "cons-ink", items)
+        return
+    }
+    if !has_text("outline", flags) {
+        items2 = make([]int, 0)
+        items2.push(2)
+        ring(x, y, w, h, "accent", items2)
+        return
+    }
+    if has_text("pressed", flags) {
+        fill_box(x, y, w, h, ink("cons-ink"))
+        return
+    }
+    items3 = make([]int, 0)
+    items3.push(1)
+    ring(x, y, w, h, "cons-ink", items3)
+}
+
+ui_draw_highlight(x: float, y: float, w: float, h: float, flags: string[]) {
+    highlight(x, y, w, h, flags)
+}
+
+// A suggestion's row. flags: selected (chosen by the keyboard), hover,
+// disabled.
+ui_draw_suggestion(x: float, y: float, w: float, h: float, flags: string[],
+        label: string) {
+    is_on = has_text("selected", flags) || has_text("hover", flags)
+    if is_on {
+        let it: string[] = []
+        if has_text("selected", flags) {
+            items = make([]string, 0)
+            it = items
+        } else {
+            it = strings(["hover"])
+        }
+        ui_draw_highlight(x, y, w, h, it)
+    }
+    draw_text(x + 8, y + (h - font_line_height(font("ui"))) / 2, text_fit(label, w - 16, font("ui")), if has_text("disabled", flags) { ink("text-disabled") } else if is_on { ink("text") } else { ink("text-dim") }, font("ui"))
+    if has_text("selected", flags) {
+        items2 = make([]int, 0)
+        ui_draw_highlight_over(x, y, w, h, items2)
+    }
+}
+
 // A cell is a square that the title's line fits in, an even number of
 // pixels wide so that the glyphs center: 20 at the default fonts. The
 // chain sits a quarter of a cell from the left, in the middle of the
@@ -41,23 +124,6 @@ cell() -> int {
 // edge.
 space() -> float {
     return 2 * round_even(0.15 * cell())
-}
-
-// A box's lines, lw thick inside it, and every fill below lie on whole
-// device pixels (fill-box), so a cell is crisp wherever it lies, at any
-// scale.
-// A line n thick, but at least a device pixel, in Settings' half-size
-// miniature too.
-thin(n: int) -> float {
-    return fmax(n as float, 1 / draw_scale())
-}
-
-ring(x: float, y: float, w: float, h: float, color: string, lw: int[]) {
-    n = thin(if lw.len > 0 { lw[0] } else { 1 })
-    fill_box(x, y, w, n, ink(color))
-    fill_box(x, y + h + -n, w, n, ink(color))
-    fill_box(x, y + n, n, h - n - n, ink(color))
-    fill_box(x + w + -n, y + n, n, h - n - n, ink(color))
 }
 
 day_is_on(flags: string[], f: string) -> bool {
@@ -120,15 +186,6 @@ ui_calendar_areas(x: float, y: float, w: float, h: float) -> Region[] {
     items.push(Region { kind: "today", x: x + 8, y: fy, w: (w - 24) / 2, h: b as float })
     items.push(Region { kind: "clear", x: x + 16 + (w - 24) / 2, y: fy, w: (w - 24) / 2, h: b as float })
     return items
-}
-
-// A popup is an outlined box on the window's background with nothing
-// under it (drawn, not painted): a dialog's in the focused window's
-// border color, a tooltip's faint, and a menu's and a toast's in the
-// plain ink.
-panel(x: float, y: float, w: float, h: float, flags: string[]) {
-    fill_box(x, y, w, h, ink("window-bg"))
-    ring(x, y, w, h, if has_text("dialog", flags) { "window-border-focus" } else if has_text("tooltip", flags) { "text-faint" } else { "cons-ink" }, [])
 }
 
 ui_draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {

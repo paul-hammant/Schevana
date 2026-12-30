@@ -1,0 +1,180 @@
+// sch_suggest: a list under a field of what its text may become, as Schevana's
+// text boxes have it. The field keeps the keyboard, and the typing goes on:
+// Down and Up choose one, Return or a click picks it, and Escape closes the
+// list until the text is another.
+//
+//   suggests(field, |typed: string| { return names_like(typed) }, |s: string| { ... })
+
+exports (suggests, suggests_with)
+
+import std.heap
+import ui
+import ui (Widget, NO_WIDGET)
+import sch_ears
+import sch_core (*)
+import sch_desktop (float_canvas, float_place, float_ends, rect_in_layer, screen_size, shell)
+import sch_draw (font, font_line_height, painting, push_shift, pop_frame)
+import sch_kit (field_on_key, field_on_text, field_text, field_box, field_set, RING)
+import sch_popups
+import sch_suggestions (*)
+
+// How far its canvas reaches past it, for its shadow.
+const REACH: int = 24
+const PAD: int = 4
+
+struct Listing {
+    field: Widget
+    ask: fn
+    pick: fn
+    key: fn             // the field's other keys: 1 for one that it takes
+    has_key: bool
+    s: Suggestions
+    inside: bool        // whether the field has the keyboard
+    cid: int
+    face: Widget        // or NO_WIDGET
+    hover: int
+}
+
+suggests(field: Widget, ask: @keep fn, pick: @keep fn) {
+    l = listing(field, ask, pick)
+    hears(l)
+}
+// For a field that has keys of its own besides.
+suggests_with(field: Widget, ask: @keep fn, pick: @keep fn, key: @keep fn) {
+    l = listing(field, ask, pick)
+    l.key = key
+    l.has_key = true
+    hears(l)
+}
+
+listing(field: Widget, ask: @keep fn, pick: @keep fn) -> *Listing {
+    l = heap.new(Listing)
+    l.field = field
+    l.ask = ask
+    l.pick = pick
+    l.s = none_yet()
+    l.face = NO_WIDGET
+    l.hover = -1
+    return l
+}
+
+hears(l: *Listing) {
+    field_on_text(l.field) callback |_s: string| { asks(l) }
+    field_on_key(l.field) callback |k: string, mods: int| { return key(l, k, mods) }
+    _f = sch_ears.on_focus_change(l.field) callback |inside: int| {
+        l.inside = inside != 0
+        // (a press on the list may take the keyboard before it is a click)
+        _t = sch_ears.timer_once(if l.inside { 1 } else { 150 }) callback {
+            if l.inside { asks(l) } else { goes(l) }
+        }
+    }
+}
+
+key(l: *Listing, k: string, mods: int) -> int {
+    if mods == 0 && l.face != NO_WIDGET {
+        if k == "down" || k == "up" {
+            moves(&l.s, k == "down")
+            paint(l)
+            return 1
+        }
+        if k == "return" && chosen(&l.s) != "" {
+            picks(l, chosen(&l.s))
+            return 1
+        }
+        if k == "escape" {
+            closes(&l.s)
+            goes(l)
+            return 1
+        }
+    }
+    if !l.has_key { return 0 }
+    let took: int = call(l.key, k, mods)
+    return took
+}
+
+picks(l: *Listing, s: string) {
+    text = string_of(s)
+    field_set(l.field, text)
+    call(l.pick, text)
+    ui.focus(l.field)
+    asks(l)
+}
+string_of(s: string) -> string { return "${s}" }
+
+asks(l: *Listing) {
+    if !l.inside { return }
+    typed = field_text(l.field)
+    let all: string[] = call(l.ask, typed)
+    now_shows(&l.s, typed, all)
+    if is_open(&l.s) { shows(l) } else { goes(l) }
+}
+
+goes(l: *Listing) {
+    if l.face == NO_WIDGET { return }
+    float_ends(l.face)
+    l.face = NO_WIDGET
+    l.hover = -1
+}
+
+// The field as it is drawn, in the layer.
+box_of(l: *Listing) -> (float, float, float, float) {
+    x, y, w, h = rect_in_layer(field_box(l.field))
+    return (x + RING, y + RING, w - 2 * RING, h - 2 * RING)
+}
+
+row_height() -> float { return round_even(font_line_height(font("ui")) + 8.0) }
+
+shows(l: *Listing) {
+    if l.face == NO_WIDGET {
+        l.cid = float_canvas("Suggestions")
+        l.face = ui.canvas_widget(l.cid)
+        sch_ears.canvas_on_click(l.cid) callback |x: float, y: float| {
+            i = row_at(l, x, y)
+            if i >= 0 { picks(l, l.s.shown[i]) }
+        }
+        sch_ears.canvas_on_move(l.cid) callback |x: float, y: float| {
+            i = row_at(l, x, y)
+            if i != l.hover {
+                l.hover = i
+                paint(l)
+            }
+        }
+    }
+    fx, fy, fw, fh = box_of(l)
+    h = 2.0 * PAD + row_height() * l.s.shown.len
+    sw, sh = screen_size(shell())
+    x, y = place_of(fx, fy + fh + 2.0, fy - 2.0, fw, h, sw, sh)
+    ui.canvas_size(l.cid, fw as int + 2 * REACH, h as int + 2 * REACH)
+    float_place(l.face, x as int - REACH, y as int - REACH)
+    paint(l)
+}
+
+row_at(l: *Listing, x: float, y: float) -> int {
+    w = ui.get_width(l.face) - 2 * REACH
+    if x < (REACH + PAD) as float || x >= (REACH + w - PAD) as float || y < (REACH + PAD) as float { return -1 }
+    i = ((y - REACH - PAD) / row_height()) as int
+    return if i < l.s.shown.len { i } else { -1 }
+}
+
+paint(l: *Listing) {
+    _x, _y, w, _h = box_of(l)
+    rows = l.s.shown.len
+    _p = painting(l.cid)
+    push_shift(REACH as float, REACH as float)
+    sch_popups.draw_popup(0.0, 0.0, w, 2.0 * PAD + row_height() * rows, strings(["menu"]))
+    for (i = 0; i < rows; i++) {
+        flags = make([]string, 0)
+        if i == l.s.at { flags.push("selected") }
+        if i == l.hover { flags.push("hover") }
+        sch_popups.draw_suggestion(PAD as float, PAD + row_height() * i, w - 2.0 * PAD, row_height(), flags, l.s.shown[i])
+    }
+    pop_frame()
+    ui.canvas_redraw(l.cid)
+    now = chosen(&l.s)
+    ui.a11y_label(l.face, if now == "" { "Suggestions: ${joined_with(l.s.shown, ", ")}" } else { "Suggestion: ${now}" })
+}
+joined_with(all: string[], gap: string) -> string {
+    out = ""
+    for one in all { out = if out == "" { one } else { "${out}${gap}${one}" } }
+    return out
+}

@@ -23,7 +23,7 @@ Pavel Uvarov, in Chez Scheme.
 
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
-| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 30 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
+| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 37 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
 | [REPL](repl/) | 2 | A small Scheme in Aether, a text editor drawn in bitmap fonts, completion | 5,999 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 28 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
@@ -37,7 +37,7 @@ Pavel Uvarov, in Chez Scheme.
 | [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/life.sls) |
 | [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/springies.sls) |
 | [Sketch](sketch/) | 1 | The desktop's builder and nothing else, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/sketch.sls) |
-| [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,730 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls) |
+| [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,884 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls) |
 | [Checklist](checklist/) | 1 | A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's | 4 specs, driven | [window-demo.ss](https://github.com/paul-hammant/Schevana/blob/upstream/window-demo.ss) |
 | [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/fireflies.sls) |
 | [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it | 5,921 lines, 10 specs | [prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls) |

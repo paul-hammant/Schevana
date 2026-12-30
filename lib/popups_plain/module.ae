@@ -14,6 +14,60 @@ import sch_frame (*)
 import sch_table_words (*)
 import sch_popup_words (*)
 
+// Draws the chosen entry or row again, after what is drawn on it:
+// nothing here, but a style that inverts what is chosen does it now
+// (Genera's inverse video: the text on it must turn too).
+draw_highlight_over(x: float, y: float, w: float, h: float, flags: int[]) {
+}
+
+// The entry chosen in a menu or a list. With outline (a menu's
+// menu-hover), it is a 1-pixel box, and with pressed too, filled:
+// inverted. With hover, it marks an entry under the pointer that is not
+// chosen: filled (Settings' list), or, with popup (on a popup's panel), a
+// 1-pixel box, as a card or a field under the pointer has (the completion
+// list).
+draw_highlight(x: float, y: float, w: float, h: float, flags: string[]) {
+    if has_text("hover", flags) {
+        if has_text("popup", flags) {
+            stroke_box(x, y, w, h, ink("text-faint"), 1.0, 5.0)
+            return
+        }
+        fill_box(x, y, w, h, ink("bg-2"), 5.0)
+        return
+    }
+    if !has_text("outline", flags) {
+        fill_box(x, y, w, h, faint(ink("accent"), 0.22), 5.0)
+        return
+    }
+    if has_text("pressed", flags) {
+        fill_box(x, y, w, h, ink("text"))
+        return
+    }
+    stroke_box(x, y, w, h, ink("text"))
+}
+
+// A suggestion's row. flags: selected (chosen by the keyboard), hover,
+// disabled.
+draw_suggestion(x: float, y: float, w: float, h: float, flags: string[],
+        label: string) {
+    is_on = has_text("selected", flags) || has_text("hover", flags)
+    if is_on {
+        let it: string[] = []
+        if has_text("selected", flags) {
+            items = make([]string, 0)
+            it = items
+        } else {
+            it = strings(["hover"])
+        }
+        draw_highlight(x, y, w, h, it)
+    }
+    draw_text(x + 8, y + (h - font_line_height(font("ui"))) / 2, text_fit(label, w - 16, font("ui")), if has_text("disabled", flags) { ink("text-disabled") } else if is_on { ink("text") } else { ink("text-dim") }, font("ui"))
+    if has_text("selected", flags) {
+        items2 = make([]int, 0)
+        draw_highlight_over(x, y, w, h, items2)
+    }
+}
+
 draw_day_is_on(flags: string[], f: string) -> bool {
     return has_text(f, flags)
 }
@@ -39,6 +93,38 @@ draw_day(x: float, y: float, w: float, h: float, flags: string[],
         stroke_box(cx - 1, cy - 1, s + 2, s + 2, ink("text"), 1.0, 7.0)
     }
     text_draw_centered(x, y, w, h, label, if draw_day_is_on(flags, "selected") { ink("accent-ink") } else if draw_day_is_on(flags, "disabled") { ink("text-disabled") } else if draw_day_is_on(flags, "outside") { ink("text-faint") } else { ink("text") }, font("ui"))
+}
+
+draw_panel_is_on(flags: string[], f: string) -> bool {
+    return has_text(f, flags)
+}
+
+// A popup's box. Flags: menu (the desktop's menus and the completion
+// list: a soft edge), toast (a plain border and a smaller soft edge),
+// dialog (rounder), tooltip (the panels' color, no border); with none, it
+// is flat, as the calendar is.
+draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {
+    let r: int = 0
+    if draw_panel_is_on(flags, "dialog") {
+        r = 10
+    } else if draw_panel_is_on(flags, "tooltip") {
+        r = 5
+    } else {
+        r = 8
+    }
+    let edge: int = 0
+    if draw_panel_is_on(flags, "menu") {
+        edge = 12
+    } else if draw_panel_is_on(flags, "toast") {
+        edge = 10
+    } else {
+        edge = 0
+    }
+    soft_shadow(x, y, w, h, r as float, edge as float)
+    fill_box(x, y, w, h, if draw_panel_is_on(flags, "tooltip") { faint(ink("panel"), 0.96) } else { ink("bg-2") }, r as float)
+    if !draw_panel_is_on(flags, "tooltip") {
+        stroke_box(x, y, w, h, if draw_panel_is_on(flags, "toast") { ink("window-border") } else { ink("window-border-focus") }, 1.0, r as float)
+    }
 }
 
 calendar_cell() -> float {
@@ -73,38 +159,6 @@ calendar_size() -> (float, float) {
 
 banner_height() -> int {
     return ui_control_height() + 12
-}
-
-draw_panel_is_on(flags: string[], f: string) -> bool {
-    return has_text(f, flags)
-}
-
-// A popup's box. Flags: menu (the desktop's menus and the completion
-// list: a soft edge), toast (a plain border and a smaller soft edge),
-// dialog (rounder), tooltip (the panels' color, no border); with none, it
-// is flat, as the calendar is.
-draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {
-    let r: int = 0
-    if draw_panel_is_on(flags, "dialog") {
-        r = 10
-    } else if draw_panel_is_on(flags, "tooltip") {
-        r = 5
-    } else {
-        r = 8
-    }
-    let edge: int = 0
-    if draw_panel_is_on(flags, "menu") {
-        edge = 12
-    } else if draw_panel_is_on(flags, "toast") {
-        edge = 10
-    } else {
-        edge = 0
-    }
-    soft_shadow(x, y, w, h, r as float, edge as float)
-    fill_box(x, y, w, h, if draw_panel_is_on(flags, "tooltip") { faint(ink("panel"), 0.96) } else { ink("bg-2") }, r as float)
-    if !draw_panel_is_on(flags, "tooltip") {
-        stroke_box(x, y, w, h, if draw_panel_is_on(flags, "toast") { ink("window-border") } else { ink("window-border-focus") }, 1.0, r as float)
-    }
 }
 
 // Draws the panel, its title and the weekday initials.

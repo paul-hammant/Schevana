@@ -37,7 +37,8 @@ exports (
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
     pane_box, surface_id, typing,
     records_of, paint_first, pane_id, screen_size, screen_parts, screen_records,
-    paint_screen_first, open_above, screen_at, Taken
+    paint_screen_first, open_above, screen_at, Taken,
+    float_canvas, float_place, float_ends
 )
 
 import std.heap
@@ -118,6 +119,7 @@ struct Desktop {
     outline: Widget     // where a drag would put a window, over everything
     alone: bool         // one app has the toolkit's window to itself (see alone)
     icons: ptr[]        // the minimized windows' icons, where they stand as icons
+    floats: Widget      // see float_canvas
     flash: Widget       // the bell's, over everything, until flash_ends (ms)
     flashed: Widget     // what it inverts, the whole or a window's widgets,
     flashed_pane: *Pane // and which window's
@@ -204,6 +206,7 @@ new_desktop() -> ptr {
     d.over_body = NO_WIDGET
     d.outline = NO_WIDGET
     d.flash = NO_WIDGET
+    d.floats = NO_WIDGET
     d.flashed = NO_WIDGET
     d.holds = NO_WIDGET
     d.icons = make([]ptr, 0)
@@ -2011,7 +2014,30 @@ show_toasts(d: *Desktop) {
 }
 
 // What lies over the windows: a menu, and the notices over that.
+// A canvas over the windows, for what floats by one of them, as a field's
+// suggestions do: it takes no keys, and there is one at a time.
+float_canvas(label: string) -> int {
+    d = the_shell as *Desktop
+    if d.floats != NO_WIDGET { float_ends(d.floats) }
+    cid = ui.canvas_create(d.layer as int, 10, 10)
+    d.floats = ui.canvas_widget(cid)
+    ui.a11y_label(d.floats, label)
+    return cid
+}
+float_place(w: Widget, x: int, y: int) {
+    _p = ui.zstack_place(w, x, y)
+    raise_over(the_shell as *Desktop)
+}
+float_ends(w: Widget) {
+    d = the_shell as *Desktop
+    if d.floats != w { return }
+    d.floats = NO_WIDGET
+    // (a press on it is still its own)
+    _t = sch_ears.timer_once(1) callback { sch_ears.detach(w) }
+}
+
 raise_over(d: *Desktop) {
+    if d.floats != NO_WIDGET { _s = ui.zstack_raise(d.floats) }
     if d.launcher != NO_WIDGET { _l = ui.zstack_raise(d.launcher) }
     if d.toasts != NO_WIDGET { _t = ui.zstack_raise(d.toasts) }
     if d.outline != NO_WIDGET { _o = ui.zstack_raise(d.outline) }

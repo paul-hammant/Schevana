@@ -69,17 +69,17 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   reader hears such a text's name and not what is in it, so the other styles
   keep the toolkit's; labels are drawn in them too, where their name is all
   they say. Medley's outside scroll bar stands inside.
-- The REPL runs `schaeme`, not Chez: enough to open, move and paint windows
-  and to define things, with no libraries or live redefinition of the
-  system; its macros are `syntax-rules` alone, and take a name as it is where
-  they are used (they are not hygienic). Its environments are of Schevana's kinds: a sandbox, a private and a
-  pure namespace have Scheme and what is shared with them, and none changes
-  what it was given. What is shared with a thread's environment is a copy of
-  what it is then, where another's is live. `vat-send!` calls a procedure of the
-  vat's by its name: there are no worklets, and no pool of threads to set the
-  size of. The Debug REPL has Schevana's socket for programs outside, and besides
-  it shows what went wrong last, and evaluates among the variables of any
-  procedure that was running.
+- The REPL runs [`schaeme`](lib/schaeme/README.md), not Chez: a Scheme with [307
+  of R7RS-small's 334 names](lib/schaeme/R7RS.md) and some of Chez's, which
+  opens, moves and paints windows, but has no libraries, no `syntax-case` and no
+  live redefinition of the system. Its environments are of Schevana's kinds: a
+  sandbox, a private and a pure namespace have Scheme and what is shared with
+  them, and none changes what it was given. What is shared with a thread's
+  environment is a copy of what it is then, where another's is live. `vat-send!`
+  calls a procedure of the vat's by its name: there are no worklets, and no pool
+  of threads to set the size of. The Debug REPL has Schevana's socket for
+  programs outside, and besides it shows what went wrong last, and evaluates
+  among the variables of any procedure that was running.
 - A form is a process, as in Schevana, and has a turn of some milliseconds
   between frames. `schaeme` evaluates with a machine that keeps its own stack,
   so a process is no thread: it is stopped between any two steps. A thread's
@@ -114,10 +114,10 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
 - An app that runs alone (`--app`) is in the toolkit's window, whose title bar
   is the host's on every desktop; Schevana draws its own where the host draws
   none. The window may be made smaller than the app needs.
-- The file dialog goes on with a name at Tab, where Schevana's lists what it may
-  be as one types, and its places are Home, the program's folder and the
-  computer. The launcher has all that Schevana's does but "Reload sources", as a
-  compiled program has none to load.
+- The file dialog's places are Home, the program's folder in place of Schevana's
+  tree, your folder and the computer, and in its name Tab goes on as far as what
+  is suggested agrees. The launcher has all that Schevana's does but "Reload
+  sources", as a compiled program has none to load.
 - A window whose code fails says so in place of its content, and a press has it
   try again, as Schevana's do; one that failed as it opened is opened anew. What
   is caught is a panic: a bad index, a missing value, a call of nothing, and a

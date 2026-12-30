@@ -1,11 +1,13 @@
-// sch_popups: tooltips, dialogs, calendars, banners and radio buttons as the
+// sch_popups: tooltips, dialogs, calendars, banners, radio buttons and
+// suggestions as the
 // style in use draws them. A style with none of its own has the plain ones,
 // in its colors.
 
 exports (
     draw_tooltip, tooltip_size, draw_radio, radio_size, draw_dialog,
     dialog_size, dialog_areas, draw_scrim, draw_banner, banner_areas,
-    banner_height, draw_calendar, calendar_size, calendar_areas, draw_day
+    banner_height, draw_calendar, calendar_size, calendar_areas, draw_day,
+    draw_popup, draw_suggestion
 )
 
 import sch_frame (Region)
@@ -185,5 +187,30 @@ draw_day(x: float, y: float, w: float, h: float, flags: string[], label: string)
         "genera" -> { popups_genera.day(x, y, w, h, flags, label) }
         "cadr" -> { popups_genera.day(x, y, w, h, flags, label) }
         _ -> { popups_plain.draw_day(x, y, w, h, flags, label) }
+    }
+}
+
+// The box of what pops up. Flags: menu, tooltip, dialog, toast.
+draw_popup(x: float, y: float, w: float, h: float, flags: string[]) {
+    match look() {
+        "adwaita" -> { popups_adwaita.panel(x, y, w, h, flags) }
+        "gnome" -> { popups_adwaita.panel(x, y, w, h, flags) }
+        "cons" -> { popups_cons.panel(x, y, w, h, flags) }
+        "genera" -> { popups_genera.panel(x, y, w, h, flags) }
+        "cadr" -> { popups_genera.panel(x, y, w, h, flags) }
+        "interlisp" -> { popups_interlisp.draw_panel(x, y, w, h, flags) }
+        _ -> { popups_plain.draw_panel(x, y, w, h, flags) }
+    }
+}
+
+// What a field's text may become, in a row. Flags: selected, hover, disabled.
+draw_suggestion(x: float, y: float, w: float, h: float, flags: string[], label: string) {
+    match look() {
+        "adwaita" -> { popups_adwaita.suggestion(x, y, w, h, flags, label) }
+        "gnome" -> { popups_adwaita.suggestion(x, y, w, h, flags, label) }
+        "cons" -> { popups_cons.ui_draw_suggestion(x, y, w, h, flags, label) }
+        "genera" -> { popups_genera.ui_draw_suggestion(x, y, w, h, flags, label) }
+        "cadr" -> { popups_genera.ui_draw_suggestion(x, y, w, h, flags, label) }
+        _ -> { popups_plain.draw_suggestion(x, y, w, h, flags, label) }
     }
 }

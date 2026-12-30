@@ -8,7 +8,8 @@
 // Nothing is said of one that is closed or canceled. With no field focused the
 // arrows move, Return opens, Backspace goes up and typing filters; Alt+Left,
 // Alt+Right and Alt+Up go back, forward and up, Ctrl+L goes to the name, and
-// Ctrl+H shows the hidden files. In the name, Tab goes on with what is typed.
+// Ctrl+H shows the hidden files. Under the name is what it may be, as one types,
+// and Tab goes on as far as all of that agrees.
 
 exports (pick_file)
 
@@ -30,6 +31,7 @@ import sch_label (*)
 import sch_menu
 import sch_menu (Entry)
 import sch_complete (shared_start)
+import sch_suggest (suggests_with)
 import sch_table
 import sch_table (Table, Column, Row, table, column, on_cell, on_row, on_open, on_sort, on_fit,
     on_row_menu, show_rows, table_canvas, fit_columns, say_table)
@@ -109,10 +111,8 @@ build(d: *Dialog, action: string) {
             }
             field_grows(d.name)
             field_on_enter(d.name) callback { opens(d) }
-            field_on_key(d.name) callback |k: string, _mods: int| {
-                if k != "tab" { return 0 }
-                return if completes(d) { 1 } else { 0 }
-            }
+            suggests_with(d.name, |typed: string| { return completions(b, typed) }, |s: string| { names(d, s) },
+                |k: string, _mods: int| { return if k == "tab" && completes(d) { 1 } else { 0 } })
             named = make([]string, 0)
             for t in b.types { named.push(t.label) }
             _c = choice("Types", "", named, b.type) callback |i: int| {
@@ -135,6 +135,8 @@ places(d: *Dialog, _ctx: ptr) {
     ui.edge_insets(column_, 8.0, 8.0, 8.0, 10.0)
     place(d, column_ as int, "Home", "home", d.b.home)
     place(d, column_ as int, "This folder", "folder", d.b.here)
+    // (what is kept for Schevana itself, where it is used as well)
+    place(d, column_ as int, "Your folder", "folder", "${d.b.home}/.schevana.d")
     place(d, column_ as int, "Computer", "drive", "/")
 }
 place(d: *Dialog, _ctx: ptr, label: string, glyph: string, path: string) {
@@ -292,29 +294,20 @@ hides(d: *Dialog) {
     fill(d)
 }
 
-// Tab in the name: goes on as far as all that begin so agree, and shows them
-// if that is no further.
+// Tab in the name: goes on as far as all that begin so agree.
 completes(d: *Dialog) -> bool {
     typed = d.b.name
     if typed == "" { return false }
     all = completions(d.b, typed)
     if all.len == 0 { return false }
     longer = shared_start(typed, all)
-    if longer != typed {
-        names(d, longer)
-        return true
-    }
-    items = make([]Entry, 0)
-    for (i = 0; i < all.len && i < 12; i++) {
-        one = all[i]
-        items.push(sch_menu.entry(one, "", || { names(d, one) }))
-    }
-    if all.len > 1 { open_choices(d.name, items, 0) }
-    return all.len > 1
+    if longer == typed { return false }
+    names(d, longer)
+    return true
 }
 names(d: *Dialog, name: string) {
     d.b.name = name
-    field_set(d.name, name)
+    if field_text(d.name) != name { field_set(d.name, name) }
     may_pick(d)
 }
 

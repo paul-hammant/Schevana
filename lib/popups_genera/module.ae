@@ -14,6 +14,92 @@ import sch_frame (*)
 import sch_table_words (*)
 import sch_popup_words (*)
 
+// What the mouse is over gets a 1-pixel box; the CADR's sticks out a
+// pixel at the top and left, "the right thing for boxing text"
+// (sheet.lisp:2349-2364), as genera-hover-nudge sets.
+hover(x: float, y: float, w: float, h: float) {
+    n = theme("genera-hover-nudge") as int
+    stroke_box(x - n, y - n, w + n, h + n, ink("text"))
+}
+
+// Draws n rings of 1 pixel from the outside in: the top and left in
+// light, the bottom and right in dark (light then dark is raised; dark
+// then light is sunken). Which side owns the two off corners differs by
+// look, a fact taken from each source. Rule motif (Xm/Draw.c:98-116):
+// ring i's top row runs from the left edge to i pixels short of the
+// right, and its left side from row n down; the dark sides start a pixel
+// in and are drawn last, so a 1-pixel bevel gives its off corners to the
+// light side and a 2-pixel one makes a stair. Rule mac (platinum.md
+// 5.1): the light sides stop a pixel short and the dark ones start a
+// pixel in, so the off corners keep what is under them.
+px_bevel(x: float, y: float, w: float, h: float, light: Ink, dark: Ink, n: int,
+        rule: int[]) {
+    let is_mac: bool = false
+    for (i = 0; i < n; i++) {
+        if is_mac {
+            fill_box(x + i, y + i, w - i - i - 1, 1.0, light)
+            fill_box(x + i, y + i, 1.0, h - i - i - 1, light)
+        } else {
+            fill_box(x, y + i, w - i, 1.0, light)
+            fill_box(x + i, y + n, 1.0, h - n - i, light)
+        }
+    }
+    for (i2 = 0; i2 < n; i2++) {
+        j = if is_mac { i2 } else { 0 }
+        fill_box(x + i2 + 1, y + h + -i2 + -1, w - i2 - j - 1, 1.0, dark)
+        fill_box(x + w + -i2 + -1, y + i2 + 1, 1.0, h - i2 - j - 1, dark)
+    }
+}
+
+// A box n pixels thick.
+draw_box(x: float, y: float, w: float, h: float, n: int, ink_: Ink[]) {
+    c = if ink_.len == 0 { ink("text") } else { ink_[0] }
+    items = make([]int, 0)
+    px_bevel(x, y, w, h, c, c, n, items)
+}
+
+// The entry under the mouse in a menu gets a 1-pixel box, inverted while
+// a button is held on it; one under the mouse elsewhere gets the box
+// too; the chosen one gets a 2-pixel box that ui-draw-highlight-over
+// fills in.
+highlight(x: float, y: float, w: float, h: float, flags: string[]) {
+    if has_text("outline", flags) && has_text("pressed", flags) {
+        fill_box(x, y, w, h, ink("text"))
+        return
+    }
+    if has_text("hover", flags) || has_text("outline", flags) {
+        hover(x, y, w, h)
+        return
+    }
+    draw_box(x, y, w, h, 2, [])
+}
+
+ui_draw_highlight(x: float, y: float, w: float, h: float, flags: string[]) {
+    highlight(x, y, w, h, flags)
+}
+
+// A suggestion's row. flags: selected (chosen by the keyboard), hover,
+// disabled.
+ui_draw_suggestion(x: float, y: float, w: float, h: float, flags: string[],
+        label: string) {
+    is_on = has_text("selected", flags) || has_text("hover", flags)
+    if is_on {
+        let it: string[] = []
+        if has_text("selected", flags) {
+            items = make([]string, 0)
+            it = items
+        } else {
+            it = strings(["hover"])
+        }
+        ui_draw_highlight(x, y, w, h, it)
+    }
+    draw_text(x + 8, y + (h - font_line_height(font("ui"))) / 2, text_fit(label, w - 16, font("ui")), if has_text("disabled", flags) { ink("text-disabled") } else if is_on { ink("text") } else { ink("text-dim") }, font("ui"))
+    if has_text("selected", flags) {
+        fill_box(x + 2, y + 2, w - 4, h - 4, ink("text"))
+        draw_text(x + 8, y + (h - font_line_height(font("ui"))) / 2, text_fit(label, w - 16, font("ui")), ink("window-bg"), font("ui"))
+    }
+}
+
 // The top of a text in a box h high at y, so that its line is centered
 // in the box, on a whole pixel.
 text_y(y: float, h: float, font2: string) -> float {
@@ -24,14 +110,6 @@ text_y(y: float, h: float, font2: string) -> float {
 // while disabled.
 is_hot(flags: string[]) -> bool {
     return !has_text("disabled", flags) && (has_text("hover", flags) || has_text("pressed", flags))
-}
-
-// What the mouse is over gets a 1-pixel box; the CADR's sticks out a
-// pixel at the top and left, "the right thing for boxing text"
-// (sheet.lisp:2349-2364), as genera-hover-nudge sets.
-hover(x: float, y: float, w: float, h: float) {
-    n = theme("genera-hover-nudge") as int
-    stroke_box(x - n, y - n, w + n, h + n, ink("text"))
 }
 
 // What the mouse is over, where it is a word drawn from (tx, ty): the
@@ -78,6 +156,31 @@ day(x: float, y: float, w: float, h: float, flags: string[], label: string) {
     if day_is_on(flags, "cursor") {
         fill_box(x + 2, ty + lh, w - 4, 1.0, if is_sel { ink("window-bg") } else { ink("text") })
     }
+}
+
+// A popup: Genera's has a 2-pixel border, and the CADR's a 1-pixel one
+// with its white margin (lispm.md 2.8), as genera-panel-border sets.
+panel(x: float, y: float, w: float, h: float, flags: string[]) {
+    if theme("genera-shadow") != 0.0 {
+        let it: Ink = rgb(0)
+        let it2: bool = false
+        all = false
+        for f in strings(["toast", "tooltip"]) {
+            if has_text(f, flags) {
+                all = true
+                break
+            }
+        }
+        it2 = all
+        if it2 {
+            it = ink("text")
+        } else {
+            it = stipple(ink("text"), clear_ink()).row("#.").row(".#")
+        }
+        fill_box(x + 7, y + 7, w, h, it)
+    }
+    fill_box(x, y, w, h, ink("window-bg"))
+    draw_box(x, y, w, h, theme("genera-panel-border") as int, [])
 }
 
 // The choice box: a square genera-choice-side wide (Genera's as tall as
@@ -147,42 +250,6 @@ ui_banner_areas(x: float, y: float, w: float, h: float, title: string,
     return items
 }
 
-// Draws n rings of 1 pixel from the outside in: the top and left in
-// light, the bottom and right in dark (light then dark is raised; dark
-// then light is sunken). Which side owns the two off corners differs by
-// look, a fact taken from each source. Rule motif (Xm/Draw.c:98-116):
-// ring i's top row runs from the left edge to i pixels short of the
-// right, and its left side from row n down; the dark sides start a pixel
-// in and are drawn last, so a 1-pixel bevel gives its off corners to the
-// light side and a 2-pixel one makes a stair. Rule mac (platinum.md
-// 5.1): the light sides stop a pixel short and the dark ones start a
-// pixel in, so the off corners keep what is under them.
-px_bevel(x: float, y: float, w: float, h: float, light: Ink, dark: Ink, n: int,
-        rule: int[]) {
-    let is_mac: bool = false
-    for (i = 0; i < n; i++) {
-        if is_mac {
-            fill_box(x + i, y + i, w - i - i - 1, 1.0, light)
-            fill_box(x + i, y + i, 1.0, h - i - i - 1, light)
-        } else {
-            fill_box(x, y + i, w - i, 1.0, light)
-            fill_box(x + i, y + n, 1.0, h - n - i, light)
-        }
-    }
-    for (i2 = 0; i2 < n; i2++) {
-        j = if is_mac { i2 } else { 0 }
-        fill_box(x + i2 + 1, y + h + -i2 + -1, w - i2 - j - 1, 1.0, dark)
-        fill_box(x + w + -i2 + -1, y + i2 + 1, 1.0, h - i2 - j - 1, dark)
-    }
-}
-
-// A box n pixels thick.
-draw_box(x: float, y: float, w: float, h: float, n: int, ink_: Ink[]) {
-    c = if ink_.len == 0 { ink("text") } else { ink_[0] }
-    items = make([]int, 0)
-    px_bevel(x, y, w, h, c, c, n, items)
-}
-
 // A banner across a view is output in a border too, as a card is, its
 // words bold: no tint, which a screen one bit deep has none of.
 banner(x: float, y: float, w: float, h: float, flags: string[], title: string,
@@ -191,31 +258,6 @@ banner(x: float, y: float, w: float, h: float, flags: string[], title: string,
     fill_box(x, y, w, h, ink("window-bg"))
     draw_box(x, y, w, h, 1, [])
     return draw_text(t[0], text_y(y, h, "ui-bold"), text_fit(title, t[2], font("ui-bold")), ink("text"), font("ui-bold"))
-}
-
-// A popup: Genera's has a 2-pixel border, and the CADR's a 1-pixel one
-// with its white margin (lispm.md 2.8), as genera-panel-border sets.
-panel(x: float, y: float, w: float, h: float, flags: string[]) {
-    if theme("genera-shadow") != 0.0 {
-        let it: Ink = rgb(0)
-        let it2: bool = false
-        all = false
-        for f in strings(["toast", "tooltip"]) {
-            if has_text(f, flags) {
-                all = true
-                break
-            }
-        }
-        it2 = all
-        if it2 {
-            it = ink("text")
-        } else {
-            it = stipple(ink("text"), clear_ink()).row("#.").row(".#")
-        }
-        fill_box(x + 7, y + 7, w, h, it)
-    }
-    fill_box(x, y, w, h, ink("window-bg"))
-    draw_box(x, y, w, h, theme("genera-panel-border") as int, [])
 }
 
 ui_draw_panel(x: float, y: float, w: float, h: float, flags: string[]) {

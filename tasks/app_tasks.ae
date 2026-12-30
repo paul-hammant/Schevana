@@ -16,6 +16,8 @@ import sch_desktop (*)
 import sch_kit
 import sch_kit (*)
 import sch_label (*)
+import sch_suggest (suggests)
+import sch_suggestions (suggested)
 import sch_tasks
 import sch_tasks (Board, Task, Filter, Node, NO_DATE)
 import sch_dialog (ask, pick_date)
@@ -503,6 +505,10 @@ show_details(v: *View, t: *Task) {
         }
         field_grows(who)
         field_set(who, t.assignee)
+        suggests(who, |typed: string| { return suggested(typed, sch_tasks.names(v.board)) }, |s: string| {
+            t.assignee = s
+            sch_tasks.touch(t)
+        })
     }
     hstack(side, 6) {
         faintly("Description")

@@ -1,0 +1,58 @@
+// sch_suggestions: which suggestions a field shows, and which of them is
+// chosen, as (schevana kits ui)'s text boxes have them: up to eight; Down and
+// Up choose one, round and round; and a list that was closed stays so until the
+// text is another. How they are drawn is sch_suggest's.
+
+exports (Suggestions, MOST, none_yet, now_shows, moves, closes, chosen, is_open, suggested, place_of)
+
+import sch_core (*)
+import sch_complete (rank)
+
+const MOST: int = 8
+
+struct Suggestions {
+    shown: string[]
+    at: int             // the chosen one, or -1
+    closed: bool        // for the text `text`
+    text: string
+}
+none_yet() -> Suggestions { return Suggestions { shown: make([]string, 0), at: -1, closed: false, text: "" } }
+
+// The text is this now, which may be any of those.
+now_shows(s: *Suggestions, text: string, all: string[]) {
+    if s.closed && s.text == text { return }
+    if s.text != text { s.at = -1 }
+    s.closed = false
+    s.text = text
+    out = make([]string, 0)
+    for one in all { if out.len < MOST { out.push(one) } }
+    if s.at >= out.len { s.at = -1 }
+    s.shown = out
+}
+is_open(s: *Suggestions) -> bool { return !s.closed && s.shown.len > 0 }
+
+moves(s: *Suggestions, down: bool) {
+    n = s.shown.len
+    if n == 0 { return }
+    s.at = if s.at < 0 { if down { 0 } else { n - 1 } } else { (s.at + (if down { 1 } else { n - 1 })) % n }
+}
+closes(s: *Suggestions) {
+    s.closed = true
+    s.at = -1
+}
+chosen(s: *Suggestions) -> string { return if is_open(s) && s.at >= 0 { s.shown[s.at] } else { "" } }
+
+// Those of the choices that typed matches by their parts, best first; none when
+// nothing is typed, or it is the only one that it matches.
+suggested(typed: string, choices: string[]) -> string[] {
+    if typed == "" { return make([]string, 0) }
+    found = rank(typed, choices)
+    return if found.len == 1 && found[0] == typed { make([]string, 0) } else { found }
+}
+
+// Where a list w by h goes, for a field from `above` to `below`: under it, or
+// over it where there is no room, and inside of ww by wh.
+place_of(x: float, below: float, above: float, w: float, h: float, ww: float, wh: float) -> (float, float) {
+    y = if below + h <= wh { below } else { above - h }
+    return (fmax(0.0, fmin(x, fmax(0.0, ww - w))), fmax(0.0, fmin(y, fmax(0.0, wh - h))))
+}

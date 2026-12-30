@@ -633,7 +633,19 @@
     (for-each
      (lambda (flags) ((eval 'ui-draw-day) 40 60 30 28 flags "24"))
      '(() (hover) (selected) (today) (outside) (cursor) (disabled)
-       (selected today cursor) (outside hover)))))
+       (selected today cursor) (outside hover)))
+    ((eval 'ui-draw-panel) 10 20 200 90 '(menu))
+    (for-each
+     (lambda (flags label)
+       ;; what Genera inverts has the label on it, which turns with it
+       (eval `(set! label-on
+                (list 18 (+ 24 (/ (- 26 (font-line-height 'ui)) 2))
+                      (text-fit ,label 176 'ui) 'window-bg 'ui)))
+       ((eval 'ui-draw-suggestion) 10 24 192 26 flags label)
+       (eval '(set! label-on #f)))
+     '(() (hover) (selected) (selected hover) (disabled))
+     (list "lib/" "tests/" "README.md"
+           "a-name-that-is-longer-than-there-is-any-room-for.ss" "none"))))
 
 ;; The charts in the style that is on: only their colors, their text and what
 ;; they lie on are the style's.
@@ -1404,9 +1416,11 @@
         (for-each
          eval
          '((define caret-on #f)
+           (define label-on #f)
            (define (px-invert x y w h)
              (fill-box x y w h 'text)
-             (when caret-on (draw-text x y caret-on 'window-bg 'ui)))))
+             (when caret-on (draw-text x y caret-on 'window-bg 'ui))
+             (when label-on (apply draw-text label-on)))))
         (for-each   ; its procedures: its tables need more of the kit
          (lambda (x)
            (when (and (pair? x) (memq (car x) '(define define-part))
@@ -1436,6 +1450,7 @@
                                   "schevana/styles/adwaita/popups.sls"
                                   "schevana/styles/adwaita/pages.sls"))
         (with-parts '((ui-draw-panel . adwaita-panel)
+                      (ui-draw-suggestion . adwaita-suggestion)
                       (ui-draw-tooltip . adwaita-tooltip)
                       (ui-tooltip-size . adwaita-tooltip-size)
                       (ui-draw-radio . adwaita-radio)
@@ -1455,6 +1470,7 @@
                                   "schevana/styles/cons/popups.sls"
                                   "schevana/styles/cons/board.sls"))
         (with-parts '((ui-draw-panel . cons-panel)
+                      (ui-draw-highlight . cons-highlight)
                       (ui-draw-tooltip . cons-tooltip)
                       (ui-tooltip-size . cons-tooltip-size)
                       (ui-draw-dialog . cons-dialog)
@@ -1469,6 +1485,8 @@
         (eval '(define (genera-italic-of f) f))
         (eval '(define ui-draw-radio* ui-draw-radio))
         (with-parts '((ui-draw-panel . genera-panel)
+                      (ui-draw-highlight . genera-highlight)
+                      (ui-draw-highlight-over . genera-highlight-over)
                       (ui-draw-tooltip . genera-tooltip)
                       (ui-tooltip-size . genera-tooltip-size)
                       (ui-draw-radio . genera-radio)
