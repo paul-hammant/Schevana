@@ -105,3 +105,4 @@
 `#(1 ,(+ 1 1))
 (vector-sort < (vector 3 1 2))
 (let ([v (vector 1 2)]) (vector-set! v 0 v) (vector-length v))
+(list (make-string 3 #\a) (make-string 2 #\x3bb) (make-string 0 #\a) (string-length (make-string 5 #\nul)))

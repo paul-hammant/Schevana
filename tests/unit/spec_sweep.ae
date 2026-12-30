@@ -1,6 +1,8 @@
 // spec_sweep: what an evaluation made and nothing reaches any more is freed, in
 // an environment that has a Turn of its own, as a vat's has.
+import std.fs
 import std.spec
+import std.string
 import turns (*)
 import schaeme (*)
 import sch_envs (fork)
@@ -21,6 +23,20 @@ says(e: *Env, text: string) -> string {
     return out
 }
 
+// What a form gives, with all that nothing reaches freed after every few steps
+// of it, and later now and then; or, for rarely, never.
+given(form: string, rarely: bool) -> string {
+    e = kept_env()
+    begin_text(cur(), e, form)
+    slices = 0
+    while advance(cur(), if slices < 400 { 3 } else { 50000 }) == MORE {
+        slices = slices + 1
+        if !rarely { sweep_all(cur()) }
+    }
+    r = result_of(cur())
+    return if r.error != "" { "error: ${r.error}" } else { show_val(r.value) }
+}
+
 main() {
     fw = spec.init()
     first = cur()
@@ -28,7 +44,7 @@ main() {
         spec.it("is freed once a form is done") callback {
             e = kept_env()
             // Scheme's own names are made when the first of them is looked up
-            _w = says(e, "(+ 1 1)")
+            _w = says(e, "(+ 500 500)")
             before = made_count(cur())
             _r = says(e, "(let loop ([i 0]) (if (< i 1000) (loop (+ i 1)) i))")
             spec.assert_eq(made_count(cur()), before, "as many as before it")
@@ -38,6 +54,23 @@ main() {
             r = eval_text(cur(), e, "(let loop ([i 0]) (if (< i 700000) (loop (+ i 1)) i))")
             spec.assert_str_eq(show_val(r.value), "700000", "the loop is right")
             spec.assert_true(made_count(cur()) < 600000, "and has far less than its two million")
+        }
+    }
+    spec.describe(fw, "each of the forms that Chez is asked too") {
+        spec.it("gives the same, though all is swept after every third step") callback {
+            forms = 0
+            for name in ["1-core", "2-data", "3-tables", "4-control", "5-macros", "6-numbers", "7-ends", "8-changes"] {
+                text, _e = fs.read("lib/schaeme/forms/${name}.scm")
+                lines = string.split(text, "\n")
+                for (i = 0; i < string.array_size(lines); i++) {
+                    form = string.array_get(lines, i)
+                    if form == "" || string.starts_with(form, ";") == 1 { continue }
+                    forms = forms + 1
+                    spec.assert_str_eq(given(form, false), given(form, true), form)
+                }
+                string.array_free(lines)
+            }
+            spec.assert_true(forms > 480, "all of them: ${forms}")
         }
     }
     spec.describe(fw, "what something reaches") {

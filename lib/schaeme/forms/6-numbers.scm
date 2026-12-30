@@ -128,3 +128,4 @@
 (random 0)
 (list (< 1 2 3) (< 1 3 2) (= 1 1 1.) (>= 3 3 2) (+ 1 2 1/2 0.25))
 (let fib ([a 0] [b 1] [n 200]) (if (= n 0) a (fib b (+ a b) (- n 1))))
+(let ([q (/ (- (expt 10 30) 1) (expt 10 30))]) (list (< q 1) (= q 1) (exact->inexact q) (+ 0 1) (- 3 2)))

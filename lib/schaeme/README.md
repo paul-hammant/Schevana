@@ -70,3 +70,11 @@ more than half of what the heap has room for: the longest are half a second.
 Data may have itself in it. `equal?` tells two such apart, what wants a list says
 that one is circular, and what is written stops at a million letters. Forms, and
 data that is read, written or sent to another thread, may be 2,000 deep.
+
+## How fast it is
+
+`(fib 25)`, a quarter of a million calls, takes some 55 ms, where Chez's own
+interpreter takes 5 and its compiler half of one. It walks the forms as they are,
+so that a script can be stopped anywhere and what it was doing be shown; but a
+name remembers where it was found, a form what a macro made of it, and simple
+calls of Scheme's own procedures are worked out where they stand.

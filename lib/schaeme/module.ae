@@ -20,7 +20,7 @@
 
 exports (
     Val, Env, Result, new_env, builtins, give, define, lookup, names_of,
-    own_names, eval_text, is_complete, show_val, display_val, fail, failed,
+    own_names, own_count, own_at, eval_text, is_complete, show_val, display_val, fail, failed,
     num, whole, str, sym, boolean, nothing, nil, cons, list_of, is_null,
     is_pair, is_symbol, is_string, is_number, is_procedure, is_true, items,
     number_of, int_of, text_of_val, forget, trace_of, trace_with, NIL, BOOL, NUMBER,
@@ -79,10 +79,11 @@ struct Val {
     tail: *Val
     env: *Env
     run: fn
-    kept: ptr           // a continuation's *Snap
+    kept: ptr           // a continuation's *Snap; in a form, a pair's *Known and a symbol's *Spot
     more: ptr           // a hashtable's *Table; a vector's elements, or a record's, a *Cells
     least: int
     most: int
+    fast: int           // not 0 for one that fast_call knows; 1 for a pair that it was no use for
     op: int             // not 0 for one that the machine does itself
     outside: bool       // the program's own, which no copy in another heap may have
     seen: int           // by the last sweep that reached it
@@ -94,9 +95,12 @@ struct Env {
     name: string
     parent: *Env
     children: ptr[]
-    names: string[]
-    values: ptr[]
-    index: ptr          // see place_of
+    shape: *Shape       // its names; and their values: the first four, and the rest
+    v0: ptr
+    v1: ptr
+    v2: ptr
+    v3: ptr
+    others: ptr[]
     kind: string        // a word of the program's own for what it is, or ""
     inner: bool         // it changes nothing above it
     sealed: bool        // it has Scheme and its shares, and nothing else
@@ -132,7 +136,13 @@ lasting_val(kind: int) -> *Val {
 
 // One of a heap's: it is freed when nothing of that heap's reaches it.
 val_in(h: *Heap, kind: int) -> *Val {
-    v = lasting_val(kind)
+    let v: *Val = null
+    if h.spares > 0 {
+        // (it is as a new one: see free_val)
+        h.spares = h.spares - 1
+        v = h.spare[h.spares] as *Val
+        v.kind = kind
+    } else { v = lasting_val(kind) }
     if h.keeps { h.vals.push(v as ptr) }
     return v
 }
@@ -147,6 +157,11 @@ nothing(me: *Turn) -> *Val {
     return me.heap.nothing_
 }
 num(me: *Turn, x: float, exact: bool) -> *Val {
+    if exact && x >= 0.0 && x < FEW_WHOLE as float {
+        // (there is one of each of these)
+        i = x as int
+        if i as float == x { return me.heap.wholes[i] as *Val }
+    }
     v = new_val(me, NUMBER)
     v.number = x
     v.exact = exact
@@ -164,11 +179,7 @@ sym(me: *Turn, s: string) -> *Val {
     v.text = s
     return v
 }
-boolean(me: *Turn, b: bool) -> *Val {
-    v = new_val(me, BOOL)
-    v.number = if b { 1.0 } else { 0.0 }
-    return v
-}
+boolean(me: *Turn, b: bool) -> *Val { return if b { me.heap.yes } else { me.heap.no } }
 // Something of the program's, as a window or a file, known by its number and written
 // as #<text>.
 object(me: *Turn, text: string, id: int) -> *Val {
@@ -626,6 +637,7 @@ struct Turn {
     req_text: string
     raised: *Val            // what was raised, if a value was
     goes_on: bool           // what was raised may be answered (raise-continuable)
+    word: int               // which of Scheme's own words the last that had no meaning is
     marks: int              // how many times it has expanded a macro
     heavy: int              // how many steps' work its last one was besides
     serial: int             // which turn it is, for no two to mark names alike
@@ -651,6 +663,17 @@ struct Heap {
     sweeps: int
     live: int               // what the last sweep that could free it all left
     sweep_at: int
+    shapes: ptr[]
+    empty: *Shape           // of what has no name yet
+    ids: long               // the last that a shape was given; no two heaps give the same
+    yes: *Val
+    no: *Val
+    wholes: ptr[]           // 0 and up, FEW_WHOLE of them
+    spare: ptr[]            // values that were freed, to be used again, and
+    spares: int             // how many there are; and the same for calls'
+    spare_envs: ptr[]
+    env_spares: int
+    let_: *Val              // stands for a let's body where a procedure is told of
     bulk: int               // the room of how many more its big numbers take
     most: int               // how much there may be at once
 }
@@ -660,6 +683,8 @@ const SWEEP_AT: int = 20000
 const MOST: int = 3000000
 
 // (Whoever makes it may be at work on another.)
+const FEW_WHOLE: int = 256
+const MOST_SPARE: int = 40000
 new_heap() -> *Heap {
     h = heap.new(Heap)
     h.vals = make([]ptr, 0)
@@ -670,6 +695,23 @@ new_heap() -> *Heap {
     h.frames = make([]ptr, 0)
     h.sweep_at = SWEEP_AT
     h.most = MOST
+    last_heap = last_heap + 1
+    h.ids = (last_heap as long) * 4294967296
+    h.shapes = make([]ptr, 0)
+    h.empty = new_shape(h, false)
+    h.yes = lasting_val(BOOL)
+    h.yes.number = 1.0
+    h.no = lasting_val(BOOL)
+    h.spare = make([]ptr, 0)
+    h.spare_envs = make([]ptr, 0)
+    h.wholes = make([]ptr, FEW_WHOLE)
+    for (i = 0; i < FEW_WHOLE; i++) {
+        v = lasting_val(NUMBER)
+        v.number = i as float
+        v.exact = true
+        h.wholes[i] = v as ptr
+    }
+    h.let_ = lasting_val(LAMBDA)
     h.nil_ = lasting_val(NIL)
     h.nothing_ = lasting_val(NOTHING)
     h.mark = lasting_val(NOTHING)
@@ -709,6 +751,8 @@ turn_apart(me: *Turn, e: @keep *Env) -> *Turn {
     t.limit = 0
     t.heap.keeps = true
     t.heap.homes.push(e as ptr)
+    e.shape.heap = t.heap
+    renew(e.shape)
     return t
 }
 
@@ -764,9 +808,14 @@ sweep(t: *Turn) {
                 for key in t2.keys { if key != null { vals.push(key) } }
                 for one in t2.vals { if one != null { vals.push(one) } }
             }
-            if v.kept != null {
+            if v.kept != null && v.kind == CONT {
                 for root in snap_vals(v.kept as *Snap) { vals.push(root) }
                 for root in snap_envs(v.kept as *Snap) { envs.push(root) }
+            }
+            if v.kept != null && v.kind == PAIR {
+                known = v.kept as *Known
+                for root in [known.of as ptr, known.from as ptr, known.made as ptr] { if root != null { vals.push(root) } }
+                if known.shape != null { known.shape.seen = h.sweeps }
             }
         }
         while k < envs.len {
@@ -774,7 +823,9 @@ sweep(t: *Turn) {
             k = k + 1
             if n.seen == h.sweeps { continue }
             n.seen = h.sweeps
-            for held in n.values { if held != null { vals.push(held) } }
+            n.shape.seen = h.sweeps
+            for held in [n.v0, n.v1, n.v2, n.v3] { if held != null { vals.push(held) } }
+            for held in n.others { if held != null { vals.push(held) } }
             // what is above one of the tree's is in the tree, or is another
             // thread's
             if n.name == "" && n.parent != null { envs.push(n.parent as ptr) }
@@ -786,23 +837,42 @@ sweep(t: *Turn) {
         if (made as *Val).seen == h.sweeps {
             kept.push(made)
             h.bulk = h.bulk + bulk_of(made as *Val)
-        } else { free_val(made as *Val) }
+        } else { free_val(h, made as *Val) }
     }
     h.vals = kept
     left = make([]ptr, 0)
     for made in h.envs {
         if (made as *Env).seen == h.sweeps { left.push(made) } else {
-            if (made as *Env).index != null { heap.free((made as *Env).index as *Index) }
-            heap.free(made as *Env)
+            free_env(h, made as *Env)
         }
     }
     h.envs = left
+    sweep_shapes(h)
     h.live = h.vals.len + h.envs.len + h.bulk
     h.sweep_at = h.live + math.max_int(SWEEP_AT, h.live)
 }
 
-free_val(v: *Val) {
-    if v.kept != null {
+// One of a call, or of a let.
+free_env(h: *Heap, e: *Env) {
+    if e.shape.own { free_shape(e.shape) }
+    if h.env_spares >= MOST_SPARE || e.others.len > 0 {
+        heap.free(e)
+        return
+    }
+    e.v0 = null
+    e.v1 = null
+    e.v2 = null
+    e.v3 = null
+    e.seen = 0
+    e.twin = null
+    e.twin_of = 0
+    if h.env_spares < h.spare_envs.len { h.spare_envs[h.env_spares] = e as ptr } else { h.spare_envs.push(e as ptr) }
+    h.env_spares = h.env_spares + 1
+}
+free_val(h: *Heap, v: *Val) {
+    if v.kept != null && v.kind == PAIR { heap.free(v.kept as *Known) }
+    if v.kept != null && v.kind == SYMBOL { heap.free(v.kept as *Spot) }
+    if v.kept != null && v.kind == CONT {
         s = v.kept as *Snap
         for fr in s.frames { heap.free(fr as *Pending) }
         heap.free(s)
@@ -811,10 +881,44 @@ free_val(v: *Val) {
         if v.kind == NUMBER { rational.drop(v.more as *rational.Exact) } else if v.kind == TABLE { heap.free(v.more as *Table) } else if v.kind == PORT { heap.free(v.more as *Port) } else {
             heap.free(cells_of(v)) }
     }
-    heap.free(v)
+    if h.spares >= MOST_SPARE || v.kind == PRIMITIVE {
+        heap.free(v)
+        return
+    }
+    v.number = 0.0
+    v.exact = false
+    if v.kind != NUMBER && v.kind != PAIR { v.text = "" }
+    v.head = null
+    v.tail = null
+    v.env = null
+    v.kept = null
+    v.more = null
+    v.fast = 0
+    v.outside = false
+    v.seen = 0
+    v.twin = null
+    v.twin_of = 0
+    if h.spares < h.spare.len { h.spare[h.spares] = v as ptr } else { h.spare.push(v as ptr) }
+    h.spares = h.spares + 1
 }
 
 // After a form, once its value isn't wanted any more.
+// Those that no environment has, and no form knows, go; and from what the
+// others lead to before that.
+sweep_shapes(h: *Heap) {
+    h.empty.seen = h.sweeps
+    left = make([]ptr, 0)
+    for one in h.shapes {
+        s = one as *Shape
+        if s.seen != h.sweeps { continue }
+        left.push(one)
+        next = make([]ptr, 0)
+        for more in s.next { if (more as *Shape).seen == h.sweeps { next.push(more) } }
+        s.next = next
+    }
+    for one in h.shapes { if (one as *Shape).seen != h.sweeps { free_shape(one as *Shape) } }
+    h.shapes = left
+}
 sweep_all(me: *Turn) {
     t = me
     if t.heap.keeps { sweep(t) }
@@ -882,13 +986,22 @@ set_printer(me: *Turn, s: string) {
 
 var last_id: int = 0
 var last_turn: int = 0
+var last_heap: int = 0
 
 env_in(h: *Heap, name: string, parent: *Env) -> *Env {
+    if h.env_spares > 0 && name == "" && parent != null {
+        h.env_spares = h.env_spares - 1
+        again = h.spare_envs[h.env_spares] as *Env
+        again.parent = parent
+        again.shape = h.empty
+        h.envs.push(again as ptr)
+        return again
+    }
     e = heap.new(Env)
     e.name = name
     e.parent = parent
-    e.names = make([]string, 0)
-    e.values = make([]ptr, 0)
+    // (one that has Scheme in it, or is of the tree, has many names and stays)
+    e.shape = if name == "" && parent != null { h.empty } else { new_shape(h, true) }
     e.kind = ""
     if name != "" {
         // (a call's has none of these, and there are a great many calls)
@@ -919,11 +1032,90 @@ env_path(e: *Env) -> string {
 define(e: *Env, name: string, v: *Val) {
     i = place_of(e, name)
     if i >= 0 {
-        e.values[i] = v as ptr
+        set_own(e, i, v)
         return
     }
-    e.names.push(name)
-    e.values.push(v as ptr)
+    n = own_count(e)
+    add_name(e, name)
+    set_own(e, n, v)
+}
+own_count(e: *Env) -> int { return e.shape.names.len }
+own_at(e: *Env, i: int) -> *Val {
+    return match i {
+        0 -> e.v0 as *Val
+        1 -> e.v1 as *Val
+        2 -> e.v2 as *Val
+        3 -> e.v3 as *Val
+        _ -> e.others[i - 4] as *Val
+    }
+}
+set_own(e: *Env, i: int, v: @keep *Val) {
+    match i {
+        0 -> { e.v0 = v as ptr }
+        1 -> { e.v1 = v as ptr }
+        2 -> { e.v2 = v as ptr }
+        3 -> { e.v3 = v as ptr }
+        _ -> {
+            if i - 4 < e.others.len { e.others[i - 4] = v as ptr } else {
+                if e.others.len == 0 { e.others = make([]ptr, 0) }
+                e.others.push(v as ptr)
+            }
+        }
+    }
+}
+
+// The names that an environment has, in the order of its values. Those of all
+// the calls of a procedure are one shape, which is never changed: with a name
+// more it is another, that all who add that name to it get. One of the tree, or
+// with many names, has its own, which gets another id with each name that is
+// added or forgotten. So whoever knows where a name was in an environment with
+// a shape of that id knows where it is in any (see Spot).
+struct Shape {
+    names: string[]
+    index: ptr          // see place_of
+    id: long
+    own: bool
+    next: ptr[]         // those with a name more
+    heap: *Heap         // whose ids it has
+    seen: int
+}
+new_shape(h: *Heap, own: bool) -> *Shape {
+    s = heap.new(Shape)
+    s.names = make([]string, 0)
+    s.next = make([]ptr, 0)
+    s.own = own
+    s.heap = h
+    renew(s)
+    // (one's own goes with it)
+    if !own { h.shapes.push(s as ptr) }
+    return s
+}
+renew(s: *Shape) {
+    h = s.heap
+    h.ids = h.ids + 1
+    s.id = h.ids
+}
+free_shape(s: *Shape) {
+    if s.index != null { heap.free(s.index as *Index) }
+    heap.free(s)
+}
+add_name(e: *Env, name: string) {
+    s = e.shape
+    if s.own {
+        s.names.push(name)
+        renew(s)
+    } else { e.shape = with_name(s, name, s.names.len >= FEW) }
+}
+with_name(s: *Shape, name: string, own: bool) -> *Shape {
+    for n in s.next {
+        t = n as *Shape
+        if !own && t.names[t.names.len - 1] == name { return t }
+    }
+    out = new_shape(s.heap, own)
+    for n in s.names { out.names.push(n) }
+    out.names.push(name)
+    if !own { s.next.push(out as ptr) }
+    return out
 }
 
 // Where a name is among an environment's own, or -1. A call has a few, which
@@ -931,7 +1123,8 @@ define(e: *Env, name: string, v: *Val) {
 // each slot one more than where its name is, or 0.
 struct Index { slots: int[], count: int }
 const FEW: int = 8
-place_of(e: *Env, name: string) -> int {
+place_of(e: *Env, name: string) -> int { return place_in(e.shape, name) }
+place_in(e: *Shape, name: string) -> int {
     n = e.names.len
     if n <= FEW {
         for (i = 0; i < n; i++) { if e.names[i] == name { return i } }
@@ -948,7 +1141,7 @@ place_of(e: *Env, name: string) -> int {
     }
     return -1
 }
-indexed(e: *Env) -> *Index {
+indexed(e: *Shape) -> *Index {
     x = e.index as *Index
     n = e.names.len
     from = 0
@@ -978,7 +1171,7 @@ hash_of_text(s: string) -> int {
 // The value that e itself has for a name, or null.
 own_value(e: *Env, name: string) -> *Val {
     i = place_of(e, name)
-    return if i < 0 { null } else { e.values[i] as *Val }
+    return if i < 0 { null } else { own_at(e, i) }
 }
 
 lookup(me: *Turn, e: *Env, name: string) -> *Val {
@@ -1004,7 +1197,7 @@ assign(me: *Turn, e: *Env, name: string, v: *Val) -> string {
     while at != null {
         i = place_of(at, name)
         if i >= 0 {
-            at.values[i] = v as ptr
+            set_own(at, i, v)
             return ""
         }
         if at.inner && lookup(me, at, name) != null {
@@ -1045,11 +1238,13 @@ share(me: *Turn, e: *Env, name: string, target: string) -> string {
     for (i = 0; i < e.shares.len; i++) {
         if e.shares[i] == name {
             e.targets[i] = target
+            renew(e.shape)
             return ""
         }
     }
     e.shares.push(name)
     e.targets.push(target)
+    renew(e.shape)
     return ""
 }
 shared_names(e: *Env) -> string[] { return e.shares }
@@ -1075,7 +1270,7 @@ drop(e: *Env) {
 // (but for those that no one can type, which a macro's form has for itself)
 own_names(e: *Env) -> string[] {
     out = make([]string, 0)
-    for n in e.names { if mark_in(n) < 0 { out.push(n) } }
+    for n in e.shape.names { if mark_in(n) < 0 { out.push(n) } }
     return out
 }
 
@@ -1083,10 +1278,10 @@ names_of(me: *Turn, e: *Env) -> string[] {
     out = make([]string, 0)
     at = e
     while at != null {
-        for n in at.names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
+        for n in at.shape.names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
         if at.sealed {
             for n in at.shares { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
-            for n in scheme_alone(me).names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
+            for n in scheme_alone(me).shape.names { if !has_text(n, out) && n[0] != 37 && mark_in(n) < 0 { out.push(n) } }
             return out
         }
         at = at.parent
@@ -1096,16 +1291,20 @@ names_of(me: *Turn, e: *Env) -> string[] {
 
 forget(e: *Env, name: string) {
     names = make([]string, 0)
-    values = make([]ptr, 0)
-    for (i = 0; i < e.names.len; i++) {
-        if e.names[i] != name {
-            names.push(e.names[i])
-            values.push(e.values[i])
-        }
+    others = make([]ptr, 0)
+    n = 0
+    for (i = 0; i < own_count(e); i++) {
+        if e.shape.names[i] == name { continue }
+        names.push(e.shape.names[i])
+        if n < 4 { set_own(e, n, own_at(e, i)) } else { others.push(own_at(e, i) as ptr) }
+        n = n + 1
     }
-    e.names = names
-    e.values = values
-    e.index = null
+    for (i = n; i < 4; i++) { set_own(e, i, null) }
+    e.others = others
+    s = new_shape(e.shape.heap, true)
+    s.names = names
+    free_shape(e.shape)
+    e.shape = s
 }
 
 // Gives the environment a procedure of the program's own, which takes from
@@ -1249,10 +1448,7 @@ copied_env(c: *Copying, e: *Env) -> *Env {
     e.twin = out
     e.twin_of = c.of
     out.parent = copied_env(c, e.parent)
-    for (i = 0; i < e.names.len; i++) {
-        out.names.push(string.copy(e.names[i]))
-        out.values.push(copied(c, e.values[i] as *Val) as ptr)
-    }
+    for (i = 0; i < own_count(e); i++) { define(out, string.copy(e.shape.names[i]), copied(c, own_at(e, i))) }
     return out
 }
 
@@ -1608,7 +1804,7 @@ begin_text(me: *Turn, e: @keep *Env, text: string) {
 begin_form(me: *Turn, e: @keep *Env, form: @keep *Val) {
     begin_turn(me)
     me.top = e
-    tail(me, form, e)
+    tail(me, if is_finite_form(form) { code_of(me, form) } else { form }, e)
 }
 
 // What it came to: the last form's value.
@@ -1780,7 +1976,94 @@ quick(me: *Turn, a: *Val, e: *Env) -> *Val {
         v = meaning(me, e, a)
         return if v == null { fail(me, "variable ${word_of(a)} is not bound") } else { v }
     }
-    return if a.kind != PAIR { a } else { null }
+    if a.kind != PAIR { return a }
+    return if a.fast == 0 { direct(me, a, e) } else { null }
+}
+
+// The value of a call of one of fast_call's, all of whose arguments are quick
+// too; or null, and nothing has been done but what may be done again. Those do
+// nothing but make a value, so that nobody can tell.
+direct(me: *Turn, x: *Val, e: *Env) -> *Val {
+    f = if x.head.kind == SYMBOL { meaning(me, e, x.head) } else { x.head }
+    if f == null || f.kind != PRIMITIVE || f.fast == 0 {
+        // (a word of Scheme's, or a procedure's name, stays one as a rule)
+        x.fast = 1
+        return null
+    }
+    let a: *Val = null
+    let b: *Val = null
+    n = 0
+    at = x.tail
+    while at.kind == PAIR {
+        v = if n < 2 { quick(me, at.head, e) } else { null }
+        if v == null {
+            if n > 1 || at.head.kind == PAIR && at.head.fast != 0 { x.fast = 1 }
+            return null
+        }
+        if n == 0 { a = v } else { b = v }
+        n = n + 1
+        at = at.tail
+    }
+    me.heavy = me.heavy + 1
+    return fast_call(me, f.fast, n, a, b)
+}
+
+// What of one or two arguments is worked out at once, in the most common case of
+// it; in any other, as where anything is wrong, null: it is called as others are.
+fast_names() -> string[] {
+    return strings(["", "+", "-", "*", "=", "<", ">", "<=", ">=", "eq?", "cons", "vector-ref", "remainder", "modulo",
+                    "quotient", "car", "cdr", "null?", "pair?", "not", "zero?", "cadr"])
+}
+fast_call(me: *Turn, which: int, n: int, a: *Val, b: *Val) -> *Val {
+    if n == 2 {
+        if which < 9 || which > 11 && which < 15 {
+            if a.kind != NUMBER || b.kind != NUMBER || a.more != null || b.more != null { return null }
+            x = a.number
+            y = b.number
+            if which > 3 && which < 9 {
+                return boolean(me, match which {
+                    4 -> x == y
+                    5 -> x < y
+                    6 -> x > y
+                    7 -> x <= y
+                    _ -> x >= y
+                })
+            }
+            if !a.exact || !b.exact { return null }
+            if which > 11 {
+                if y <= 0.0 || x < 0.0 { return null }
+                let q: long = x as long
+                let d: long = y as long
+                return num(me, (if which == 14 { q / d } else { q % d }) as float, true)
+            }
+            r = if which == 1 { x + y } else if which == 2 { x - y } else { x * y }
+            return if r < SMALL && r > 0.0 - SMALL { num(me, r + 0.0, true) } else { null }
+        }
+        if which == 9 { return boolean(me, is_it(a, b)) }
+        if which == 10 { return cons(me, a, b) }
+        if which == 11 && a.kind == VECTOR && b.kind == NUMBER && b.exact && b.more == null {
+            i = b.number
+            xs = cells_of(a).xs
+            if i >= 0.0 && i < xs.len as float { return xs[i as int] as *Val }
+        }
+        return null
+    }
+    if n != 1 { return null }
+    return match which {
+        15 -> if a.kind == PAIR { a.head } else { null }
+        16 -> if a.kind == PAIR { a.tail } else { null }
+        17 -> boolean(me, a.kind == NIL)
+        18 -> boolean(me, a.kind == PAIR)
+        19 -> boolean(me, !is_true(a))
+        20 -> if a.kind == NUMBER { boolean(me, is_zero(a)) } else { null }
+        21 -> if a.kind == PAIR && a.tail.kind == PAIR { a.tail.head } else { null }
+        _ -> null
+    }
+}
+strings(xs: string[]) -> string[] {
+    out = make([]string, 0)
+    for x in xs { out.push(x) }
+    return out
 }
 
 eval_step(me: *Turn) {
@@ -1795,17 +2078,23 @@ eval_step(me: *Turn) {
     if x.head.kind == SYMBOL {
         f = meaning(me, e, x.head)
         if f == null {
+            if own_word(me, me.word, x, e) || failed(me) { return }
             if special(me, word_of(x.head), x, e) || failed(me) { return }
             _f = fail(me, "variable ${word_of(x.head)} is not bound")
             return
         }
         if f.kind == MACRO {
             // the form that its rules make of this one is evaluated in its place
-            made = expanded(me, f, x, e)
+            made = made_of(x, f)
+            if made == null {
+                made = expanded(me, f, x, e)
+                if made != null { remember(x, f, made) }
+            }
             if made != null { tail(me, made, e) }
             return
         }
     }
+    if x.head.kind == PRIMITIVE || x.head.kind == LAMBDA { f = x.head }
     fr = frame(me, F_CALL, x, e)
     fr.at = x.tail
     fr.f = f
@@ -1826,9 +2115,9 @@ next_arg(me: *Turn, fr: *Pending) {
         }
     }
     f = fr.f
-    args = taken(me, fr.base)
+    base = fr.base
     me.sp = me.sp - 1
-    enter(me, f, args)
+    enter_with(me, f, base)
 }
 
 // The forms of a body in turn; the last one's value is the body's, and is
@@ -1862,13 +2151,7 @@ return_step(me: *Turn) {
         tail(me, at.head, e)
     } else if k == F_IF {
         me.sp = me.sp - 1
-        if is_true(v) {
-            tail(me, third(x), e)
-        } else if x.tail.tail.tail.kind != PAIR {
-            give_back(me, nothing(me))
-        } else {
-            tail(me, x.tail.tail.tail.head, e)
-        }
+        chosen(me, x, v, e)
     } else if k == F_LET {
         vpush(me, v)
         let_next(me, fr)
@@ -2001,6 +2284,24 @@ run_built_in(me: *Turn, f: *Val, args: ptr[]) -> *Val {
 }
 
 // Calls f, in place of whoever asked: its value is theirs.
+// A procedure is called with the last of the Turn's values, from base on.
+enter_with(me: *Turn, f: *Val, base: int) {
+    if f.kind != LAMBDA || f.more != null {
+        enter(me, f, taken(me, base))
+        return
+    }
+    k = call_shape(me, f.tail, f.head, false)
+    n = me.vn - base
+    if k == null || n < k.least || n > k.least && !k.rest {
+        me.vn = base
+        if k != null { _f = fail(me, "incorrect number of arguments ${n} to ${show_val(f)}") }
+        return
+    }
+    e = call_env(me, f.env, k, base)
+    me.running = f
+    me.inside = e
+    body(me, f.tail, e)
+}
 enter(me: *Turn, f: *Val, args: ptr[]) {
     if f.kind == CONT {
         v = several(me, args)
@@ -2053,30 +2354,9 @@ enter(me: *Turn, f: *Val, args: ptr[]) {
         } else { enter(me, c, args) }
         return
     }
-    e = new_env(me, "", f.env)
-    at = f.head
-    for (i = 0; i < args.len; i++) {
-        if at.kind == SYMBOL { break }
-        if at.kind != PAIR {
-            _h = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
-            return
-        }
-        define(e, at.head.text, args[i] as *Val)
-        at = at.tail
-    }
-    if at.kind == PAIR {
-        _i = fail(me, "incorrect number of arguments ${args.len} to ${show_val(f)}")
-        return
-    }
-    if at.kind == SYMBOL {
-        // the rest of the arguments, as one list
-        rest = make([]ptr, 0)
-        for (i = size_of(f.head); i < args.len; i++) { rest.push(args[i]) }
-        define(e, at.text, list_of(me, rest))
-    }
-    me.running = f
-    me.inside = e
-    body(me, f.tail, e)
+    base = me.vn
+    for a in args { vpush(me, a as *Val) }
+    enter_with(me, f, base)
 }
 
 // What a procedure of the program's own gave: a value, nothing at all, what
@@ -2278,8 +2558,8 @@ short_val(v: *Val) -> string {
 vars_of(e: *Env) -> string {
     if e == null { return "" }
     out = ""
-    for (i = 0; i < e.names.len; i++) {
-        out = "${out}${if out == "" { "" } else { "  " }}${plain_name(e.names[i])} = ${short_val(e.values[i] as *Val)}"
+    for (i = 0; i < own_count(e); i++) {
+        out = "${out}${if out == "" { "" } else { "  " }}${plain_name(e.shape.names[i])} = ${short_val(own_at(e, i))}"
     }
     return out
 }
@@ -2292,38 +2572,100 @@ args_text(args: ptr[]) -> string {
 // ---- the forms that are no calls
 
 need(me: *Turn, x: *Val, n: int) -> bool {
-    if size_of(x) < n {
-        _f = fail(me, "invalid syntax ${show_val(x)}")
-        return false
+    at = x
+    for (i = 0; i < n; i++) {
+        if at.kind != PAIR {
+            _f = fail(me, "invalid syntax ${show_val(x)}")
+            return false
+        }
+        at = at.tail
     }
     return true
 }
 
 // Begins a form that is no call, by its first word; false if it is none.
+// The words that are in most forms, by number; the others are 0, as is what is
+// no word of Scheme's.
+const W_QUOTE: int = 1
+const W_IF: int = 2
+const W_LET: int = 3
+const W_COND: int = 4
+const W_BEGIN: int = 5
+const W_AND: int = 6
+const W_OR: int = 7
+const W_SET: int = 8
+const W_LAMBDA: int = 9
+const W_WHEN: int = 10
+const W_UNLESS: int = 11
+word_number(word: string) -> int {
+    return match word {
+        "quote" -> W_QUOTE
+        "if" -> W_IF
+        "let" -> W_LET
+        "cond" -> W_COND
+        "begin" -> W_BEGIN
+        "and" -> W_AND
+        "or" -> W_OR
+        "set!" -> W_SET
+        "lambda" -> W_LAMBDA
+        "when" -> W_WHEN
+        "unless" -> W_UNLESS
+        _ -> 0
+    }
+}
+own_word(me: *Turn, w: int, x: *Val, e: *Env) -> bool {
+    if w == 0 { return special(me, word_of(x.head), x, e) }
+    if w == W_IF {
+        if !need(me, x, 3) { return true }
+        v = quick(me, second(x), e)
+        if v != null {
+            chosen(me, x, v, e)
+        } else if !failed(me) {
+            _p = frame(me, F_IF, x, e)
+            tail(me, second(x), e)
+        }
+    } else if w == W_LET {
+        let_form(me, x, e)
+    } else if w == W_COND {
+        fr = frame(me, F_COND, x, e)
+        fr.at = x.tail
+        cond_next(me, fr)
+    } else if w == W_BEGIN {
+        body(me, x.tail, e)
+    } else if w == W_AND || w == W_OR {
+        until_form(me, x.tail, e, w == W_AND)
+    } else if w == W_SET {
+        if !need(me, x, 3) { return true }
+        _s = frame(me, F_SET, x, e)
+        tail(me, third(x), e)
+    } else if w == W_LAMBDA {
+        if need(me, x, 3) && call_shape(me, x.tail.tail, second(x), false) != null {
+            give_back(me, make_lambda(me, "", second(x), x.tail.tail, e))
+        }
+    } else if w == W_QUOTE {
+        if need(me, x, 2) { give_back(me, if x.head.head == null { second(x) } else { datum(me, second(x)) }) }
+    } else { when_form(me, x, e, w == W_WHEN) }
+    return true
+}
+// An if's test gave v.
+chosen(me: *Turn, x: *Val, v: *Val, e: *Env) {
+    if is_true(v) {
+        tail(me, third(x), e)
+    } else if x.tail.tail.tail.kind != PAIR {
+        give_back(me, nothing(me))
+    } else {
+        tail(me, x.tail.tail.tail.head, e)
+    }
+}
 special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
     match word {
-        "quote" -> { if need(me, x, 2) { give_back(me, if x.head.head == null { second(x) } else { datum(me, second(x)) }) } }
-        "if" -> {
-            if need(me, x, 3) {
-                _p = frame(me, F_IF, x, e)
-                tail(me, second(x), e)
-            }
-        }
         "define" -> { define_form(me, x, e) }
-        "set!" -> {
-            if need(me, x, 3) {
-                _p = frame(me, F_SET, x, e)
-                tail(me, third(x), e)
-            }
-        }
         "guard" -> { guard_form(me, x, e) }
-        "quasiquote" -> { if need(me, x, 2) { tail(me, quasi(me, second(x), 1), e) } }
-        "define-syntax" -> { define_syntax(me, x, e) }
-        "lambda" -> {
-            if need(me, x, 3) { give_back(me, make_lambda(me, "", second(x), x.tail.tail, e)) }
+        "quasiquote" -> {
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else if need(me, x, 2) { instead(me, x, quasi(me, second(x), 1), e) }
         }
-        "begin" -> { body(me, x.tail, e) }
-        "let" -> { let_form(me, x, e) }
+        "define-syntax" -> { define_syntax(me, x, e) }
         "let*" -> {
             if need(me, x, 3) {
                 fr = frame(me, F_STAR, x, e)
@@ -2347,28 +2689,31 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
                 star_next(me, fr)
             }
         }
-        "cond" -> {
-            fr = frame(me, F_COND, x, e)
-            fr.at = x.tail
-            cond_next(me, fr)
-        }
         "case" -> {
             if need(me, x, 3) {
                 _p = frame(me, F_CASE, x, e)
                 tail(me, second(x), e)
             }
         }
-        "and" -> { until_form(me, x.tail, e, true) }
-        "or" -> { until_form(me, x.tail, e, false) }
-        "when" -> { when_form(me, x, e, true) }
-        "unless" -> { when_form(me, x, e, false) }
-        "do" -> { do_form(me, x, e) }
+        "do" -> {
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else { do_form(me, x, e) }
+        }
         "define-record-type" -> { record_form(me, x, e) }
-        "let-values" -> { let_values_form(me, x, e, false) }
-        "let*-values" -> { let_values_form(me, x, e, true) }
+        "let-values" -> {
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else { let_values_form(me, x, e, false) }
+        }
+        "let*-values" -> {
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else { let_values_form(me, x, e, true) }
+        }
         "define-values" -> { define_values_form(me, x, e) }
         "case-lambda" -> { case_lambda_form(me, x, e) }
-        "parameterize" -> { parameterize_form(me, x, e) }
+        "parameterize" -> {
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else { parameterize_form(me, x, e) }
+        }
         "delay" -> { promise(me, x, e) }
         "let-syntax" -> { let_syntax_form(me, x, e, false) }
         "letrec-syntax" -> { let_syntax_form(me, x, e, true) }
@@ -2559,6 +2904,95 @@ condition(me: *Turn, says: string, parts: *Val) -> *Val {
 }
 is_condition(v: *Val) -> bool { return v.kind == OBJECT && v.head != null && v.head.kind == STRING }
 
+// ---- what is known of a form once it has been evaluated
+
+// Of a procedure's body, the shape that a call of it has, for the parameters
+// `of`; and of a form that is another by a macro (from), or by Scheme itself
+// (null), that other. So neither is worked out again.
+struct Known {
+    shape: *Shape
+    of: *Val
+    least: int          // how many parameters there are, and whether there is one
+    rest: bool          // more for the rest of the arguments
+    from: *Val
+    made: *Val
+}
+known_of(x: *Val) -> *Known {
+    if x.kept == null { x.kept = heap.new(Known) as ptr }
+    return x.kept as *Known
+}
+// The form that x is by that macro, if it is known.
+made_of(x: *Val, from: *Val) -> *Val {
+    k = x.kept as *Known
+    return if k == null || k.from != from { null } else { k.made }
+}
+remember(x: *Val, from: @keep *Val, made: @keep *Val) {
+    k = known_of(x)
+    k.from = from
+    k.made = made
+}
+// Goes on to the form that x, one of Scheme's own, is written as.
+instead(me: *Turn, x: *Val, made: *Val, e: *Env) {
+    remember(x, null, made)
+    tail(me, made, e)
+}
+
+// What a call of the procedure with that body and those parameters has; or, for
+// a let, with those bindings. Null, and what is wrong is said, if they are none.
+call_shape(me: *Turn, forms: *Val, of: *Val, bindings: bool) -> *Known {
+    k = known_of(forms)
+    if k.shape != null && k.of == of { return k }
+    s = me.heap.empty
+    at = of
+    n = 0
+    while at.kind == PAIR {
+        name = if bindings { at.head.head } else { at.head }
+        s = shape_with(me, s, name, of)
+        if s == null { return null }
+        n = n + 1
+        at = at.tail
+    }
+    if at.kind != NIL {
+        s = shape_with(me, s, at, of)
+        if s == null { return null }
+    }
+    k.shape = s
+    k.of = of
+    k.least = n
+    k.rest = at.kind != NIL
+    return k
+}
+shape_with(me: *Turn, s: *Shape, name: *Val, of: *Val) -> *Shape {
+    if name == null || name.kind != SYMBOL || place_in(s, name.text) >= 0 {
+        _f = fail(me, "invalid parameter list ${show_val(of)}")
+        return null
+    }
+    return with_name(s, name.text, false)
+}
+
+// The environment of a call: its arguments are the last of the Turn's values,
+// from base on, which are taken.
+call_env(me: *Turn, parent: *Env, k: *Known, base: int) -> *Env {
+    e = env_in(me.heap, "", parent)
+    if parent == null {
+        // (it has names of its own, which these are added to)
+        for (i = 0; i < k.shape.names.len; i++) { add_name(e, k.shape.names[i]) }
+    } else { e.shape = k.shape }
+    n = k.least
+    if n > 0 { e.v0 = me.vs[base] }
+    if n > 1 { e.v1 = me.vs[base + 1] }
+    if n > 2 { e.v2 = me.vs[base + 2] }
+    if n > 3 { e.v3 = me.vs[base + 3] }
+    for (i = 4; i < n; i++) { set_own(e, i, me.vs[base + i] as *Val) }
+    if k.rest {
+        rest = nil(me)
+        for (i = me.vn - 1; i >= base + n; i--) { rest = cons(me, me.vs[i] as *Val, rest) }
+        set_own(e, n, rest)
+    }
+    me.vn = base
+    return e
+}
+
 // ---- names that a macro puts in
 //
 // What a macro's template puts into a form is not the name itself but an alias:
@@ -2607,12 +3041,95 @@ core(me: *Turn, word: string) -> *Val {
 }
 is_core(v: *Val) -> bool { return v.number == 1.0 }
 
-// What a symbol is in e, or null.
+// Where a name was found, for when it is looked for again: by the shapes, one
+// environment above another, from where it was looked for. If those are what
+// they were, then so is it. After `jump` of them (if that isn't -1) comes
+// Scheme by itself.
+struct Spot {
+    ids: long[]
+    jump: int
+    slot: int           // its place in the last of them, or -1 for not bound,
+    word: int           // and which of Scheme's own words it is then
+    may_set: bool       // whether nothing between keeps it from being assigned
+}
+const FARTHEST: int = 40
+
+// The environment that has it, or the last for one that isn't bound; null if
+// all isn't as it was.
+reached(me: *Turn, e: *Env, c: *Spot) -> *Env {
+    at = e
+    last = c.ids.len - 1
+    for (i = 0; i < last; i++) {
+        if at.shape.id != c.ids[i] { return null }
+        at = if i == c.jump { me.heap.scheme } else { at.parent }
+        if at == null { return null }
+    }
+    return if at.shape.id == c.ids[last] { at } else { null }
+}
+
+// What a symbol is in e; or null, and me.word says which of Scheme's words it is.
 meaning(me: *Turn, e: *Env, s: *Val) -> *Val {
-    v = if is_core(s) { null } else { lookup(me, e, s.text) }
+    if is_core(s) { return meaning(me, s.env, s.head) }
+    c = s.kept as *Spot
+    if c != null {
+        at = reached(me, e, c)
+        if at != null {
+            if c.slot >= 0 { return own_at(at, c.slot) }
+            me.word = c.word
+            return if s.head == null { null } else { meaning(me, s.env, s.head) }
+        }
+    }
+    v = found(me, e, s)
     return if v != null || s.head == null { v } else { meaning(me, s.env, s.head) }
 }
+found(me: *Turn, e: *Env, s: *Val) -> *Val {
+    ids = make([]long, 0)
+    jump = -1
+    slot = -1
+    may_set = true
+    let v: *Val = null
+    at = e
+    while at != null && ids.len < FARTHEST {
+        ids.push(at.shape.id)
+        slot = place_of(at, s.text)
+        if slot >= 0 {
+            v = own_at(at, slot)
+            break
+        }
+        if at.inner { may_set = false }
+        if at.sealed {
+            if !at.apart && shared_from(at, s.text) != "" {
+                // (what that is may be another thing by the next time)
+                return lookup(me, e, s.text)
+            }
+            may_set = false
+            jump = ids.len - 1
+            at = scheme_alone(me)
+        } else { at = at.parent }
+        if jump >= 0 && jump < ids.len - 1 { break }
+    }
+    if v == null && at != null { return lookup(me, e, s.text) }
+    me.word = if v == null { word_number(s.text) } else { 0 }
+    c = s.kept as *Spot
+    if c == null {
+        c = heap.new(Spot)
+        s.kept = c as ptr
+    }
+    c.ids = ids
+    c.jump = jump
+    c.slot = slot
+    c.word = me.word
+    c.may_set = may_set
+    return v
+}
 assign_to(me: *Turn, e: *Env, s: *Val, v: *Val) -> string {
+    if meaning(me, e, s) == null && s.head == null { return assign(me, e, s.text, v) }
+    c = s.kept as *Spot
+    at = if c == null { null } else { reached(me, e, c) }
+    if at != null && c.slot >= 0 && c.may_set {
+        set_own(at, c.slot, v)
+        return ""
+    }
     if s.head != null && lookup(me, e, s.text) == null { return assign_to(me, s.env, s.head, v) }
     return assign(me, e, s.text, v)
 }
@@ -2933,6 +3450,7 @@ define_form(me: *Turn, x: *Val, e: *Env) {
             _f = fail(me, "invalid syntax ${show_val(x)}")
             return
         }
+        if call_shape(me, x.tail.tail, head.tail, false) == null { return }
         define(e, head.head.text, make_lambda(me, word_of(head.head), head.tail, x.tail.tail, e))
         give_back(me, nothing(me))
         return
@@ -2980,16 +3498,31 @@ let_next(me: *Turn, fr: *Pending) {
         }
     }
     x = fr.x
+    base = fr.base
+    outer = fr.e
     named = fr.flag
-    inner = new_env(me, "", fr.e)
-    args = taken(me, fr.base)
     me.sp = me.sp - 1
-    names = make([]ptr, 0)
-    for b in items(if named { third(x) } else { second(x) }) { names.push((b as *Val).head as ptr) }
-    f = make_lambda(me, if named { word_of(second(x)) } else { "" }, list_of(me, names),
-                    if named { x.tail.tail.tail } else { x.tail.tail }, inner)
-    if named { define(inner, second(x).text, f) }
-    enter(me, f, args)
+    if !named {
+        // as a call of a procedure that there is no need to make
+        k = call_shape(me, x.tail.tail, second(x), true)
+        if k == null { return }
+        e = call_env(me, outer, k, base)
+        me.running = me.heap.let_
+        me.inside = e
+        body(me, x.tail.tail, e)
+        return
+    }
+    params = made_of(x, null)
+    if params == null {
+        names = make([]ptr, 0)
+        for b in items(third(x)) { names.push((b as *Val).head as ptr) }
+        params = list_of(me, names)
+        remember(x, null, params)
+    }
+    inner = new_env(me, "", outer)
+    f = make_lambda(me, word_of(second(x)), params, x.tail.tail.tail, inner)
+    define(inner, second(x).text, f)
+    enter_with(me, f, base)
 }
 
 star_next(me: *Turn, fr: *Pending) {
@@ -3022,7 +3555,8 @@ cond_next(me: *Turn, fr: *Pending) {
         body(me, clause.tail, e)
         return
     }
-    tail(me, clause.head, e)
+    v = quick(me, clause.head, e)
+    if v != null { cond_took(me, fr, v) } else if !failed(me) { tail(me, clause.head, e) }
 }
 
 // A clause's test gave v.
@@ -3101,7 +3635,7 @@ do_form(me: *Turn, x: *Val, e: *Env) {
     form.push(loop as ptr)
     form.push(list_of(me, inits) as ptr)
     form.push(list_of(me, choice) as ptr)
-    tail(me, list_of(me, form), e)
+    instead(me, x, list_of(me, form), e)
 }
 
 // ---- the built-in procedures
@@ -3275,7 +3809,10 @@ exact_val(me: *Turn, x: @keep *rational.Exact) -> *Val {
         rational.drop(x)
         return num(me, small, true)
     }
-    v = num(me, rational.to_float(x), true)
+    // (its own, though the nearest float be one that there is one of)
+    v = new_val(me, NUMBER)
+    v.number = rational.to_float(x)
+    v.exact = true
     v.more = x as ptr
     size = bulk_of(v)
     me.heap.bulk = me.heap.bulk + size
@@ -4162,8 +4699,10 @@ characters(me: *Turn, e: *Env) {
         n = count_arg(me, args, 0, "make-string")
         if n < 0 || args.len > 1 && kind_arg(me, args, 1, CHAR, "make-string") == null { return null as *Val }
         if !has_room(me, n / 32, "make-string") { return null as *Val }
+        fill = if args.len > 1 { at(args, 1).number as int } else { 32 }
+        if fill > 0 && fill < 128 { return str(me, string.string_pad_start("", n, fill)) }
         codes = make([]int, math.max_int(0, n))
-        for (i = 0; i < codes.len; i++) { codes[i] = if args.len > 1 { at(args, 1).number as int } else { 32 } }
+        for (i = 0; i < codes.len; i++) { codes[i] = fill }
         return str(me, text_of_codes(codes))
     }
     give(me, e, "string", 0, -1) callback |me: *Turn, args: ptr[]| { return text_of_chars(me, args, "string") }
@@ -4755,7 +5294,7 @@ let_values_form(me: *Turn, x: *Val, e: *Env, in_turn: bool) {
         }
     }
     if !in_turn { inner = cons(me, lambda_form(me, list_of(me, names), cons(me, inner, nil(me))), list_of(me, lists_)) }
-    tail(me, inner, e)
+    instead(me, x, inner, e)
 }
 
 define_values_form(me: *Turn, x: *Val, e: *Env) {
@@ -4792,7 +5331,7 @@ parameterize_form(me: *Turn, x: *Val, e: *Env) {
     a = cons(me, own_procedure(me, "list"), list_of(me, ps))
     b = cons(me, own_procedure(me, "list"), list_of(me, vs))
     body_ = cons(me, cons(me, core(me, "let"), cons(me, nil(me), x.tail.tail)), nil(me))
-    tail(me, cons(me, own_procedure(me, "%with-parameters"), three(me, a, b, lambda_form(me, nil(me), body_))), e)
+    instead(me, x, cons(me, own_procedure(me, "%with-parameters"), three(me, a, b, lambda_form(me, nil(me), body_))), e)
 }
 
 // (case-lambda [formals body ...] ...): a procedure that is its clauses.
@@ -4863,6 +5402,22 @@ walks(x: *Val, left: *Budget, deep: int) -> bool {
     return left.n >= 0
 }
 
+// A form that a program made, as one of its own: what is known of a form is kept
+// in it, and a program may change its. What is quoted is the program's yet.
+code_of(me: *Turn, x: *Val) -> *Val {
+    if x.kind != PAIR { return if x.kind == SYMBOL && x.head == null { sym(me, x.text) } else { x } }
+    if x.head.kind == SYMBOL && word_of(x.head) == "quote" { return cons(me, code_of(me, x.head), x.tail) }
+    parts = make([]ptr, 0)
+    at_ = x
+    while at_.kind == PAIR {
+        parts.push(code_of(me, at_.head) as ptr)
+        at_ = at_.tail
+    }
+    out = code_of(me, at_)
+    for (i = parts.len - 1; i >= 0; i--) { out = cons(me, parts[i] as *Val, out) }
+    return out
+}
+
 control(me: *Turn, e: *Env) {
     machine_op(me, e, "call-with-values", 2, 2, OP_VALUES)
     machine_op(me, e, "dynamic-wind", 3, 3, OP_WIND)
@@ -4895,9 +5450,10 @@ control(me: *Turn, e: *Env) {
     }
     give(me, e, "eval", 1, 2) callback |me: *Turn, args: ptr[]| {
         if !is_finite_form(at(args, 0)) { return fail(me, "eval: the form has itself in it, or is nested too deep") }
-        if args.len == 1 { return later(me, at(args, 0), me.top) }
+        form = code_of(me, at(args, 0))
+        if args.len == 1 { return later(me, form, me.top) }
         if at(args, 1).kind != ENVIRON { return fail(me, "eval: ${show_val(at(args, 1))} is not an environment") }
-        return later(me, at(args, 0), at(args, 1).env)
+        return later(me, form, at(args, 1).env)
     }
     give(me, e, "interaction-environment", 0, 0) callback |me: *Turn, _args: ptr[]| {
         v = new_val(me, ENVIRON)
@@ -5031,6 +5587,8 @@ builtins(me: *Turn, e: *Env) {
             return boolean(me, alike(name == "equal?", at(args, 0), at(args, 1)))
         }
     }
+    names = fast_names()
+    for (i = 1; i < names.len; i++) { own_value(e, names[i]).fast = i }
     define(e, "pi", num(me, math.math_pi(), false))
     // What is written in Scheme: with a Turn of its own, as me may be in the
     // middle of a form, and kept whoever sweeps, as Scheme's own.

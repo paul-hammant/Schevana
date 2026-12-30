@@ -52,7 +52,7 @@ world() -> *Env {
         me.heap.keeps = true
         e = new_env(me, "/", null)
         builtins(me, e)
-        own = names_of(me, e).len
+        own = schaeme.own_count(e)
         apps(me, e)
         windows(me, e)
         looks(me, e)
@@ -60,7 +60,7 @@ world() -> *Env {
         processes(me, e)
         sch_envs.env_words(me, e, || { keep_going() }, |p: *Proc| { told(p) })
         // these touch the desktop, so none goes to a thread's environment
-        for (i = own; i < e.values.len; i++) { (e.values[i] as *Val).outside = true }
+        for (i = own; i < schaeme.own_count(e); i++) { schaeme.own_at(e, i).outside = true }
         the_world = e as ptr
     }
     return the_world as *Env

@@ -451,6 +451,57 @@ main() {
         }
     }
 
+    // (each asks once before the change, so that where the name was is known)
+    spec.describe(fw, "where a name was found is no longer where it is") {
+        spec.it("once one nearer has it, or no longer has it") callback {
+            top = world()
+            mine = new_env(cur(), "mine", top)
+            inner = new_env(cur(), "inner", mine)
+            _d = says(top, "(define shared 1) (define (above) shared)")
+            _e = says(inner, "(define (f) (+ shared 0)) (define (g) (set! shared 7) shared)")
+            spec.assert_str_eq(says(inner, "(f)"), "1", "the top's")
+            _m = says(mine, "(define shared 2)")
+            spec.assert_str_eq(says(inner, "(f)"), "2", "the one between's")
+            _i = says(inner, "(define shared 3)")
+            spec.assert_str_eq(says(inner, "(list (f) (above))"), "(3 1)", "its own, and what is above sees none of it")
+            forget(inner, "shared")
+            spec.assert_str_eq(says(inner, "(list (f) (g))"), "(2 7)", "not its own any more, and set where it is")
+            forget(mine, "shared")
+            spec.assert_str_eq(says(inner, "(list (f) (g) (above))"), "(1 7 7)", "nor the one between's")
+        }
+        spec.it("once a word of Scheme's is a procedure's name, and again a word") callback {
+            top = world()
+            _d = says(top, "(define (f x) (when x 'yes)) (define when-was (f #t))")
+            _w = says(top, "(define (when a b) (list a b))")
+            spec.assert_str_eq(says(top, "(list when-was (f #f))"), "(yes (#f yes))", "called, where it was a form")
+            forget(top, "when")
+            spec.assert_str_eq(says(top, "(f #t)"), "yes", "a form again")
+        }
+        spec.it("once what is shared with a sealed one is something else") callback {
+            top = world()
+            _d = says(top, "(define ask 1) (define tell 2)")
+            s = nest(cur(), top, "box", true)
+            _f = says(s, "(define (f) ask)")
+            spec.assert_contains(says(s, "(f)"), "not bound", "it has none")
+            _1 = share(cur(), s, "ask", "ask")
+            spec.assert_str_eq(says(s, "(f)"), "1", "then it has")
+            _2 = share(cur(), s, "ask", "tell")
+            spec.assert_str_eq(says(s, "(f)"), "2", "and then another")
+            _3 = says(top, "(set! tell 5)")
+            spec.assert_str_eq(says(s, "(f)"), "5", "which changes")
+            spec.assert_contains(says(s, "(set! ask 1)"), "read-only", "and isn't its to change")
+        }
+        spec.it("once a form's macro is another, or a procedure") callback {
+            top = world()
+            _d = says(top, "(define-syntax m (syntax-rules () [(_ a) 'one])) (define (f) (m 0))")
+            spec.assert_str_eq(says(top, "(f)"), "one", "the first")
+            _2 = says(top, "(define-syntax m (syntax-rules () [(_ a) 'two]))")
+            spec.assert_str_eq(says(top, "(f)"), "two", "the second")
+            _3 = says(top, "(define (m a) (list a))")
+            spec.assert_str_eq(says(top, "(f)"), "(0)", "a procedure")
+        }
+    }
+
     spec.describe(fw, "the tree of environments") {
         spec.it("lets a node see what is above it, and keep its own") callback {
             top = world()

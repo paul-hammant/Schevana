@@ -20,9 +20,9 @@ world(t: *Told) -> *Env {
     cur().heap.keeps = true
     top = schaeme.new_env(cur(), "/", null)
     schaeme.builtins(cur(), top)
-    own = top.values.len
+    own = schaeme.own_count(top)
     env_words(cur(), top, || { nothing_more() }, |p: *Proc| { t.says = "${t.says}<${p.value}${p.error}>" })
-    for (i = own; i < top.values.len; i++) { (top.values[i] as *schaeme.Val).outside = true }
+    for (i = own; i < schaeme.own_count(top); i++) { schaeme.own_at(top, i).outside = true }
     for name in ["proc-wait", "env-eval"] { schaeme.own_value(top, name).outside = false }
     return top
 }
