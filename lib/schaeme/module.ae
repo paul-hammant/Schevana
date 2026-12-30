@@ -31,7 +31,7 @@ exports (
     sweep_all, made_count, eval_val, built_in, hold, let_go, keep_frames, kept_frames, copy_to,
     begin_text, begin_form, advance, result_of, abandon, DONE, MORE, WAITING,
     later, call_later, wait_until, then, float_text, fail_hard, text_later, signature_of,
-    is_callable
+    is_callable, own_words
 )
 
 import std.heap
@@ -53,7 +53,7 @@ const LAMBDA: int = 6
 const PRIMITIVE: int = 7
 const NOTHING: int = 8
 const OBJECT: int = 9
-const MACRO: int = 10     // head: its literals; tail: its rules; env: where it is defined
+const MACRO: int = 10     // head: what stands for ... in it, and its literals; tail: its rules; env: where it is defined
 const CONT: int = 11      // a continuation: kept is what the machine was in the middle of
 const VECTOR: int = 12    // more: its elements
 const CHAR: int = 13      // number: its code point
@@ -65,6 +65,7 @@ const PROMISE: int = 19   // number: 1 once it is kept; head: its value, or the 
 const PORT: int = 20      // more: see Port
 const ENDING: int = 21    // the end of what a port has
 const ENVIRON: int = 22   // env
+const BYTES: int = 23     // more: see Bytes
 const RECTYPE: int = 16   // text: its name; head: its parent or null; number: how many fields, its parents' too
 
 // A value. A number is a float that knows whether it is whole. A heap that
@@ -278,6 +279,7 @@ kind_name(v: *Val) -> string {
         20 -> "a port"
         21 -> "the end of a port"
         22 -> "an environment"
+        23 -> "a bytevector"
         _ -> "a procedure"
     }
 }
@@ -384,7 +386,7 @@ signature_of(name: string, v: *Val) -> string {
 }
 
 // v as it is written (strings in quotes), or as it is displayed.
-text_of_val(v: *Val, written: bool) -> string { return text_within(v, written, MOST_TEXT) }
+text_of_val(v: *Val, written: bool) -> string { return text_within(v, written, MOST_TEXT, CIRCLES) }
 
 // How many forms may be one inside of another, where they are read, written,
 // evaluated or sent: what walks them calls itself, on a stack that has an end.
@@ -393,18 +395,34 @@ const TOO_DEEP: string = "it is nested too deep"
 
 // What is written, and how much of it there may be: one that has itself among
 // what it has would have no end.
-struct Writer { b: ptr, written: bool, room: int, deep: int }
+struct Writer {
+    b: ptr
+    written: bool
+    room: int
+    deep: int
+    labels: *Table      // those that are written with a label, #0=, and then by
+    given: int[]        // it, #0#; and what label each was given, and one more
+    labelled: int
+}
+// What is written with labels: nothing, what has itself in it, so that it has an
+// end, or also all that is there twice.
+const NO_LABELS: int = 0
+const CIRCLES: int = 1
+const ALL_SHARED: int = 2
 const MOST_TEXT: int = 1000000
 
 // As much of it as there is room for, with … after it if it is not all.
-text_within(v: *Val, written: bool, room: int) -> string {
+text_within(v: *Val, written: bool, room: int, labels: int) -> string {
     w = heap.new(Writer)
     w.b = strbuilder.new(32)
     w.written = written
     w.room = room
+    if labels != NO_LABELS && (v.kind == PAIR || v.kind == VECTOR) { w.labels = to_label(v, labels) }
+    if w.labels != null { w.given = make([]int, w.labels.keys.len) }
     write_val(w, v)
     out = strbuilder.finish(w.b)
     if w.room < 0 { out = "${out}…" }
+    if w.labels != null { heap.free(w.labels) }
     heap.free(w)
     return out
 }
@@ -412,6 +430,54 @@ put(w: *Writer, s: string) {
     if w.room < 0 { return }
     w.room = w.room - string.length(s)
     _n = strbuilder.append(w.b, s)
+}
+// What in v is inside of itself, or, for ALL_SHARED, there more than once; or
+// null for nothing. Each part is gone into once: it is open until all that is in
+// it was, and whatever is come to while it is open is in itself.
+to_label(v: *Val, which: int) -> *Table {
+    if which == CIRCLES {
+        // (nearly all has nothing such, which a walk of it shows)
+        few = Budget { n: 20000 }
+        if walks(v, &few, 0) { return null }
+    }
+    copyings = copyings + 2
+    open = copyings - 1
+    done_ = copyings
+    let out: *Table = null
+    nodes = make([]ptr, 0)
+    places = make([]int, 0)
+    nodes.push(v as ptr)
+    places.push(0)
+    v.twin_of = open
+    n = 1
+    while n > 0 {
+        at = nodes[n - 1] as *Val
+        i = places[n - 1]
+        many = if at.kind == PAIR { 2 } else { cells_of(at).xs.len }
+        if i == many {
+            at.twin_of = done_
+            n = n - 1
+            continue
+        }
+        places[n - 1] = i + 1
+        in_it = if at.kind == PAIR { if i == 0 { at.head } else { at.tail } } else { cells_of(at).xs[i] as *Val }
+        if in_it.kind != PAIR && in_it.kind != VECTOR { continue }
+        if in_it.twin_of == open || in_it.twin_of == done_ && which == ALL_SHARED {
+            if out == null { out = new_table(false) }
+            table_put(out, in_it, in_it)
+        }
+        if in_it.twin_of == open || in_it.twin_of == done_ { continue }
+        in_it.twin_of = open
+        if n < nodes.len {
+            nodes[n] = in_it as ptr
+            places[n] = 0
+        } else {
+            nodes.push(in_it as ptr)
+            places.push(0)
+        }
+        n = n + 1
+    }
+    return out
 }
 write_val(w: *Writer, v: *Val) {
     if w.room < 0 { return }
@@ -428,6 +494,16 @@ write_val(w: *Writer, v: *Val) {
     if w.deep >= DEEPEST_DATA {
         put(w, "…")
         return
+    }
+    k = if w.labels == null { -1 } else { table_at(w.labels, v) }
+    if k >= 0 {
+        if w.given[k] > 0 {
+            put(w, "#${w.given[k] - 1}#")
+            return
+        }
+        put(w, "#${w.labelled}=")
+        w.labelled = w.labelled + 1
+        w.given[k] = w.labelled
     }
     w.deep = w.deep + 1
     if v.kind == PAIR { write_list(w, v) } else {
@@ -464,6 +540,8 @@ write_list(w: *Writer, v: *Val) {
         first = false
         write_val(w, at.head)
         at = at.tail
+        // (one with a label is written as what the list ends in)
+        if at.kind == PAIR && w.labels != null && table_at(w.labels, at) >= 0 { break }
     }
     if at.kind != NIL && w.room >= 0 {
         put(w, " . ")
@@ -492,6 +570,7 @@ atom_text(v: *Val, written: bool) -> string {
         20 -> "#<port>"
         21 -> "#!eof"
         22 -> "#<environment>"
+        23 -> bytes_text(v)
         _ -> ""
     }
 }
@@ -503,16 +582,28 @@ quoted(s: string) -> string {
 }
 
 
-// A symbol, with what would end it where it is read written by its number.
+// A symbol, in | | if it would be read as anything else without.
 symbol_text(s: string) -> string {
-    plain = true
-    for (i = 0; i < string.length(s); i++) { if is_end_of_word(s[i]) { plain = false } }
-    if plain { return s }
-    out = strbuilder.new(32)
-    for c in codes_of(s) {
-        _n = if is_end_of_word(c) { strbuilder.append(out, "\\x${string.string_from_int_radix(c, 16)};") } else {
-            strbuilder.append_codepoint(out, c) }
+    plain = s != ""
+    for (i = 0; i < string.length(s); i++) { if is_end_of_word(s[i]) || s[i] == 124 || s[i] < 32 { plain = false } }
+    if plain {
+        c = s[0]
+        if s == "." || c == 35 && string.length(s) > 1 && s[1] != 37 { plain = false }
+        if c >= 48 && c <= 57 || c == 43 || c == 45 || c == 46 {
+            r = rational.read(s, 10)
+            if r.kind == rational.IS_EXACT { rational.drop(r.exact) }
+            if r.kind != rational.NO_NUMBER { plain = false }
+        }
     }
+    if plain { return s }
+    // (as a text is, but for which mark is written with a stroke before it)
+    out = strbuilder.new(32)
+    _a = strbuilder.append(out, "|")
+    for c in codes_of(s) {
+        _b = if c == 124 || c == 92 { strbuilder.append(out, if c == 124 { "\\|" } else { "\\\\" }) } else if c < 32 {
+            strbuilder.append(out, "\\x${string.string_from_int_radix(c, 16)};") } else { strbuilder.append_codepoint(out, c) }
+    }
+    _z = strbuilder.append(out, "|")
     return strbuilder.finish(out)
 }
 
@@ -642,6 +733,8 @@ struct Turn {
     heavy: int              // how many steps' work its last one was besides
     serial: int             // which turn it is, for no two to mark names alike
     winds: *Val             // what is wound: (before . after) for each, the inner first
+    in_: *Val               // the port that is read from, or null for none
+    err: *Val
     out: *Val               // the port that is written to, or null for `printed`
     top: *Env               // what the form was given to
     hard: bool              // what went wrong is nothing that a guard catches
@@ -673,6 +766,8 @@ struct Heap {
     spares: int             // how many there are; and the same for calls'
     spare_envs: ptr[]
     env_spares: int
+    printer: *Val           // the program's own ports
+    no_input: *Val
     let_: *Val              // stands for a let's body where a procedure is told of
     bulk: int               // the room of how many more its big numbers take
     most: int               // how much there may be at once
@@ -712,6 +807,8 @@ new_heap() -> *Heap {
         h.wholes[i] = v as ptr
     }
     h.let_ = lasting_val(LAMBDA)
+    h.printer = program_port(h, true)
+    h.no_input = program_port(h, false)
     h.nil_ = lasting_val(NIL)
     h.nothing_ = lasting_val(NOTHING)
     h.mark = lasting_val(NOTHING)
@@ -777,7 +874,7 @@ sweep(t: *Turn) {
     for o in standing {
         w = o as *Turn
         for root in [w.x as ptr, w.val as ptr, w.running as ptr, w.req_x as ptr, w.req_f as ptr,
-            w.winds as ptr, w.out as ptr] {
+            w.winds as ptr, w.out as ptr, w.in_ as ptr, w.err as ptr] {
             if root != null { vals.push(root) }
         }
         for root in [w.e as ptr, w.inside as ptr, w.req_e as ptr, w.top as ptr] { if root != null { envs.push(root) } }
@@ -878,7 +975,7 @@ free_val(h: *Heap, v: *Val) {
         heap.free(s)
     }
     if v.more != null {
-        if v.kind == NUMBER { rational.drop(v.more as *rational.Exact) } else if v.kind == TABLE { heap.free(v.more as *Table) } else if v.kind == PORT { heap.free(v.more as *Port) } else {
+        if v.kind == NUMBER { rational.drop(v.more as *rational.Exact) } else if v.kind == TABLE { heap.free(v.more as *Table) } else if v.kind == PORT { heap.free(v.more as *Port) } else if v.kind == BYTES { heap.free(bytes_of(v)) } else {
             heap.free(cells_of(v)) }
     }
     if h.spares >= MOST_SPARE || v.kind == PRIMITIVE {
@@ -898,6 +995,7 @@ free_val(h: *Heap, v: *Val) {
     v.seen = 0
     v.twin = null
     v.twin_of = 0
+    v.op = 0
     if h.spares < h.spare.len { h.spare[h.spares] = v as ptr } else { h.spare.push(v as ptr) }
     h.spares = h.spares + 1
 }
@@ -1366,7 +1464,7 @@ copied_one(c: *Copying, v: *Val) -> *Val {
     } else if v.kind == NOTHING {
         out = c.heap.nothing_
     } else if v.kind == PRIMITIVE || v.kind == LAMBDA || v.kind == OBJECT || v.kind == MACRO ||
-            v.kind == CONT || v.kind >= RECORD {
+            v.kind == CONT || v.kind >= RECORD && v.kind != BYTES {
         if v.kind == PRIMITIVE && c.procedures && !v.outside { out = own_value(scheme_of(c.heap), v.text) }
         if (v.kind == LAMBDA || v.kind == MACRO) && c.procedures { out = val_in(c.heap, v.kind) }
         if out == null {
@@ -1386,6 +1484,12 @@ copied_one(c: *Copying, v: *Val) -> *Val {
         xs = make([]ptr, 0)
         for cell in cells_of(v).xs { xs.push(copied(c, cell as *Val) as ptr) }
         with_cells(out, xs)
+    }
+    if v.kind == BYTES {
+        b = heap.new(Bytes)
+        b.xs = make([]int, 0)
+        for x in bytes_of(v).xs { b.xs.push(x) }
+        out.more = b as ptr
     }
     if v.kind == TABLE {
         from = v.more as *Table
@@ -1454,7 +1558,11 @@ copied_env(c: *Copying, e: *Env) -> *Env {
 
 // ---- reading
 
-struct Reader { text: string, at: int, bad: string, deep: int }
+// (numbers, and what each is, for #1= and #1#)
+struct Reader { text: string, at: int, bad: string, deep: int, numbers: int[], labelled: ptr[] }
+reader(text: string, at: int) -> Reader {
+    return Reader { text: text, at: at, bad: "", deep: 0, numbers: make([]int, 0), labelled: make([]ptr, 0) }
+}
 
 is_space(c: int) -> bool { return c == 32 || c == 10 || c == 9 || c == 13 }
 
@@ -1491,14 +1599,16 @@ is_end_of_word(c: int) -> bool {
         c == 34 || c == 59 || c == 39 || c == 96 || c == 44
 }
 
-read_string(me: *Turn, r: *Reader) -> *Val {
+// What is between here and the same mark again: a text's, or a symbol's in | |;
+// or null, for want of the end.
+read_between(r: *Reader, mark: int) -> string? {
     out = strbuilder.new(32)
     n = string.length(r.text)
     r.at = r.at + 1
     while r.at < n {
         c = r.text[r.at]
         r.at = r.at + 1
-        if c == 34 { return str(me, strbuilder.finish(out)) }
+        if c == mark { return strbuilder.finish(out) }
         if c != 92 {
             _a = strbuilder.append_byte(out, c)
             continue
@@ -1526,7 +1636,7 @@ read_string(me: *Turn, r: *Reader) -> *Val {
         }
     }
     r.bad = "more"
-    return null
+    return none
 }
 
 // #\a, #\space or #\x3bb: at least a letter, and all that goes on from it.
@@ -1623,6 +1733,63 @@ read_one(me: *Turn, r: *Reader) -> *Val {
     r.deep = r.deep - 1
     return v
 }
+// #1=(a . #1#): what is after = is the one that # is said for.
+read_labelled(me: *Turn, r: *Reader) -> *Val {
+    n = string.length(r.text)
+    number = 0
+    r.at = r.at + 1
+    while r.at < n && r.text[r.at] >= 48 && r.text[r.at] <= 57 && number < 100000000 {
+        number = 10 * number + r.text[r.at] - 48
+        r.at = r.at + 1
+    }
+    c = if r.at < n { r.text[r.at] } else { 0 }
+    r.at = r.at + 1
+    if c == 35 {
+        for (i = r.numbers.len - 1; i >= 0; i--) { if r.numbers[i] == number { return r.labelled[i] as *Val } }
+        r.bad = "nothing is labelled #${number}="
+        return null
+    }
+    if c != 61 {
+        r.bad = if c == 0 { "more" } else { "#${number} is neither a label nor a mention of one" }
+        return null
+    }
+    // something stands for it until it is read
+    stands = new_val(me, OBJECT)
+    stands.text = "label"
+    k = r.numbers.len
+    r.numbers.push(number)
+    r.labelled.push(stands as ptr)
+    v = read_one(me, r)
+    if v == null { return null }
+    if v == stands {
+        r.bad = "#${number}= is only itself"
+        return null
+    }
+    r.labelled[k] = v as ptr
+    put_for(v, stands, v)
+    return v
+}
+// Puts one thing for another wherever in x it is.
+put_for(x: *Val, was: *Val, now: @keep *Val) {
+    copyings = copyings + 1
+    once = copyings
+    left = make([]ptr, 0)
+    left.push(x as ptr)
+    for (i = 0; i < left.len; i++) {
+        at = left[i] as *Val
+        while at.kind == PAIR && at.twin_of != once {
+            at.twin_of = once
+            if at.head == was { at.head = now } else if at.head.kind == PAIR || at.head.kind == VECTOR { left.push(at.head as ptr) }
+            if at.tail == was { at.tail = now }
+            at = at.tail
+        }
+        if at.kind == VECTOR && at.twin_of != once {
+            at.twin_of = once
+            xs = cells_of(at).xs
+            for (k = 0; k < xs.len; k++) { if xs[k] == was as ptr { xs[k] = now as ptr } else { left.push(xs[k]) } }
+        }
+    }
+}
 read_here(me: *Turn, r: *Reader) -> *Val {
     skip_space(r)
     if r.at >= string.length(r.text) {
@@ -1636,10 +1803,33 @@ read_here(me: *Turn, r: *Reader) -> *Val {
         r.bad = "a parenthesis that closes nothing"
         return null
     }
-    if c == 34 { return read_string(me, r) }
+    if c == 34 || c == 124 {
+        inside = read_between(r, c)
+        if inside == none { return null }
+        return if c == 34 { str(me, inside!) } else { sym(me, inside!) }
+    }
     if c == 35 && r.at + 1 < string.length(r.text) {
         d = r.text[r.at + 1]
         if d == 92 { return read_char(me, r) }
+        if d >= 48 && d <= 57 { return read_labelled(me, r) }
+        for mark in ["#u8(", "#vu8("] {
+            n = string.length(mark)
+            if r.at + n <= string.length(r.text) && string.substring(r.text, r.at, r.at + n) == mark {
+                r.at = r.at + n - 1
+                l = read_list(me, r, 41)
+                if l == null { return null }
+                xs = make([]int, 0)
+                for b in items(l) {
+                    v = b as *Val
+                    if !is_whole(v) || v.number < 0.0 || v.number > 255.0 {
+                        r.bad = "${show_val(v)} is not a byte"
+                        return null
+                    }
+                    xs.push(v.number as int)
+                }
+                return bytes_val(me, xs)
+            }
+        }
         if d == 40 {
             r.at = r.at + 1
             l = read_list(me, r, 41)
@@ -1677,7 +1867,7 @@ read_here(me: *Turn, r: *Reader) -> *Val {
 // Whether the text holds whole forms, so that Enter runs it rather than
 // adding a line.
 is_complete(me: *Turn, text: string) -> bool {
-    r = Reader { text: text, at: 0, bad: "", deep: 0 }
+    r = reader(text, 0)
     while true {
         skip_space(&r)
         if r.at >= string.length(text) { return true }
@@ -1780,6 +1970,8 @@ reset(me: *Turn) {
     me.goes_on = false
     me.winds = me.heap.nil_
     me.out = null
+    me.in_ = null
+    me.err = null
 }
 
 begin_turn(me: *Turn) {
@@ -2190,6 +2382,12 @@ return_step(me: *Turn) {
         for c in items(x.tail.tail) {
             clause = c as *Val
             if is_word(me, clause.head, e, "else") || has_same(datum(me, clause.head), v) {
+                if clause.tail.kind == PAIR && is_word(me, clause.tail.head, e, "=>") && clause.tail.tail.kind == PAIR {
+                    fc = frame(me, F_CONDCALL, x, e)
+                    fc.f = v
+                    tail(me, second(clause.tail), e)
+                    return
+                }
                 body(me, clause.tail, e)
                 return
             }
@@ -2233,16 +2431,10 @@ return_step(me: *Turn) {
         } else { _h = fail(me, "the handler returned from what can't go on") }
     } else if k == F_FORCE {
         me.sp = me.sp - 1
-        p = fr.f
-        // (it may have been kept while it was being made)
-        if p.number != 1.0 {
-            p.number = 1.0
-            p.head = v
-        }
-        give_back(me, p.head)
+        forced(me, fr.f, v)
     } else if k == F_PARAM {
         me.sp = me.sp - 1
-        fr.f.head = v
+        param_set(me, fr.f, v)
         give_back(me, nothing(me))
     } else {
         me.sp = me.sp - 1
@@ -2259,7 +2451,7 @@ has_same(those: *Val, v: *Val) -> bool {
 
 // Reads the text's next form, if it has one.
 text_next(me: *Turn, fr: *Pending) {
-    r = Reader { text: fr.text, at: fr.n, bad: "", deep: 0 }
+    r = reader(fr.text, fr.n)
     skip_space(&r)
     if r.at >= string.length(fr.text) {
         // the last one's value is the text's
@@ -2319,9 +2511,9 @@ enter(me: *Turn, f: *Val, args: ptr[]) {
     }
     if f.kind == PARAM && args.len < 2 {
         if args.len == 0 {
-            give_back(me, f.head)
+            give_back(me, param_get(me, f))
         } else if f.tail == null {
-            f.head = args[0] as *Val
+            param_set(me, f, args[0] as *Val)
             give_back(me, nothing(me))
         } else {
             fp = frame(me, F_PARAM, null, null)
@@ -2470,7 +2662,13 @@ native_op(me: *Turn, f: *Val, args: ptr[]) {
         return
     }
     from = if op == OP_FOLD { 2 } else { 1 }
-    for (i = from; i < args.len; i++) { if !list_checked(me, args[i] as *Val, f.text) { return } }
+    // (of several lists that map goes along, one with an end will do)
+    ends = 0
+    for (i = from; i < args.len; i++) { if ending(args[i] as *Val) == PROPER { ends = ends + 1 } }
+    for (i = from; i < args.len; i++) {
+        round = ending(args[i] as *Val) == CIRCULAR && ends > 0 && op != OP_FOLD && op != OP_FILTER
+        if !round && !list_checked(me, args[i] as *Val, f.text) { return }
+    }
     fr = frame(me, if op == OP_FOLD { F_FOLD } else if op == OP_FILTER { F_FILTER } else { F_MAP },
               null, null)
     fr.f = args[0] as *Val
@@ -2491,8 +2689,10 @@ native_op(me: *Turn, f: *Val, args: ptr[]) {
 // The lists' next elements, or the results once the first list is at its end.
 map_next(me: *Turn, fr: *Pending) {
     base = fr.base
-    first = me.vs[base] as *Val
-    if first.kind != PAIR {
+    // (it ends with the shortest)
+    over = false
+    for (i = 0; i < fr.n; i++) { if (me.vs[base + i] as *Val).kind != PAIR { over = true } }
+    if over {
         keep = fr.flag
         results = make([]ptr, 0)
         for (i = base + fr.n; i < me.vn; i++) { results.push(me.vs[i]) }
@@ -2504,10 +2704,6 @@ map_next(me: *Turn, fr: *Pending) {
     one = make([]ptr, 0)
     for (i = 0; i < fr.n; i++) {
         c = me.vs[base + i] as *Val
-        if c.kind != PAIR {
-            _f = fail(me, "the lists differ in length")
-            return
-        }
         one.push(c.head as ptr)
         me.vs[base + i] = c.tail as ptr
     }
@@ -2551,7 +2747,7 @@ note_trace(me: *Turn, f: *Val, vars: string, e: @keep *Env) {
 const LONG_VALUE: int = 60
 short_val(v: *Val) -> string {
     // (a letter is four bytes at most)
-    s = text_within(v, true, 4 * LONG_VALUE)
+    s = text_within(v, true, 4 * LONG_VALUE, CIRCLES)
     return if letters(s) <= LONG_VALUE { s } else { "${first_letters(s, LONG_VALUE)}…" }
 }
 
@@ -2571,6 +2767,21 @@ args_text(args: ptr[]) -> string {
 
 // ---- the forms that are no calls
 
+formed(me: *Turn, x: *Val, well: bool) -> bool {
+    if !well { _f = fail(me, "invalid syntax ${show_val(x)}") }
+    return well
+}
+// Whether it is a list of nothing but pairs.
+are_pairs(x: *Val) -> bool {
+    if !is_list(x) { return false }
+    for q in items(x) { if (q as *Val).kind != PAIR { return false } }
+    return true
+}
+// Whether each of a list of pairs has something after its first.
+have_more(x: *Val) -> bool {
+    for q in items(x) { if (q as *Val).tail.kind != PAIR { return false } }
+    return true
+}
 need(me: *Turn, x: *Val, n: int) -> bool {
     at = x
     for (i = 0; i < n; i++) {
@@ -2635,7 +2846,7 @@ own_word(me: *Turn, w: int, x: *Val, e: *Env) -> bool {
     } else if w == W_AND || w == W_OR {
         until_form(me, x.tail, e, w == W_AND)
     } else if w == W_SET {
-        if !need(me, x, 3) { return true }
+        if !need(me, x, 3) || !formed(me, x, second(x).kind == SYMBOL) { return true }
         _s = frame(me, F_SET, x, e)
         tail(me, third(x), e)
     } else if w == W_LAMBDA {
@@ -2667,14 +2878,14 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
         }
         "define-syntax" -> { define_syntax(me, x, e) }
         "let*" -> {
-            if need(me, x, 3) {
+            if are_bindings(me, x) {
                 fr = frame(me, F_STAR, x, e)
                 fr.at = second(x)
                 star_next(me, fr)
             }
         }
         "letrec" -> {
-            if need(me, x, 3) {
+            if are_bindings(me, x) {
                 fr = frame(me, F_STAR, x, new_env(me, "", e))
                 fr.at = second(x)
                 fr.flag = true
@@ -2682,7 +2893,7 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
             }
         }
         "letrec*" -> {
-            if need(me, x, 3) {
+            if are_bindings(me, x) {
                 fr = frame(me, F_STAR, x, new_env(me, "", e))
                 fr.at = second(x)
                 fr.flag = true
@@ -2690,7 +2901,7 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
             }
         }
         "case" -> {
-            if need(me, x, 3) {
+            if need(me, x, 3) && formed(me, x, are_pairs(x.tail.tail) && have_more(x.tail.tail)) {
                 _p = frame(me, F_CASE, x, e)
                 tail(me, second(x), e)
             }
@@ -2714,7 +2925,18 @@ special(me: *Turn, word: string, x: *Val, e: *Env) -> bool {
             had = made_of(x, null)
             if had != null { tail(me, had, e) } else { parameterize_form(me, x, e) }
         }
-        "delay" -> { promise(me, x, e) }
+        "delay" -> { promise(me, x, e, false) }
+        "delay-force" -> { promise(me, x, e, true) }
+        "import" -> { import_form(me, x) }
+        "cond-expand" -> {
+            had = made_of(x, null)
+            if had != null { tail(me, had, e) } else { expand_form(me, x, e) }
+        }
+        "syntax-error" -> {
+            says = ""
+            for q in items(x.tail) { says = "${says}${if says == "" { "" } else { " " }}${display_val(q as *Val)}" }
+            _f = fail(me, says)
+        }
         "let-syntax" -> { let_syntax_form(me, x, e, false) }
         "letrec-syntax" -> { let_syntax_form(me, x, e, true) }
         "assert" -> {
@@ -3262,13 +3484,19 @@ define_syntax(me: *Turn, x: *Val, e: *Env) {
 // The macro that a word is by (syntax-rules (literal ...) [pattern template] ...),
 // or null, and what is wrong with the form x is said.
 syntax_of(me: *Turn, x: *Val, word: *Val, rules: *Val, e: *Env) -> *Val {
-    if word.kind != SYMBOL || !is_form_of(rules, "syntax-rules") || !is_list(second(rules)) {
+    // (what stands for ... may be said before the literals)
+    named = is_form_of(rules, "syntax-rules") && second(rules).kind == SYMBOL && rules.tail.tail.kind == PAIR
+    from = if named { rules.tail } else { rules }
+    if word.kind != SYMBOL || !is_form_of(rules, "syntax-rules") || !is_list(second(from)) {
         return fail(me, "invalid syntax ${show_val(x)}")
     }
+    lits = second(from)
+    let dots: *Val = if named { second(rules) } else { sym(me, "...") }
+    for l in items(lits) { if (l as *Val).kind == SYMBOL && word_of(l as *Val) == word_of(dots) { dots = sym(me, "") } }
     m = new_val(me, MACRO)
     m.text = word_of(word)
-    m.head = second(rules)
-    m.tail = rules.tail.tail
+    m.head = cons(me, dots, lits)
+    m.tail = from.tail.tail
     m.env = e
     return m
 }
@@ -3281,7 +3509,7 @@ struct Bound { name: string, depth: int, v: *Val }
 // (from: the macro, e: where the form is, and mark: what its own names have)
 // used: what was made for one use of a macro, to be freed after it.
 struct Used { binds: ptr[], bounds: ptr[] }
-struct Binds { all: ptr[], from: *Val, e: *Env, mark: string, used: *Used }
+struct Binds { all: ptr[], from: *Val, e: *Env, mark: string, used: *Used, dots: string }
 
 binds_for(m: *Val, e: *Env, mark: string, used: *Used) -> *Binds {
     b = heap.new(Binds)
@@ -3290,13 +3518,18 @@ binds_for(m: *Val, e: *Env, mark: string, used: *Used) -> *Binds {
     b.e = e
     b.mark = mark
     b.used = used
+    b.dots = word_of(m.head.head)
     used.binds.push(b as ptr)
     return b
 }
-no_binds(like: *Binds) -> *Binds { return binds_for(like.from, like.e, like.mark, like.used) }
+no_binds(like: *Binds) -> *Binds {
+    b = binds_for(like.from, like.e, like.mark, like.used)
+    b.dots = like.dots
+    return b
+}
 
-is_dots(x: *Val) -> bool { return x.kind == SYMBOL && word_of(x) == "..." }
-has_dots_next(x: *Val) -> bool { return x.tail.kind == PAIR && is_dots(x.tail.head) }
+is_dots(x: *Val, b: *Binds) -> bool { return x.kind == SYMBOL && word_of(x) == b.dots }
+has_dots_next(x: *Val, b: *Binds) -> bool { return x.tail.kind == PAIR && is_dots(x.tail.head, b) }
 
 bound(binds: *Binds, name: string) -> *Bound {
     for (i = binds.all.len - 1; i >= 0; i--) {
@@ -3326,7 +3559,7 @@ matches(me: *Turn, pat: *Val, form: *Val, lits: *Val, binds: *Binds) -> bool {
             matches(me, list_of(me, cells_of(pat).xs), list_of(me, cells_of(form).xs), lits, binds)
     }
     if pat.kind != PAIR { return same(pat, form) }
-    if !has_dots_next(pat) {
+    if !has_dots_next(pat, binds) {
         return form.kind == PAIR && matches(me, pat.head, form.head, lits, binds) &&
             matches(me, pat.tail, form.tail, lits, binds)
     }
@@ -3377,9 +3610,15 @@ filled(me: *Turn, t: *Val, binds: *Binds) -> *Val {
         return if l == null { l } else { vector(me, items(l)) }
     }
     if t.kind != PAIR { return t }
-    // (... ...) is an ellipsis itself
-    if is_dots(t.head) && t.tail.kind == PAIR { return t.tail.head }
-    if !has_dots_next(t) {
+    // in (... template) it is nothing special
+    if is_dots(t.head, binds) && t.tail.kind == PAIR {
+        dots = binds.dots
+        binds.dots = ""
+        plain = filled(me, t.tail.head, binds)
+        binds.dots = dots
+        return plain
+    }
+    if !has_dots_next(t, binds) {
         head = filled(me, t.head, binds)
         if head == null { return null }
         tail_ = filled(me, t.tail, binds)
@@ -3435,7 +3674,7 @@ expanded_by(me: *Turn, m: *Val, x: *Val, none_yet: *Binds) -> *Val {
         if rule.kind != PAIR || rule.head.kind != PAIR || rule.tail.kind != PAIR { continue }
         binds = no_binds(none_yet)
         // (the pattern's own first word is whatever the macro is called)
-        if matches(me, rule.head.tail, x.tail, m.head, binds) {
+        if matches(me, rule.head.tail, x.tail, m.head.tail, binds) {
             return filled(me, second(rule), binds)
         }
     }
@@ -3575,6 +3814,7 @@ cond_took(me: *Turn, fr: *Pending, v: *Val) {
     }
     next = clause.tail.head
     if is_word(me, next, e, "=>") {
+        if !formed(me, clause, clause.tail.tail.kind == PAIR) { return }
         fr.kind = F_CONDCALL
         fr.f = v
         tail(me, second(clause.tail), e)
@@ -3609,7 +3849,7 @@ when_form(me: *Turn, x: *Val, e: *Env, wanted: bool) {
 // A do is a let with a name that nobody can say, which calls itself:
 //   (let loop ((v init) ...) (if test (begin result ...) (begin body ... (loop step ...))))
 do_form(me: *Turn, x: *Val, e: *Env) {
-    if !need(me, x, 3) { return }
+    if !need(me, x, 3) || !formed(me, x, are_pairs(second(x)) && third(x).kind == PAIR) { return }
     loop = sym(me, " do")
     inits = make([]ptr, 0)
     again = make([]ptr, 0)
@@ -3683,7 +3923,14 @@ same_within(a: *Val, b: *Val, left: *Budget, deep: int) -> int {
     }
     return if atoms_same(p, q) { SAME } else { DIFFERENT }
 }
-atoms_same(p: *Val, q: *Val) -> bool { return if p.kind == STRING && q.kind == STRING { p.text == q.text } else { is_it(p, q) } }
+atoms_same(p: *Val, q: *Val) -> bool {
+    if p.kind == BYTES && q.kind == BYTES {
+        if bytes_of(p).xs.len != bytes_of(q).xs.len { return false }
+        for (i = 0; i < bytes_of(p).xs.len; i++) { if bytes_of(p).xs[i] != bytes_of(q).xs[i] { return false } }
+        return true
+    }
+    return if p.kind == STRING && q.kind == STRING { p.text == q.text } else { is_it(p, q) }
+}
 
 // For any, however deep, and with itself in it: two that have been looked at
 // together are taken for the same from then on, and so are all that either is
@@ -3827,7 +4074,8 @@ bulk_of(v: *Val) -> int {
         3 -> string.length(v.text) / 128
         12 -> cells_of(v).xs.len / 16
         14 -> (v.more as *Table).slots.len / 16
-        20 -> string.length((v.more as *Port).text) / 128
+        20 -> string.length((v.more as *Port).text) / 128 + (v.more as *Port).bytes.len / 32
+        23 -> bytes_of(v).xs.len / 32
         _ -> 0
     }
 }
@@ -4429,7 +4677,8 @@ lists(me: *Turn, e: *Env) {
     }
     // memq and memv go by the thing itself, and member by its looks
     for name in ["memq", "memv", "member"] {
-        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+        give(me, e, name, 2, if name == "member" { 3 } else { 2 }) callback |me: *Turn, args: ptr[]| {
+            if args.len > 2 { return call_later(me, own_procedure(me, "%member-by"), list_of(me, args)) }
             rest = at(args, 1)
             // (only one with no end is walked twice)
             for (n = 0; rest.kind == PAIR; n++) {
@@ -4442,7 +4691,8 @@ lists(me: *Turn, e: *Env) {
         }
     }
     for name in ["assq", "assv", "assoc"] {
-        give(me, e, name, 2, 2) callback |me: *Turn, args: ptr[]| {
+        give(me, e, name, 2, if name == "assoc" { 3 } else { 2 }) callback |me: *Turn, args: ptr[]| {
+            if args.len > 2 { return call_later(me, own_procedure(me, "%assoc-by"), list_of(me, args)) }
             rest = at(args, 1)
             for (n = 0; rest.kind == PAIR; n++) {
                 pair = rest.head
@@ -4496,12 +4746,6 @@ texts(me: *Turn, e: *Env) {
     give(me, e, "string-length", 1, 1) callback |me: *Turn, args: ptr[]| {
         s = text_arg(me, args, 0, "string-length")
         return if failed(me) { null } else { whole(me, letters(s)) }
-    }
-    give(me, e, "string-upcase", 1, 1) callback |me: *Turn, args: ptr[]| {
-        return str(me, string.to_upper(at(args, 0).text))
-    }
-    give(me, e, "string-downcase", 1, 1) callback |me: *Turn, args: ptr[]| {
-        return str(me, string.to_lower(text_arg(me, args, 0, "string-downcase")))
     }
     // (substring s start end), by letters
     give(me, e, "substring", 3, 3) callback |me: *Turn, args: ptr[]| {
@@ -4558,7 +4802,8 @@ texts(me: *Turn, e: *Env) {
             gap = if out == "" { "" } else { " " }
             out = "${out}${gap}${display_val(a as *Val)}"
         }
-        first = if args.len > 1 && at(args, 1).kind == STRING { 1 } else { 0 }
+        // (a message comes first, or who says it does, which is no text)
+        first = if args.len > 1 && at(args, 0).kind != STRING && at(args, 1).kind == STRING { 1 } else { 0 }
         irritants = make([]ptr, 0)
         for (i = first + 1; i < args.len; i++) { irritants.push(args[i]) }
         me.raised = condition(me, out, cons(me, at(args, first), list_of(me, irritants)))
@@ -4576,6 +4821,7 @@ kind_arg(me: *Turn, args: ptr[], i: int, kind: int, who: string) -> *Val {
         12 -> "a vector"
         13 -> "a character"
         14 -> "a hashtable"
+        23 -> "a bytevector"
         _ -> "a string"
     }
     return fail(me, "${who}: ${show_val(v)} is not ${what}")
@@ -4646,7 +4892,7 @@ characters(me: *Turn, e: *Env) {
     test_kind(me, e, "char?", CHAR)
     compares(me, e, "char", false)
     compares(me, e, "string", true)
-    for name in ["char-upcase", "char-downcase", "char->integer", "char-alphabetic?", "char-numeric?",
+    for name in ["char-upcase", "char-downcase", "char-foldcase", "char->integer", "char-alphabetic?", "char-numeric?",
         "char-whitespace?", "char-upper-case?", "char-lower-case?"] {
         give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
             v = kind_arg(me, args, 0, CHAR, name)
@@ -4655,9 +4901,10 @@ characters(me: *Turn, e: *Env) {
             return match name {
                 "char-upcase" -> char_of(me, upper(c))
                 "char-downcase" -> char_of(me, lower(c))
+                "char-foldcase" -> char_of(me, folded(c))
                 "char->integer" -> whole(me, c)
                 "char-alphabetic?" -> boolean(me, is_letter(c))
-                "char-numeric?" -> boolean(me, c >= 48 && c <= 57)
+                "char-numeric?" -> boolean(me, digit_value(c) >= 0)
                 "char-whitespace?" -> boolean(me, c >= 9 && c <= 13 || c == 32 || c == 160)
                 "char-upper-case?" -> boolean(me, lower(c) != c)
                 _ -> boolean(me, upper(c) != c)
@@ -4687,14 +4934,6 @@ characters(me: *Turn, e: *Env) {
         v.text = text_of_codes(codes)
         return nothing(me)
     }
-    give(me, e, "string-fill!", 2, 2) callback |me: *Turn, args: ptr[]| {
-        v = kind_arg(me, args, 0, STRING, "string-fill!")
-        if v == null || kind_arg(me, args, 1, CHAR, "string-fill!") == null { return null as *Val }
-        codes = codes_of(v.text)
-        for (i = 0; i < codes.len; i++) { codes[i] = at(args, 1).number as int }
-        v.text = text_of_codes(codes)
-        return nothing(me)
-    }
     give(me, e, "make-string", 1, 2) callback |me: *Turn, args: ptr[]| {
         n = count_arg(me, args, 0, "make-string")
         if n < 0 || args.len > 1 && kind_arg(me, args, 1, CHAR, "make-string") == null { return null as *Val }
@@ -4708,17 +4947,6 @@ characters(me: *Turn, e: *Env) {
     give(me, e, "string", 0, -1) callback |me: *Turn, args: ptr[]| { return text_of_chars(me, args, "string") }
     give(me, e, "list->string", 1, 1) callback |me: *Turn, args: ptr[]| {
         return if list_checked(me, at(args, 0), "list->string") { text_of_chars(me, items(at(args, 0)), "list->string") } else { null }
-    }
-    give(me, e, "string->list", 1, 1) callback |me: *Turn, args: ptr[]| {
-        v = kind_arg(me, args, 0, STRING, "string->list")
-        if v == null || !has_room(me, string.length(v.text), "string->list") { return null as *Val }
-        out = make([]ptr, 0)
-        for c in codes_of(v.text) { out.push(char_of(me, c) as ptr) }
-        return list_of(me, out)
-    }
-    give(me, e, "string-copy", 1, 1) callback |me: *Turn, args: ptr[]| {
-        v = kind_arg(me, args, 0, STRING, "string-copy")
-        return if v == null { v } else { str(me, v.text) }
     }
 }
 text_of_chars(me: *Turn, chars: ptr[], who: string) -> *Val {
@@ -4773,22 +5001,8 @@ vectors(me: *Turn, e: *Env) {
         cells_of(v).xs[i] = args[2]
         return nothing(me)
     }
-    give(me, e, "vector-fill!", 2, 2) callback |me: *Turn, args: ptr[]| {
-        v = kind_arg(me, args, 0, VECTOR, "vector-fill!")
-        if v == null { return v }
-        for (i = 0; i < cells_of(v).xs.len; i++) { cells_of(v).xs[i] = args[1] }
-        return nothing(me)
-    }
-    give(me, e, "vector->list", 1, 1) callback |me: *Turn, args: ptr[]| {
-        v = kind_arg(me, args, 0, VECTOR, "vector->list")
-        return if v == null || !has_room(me, cells_of(v).xs.len, "vector->list") { null } else { list_of(me, cells_of(v).xs) }
-    }
     give(me, e, "list->vector", 1, 1) callback |me: *Turn, args: ptr[]| {
         return if list_checked(me, at(args, 0), "list->vector") { vector(me, items(at(args, 0))) } else { null }
-    }
-    give(me, e, "vector-copy", 1, 1) callback |me: *Turn, args: ptr[]| {
-        v = kind_arg(me, args, 0, VECTOR, "vector-copy")
-        return if v == null { v } else { vector(me, cells_of(v).xs) }
     }
     give(me, e, "vector-append", 0, -1) callback |me: *Turn, args: ptr[]| {
         all = make([]ptr, 0)
@@ -4853,6 +5067,7 @@ hash_of(v: *Val, by_looks: bool) -> long {
         }
         return h
     }
+    if by_looks && k == BYTES { return mixed(h, bytes_of(v).xs.len) }
     if by_looks && k == VECTOR { return mixed(h, cells_of(v).xs.len) }
     where_ = mem.ptr_to_long(v as ptr) / 16
     return mixed(mixed(h, where_), where_ / 4294967296)
@@ -5024,6 +5239,12 @@ record_form(me: *Turn, x: *Val, e: *Env) {
     // R7RS's has the constructor's form, or its name, and then what tells one
     first = if clauses.len > 1 { clauses[0] as *Val } else { null }
     if first != null && !is_clause(first) && (clauses[1] as *Val).kind == SYMBOL {
+        fine = clauses[1] != null
+        for (i = 2; i < clauses.len; i++) {
+            c = clauses[i] as *Val
+            fine = fine && c.kind == PAIR && is_list(c) && are_symbols(items(c)) && size_of(c) < 4
+        }
+        if !formed(me, x, fine) { return }
         r7_record(me, t, name.text, clauses, e)
         give_back(me, nothing(me))
         return
@@ -5048,7 +5269,7 @@ record_form(me: *Turn, x: *Val, e: *Env) {
         for f in items(clause.tail) {
             field = f as *Val
             word = if field.kind == PAIR { second(field) } else { field }
-            if word.kind != SYMBOL {
+            if word == null || word.kind != SYMBOL {
                 _h = fail(me, "invalid syntax ${show_val(x)}")
                 return
             }
@@ -5238,11 +5459,18 @@ wind_step(me: *Turn, fr: *Pending, v: *Val) {
     }
 }
 
-force_op(me: *Turn, p: *Val) {
-    if p.kind != PROMISE {
-        give_back(me, p)
+// The promise that one is by now: one that delay-force made is that of its value.
+promised(p: *Val) -> *Val {
+    at_ = p
+    while at_.tail != null { at_ = at_.tail }
+    return at_
+}
+force_op(me: *Turn, of: *Val) {
+    if of.kind != PROMISE {
+        give_back(me, of)
         return
     }
+    p = promised(of)
     if p.number == 1.0 {
         give_back(me, p.head)
         return
@@ -5250,6 +5478,31 @@ force_op(me: *Turn, p: *Val) {
     fr = frame(me, F_FORCE, null, null)
     fr.f = p
     enter(me, p.head, make([]ptr, 0))
+}
+// What p was to be is v.
+forced(me: *Turn, of: *Val, v: *Val) {
+    p = promised(of)
+    // (it may have been kept while it was being made)
+    if p.number == 1.0 {
+        give_back(me, p.head)
+        return
+    }
+    q = if p.op == 1 && v.kind == PROMISE { promised(v) } else { null }
+    if q == null || q.number == 1.0 {
+        p.number = 1.0
+        p.head = if q == null { v } else { q.head }
+        give_back(me, p.head)
+        return
+    }
+    if q == p {
+        _f = fail(me, "force: the promise is of itself")
+        return
+    }
+    // goes on as the other, in no more room however long that goes on
+    p.head = q.head
+    p.op = q.op
+    q.tail = p
+    force_op(me, p)
 }
 
 // One of Scheme's own procedures, for a form to have whatever its names mean
@@ -5364,9 +5617,10 @@ case_for(f: *Val, n: int) -> *Val {
     return null
 }
 
-promise(me: *Turn, x: *Val, e: *Env) {
+promise(me: *Turn, x: *Val, e: *Env, of_one: bool) {
     if !need(me, x, 2) { return }
     v = new_val(me, PROMISE)
+    if of_one { v.op = 1 }
     v.head = make_lambda(me, "", nil(me), x.tail, e)
     give_back(me, v)
 }
@@ -5445,7 +5699,7 @@ control(me: *Turn, e: *Env) {
         return if p.tail == null { boolean(me, false) } else { p.tail }
     }
     give(me, e, "%parameter-set!", 2, 2) callback |me: *Turn, args: ptr[]| {
-        at(args, 0).head = at(args, 1)
+        param_set(me, at(args, 0), at(args, 1))
         return nothing(me)
     }
     give(me, e, "eval", 1, 2) callback |me: *Turn, args: ptr[]| {
@@ -5454,6 +5708,18 @@ control(me: *Turn, e: *Env) {
         if args.len == 1 { return later(me, form, me.top) }
         if at(args, 1).kind != ENVIRON { return fail(me, "eval: ${show_val(at(args, 1))} is not an environment") }
         return later(me, form, at(args, 1).env)
+    }
+    give(me, e, "features", 0, 0) callback |me: *Turn, _args: ptr[]| {
+        out = make([]ptr, 0)
+        for f in features() { out.push(sym(me, f) as ptr) }
+        return list_of(me, out)
+    }
+    // (environment '(scheme base) ...): one with Scheme and nothing else
+    give(me, e, "environment", 0, -1) callback |me: *Turn, args: ptr[]| {
+        for a in args { if !is_library(a as *Val) { return fail(me, "environment: there is no ${show_val(a as *Val)}") } }
+        v = new_val(me, ENVIRON)
+        v.env = new_env(me, "", scheme_alone(me))
+        return v
     }
     give(me, e, "interaction-environment", 0, 0) callback |me: *Turn, _args: ptr[]| {
         v = new_val(me, ENVIRON)
@@ -5465,10 +5731,11 @@ control(me: *Turn, e: *Env) {
     }
 }
 
-// ---- ports onto texts
+// ---- ports onto texts and bytes
 
-// What is read is `text` from `at` on; what is written is added to it.
-struct Port { text: string, at: int, writes: bool }
+// What is read is `text`, or `bytes`, from `at` on; what is written is added to
+// it. `whose` is 1 for the program's own, which what it prints goes to.
+struct Port { text: string, bytes: int[], at: int, writes: bool, binary: bool, closed: bool, whose: int }
 
 port_of(me: *Turn, text: string, writes: bool) -> *Val {
     p = heap.new(Port)
@@ -5478,68 +5745,182 @@ port_of(me: *Turn, text: string, writes: bool) -> *Val {
     v.more = p as ptr
     return v
 }
-port_arg(me: *Turn, args: ptr[], i: int, writes: bool, who: string) -> *Port {
-    v = at(args, i)
-    if v.kind == PORT && (v.more as *Port).writes == writes { return v.more as *Port }
-    _f = fail(me, "${who}: ${show_val(v)} is not ${if writes { "an output" } else { "an input" }} port")
-    return null
+binary_port(me: *Turn, bytes: @keep int[], writes: bool) -> *Val {
+    v = port_of(me, "", writes)
+    p = v.more as *Port
+    p.bytes = bytes
+    p.binary = true
+    return v
 }
-// Writes to the port that is the i-th argument, or to where the program does.
-put_out(me: *Turn, args: ptr[], i: int, s: string, who: string) -> *Val {
-    let p: *Port = null
-    if args.len > i {
-        p = port_arg(me, args, i, true, who)
-        if p == null { return null }
-    } else if me.out != null { p = me.out.more as *Port }
-    if p == null { set_printer(me, s) } else { p.text = "${p.text}${s}" }
-    return nothing(me)
+// What the program's own is: where it prints, or, to read from, nothing.
+program_port(h: *Heap, writes: bool) -> *Val {
+    p = heap.new(Port)
+    p.text = ""
+    p.writes = writes
+    p.whose = 1
+    v = lasting_val(PORT)
+    v.more = p as ptr
+    return v
 }
 
+// The parameters that a Turn has for itself: which port it writes to and reads
+// from. (which: 1, 2 or, for what goes wrong, 3; 0 is any other's.)
+param_get(me: *Turn, p: *Val) -> *Val {
+    return match p.op {
+        1 -> if me.out == null { me.heap.printer } else { me.out }
+        2 -> if me.in_ == null { me.heap.no_input } else { me.in_ }
+        3 -> if me.err == null { me.heap.printer } else { me.err }
+        _ -> p.head
+    }
+}
+param_set(me: *Turn, p: *Val, v: @keep *Val) {
+    match p.op {
+        1 -> { me.out = v }
+        2 -> { me.in_ = v }
+        3 -> { me.err = v }
+        _ -> { p.head = v }
+    }
+}
+
+// The port that is the i-th argument, or the Turn's if there is none; or null,
+// and what is wrong is said.
+port_arg(me: *Turn, args: ptr[], i: int, writes: bool, binary: bool, who: string) -> *Port {
+    let v: *Val = null
+    if args.len > i { v = at(args, i) } else {
+        now = if writes { me.out } else { me.in_ }
+        v = if now != null { now } else if writes { me.heap.printer } else { me.heap.no_input }
+    }
+    if v.kind == PORT {
+        p = v.more as *Port
+        if p.closed {
+            _c = fail(me, "${who}: the port is closed")
+            return null
+        }
+        if p.writes == writes && p.binary == binary { return p }
+    }
+    kind = if binary { "binary " } else { "" }
+    _f = fail(me, "${who}: ${show_val(v)} is not ${if writes { "an output" } else { "an input" }} ${kind}port")
+    return null
+}
+put_out(me: *Turn, args: ptr[], i: int, s: string, who: string) -> *Val {
+    p = port_arg(me, args, i, true, false, who)
+    if p == null { return null }
+    if p.whose == 1 { set_printer(me, s) } else { p.text = "${p.text}${s}" }
+    return nothing(me)
+}
+ended(me: *Turn) -> *Val { return new_val(me, ENDING) }
+
 ports(me: *Turn, e: *Env) {
-    for name in ["display", "write", "write-char", "write-string"] {
+    names = ["current-output-port", "current-input-port", "current-error-port"]
+    for (i = 0; i < names.len; i++) {
+        v = new_val(me, PARAM)
+        v.op = i + 1
+        define(e, names[i], v)
+    }
+    for name in ["display", "write", "write-simple", "write-shared", "write-char"] {
         give(me, e, name, 1, 2) callback |me: *Turn, args: ptr[]| {
             v = at(args, 0)
             if name == "write-char" && kind_arg(me, args, 0, CHAR, name) == null { return null as *Val }
-            if name == "write-string" && kind_arg(me, args, 0, STRING, name) == null { return null as *Val }
-            return put_out(me, args, 1, if name == "write" { show_val(v) } else { display_val(v) }, name)
+            s = match name {
+                "write" -> show_val(v)
+                "write-simple" -> text_within(v, true, MOST_TEXT, NO_LABELS)
+                "write-shared" -> text_within(v, true, MOST_TEXT, ALL_SHARED)
+                _ -> display_val(v)
+            }
+            return put_out(me, args, 1, s, name)
         }
     }
+    give(me, e, "write-string", 1, 4) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "write-string")
+        if v == null { return v }
+        if args.len < 3 { return put_out(me, args, 1, v.text, "write-string") }
+        codes = codes_of(v.text)
+        from, to = range_arg(me, args, 2, codes.len, "write-string")
+        return if to < 0 { null } else { put_out(me, args, 1, text_of_codes(codes[from..to]), "write-string") }
+    }
     give(me, e, "newline", 0, 1) callback |me: *Turn, args: ptr[]| { return put_out(me, args, 0, "\n", "newline") }
+    for name in ["flush-output-port"] {
+        give(me, e, name, 0, 1) callback |me: *Turn, args: ptr[]| {
+            if args.len > 0 && at(args, 0).kind != PORT { return fail(me, "${name}: ${show_val(at(args, 0))} is not a port") }
+            return nothing(me)
+        }
+    }
     give(me, e, "open-output-string", 0, 0) callback |me: *Turn, _args: ptr[]| { return port_of(me, "", true) }
     give(me, e, "get-output-string", 1, 1) callback |me: *Turn, args: ptr[]| {
-        p = port_arg(me, args, 0, true, "get-output-string")
+        p = port_arg(me, args, 0, true, false, "get-output-string")
         return if p == null { null } else { str(me, p.text) }
     }
     give(me, e, "open-input-string", 1, 1) callback |me: *Turn, args: ptr[]| {
         v = kind_arg(me, args, 0, STRING, "open-input-string")
         return if v == null { v } else { port_of(me, v.text, false) }
     }
-    // where the program writes from now on: a port, or #f for the program's own
-    give(me, e, "%write-to!", 1, 1) callback |me: *Turn, args: ptr[]| {
-        was = if me.out == null { boolean(me, false) } else { me.out }
-        me.out = if at(args, 0).kind == PORT { at(args, 0) } else { null }
-        return was
+    give(me, e, "open-output-bytevector", 0, 0) callback |me: *Turn, _args: ptr[]| {
+        return binary_port(me, make([]int, 0), true)
     }
-    give(me, e, "eof-object", 0, 0) callback |me: *Turn, _args: ptr[]| { return new_val(me, ENDING) }
-    test_kind(me, e, "eof-object?", ENDING)
-    for name in ["read-char", "peek-char"] {
+    give(me, e, "open-input-bytevector", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "open-input-bytevector")
+        if v == null { return v }
+        xs = make([]int, 0)
+        for x in bytes_of(v).xs { xs.push(x) }
+        return binary_port(me, xs, false)
+    }
+    give(me, e, "get-output-bytevector", 1, 1) callback |me: *Turn, args: ptr[]| {
+        p = port_arg(me, args, 0, true, true, "get-output-bytevector")
+        if p == null { return null as *Val }
+        xs = make([]int, 0)
+        for x in p.bytes { xs.push(x) }
+        return bytes_val(me, xs)
+    }
+    for name in ["port?", "input-port?", "output-port?", "textual-port?", "binary-port?"] {
         give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
-            p = port_arg(me, args, 0, false, name)
+            v = at(args, 0)
+            if v.kind != PORT { return boolean(me, false) }
+            p = v.more as *Port
+            return boolean(me, match name {
+                "port?" -> true
+                "input-port?" -> !p.writes
+                "output-port?" -> p.writes
+                "textual-port?" -> !p.binary
+                _ -> p.binary
+            })
+        }
+    }
+    for name in ["input-port-open?", "output-port-open?", "close-port", "close-input-port", "close-output-port"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            wants = if string.contains(name, "input") == 1 { false } else if name == "close-port" && v.kind == PORT {
+                (v.more as *Port).writes } else { true }
+            if v.kind != PORT || (v.more as *Port).writes != wants {
+                return fail(me, "${name}: ${show_val(v)} is not such a port")
+            }
+            p = v.more as *Port
+            if string.ends_with(name, "open?") == 1 { return boolean(me, !p.closed) }
+            // (the program's own stays open for whoever is next)
+            if p.whose == 0 { p.closed = true }
+            return nothing(me)
+        }
+    }
+    give(me, e, "eof-object", 0, 0) callback |me: *Turn, _args: ptr[]| { return ended(me) }
+    test_kind(me, e, "eof-object?", ENDING)
+    for name in ["read-char", "peek-char", "char-ready?"] {
+        give(me, e, name, 0, 1) callback |me: *Turn, args: ptr[]| {
+            p = port_arg(me, args, 0, false, false, name)
             if p == null { return null as *Val }
-            if p.at >= string.length(p.text) { return new_val(me, ENDING) }
-            end = p.at + 1
-            while end < string.length(p.text) && (p.text[end] & 192) == 128 { end = end + 1 }
+            // (all that there will be is there)
+            if name == "char-ready?" { return boolean(me, true) }
+            if p.at >= string.length(p.text) { return ended(me) }
+            end = after_letter(p.text, p.at)
             c = codes_of(string.substring(p.text, p.at, end))[0]
             if name == "read-char" { p.at = end }
             return char_of(me, c)
         }
     }
     for name in ["get-line", "read-line"] {
-        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
-            p = port_arg(me, args, 0, false, name)
+        give(me, e, name, 0, 1) callback |me: *Turn, args: ptr[]| {
+            p = port_arg(me, args, 0, false, false, name)
             if p == null { return null as *Val }
             n = string.length(p.text)
-            if p.at >= n { return new_val(me, ENDING) }
+            if p.at >= n { return ended(me) }
             end = p.at
             while end < n && p.text[end] != 10 { end = end + 1 }
             line = string.substring(p.text, p.at, end)
@@ -5547,16 +5928,459 @@ ports(me: *Turn, e: *Env) {
             return str(me, line)
         }
     }
-    give(me, e, "read", 1, 1) callback |me: *Turn, args: ptr[]| {
-        p = port_arg(me, args, 0, false, "read")
+    // (read-string k port), k letters or as many as there are
+    give(me, e, "read-string", 1, 2) callback |me: *Turn, args: ptr[]| {
+        k = count_arg(me, args, 0, "read-string")
+        let p: *Port = if k < 0 { null } else { port_arg(me, args, 1, false, false, "read-string") }
         if p == null { return null as *Val }
-        r = Reader { text: p.text, at: p.at, bad: "", deep: 0 }
+        if k > 0 && p.at >= string.length(p.text) { return ended(me) }
+        end = p.at
+        for (i = 0; i < k && end < string.length(p.text); i++) { end = after_letter(p.text, end) }
+        s = string.substring(p.text, p.at, end)
+        p.at = end
+        return str(me, s)
+    }
+    give(me, e, "read", 0, 1) callback |me: *Turn, args: ptr[]| {
+        p = port_arg(me, args, 0, false, false, "read")
+        if p == null { return null as *Val }
+        r = reader(p.text, p.at)
         skip_space(&r)
-        if r.at >= string.length(p.text) { return new_val(me, ENDING) }
+        if r.at >= string.length(p.text) { return ended(me) }
         v = read_one(me, &r)
         p.at = r.at
-        return if v == null { fail(me, "read: ${if r.bad == "more" { "it ends inside a form" } else { r.bad }}") } else { v }
+        if v != null { return v }
+        says = "read: ${if r.bad == "more" { "it ends inside a form" } else { r.bad }}"
+        // (read-error? knows it by its number)
+        me.raised = condition(me, says, null)
+        me.raised.number = 1.0
+        return fail(me, says)
     }
+    give(me, e, "read-error?", 1, 1) callback |me: *Turn, args: ptr[]| {
+        return boolean(me, is_condition(at(args, 0)) && at(args, 0).number == 1.0)
+    }
+    // (there are no files)
+    give(me, e, "file-error?", 1, 1) callback |me: *Turn, _args: ptr[]| { return boolean(me, false) }
+    for name in ["read-u8", "peek-u8", "u8-ready?"] {
+        give(me, e, name, 0, 1) callback |me: *Turn, args: ptr[]| {
+            p = port_arg(me, args, 0, false, true, name)
+            if p == null { return null as *Val }
+            if name == "u8-ready?" { return boolean(me, true) }
+            if p.at >= p.bytes.len { return ended(me) }
+            b = p.bytes[p.at]
+            if name == "read-u8" { p.at = p.at + 1 }
+            return whole(me, b)
+        }
+    }
+    give(me, e, "read-bytevector", 1, 2) callback |me: *Turn, args: ptr[]| {
+        k = count_arg(me, args, 0, "read-bytevector")
+        let p: *Port = if k < 0 { null } else { port_arg(me, args, 1, false, true, "read-bytevector") }
+        if p == null { return null as *Val }
+        if k > 0 && p.at >= p.bytes.len { return ended(me) }
+        xs = make([]int, 0)
+        while xs.len < k && p.at < p.bytes.len {
+            xs.push(p.bytes[p.at])
+            p.at = p.at + 1
+        }
+        return bytes_val(me, xs)
+    }
+    // how many it read into it
+    give(me, e, "read-bytevector!", 1, 4) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "read-bytevector!")
+        let p: *Port = if v == null { null } else { port_arg(me, args, 1, false, true, "read-bytevector!") }
+        if p == null { return null as *Val }
+        from, to = range_arg(me, args, 2, bytes_of(v).xs.len, "read-bytevector!")
+        if to < 0 { return null as *Val }
+        if to > from && p.at >= p.bytes.len { return ended(me) }
+        i = from
+        while i < to && p.at < p.bytes.len {
+            bytes_of(v).xs[i] = p.bytes[p.at]
+            p.at = p.at + 1
+            i = i + 1
+        }
+        return whole(me, i - from)
+    }
+    give(me, e, "write-u8", 1, 2) callback |me: *Turn, args: ptr[]| {
+        b = byte_arg(me, args, 0, "write-u8")
+        let p: *Port = if b < 0 { null } else { port_arg(me, args, 1, true, true, "write-u8") }
+        if p == null { return null as *Val }
+        p.bytes.push(b)
+        return nothing(me)
+    }
+    give(me, e, "write-bytevector", 1, 4) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "write-bytevector")
+        let p: *Port = if v == null { null } else { port_arg(me, args, 1, true, true, "write-bytevector") }
+        if p == null { return null as *Val }
+        from, to = range_arg(me, args, 2, bytes_of(v).xs.len, "write-bytevector")
+        if to < 0 { return null as *Val }
+        for (i = from; i < to; i++) { p.bytes.push(bytes_of(v).xs[i]) }
+        return nothing(me)
+    }
+}
+after_letter(s: string, from: int) -> int {
+    end = from + 1
+    while end < string.length(s) && (s[end] & 192) == 128 { end = end + 1 }
+    return end
+}
+
+// ---- parts of texts, vectors and bytes
+
+// The range that the arguments from i on give of something n long: from and to,
+// all of it where there are none; or -1 and -1, and what is wrong is said.
+range_arg(me: *Turn, args: ptr[], i: int, n: int, who: string) -> (int, int) {
+    from = if args.len > i { index_of(me, at(args, i), 0, n, who) } else { 0 }
+    if from < 0 { return -1, -1 }
+    to = if args.len > i + 1 { index_of(me, at(args, i + 1), from, n, who) } else { n }
+    return if to < 0 { -1 } else { from }, to
+}
+index_of(me: *Turn, v: *Val, least: int, most: int, who: string) -> int {
+    if is_whole(v) && v.exact && v.number >= least as float && v.number <= most as float { return v.number as int }
+    _f = fail(me, "${who}: ${show_val(v)} is not a valid index")
+    return -1
+}
+
+// Bytes, each from 0 to 255.
+struct Bytes { xs: int[] }
+bytes_of(v: *Val) -> *Bytes { return v.more as *Bytes }
+bytes_val(me: *Turn, xs: @keep int[]) -> *Val {
+    b = heap.new(Bytes)
+    b.xs = xs
+    v = new_val(me, BYTES)
+    v.more = b as ptr
+    takes_room(me, v)
+    return v
+}
+byte_arg(me: *Turn, args: ptr[], i: int, who: string) -> int {
+    v = at(args, i)
+    if is_whole(v) && v.exact && v.number >= 0.0 && v.number < 256.0 { return v.number as int }
+    _f = fail(me, "${who}: ${show_val(v)} is not a byte")
+    return -1
+}
+bytes_text(v: *Val) -> string {
+    out = strbuilder.new(32)
+    _a = strbuilder.append(out, "#u8(")
+    for (i = 0; i < bytes_of(v).xs.len; i++) { _b = strbuilder.append(out, "${if i == 0 { "" } else { " " }}${bytes_of(v).xs[i]}") }
+    _c = strbuilder.append(out, ")")
+    return strbuilder.finish(out)
+}
+text_bytes(s: string, from: int, to: int) -> int[] {
+    out = make([]int, to - from)
+    for (i = from; i < to; i++) { out[i - from] = s[i] }
+    return out
+}
+bytes_as_text(xs: int[], from: int, to: int) -> string {
+    b = strbuilder.new(to - from + 1)
+    for (i = from; i < to; i++) { _n = strbuilder.append_byte(b, xs[i]) }
+    return strbuilder.finish(b)
+}
+
+parts(me: *Turn, e: *Env) {
+    give(me, e, "string-copy", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-copy")
+        if v == null { return v }
+        if args.len == 1 { return str(me, v.text) }
+        codes = codes_of(v.text)
+        from, to = range_arg(me, args, 1, codes.len, "string-copy")
+        return if to < 0 { null } else { str(me, text_of_codes(codes[from..to])) }
+    }
+    give(me, e, "string->list", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string->list")
+        if v == null || !has_room(me, string.length(v.text), "string->list") { return null as *Val }
+        codes = codes_of(v.text)
+        from, to = range_arg(me, args, 1, codes.len, "string->list")
+        if to < 0 { return null as *Val }
+        out = make([]ptr, 0)
+        for (i = from; i < to; i++) { out.push(char_of(me, codes[i]) as ptr) }
+        return list_of(me, out)
+    }
+    give(me, e, "string->vector", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string->vector")
+        if v == null || !has_room(me, string.length(v.text), "string->vector") { return null as *Val }
+        codes = codes_of(v.text)
+        from, to = range_arg(me, args, 1, codes.len, "string->vector")
+        if to < 0 { return null as *Val }
+        out = make([]ptr, 0)
+        for (i = from; i < to; i++) { out.push(char_of(me, codes[i]) as ptr) }
+        return vector(me, out)
+    }
+    give(me, e, "vector->string", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector->string")
+        if v == null { return v }
+        from, to = range_arg(me, args, 1, cells_of(v).xs.len, "vector->string")
+        return if to < 0 { null } else { text_of_chars(me, cells_of(v).xs[from..to], "vector->string") }
+    }
+    give(me, e, "string-fill!", 2, 4) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-fill!")
+        if v == null || kind_arg(me, args, 1, CHAR, "string-fill!") == null { return null as *Val }
+        codes = codes_of(v.text)
+        from, to = range_arg(me, args, 2, codes.len, "string-fill!")
+        if to < 0 { return null as *Val }
+        for (i = from; i < to; i++) { codes[i] = at(args, 1).number as int }
+        v.text = text_of_codes(codes)
+        return nothing(me)
+    }
+    // (x-copy! to at from start end): the two may be one
+    give(me, e, "string-copy!", 3, 5) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string-copy!")
+        w = if v == null { v } else { kind_arg(me, args, 2, STRING, "string-copy!") }
+        if w == null { return w }
+        codes = codes_of(v.text)
+        others = codes_of(w.text)
+        k = index_of(me, at(args, 1), 0, codes.len, "string-copy!")
+        if k < 0 { return null as *Val }
+        from, to = range_arg(me, args, 3, others.len, "string-copy!")
+        if to < 0 { return null as *Val }
+        if to - from > codes.len - k { return fail(me, "string-copy!: there is no room for as many") }
+        for (i = from; i < to; i++) { codes[k + i - from] = others[i] }
+        v.text = text_of_codes(codes)
+        return nothing(me)
+    }
+    give(me, e, "vector-copy!", 3, 5) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-copy!")
+        w = if v == null { v } else { kind_arg(me, args, 2, VECTOR, "vector-copy!") }
+        if w == null { return w }
+        k = index_of(me, at(args, 1), 0, cells_of(v).xs.len, "vector-copy!")
+        if k < 0 { return null as *Val }
+        from, to = range_arg(me, args, 3, cells_of(w).xs.len, "vector-copy!")
+        if to < 0 { return null as *Val }
+        if to - from > cells_of(v).xs.len - k { return fail(me, "vector-copy!: there is no room for as many") }
+        some = make([]ptr, 0)
+        for (i = from; i < to; i++) { some.push(cells_of(w).xs[i]) }
+        for (i = 0; i < some.len; i++) { cells_of(v).xs[k + i] = some[i] }
+        return nothing(me)
+    }
+    give(me, e, "vector-copy", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-copy")
+        if v == null { return v }
+        from, to = range_arg(me, args, 1, cells_of(v).xs.len, "vector-copy")
+        return if to < 0 { null } else { vector(me, cells_of(v).xs[from..to]) }
+    }
+    give(me, e, "vector->list", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector->list")
+        if v == null || !has_room(me, cells_of(v).xs.len, "vector->list") { return null as *Val }
+        from, to = range_arg(me, args, 1, cells_of(v).xs.len, "vector->list")
+        return if to < 0 { null } else { list_of(me, cells_of(v).xs[from..to]) }
+    }
+    give(me, e, "vector-fill!", 2, 4) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, VECTOR, "vector-fill!")
+        if v == null { return v }
+        from, to = range_arg(me, args, 2, cells_of(v).xs.len, "vector-fill!")
+        if to < 0 { return null as *Val }
+        for (i = from; i < to; i++) { cells_of(v).xs[i] = args[1] }
+        return nothing(me)
+    }
+
+    test_kind(me, e, "bytevector?", BYTES)
+    give(me, e, "bytevector", 0, -1) callback |me: *Turn, args: ptr[]| {
+        xs = make([]int, args.len)
+        for (i = 0; i < args.len; i++) {
+            xs[i] = byte_arg(me, args, i, "bytevector")
+            if failed(me) { return null as *Val }
+        }
+        return bytes_val(me, xs)
+    }
+    give(me, e, "make-bytevector", 1, 2) callback |me: *Turn, args: ptr[]| {
+        n = count_arg(me, args, 0, "make-bytevector")
+        fill = if n >= 0 && args.len > 1 { byte_arg(me, args, 1, "make-bytevector") } else { 0 }
+        if n < 0 || fill < 0 || !has_room(me, n / 32, "make-bytevector") { return null as *Val }
+        xs = make([]int, n)
+        for (i = 0; i < n && fill > 0; i++) { xs[i] = fill }
+        return bytes_val(me, xs)
+    }
+    give(me, e, "bytevector-length", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "bytevector-length")
+        return if v == null { v } else { whole(me, bytes_of(v).xs.len) }
+    }
+    give(me, e, "bytevector-u8-ref", 2, 2) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "bytevector-u8-ref")
+        i = if v == null { -1 } else { index_arg(me, args, 1, bytes_of(v).xs.len, "bytevector-u8-ref") }
+        return if i < 0 { null } else { whole(me, bytes_of(v).xs[i]) }
+    }
+    give(me, e, "bytevector-u8-set!", 3, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "bytevector-u8-set!")
+        i = if v == null { -1 } else { index_arg(me, args, 1, bytes_of(v).xs.len, "bytevector-u8-set!") }
+        b = if i < 0 { -1 } else { byte_arg(me, args, 2, "bytevector-u8-set!") }
+        if b < 0 { return null as *Val }
+        bytes_of(v).xs[i] = b
+        return nothing(me)
+    }
+    give(me, e, "bytevector-copy", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "bytevector-copy")
+        if v == null { return v }
+        from, to = range_arg(me, args, 1, bytes_of(v).xs.len, "bytevector-copy")
+        if to < 0 { return null as *Val }
+        xs = make([]int, to - from)
+        for (i = from; i < to; i++) { xs[i - from] = bytes_of(v).xs[i] }
+        return bytes_val(me, xs)
+    }
+    give(me, e, "bytevector-copy!", 3, 5) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "bytevector-copy!")
+        w = if v == null { v } else { kind_arg(me, args, 2, BYTES, "bytevector-copy!") }
+        if w == null { return w }
+        k = index_of(me, at(args, 1), 0, bytes_of(v).xs.len, "bytevector-copy!")
+        if k < 0 { return null as *Val }
+        from, to = range_arg(me, args, 3, bytes_of(w).xs.len, "bytevector-copy!")
+        if to < 0 { return null as *Val }
+        if to - from > bytes_of(v).xs.len - k { return fail(me, "bytevector-copy!: there is no room for as many") }
+        some = make([]int, to - from)
+        for (i = from; i < to; i++) { some[i - from] = bytes_of(w).xs[i] }
+        for (i = 0; i < some.len; i++) { bytes_of(v).xs[k + i] = some[i] }
+        return nothing(me)
+    }
+    give(me, e, "bytevector-append", 0, -1) callback |me: *Turn, args: ptr[]| {
+        n = 0
+        for (i = 0; i < args.len; i++) {
+            if kind_arg(me, args, i, BYTES, "bytevector-append") == null { return null as *Val }
+            n = n + bytes_of(at(args, i)).xs.len
+            if !has_room(me, n / 32, "bytevector-append") { return null as *Val }
+        }
+        xs = make([]int, n)
+        k = 0
+        for a in args {
+            for b in bytes_of(a as *Val).xs {
+                xs[k] = b
+                k = k + 1
+            }
+        }
+        return bytes_val(me, xs)
+    }
+    give(me, e, "utf8->string", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, BYTES, "utf8->string")
+        if v == null { return v }
+        from, to = range_arg(me, args, 1, bytes_of(v).xs.len, "utf8->string")
+        return if to < 0 { null } else { str(me, bytes_as_text(bytes_of(v).xs, from, to)) }
+    }
+    give(me, e, "string->utf8", 1, 3) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, STRING, "string->utf8")
+        if v == null { return v }
+        from, to = range_arg(me, args, 1, letters(v.text), "string->utf8")
+        if to < 0 { return null as *Val }
+        a = string.length(first_letters(v.text, from))
+        b = string.length(first_letters(v.text, to))
+        return bytes_val(me, text_bytes(v.text, a, b))
+    }
+    // whether each is one, and they are all the same
+    for name in ["boolean=?", "symbol=?"] {
+        give(me, e, name, 1, -1) callback |me: *Turn, args: ptr[]| {
+            good = true
+            for a in args {
+                v = a as *Val
+                if v.kind != (if name == "boolean=?" { BOOL } else { SYMBOL }) {
+                    return fail(me, "${name}: ${show_val(v)} is not a ${if name == "boolean=?" { "boolean" } else { "symbol" }}")
+                }
+                good = good && is_it(v, at(args, 0))
+            }
+            return boolean(me, good)
+        }
+    }
+    // caar to cddddr, each letter from the last on
+    for name in ["caar", "cdar", "cddr", "caaar", "caadr", "cadar", "caddr", "cdaar", "cdadr", "cddar", "cdddr",
+            "caaaar", "caaadr", "caadar", "caaddr", "cadaar", "cadadr", "caddar", "cadddr",
+            "cdaaar", "cdaadr", "cdadar", "cdaddr", "cddaar", "cddadr", "cdddar", "cddddr"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = at(args, 0)
+            for (i = string.length(name) - 2; i > 0; i--) {
+                if v.kind != PAIR { return fail(me, "${name}: ${show_val(at(args, 0))} has no such part") }
+                v = if name[i] == 97 { v.head } else { v.tail }
+            }
+            return v
+        }
+    }
+    give(me, e, "digit-value", 1, 1) callback |me: *Turn, args: ptr[]| {
+        v = kind_arg(me, args, 0, CHAR, "digit-value")
+        if v == null { return v }
+        d = digit_value(v.number as int)
+        return if d < 0 { boolean(me, false) } else { whole(me, d) }
+    }
+    for name in ["string-upcase", "string-downcase", "string-foldcase"] {
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            v = kind_arg(me, args, 0, STRING, name)
+            if v == null { return v }
+            codes = codes_of(v.text)
+            for (i = 0; i < codes.len; i++) {
+                codes[i] = if name == "string-upcase" { upper(codes[i]) } else if name == "string-downcase" {
+                    lower(codes[i]) } else { folded(codes[i]) }
+            }
+            return str(me, text_of_codes(codes))
+        }
+    }
+}
+// As it is where case is no matter: the Greek s at a word's end is an s.
+folded(c: int) -> int { return if c == 962 { 963 } else { lower(c) } }
+// What a digit is, of those that are written by tens; or -1.
+digit_value(c: int) -> int {
+    for nought in [48, 1632, 1776, 1984, 2406, 2534, 2662, 2790, 2918, 3046, 3174, 3302, 3430, 3664, 3792, 3872,
+            4160, 6112, 6160, 65296] {
+        if c >= nought && c < nought + 10 { return c - nought }
+    }
+    return -1
+}
+
+// ---- which Scheme this is
+
+// Scheme's own words, which are no procedures: what a REPL may complete.
+own_words() -> string[] {
+    return strings(["quote", "if", "let", "cond", "begin", "and", "or", "set!", "lambda", "when", "unless", "define",
+        "guard", "quasiquote", "define-syntax", "let*", "letrec", "letrec*", "case", "do", "define-record-type",
+        "let-values", "let*-values", "define-values", "case-lambda", "parameterize", "delay", "delay-force",
+        "let-syntax", "letrec-syntax", "assert", "cond-expand", "import", "syntax-error",
+        // and those that mean something inside of the others
+        "else", "=>", "_", "...", "unquote", "unquote-splicing", "syntax-rules"])
+}
+features() -> string[] { return strings(["r7rs", "exact-closed", "ieee-float", "ratios", "schaeme"]) }
+
+// The libraries of R7RS that are here, all of them as it has them but for what
+// R7RS.md says.
+is_library(v: *Val) -> bool {
+    return is_list(v) && size_of(v) == 2 && v.head.kind == SYMBOL && word_of(v.head) == "scheme" &&
+        second(v).kind == SYMBOL && has_text(word_of(second(v)),
+            ["base", "case-lambda", "char", "cxr", "eval", "inexact", "lazy", "read", "repl", "write"])
+}
+// (import (scheme base) (only (scheme char) char-upcase) ...): all that is in
+// them is here without it, so that it is only seen whether they are.
+import_form(me: *Turn, x: *Val) {
+    for q in items(x.tail) {
+        set = q as *Val
+        while set.kind == PAIR && set.head.kind == SYMBOL && has_text(word_of(set.head), ["only", "except"]) &&
+                set.tail.kind == PAIR && set.tail.head.kind == PAIR { set = set.tail.head }
+        if !is_library(set) {
+            _f = fail(me, "import: there is no ${show_val(q as *Val)}")
+            return
+        }
+    }
+    give_back(me, nothing(me))
+}
+// Whether what a cond-expand clause asks for is so.
+is_so(me: *Turn, v: *Val) -> bool {
+    if v.kind == SYMBOL { return word_of(v) == "else" || has_text(word_of(v), features()) }
+    if v.kind != PAIR || v.head.kind != SYMBOL || !is_list(v) {
+        _f = fail(me, "invalid syntax ${show_val(v)}")
+        return false
+    }
+    word = word_of(v.head)
+    if word == "library" && size_of(v) == 2 { return is_library(second(v)) }
+    if word == "not" && size_of(v) == 2 { return !is_so(me, second(v)) }
+    if word != "and" && word != "or" {
+        _g = fail(me, "invalid syntax ${show_val(v)}")
+        return false
+    }
+    for one in items(v.tail) { if is_so(me, one as *Val) != (word == "and") { return word == "or" } }
+    return word == "and"
+}
+expand_form(me: *Turn, x: *Val, e: *Env) {
+    for q in items(x.tail) {
+        clause = q as *Val
+        if clause.kind != PAIR {
+            _f = fail(me, "invalid syntax ${show_val(x)}")
+            return
+        }
+        so = is_so(me, clause.head)
+        if failed(me) { return }
+        if so {
+            instead(me, x, cons(me, core(me, "begin"), clause.tail), e)
+            return
+        }
+    }
+    give_back(me, nothing(me))
 }
 
 
@@ -5571,6 +6395,7 @@ builtins(me: *Turn, e: *Env) {
     tables(me, e)
     control(me, e)
     ports(me, e)
+    parts(me, e)
     test_kind(me, e, "null?", NIL)
     test_kind(me, e, "pair?", PAIR)
     test_kind(me, e, "string?", STRING)

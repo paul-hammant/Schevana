@@ -5,12 +5,6 @@ exports (prelude)
 
 prelude() -> string {
     return "
-(define (caar x) (car (car x)))
-(define (cdar x) (cdr (car x)))
-(define (cddr x) (cdr (cdr x)))
-(define (caddr x) (car (cddr x)))
-(define (cdddr x) (cdr (cddr x)))
-(define (cadddr x) (car (cdddr x)))
 (define (add1 x) (+ x 1))
 (define (sub1 x) (- x 1))
 (define 1+ add1)
@@ -87,10 +81,32 @@ prelude() -> string {
 (define (call-with-output-string f)
   (let ([p (open-output-string)]) (f p) (get-output-string p)))
 (define (with-output-to-string thunk)
-  (let ([p (open-output-string)] [was #f])
-    (dynamic-wind (lambda () (set! was (%write-to! p)))
-                  thunk
-                  (lambda () (%write-to! was)))
+  (let ([p (open-output-string)])
+    (parameterize ([current-output-port p]) (thunk))
     (get-output-string p)))
+(define (call-with-port p f)
+  (call-with-values (lambda () (f p))
+                    (lambda vs (close-port p) (apply values vs))))
+(define (list-set! l k x) (set-car! (list-tail l k) x))
+(define (make-list n . fill)
+  (vector->list (apply make-vector n fill)))
+(define (string-map f s . more)
+  (list->string (apply map f (string->list s) (map string->list more))))
+(define (%member-by x l same?)
+  (cond [(null? l) #f] [(same? x (car l)) l]
+        [else (%member-by x (cdr l) same?)]))
+(define (%assoc-by x l same?)
+  (cond [(null? l) #f] [(same? x (caar l)) (car l)]
+        [else (%assoc-by x (cdr l) same?)]))
+(define (rationalize x y)
+  (define (simplest lo hi)
+    (let ([n (floor lo)])
+      (cond [(= n lo) n]
+            [(< n (floor hi)) (+ n 1)]
+            [else (+ n (/ 1 (simplest (/ 1 (- hi n)) (/ 1 (- lo n)))))])))
+  (let ([lo (- x (abs y))] [hi (+ x (abs y))])
+    (cond [(positive? lo) (simplest lo hi)]
+          [(negative? hi) (- (simplest (- hi) (- lo)))]
+          [else (* 0 lo)])))
 "
 }

@@ -1,20 +1,99 @@
-// spec_wrong: what a window that has failed says.
+// spec_wrong: whatever is wrong with what Scheme is given, the program goes on:
+// it is an error that is said, and never the end of the program that Scheme
+// runs in. So these fail by not coming to their end.
 import std.spec
-import sch_wrong (*)
+import std.string
+import turns (*)
+import schaeme (*)
+
+// A world of its own, which a form may do with what it likes.
+world() -> *Env {
+    me = new_turn()
+    use(me)
+    me.limit = 3000
+    me.heap.keeps = true
+    e = new_env(me, "/", null)
+    builtins(me, e)
+    me.heap.homes.push(e as ptr)
+    return e
+}
+// Evaluates it, and writes what it gives.
+goes(e: *Env, form: string) -> bool {
+    r = eval_text(cur(), e, form)
+    if r.error == "" { _t = show_val(r.value) }
+    return true
+}
+
+// Forms of which W is a word of Scheme's: most of them wrong for any.
+shapes() -> string[] {
+    out = make([]string, 0)
+    for s in [
+        "(W)", "(W 1)", "(W 1 2)", "(W 1 2 3)", "(W 1 2 3 4)", "(W a)", "(W a 1 2)", "(W ())", "(W () 1)",
+        "(W () . 1)", "(W . 1)", "(W 1 . 2)", "(W (1) 2 3)", "(W (1 2) 3 4)", "(W ((1)) 2)", "(W ((1 2)) 3)",
+        "(W ((a)) 2)", "(W ((a 1) . 2) 3)", "(W ((a 1 2 3)) 3)", "(W ((a . 1)) 3)", "(W (a) 1)", "(W a (b 1) c)",
+        "(W a ((b)) c)", "(W a ((b 1)) c)", "(W (a . b) (c d))", "(W ((a b) 1) 2)", "(W (((a) 1)) 2)",
+        "(W (((a . 1) 1)) 2)", "(W 'a 'b)", "(W #(1) \"x\" #\\a)", "(W a (1) (2) (3))", "(W a (syntax-rules))",
+        "(W a (syntax-rules 1 2))", "(W a (syntax-rules () 1))", "(W a (syntax-rules () (1)))",
+        "(W a (syntax-rules () ((_) . 1)))", "(W ((a (syntax-rules () 1))) (a))", "(W (else) 1)", "(W (else . 1) 1)",
+        "(W 1 (else => 5))", "(W 1 (1))", "(W 1 (1 2))", "(W 1 ((1) =>))", "(W 1 ((1) . 5))", "(W (1 =>))",
+        "(W (1 => . 5))", "(W ((a 1)))", "(W ((a 1)) (1))", "(W ((i 0)) (#t . 1) 2)", "(W ((i 0)) 5 2)",
+        "(W a b c d e)", "(W (a b c) (x 1) (y 2) (z 3))", "(W a (fields . 1))", "(W a (fields (mutable)))",
+        "(W a (fields 1))", "(W a (parent))", "(W a (parent zz))", "(W (a b) c d (e))", "(W a b c ())",
+        "(W a (b . 1) c (d . 1))", "(W a (b 1) c (1 2 3))", "(W (and . 1) 2)", "(W ((library)) 2)", "(W ((and 1)) 2)",
+        "(W ,a)", "(W (unquote))", "(W (unquote . 1))", "(W ((unquote-splicing 1) . 2))", "(W (a ,@5) 1)",
+        "(W quote quote)", "(W ((quote 1)) 1)", "(W ((a 1) (a 2)) a)", "(W (((a) 1) ((a) 2)) a)", "(let ((W 1)) (W))",
+        "(let ((W 1)) W)", "(define W 1)", "(set! W 1)", "(W W W)", "'(W . W)", "(let ((x W)) x)", "(apply W '())"
+    ] { out.push(s) }
+    return out
+}
+// Something of each kind.
+values() -> string[] {
+    out = make([]string, 0)
+    for s in [
+        "5", "-1", "0", "1/2", "1e300", "(expt 10 40)", "+nan.0", "'a", "\"s\"", "\"\"", "#\\a", "'(1 . 2)", "'(1 2)",
+        "'((1 2))", "'#0=(1 . #0#)", "#(1)", "#()", "#u8(1)", "car", "(lambda (x) x)", "(lambda () 1)", "'()", "#f",
+        "(make-eq-hashtable)", "(open-input-string \"q\")", "(open-output-string)", "(delay 1)", "(make-parameter 1)",
+        "(eof-object)", "(interaction-environment)", "(call/cc (lambda (k) k))"
+    ] { out.push(s) }
+    return out
+}
 
 main() {
     fw = spec.init()
-    spec.describe(fw, "a window that has failed") {
-        spec.it("names what it was at as Schevana does") callback {
-            spec.assert_str_eq(wrong_name("mouse-down"), "in its 'mouse-down handler", "a handler")
+    spec.describe(fw, "each of Scheme's words, in forms of every shape") {
+        spec.it("is a value or an error") callback {
+            count = 0
+            for w in own_words() {
+                e = world()
+                // (one that a form before it took for a name is Scheme's again)
+                for s in shapes() {
+                    if goes(e, string.replace_all(s, "W", w)) { count = count + 1 }
+                    forget(e, w)
+                }
+            }
+            spec.assert_true(count > 3000, "all of them: ${count}")
         }
-        spec.it("breaks what went wrong into lines that fit") callback {
-            rows = wrap_lines("abcdefgh\nij", 3)
-            spec.assert_eq(rows.len, 4, "three for the first line, and the second's")
-            spec.assert_str_eq("${rows[0]}|${rows[1]}|${rows[2]}|${rows[3]}", "abc|def|gh|ij", "each as long as may be")
-            spec.assert_str_eq(wrap_lines("λμν", 2)[0], "λμ", "by characters, not bytes")
-            spec.assert_eq(wrap_lines("", 5).len, 1, "nothing is one empty line")
-            spec.assert_eq(wrap_lines("abc", 3).len, 1, "and one that just fits is one")
+    }
+    spec.describe(fw, "each procedure, with every kind of argument") {
+        spec.it("is a value or an error") callback {
+            vals = values()
+            count = 0
+            turn = 0
+            for name in names_of(cur(), world()) {
+                e = world()
+                // (every seventh two of them, others for each procedure)
+                turn = turn + 1
+                for (i = -1; i < vals.len * vals.len + vals.len; i++) {
+                    if i >= vals.len && (i + turn) % 7 != 0 { continue }
+                    args = if i < 0 { "" } else if i < vals.len { vals[i] } else {
+                        "${vals[(i - vals.len) / vals.len]} ${vals[i % vals.len]}" }
+                    // a third and a fourth go through them in another order
+                    more = if i < vals.len { "" } else if i % 3 == 0 { " ${vals[i % 29]}" } else if i % 3 == 1 {
+                        " ${vals[(i / 3) % 31]} ${vals[i % 23]}" } else { "" }
+                    if goes(e, "(${name} ${args}${more})") { count = count + 1 }
+                }
+            }
+            spec.assert_true(count > 50000, "all of them: ${count}")
         }
     }
     return spec.run_summary(fw)

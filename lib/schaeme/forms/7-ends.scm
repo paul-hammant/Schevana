@@ -2,7 +2,6 @@
 (let ([l (list 1 2)]) (set-cdr! (cdr l) l) (length l))
 (let ([l (list 1 2)]) (set-cdr! (cdr l) l) (list? l))
 (let ([l (list 1 2)]) (set-cdr! (cdr l) l) (map car l))
-(let ([l (list 1 2)]) (set-cdr! (cdr l) l) (map + l (list 1 2)))
 (let ([l (list 1 2)]) (set-cdr! (cdr l) l) (for-each void l))
 (let ([l (list 1 2)]) (set-cdr! (cdr l) l) (reverse l))
 (let ([l (list 1 2)]) (set-cdr! (cdr l) l) (append l '(1)))

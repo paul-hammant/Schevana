@@ -34,32 +34,35 @@ What it is for, that calling out to a bigger Scheme isn't:
 
 ## What it has
 
-Checked by [forms](forms/): the oracle has Chez Scheme and this evaluate each
-line, and what the two write has to be the same.
+[307 of the 334 names of R7RS-small](R7RS.md), and some of R6RS's and Chez's. It is
+checked by [forms](forms/) that the oracle has Chez Scheme evaluate too, where what
+the two write has to be the same; by [the standard's own examples](r7rs.scm); and by
+giving each word and each procedure what is wrong for it, which may be an error but
+not the end of the program that Schaeme is in.
 
 | | |
 |---|---|
 | Calls | proper tail calls, `lambda` with a rest, `case-lambda`, internal `define`, named `let`, `let*`, `letrec`, `letrec*`, `do`, `case`, `cond` with `=>`, `when`, `unless` |
 | Control | `call/cc` that may be entered again, `dynamic-wind`, `values` and what receives them, `make-parameter` and `parameterize`, `delay` and `force`, `eval`, `apply` |
 | What goes wrong | `error`, `raise`, `raise-continuable`, `guard`, `with-exception-handler`, `assert`, and what an error says and of what |
-| Ports | onto strings, to read from and to write to |
+| Ports | onto strings and bytevectors, to read from and to write to; `current-output-port` is the program's, or what `parameterize` says |
 | Numbers | whole ones of any size and fractions, which are exact, and floats; `exact`, `gcd`, `exact-integer-sqrt`, `div`, the bits of whole ones, and all of these in radixes from 2 to 36 |
-| Data | pairs that change, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
+| Data | pairs that change, bytevectors, symbols, booleans, characters, strings by their letters, vectors, hashtables, records as R6RS has them and as R7RS does |
 | Sameness | `eq?`, `eqv?` and `equal?`, each its own |
 | Syntax | quasiquote, also in vectors; `syntax-rules`, by `define-syntax`, `let-syntax` and `letrec-syntax`, and hygienic: a macro's own `tmp` is never its user's, and its `if` is Scheme's whatever is bound where it is used |
-| Written | `;`, `#| |#` and `#;`, `#\space` and `#\x3bb`, `[ ]` for `( )` |
+| Written | `;`, `#\| \|#` and `#;`, `#\space` and `#\x3bb`, `#0=(a . #0#)`, `\|a name\|`, `[ ]` for `( )` |
 
 ## What it hasn't yet
 
-- Macros by a procedure (`syntax-case`), and an ellipsis of one's own naming.
+- Macros by a procedure (`syntax-case`).
 - Complex numbers: `(sqrt -1)` is `+nan.0`.
-- Libraries, and files.
+- Libraries of one's own (`define-library`), and files.
 
 And what it does another way: a hashtable takes `equal?`, `string=?`, `eqv?` or
 `eq?` to tell its keys by, and no procedure of one's own; and a string that is
 written in a program may be changed. Where Chez and R7RS differ it goes by R7RS:
-a parameter's converter isn't asked again on the way out of `parameterize`, and
-`(force 5)` is 5.
+a parameter's converter isn't asked again on the way out of `parameterize`,
+`(force 5)` is 5, and `map` ends with the shortest list.
 
 ## What it keeps within bounds
 
@@ -68,7 +71,7 @@ is. A number has at most 262,144 bits, some 79,000 digits, and one step makes no
 more than half of what the heap has room for: the longest are half a second.
 
 Data may have itself in it. `equal?` tells two such apart, what wants a list says
-that one is circular, and what is written stops at a million letters. Forms, and
+that one is circular, what is written has labels for it, and stops at a million letters. Forms, and
 data that is read, written or sent to another thread, may be 2,000 deep.
 
 ## How fast it is

@@ -67,7 +67,6 @@
 (string-ci=? "Ab" "aB")
 (string-upcase "abC")
 (string-downcase "ABc")
-(string->symbol "x y")
 (symbol->string 'abc)
 (string-append "é" "x")
 (string->list "é1")

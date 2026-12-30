@@ -1,0 +1,84 @@
+// spec_r7rs: Schaeme held to R7RS-small: to the examples in its text, and
+// R7RS.md to which of its names are there.
+import std.fs
+import std.spec
+import std.string
+import turns (*)
+import schaeme (*)
+
+world() -> *Env {
+    e = new_env(cur(), "/", null)
+    builtins(cur(), e)
+    return e
+}
+says(e: *Env, text: string) -> string {
+    r = eval_text(cur(), e, text)
+    return if r.error != "" { "error: ${r.error}" } else { show_val(r.value) }
+}
+lines_of(path: string) -> string[] {
+    text, err = fs.read(path)
+    spec.assert_str_eq(err, "", path)
+    out = make([]string, 0)
+    all = string.split(text, "\n")
+    for (i = 0; i < string.array_size(all); i++) { out.push(string.copy(string.array_get(all, i))) }
+    string.array_free(all)
+    return out
+}
+is_there(e: *Env, name: string) -> bool {
+    for w in own_words() { if w == name { return true } }
+    return lookup(cur(), e, name) != null
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "the standard's examples") {
+        spec.it("give what it says") callback {
+            count = 0
+            for line in lines_of("lib/schaeme/r7rs.scm") {
+                at = string.index_of(line, " ==> ")
+                if string.starts_with(line, ";") == 1 || at < 0 { continue }
+                count = count + 1
+                form = string.substring(line, 0, at)
+                spec.assert_str_eq(says(world(), form), string.substring(line, at + 5, string.length(line)), form)
+            }
+            spec.assert_true(count > 100, "all of them: ${count}")
+        }
+    }
+    spec.describe(fw, "the page") {
+        spec.it("says of each name whether it is there, and how many are") callback {
+            e = world()
+            has = 0
+            all = 0
+            lists = false
+            here = true
+            total = ""
+            for line in lines_of("lib/schaeme/R7RS.md") {
+                if string.contains(line, "Of the ") == 1 { total = line }
+                if string.starts_with(line, "## Every name") == 1 { lists = true }
+                if !lists { continue }
+                if string.starts_with(line, "Has:") == 1 { here = true }
+                if string.starts_with(line, "Hasn't:") == 1 { here = false }
+                // the names are what is between the backquotes
+                parts = string.split(line, "`")
+                for (i = 1; i < string.array_size(parts); i = i + 2) {
+                    name = string.array_get(parts, i)
+                    all = all + 1
+                    if here { has = has + 1 }
+                    spec.assert_true(is_there(e, name) == here, "${name}: ${if here { "the page has it" } else { "the page hasn't it" }}")
+                }
+                string.array_free(parts)
+            }
+            spec.assert_contains(total, "Of the ${all} names in them Schaeme has ${has}.", "how many")
+        }
+    }
+    spec.describe(fw, "Scheme's own words") {
+        spec.it("are each known, where a form begins with one") callback {
+            for w in own_words() {
+                if w == "else" { break }
+                said = says(world(), "(${w} 1 2 3)")
+                spec.assert_true(string.contains(said, "variable ${w} is not bound") == 0, "${w}: ${said}")
+            }
+        }
+    }
+    return spec.run_summary(fw)
+}

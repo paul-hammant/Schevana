@@ -398,12 +398,10 @@ main() {
     }
 
     spec.describe(fw, "data that has itself in it") {
-        spec.it("is written as far as there is room, and no further") callback {
-            e = world()
-            says_ = says(e, "(define l (list 1 2)) (set-cdr! l l) l")
-            spec.assert_true(string.ends_with(says_, "1 1 1…") == 1 || string.ends_with(says_, "1 …") == 1, "a list's tail")
-            _v = says(e, "(define v (vector 1)) (vector-set! v 0 v)")
-            spec.assert_true(string.length(says(e, "v")) < 10000, "and deep in itself")
+        spec.it("is written with a label where it comes back to itself") callback {
+            check("(define l (list 1 2)) (set-cdr! (cdr l) l) l", "#0=(1 2 . #0#)")
+            check("(define v (vector 1)) (vector-set! v 0 v) (list v 'and v)", "(#0=#(#0#) and #0#)")
+            check("(define l (iota 100000)) (set-cdr! (list-tail l 99999) l) (string-length (call-with-output-string (lambda (p) (write l p))))", "588900")
         }
         spec.it("is no form to evaluate") callback {
             check("(define l (list 1 2)) (set-cdr! (cdr l) l) (eval l)", "error: eval: the form has itself in it, or is nested too deep")
@@ -412,8 +410,8 @@ main() {
         spec.it("is a constant that may be looked at again, even one a macro put there") callback {
             check("(define-syntax m (syntax-rules () [(_) (lambda () '(a b))])) (define f (m)) (define l (f)) (set-cdr! (cdr l) l) (list-ref (f) 1)", "b")
         }
-        spec.it("says that a list is circular, by its first few") callback {
-            check("(define l (list 1)) (set-cdr! l l) (guard (x [#t (substring (condition-message x) 0 13)]) (length l))", "\"length: (1 1 \"")
+        spec.it("says that a list is circular") callback {
+            check("(define l (list 1)) (set-cdr! l l) (guard (x [#t (condition-message x)]) (length l))", "\"length: #0=(1 . #0#) is circular\"")
         }
     }
 

@@ -126,13 +126,6 @@ ask_frame(i: int, text: string, from: int, answer: @keep fn) {
 // string; what the form takes, after a quote; what can be called, right after
 // a parenthesis; and else every name that is there.
 
-// The forms that are no procedures, which have no value to find them by.
-forms() -> string[] {
-    return strings(["define", "lambda", "let", "let*", "letrec", "if", "cond", "case", "and", "or",
-                    "when", "unless", "do", "begin", "set!", "quote", "quasiquote", "guard",
-                    "define-syntax", "let-syntax", "letrec-syntax", "define-record-type", "define-values",
-                    "let-values", "let*-values", "letrec*", "case-lambda", "parameterize", "delay", "assert"])
-}
 
 candidates(e: *Env, kind: string, head: string, word: string) -> string[] {
     me = main_turn()
@@ -155,7 +148,7 @@ candidates(e: *Env, kind: string, head: string, word: string) -> string[] {
     for n in names_of(me, e) {
         if kind != "head" || is_callable(lookup(me, e, n)) { out.push(n) }
     }
-    for f in forms() { out.push(f) }
+    for f in schaeme.own_words() { out.push(f) }
     return out
 }
 

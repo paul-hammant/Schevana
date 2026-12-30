@@ -21,8 +21,8 @@ another program: the program says how many steps it may take and may stop it,
 gives it procedures of its own with a line each, nests environments, and can run
 it in an actor.
 
-[Its page](lib/schaeme/README.md) says what it has. It could go into Aether's `contrib/`,
-or be a package for `ae add`, after this:
+[Its page](lib/schaeme/README.md) says what it has, and [another](lib/schaeme/R7RS.md)
+which of R7RS-small's names. It is ready to be offered to Aether, for its `contrib/`
+or as a package for `ae add`:
 
-- [ ] A named subset of R7RS-small, with a table of what is in it, and a suite
-  that Chez is held to as well.
+- [ ] Ask Aether's maintainer where it is wanted, and take it there.
