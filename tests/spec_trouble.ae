@@ -23,6 +23,16 @@ counts() -> bool {
     return was != 0 && uidriver.get_body("/widgets") != label_
 }
 
+// Whether something of that name comes, in its time: a handler is stopped by how
+// long it has had the processor, which others may want too.
+comes(name: string) -> bool {
+    for (i = 0; i < 100; i++) {
+        if named_like(name) != 0 { return true }
+        sleep(100)
+    }
+    return false
+}
+
 shut(title: string) {
     on_spine(title, CLOSE, 0, 0)
     settle()
@@ -83,13 +93,11 @@ main() {
         spec.it("may be a loop that never ends, which is stopped") callback {
             launch(["e", "n", "d", "l"])
             press("l")
-            sleep(2600)
-            spec.assert_true(named_like("in its 'key handler: exceeded its time budget") != 0, "at a key")
+            spec.assert_true(comes("in its 'key handler: exceeded its time budget"), "at a key")
             spec.assert_true(counts(), "and the other goes on")
             middle(wrong())
             press("d")
-            sleep(2600)
-            spec.assert_true(named_like("in its 'draw handler: exceeded its time budget") != 0, "as it draws")
+            spec.assert_true(comes("in its 'draw handler: exceeded its time budget"), "as it draws")
             middle(wrong())
             spec.assert_eq(wrong(), 0, "and tried again it is well")
             shut("Endless")
@@ -97,13 +105,11 @@ main() {
         spec.it("may be a call of itself that never ends, or a null pointer") callback {
             launch(["f", "a", "l", "l"])
             press("f")
-            sleep(500)
-            spec.assert_true(named_like("in its 'key handler: ran out of stack") != 0, "at a key")
+            spec.assert_true(comes("in its 'key handler: ran out of stack"), "at a key")
             spec.assert_true(counts(), "and the other goes on")
             middle(wrong())
             press("d")
-            sleep(500)
-            spec.assert_true(named_like("in its 'draw handler: ran out of stack") != 0, "as it draws")
+            spec.assert_true(comes("in its 'draw handler: ran out of stack"), "as it draws")
             middle(wrong())
             press("n")
             settle()
