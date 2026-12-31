@@ -10,6 +10,10 @@ compared line by line.
 
 ![Four apps on the desktop: Rings, Tasks, the REPL and Life](desktop.png)
 
+**What was lost:** Schevana can be rewritten while it runs, any part of it, from
+its own REPL. This is compiled, so its REPL, a smaller Scheme called
+[Schaeme](lib/schaeme/README.md), scripts the desktop but can't redefine it.
+
 What Schevana is, and what each app is for, is on the
 [`upstream` branch](https://github.com/paul-hammant/Schevana/tree/upstream):
 its [README](https://github.com/paul-hammant/Schevana/blob/upstream/README.md),
