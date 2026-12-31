@@ -110,7 +110,7 @@ It needs:
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - GTK 4 on Linux, as
-  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/b5fa34bc25e7a670e330c080373415422c73437f/README.md)
+  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/56928c930ea7f499e05ca760332e18944f5b9f59/README.md)
   says.
   Nothing else has been tried yet.
 
