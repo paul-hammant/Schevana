@@ -1,25 +1,13 @@
 # What the port ran into, and is still open
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself:
-Aether's on 2026-12-31 with 0.1054.0, and ae3d's on 2026-12-28 at `f3a22ae`.
+Aether's on 2026-12-31 with 0.1055.0, and ae3d's on 2026-12-28 at `f3a22ae`.
 What aether-ui lacks was looked for in its API at `56928c9`. What has been fixed
 is taken out: the history of this file has it.
 
-## Aether: missing
+## Aether
 
-- **`--stack-check` leaves a closure's body out**, as its guide says: one that
-  calls itself without end still ends the program. What a window does is nearly
-  all closures, so `sch_guard` keeps GCC's `-fsplit-stack`, for which it has a
-  `__morestack` that panics.
-
-- **A quote doesn't take a cast.** `x as float` in one is E0800, "can't be
-  quoted", and its guide says so: the tree has no node for it. A shader written
-  as a quote, and each `@quotable` function it calls, has to say
-  `ae3d.shaderlib`'s `float_of(x)`, so a function that is there already often
-  can't be quoted as it stands.
-
-- **`ae run` takes neither `--null-check` nor `--stack-check`**, which `ae build`
-  does, so `tests/run.sh` builds each unit spec and then runs it.
+Nothing that is known, as of 0.1055.0.
 
 ## aether-ui: missing
 
@@ -39,6 +27,10 @@ is taken out: the history of this file has it.
 `ae3d.gpu` wrote Rings' six paints out in OpenGL's language the first time, and
 what the GPU draws is what the same functions compute here, to one part in 255.
 
+- **It can't read what Aether 0.1055.0 quotes**: "a tree of version 3; ae3d.gpu
+  reads versions 1 and 2", for every quote, whether a cast is in it or not. So
+  does its `main` at `bc9148d`. OpenGL gets no paint, and `tools/paints.sh` can
+  make none for Vulkan. The port stays on 0.1054.0 until it does.
 - **It can't be had by itself.** `ae3d.gpu` and `ae3d.shaderlib` need nothing
   else of the engine, and any program with a `gpuview` could use them, but they
   come with a tree of 226 MB. A package of their own, or a place in Aether's
