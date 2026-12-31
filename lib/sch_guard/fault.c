@@ -49,8 +49,8 @@ int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *how, void *(*run)(
     return __real_pthread_create(t, how, run, with);
 }
 
-/* How much a window's code has: what holds on to things takes Aether longer to
- * call the deeper it is: a quarter of a second for this much where each call has a
+/* How much a window's code has: before 0.1053.0, what holds on to things takes
+ * Aether longer to call the deeper it is: a quarter of a second for this much where each call has a
  * few strings, and many seconds for the usual 8 MB. */
 #define ENOUGH (1024 * 1024)
 
