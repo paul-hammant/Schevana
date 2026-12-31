@@ -108,9 +108,8 @@ build/schevana
 
 It needs:
 
-- [Aether](https://github.com/aether-lang-dev/aether) 0.1045.0 or later, with
-  its `ae` on the path. With an older one, a window whose code fails can take the
-  program with it.
+- [Aether](https://github.com/aether-lang-dev/aether) 0.1054.0 or later, with
+  its `ae` on the path.
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - GTK 4 on Linux, as

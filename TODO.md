@@ -16,9 +16,6 @@ the last commit of [its `main`](https://github.com/paveluv/Schevana) on
 - [ ] **A real screen and GPU, for longer than a try**: the checks have neither.
   How smoothly a window is dragged, and on a screen faster than 60 Hz whether
   Monitor's "Screen" says its rate.
-- [ ] **What follows Aether 0.1053.0**: a deadline that a program can give its own
-  code would do away with [`tools/loops.sh`](tools/loops.sh), and a null read that
-  is a panic by a build flag with half of [`fault.c`](lib/sch_guard/fault.c).
 - [ ] **What Schevana does next**: when its `main` moves, the commit in
   [`tools/upstream.sh`](tools/upstream.sh) does, and the translator and the oracle
   say what has changed.

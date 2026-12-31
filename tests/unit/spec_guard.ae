@@ -97,6 +97,25 @@ main() {
             spec.assert_true(ran && is_stopped(one), "only the inner one is stopped")
             start_again(one)
         }
+        spec.it("ends all that it is inside of, down to the window whose time is up") callback {
+            time_limit(60)
+            log.runs = 0
+            ran = run_as(two, "press", || {
+                time_limit(5000)
+                quietly(|| { log.runs = round_and_round(1) })
+                log.runs = -1
+            })
+            spec.assert_true(!ran && is_stopped(two), "what it had others do is its own time")
+            spec.assert_true(running() == null && log.runs == 0, "nothing after it is done")
+            start_again(two)
+            spec.assert_true(run_as(two, "press", || { log.runs = 1 }), "and what was quiet isn't for good")
+            ran = run_as(two, "press", || {
+                time_limit(60)
+                _r = run_as(two, "draw", || { log.runs = round_and_round(1) })
+            })
+            spec.assert_true(is_stopped(two) && running() == null, "the same within its own")
+            start_again(two)
+        }
         spec.it("may take longer in the desktop's own code") callback {
             time_limit(20)
             spec.assert_true(run_as(null, "timer", || { log.runs = for_a_while(60) }), "that has no limit")
@@ -142,7 +161,7 @@ main() {
                 log.says = ""
                 ran = run_as(one, "draw", || { if i == 0 { log.runs = log.next.runs } else { log.next.runs = 1 } })
                 spec.assert_true(!ran, "it didn't get to its end: ${i}")
-                spec.assert_str_eq(log.says, "draw: used a null pointer", "as is said")
+                spec.assert_contains(log.says, "draw: null_pointer: field 'runs'", "as is said, and of what")
                 start_again(one)
             }
         }

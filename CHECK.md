@@ -123,8 +123,8 @@ Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
   try again, as Schevana's do; one that failed as it opened is opened anew. What
   is caught is a panic: a bad index, a missing value, a call of nothing, a loop
   that has had the processor for two seconds, where Schevana gives a handler a
-  tenth of one; and, on x86-64, calls a megabyte deep and a null pointer. What
-  breaks the program's memory still ends it, as does a null pointer in a library.
+  tenth of one; a null pointer; and, on x86-64, calls a megabyte deep. What
+  breaks the program's memory still ends it, as does a null pointer in C.
 - Two of the backlog's tasks, whose descriptions Schevana reads from its own
   files, say where those are instead, and the base64 of a third is in lines: a
   word of tens of thousands of letters with no break holds up GTK's text, and

@@ -13,7 +13,6 @@
 
 cd "$(dirname "$0")/.." || exit 2
 tools/deps.sh || exit 2
-PATH="$(tools/loops.sh):$PATH" || exit 2
 root=$PWD
 out=build
 libs="--lib . --lib lib --lib tests/lib --lib deps/ae3d/src --lib deps/aether-ui --lib deps/ae2d"
@@ -75,7 +74,7 @@ gpu() {
 desktop() {
   ./build.sh --driver >/dev/null || { fail "building schevana"; return; }
   # a desktop of apps that fail
-  ae build tests/trouble.ae $libs --units=auto -DAETHER_UI_WITH_DRIVER \
+  ae build tests/trouble.ae $libs --units=auto --null-check -DAETHER_UI_WITH_DRIVER \
     -o $out/trouble >$out/trouble.log 2>&1 ||
     { cat $out/trouble.log; fail "building trouble"; return; }
   # each drives a desktop of its own
@@ -98,7 +97,9 @@ if [ "$1" = --one ]; then
         $out/$3.port ;;
     unit)
       log=$out/$(basename "$3" .ae).log
-      ae run "$3" $libs >"$log" 2>&1
+      # (built as the program is, which `ae run` can't be told)
+      ae build "$3" $libs --null-check -o $out/$(basename "$3" .ae) >"$log" 2>&1 &&
+        $out/$(basename "$3" .ae) >"$log" 2>&1
       ended=$?
       echo "$(basename "$3" .ae): $(grep -E 'passing|failing' "$log" |
         tr -s ' \n' ' ')"
