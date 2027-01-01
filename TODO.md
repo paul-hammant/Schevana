@@ -12,7 +12,9 @@ the last commit of [its `main`](https://github.com/paveluv/Schevana) on
 
 - [ ] **OpenGL**: whether it is still wanted, now that the paints are drawn by
   Vulkan if nothing is said.
-- [ ] **macOS and Windows**: neither has been tried.
+- [ ] **Windows**: it hasn't been tried. A Mac has, by hand: windows, their edges
+  and buttons, and the paints by Metal are as they should be, and the checks have
+  yet to run there.
 - [ ] **A real screen and GPU, for longer than a try**: the checks have neither.
   How smoothly a window is dragged, and on a screen faster than 60 Hz whether
   Monitor's "Screen" says its rate.

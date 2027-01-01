@@ -61,6 +61,7 @@ import sch_theme
 import sch_wm
 import sch_clock
 import sch_frame (*)
+import sch_grips (*)
 import sch_grid_view (*)
 import sch_look (look, look_text, look_number)
 import sch_outside (margin_is, margin_goes)
@@ -74,7 +75,6 @@ import sch_toasts (ToastBox)
 import sch_bars (Shown, BarView, see_bars)
 import sch_complete
 
-const EDGE: int = 6
 // How far behind a window its shadow and its frame's glow may reach.
 const REACH: int = 44
 
@@ -154,9 +154,9 @@ struct Pane {
     hold: Widget
     inside: bool        // the keyboard is in it, and what had it last
     last: Widget
-    right: Widget
-    bottom: Widget
-    corner: Widget
+    grips: Widget[]     // the strips by which it is resized, one for each of KINDS
+    drag_w: int
+    drag_h: int
     canvas: int
     cw: float
     ch: float
@@ -806,9 +806,8 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
         focus_pane(p)
         try_again(p)
     }
-    p.right = edge_strip(p, "ew-resize", 1, 0)
-    p.bottom = edge_strip(p, "ns-resize", 0, 1)
-    p.corner = edge_strip(p, "nwse-resize", 1, 1)
+    p.grips = make([]Widget, 0)
+    for kind in KINDS { p.grips.push(grip_strip(p, kind)) }
     wire_frame(p)
     name_pane(p)
     _r = sch_ears.on_click(p.root) callback { if !gave_way(p) { focus_inside(p) } }
@@ -828,7 +827,7 @@ name_pane(p: *Pane) {
     ui.a11y_role(p.root, "group")
     ui.a11y_label(p.root, p.win.title)
     ui.a11y_label(ui.canvas_widget(p.face), "Frame of ${p.win.title}")
-    ui.a11y_label(p.corner, "Corner of ${p.win.title}")
+    for (i = 0; i < KINDS.len; i++) { ui.a11y_label(p.grips[i], "${grip_name(KINDS[i])} of ${p.win.title}") }
     ui.a11y_label(p.hold, "Content of ${p.win.title}")
     p.last = NO_WIDGET
     _k = sch_ears.on_focus_change(p.hold) callback |inside: int| {
@@ -837,19 +836,46 @@ name_pane(p: *Pane) {
     }
 }
 
-// A strip along an edge that resizes the window as it is dragged.
-edge_strip(p: *Pane, cursor: string, dx: int, dy: int) -> Widget {
-    cid = ui.canvas_create(p.root as int, EDGE, EDGE)
+grip_name(kind: string) -> string {
+    return match kind {
+        "resize-l" -> "Left edge"
+        "resize-r" -> "Right edge"
+        "resize-b" -> "Bottom edge"
+        "resize-bl" -> "Left corner"
+        "resize-br" -> "Corner"
+        "resize-tl" -> "Top left corner"
+        _ -> "Top right corner"
+    }
+}
+// (aether-ui has a name for the first two on every platform; for a corner's there
+// is only CSS's, which GTK knows)
+grip_cursor(kind: string) -> string {
+    return match kind {
+        "resize-l" -> "col-resize"
+        "resize-r" -> "col-resize"
+        "resize-b" -> "row-resize"
+        "resize-br" -> "nwse-resize"
+        "resize-tl" -> "nwse-resize"
+        _ -> "nesw-resize"
+    }
+}
+
+// A strip over an edge or a corner that resizes the window as it is dragged.
+grip_strip(p: *Pane, kind: string) -> Widget {
+    cid = ui.canvas_create(p.root as int, 6, 6)
     strip = ui.canvas_widget(cid)
-    ui.pointer_cursor(strip, cursor)
+    ui.pointer_cursor(strip, grip_cursor(kind))
     _d = sch_ears.on_drag(strip) callback |phase: int, x: float, y: float| {
         if phase == 0 {
             focus_pane(p)
-            p.drag_x = p.win.w
-            p.drag_y = p.win.h
+            p.drag_x = p.win.x
+            p.drag_y = p.win.y
+            p.drag_w = p.win.w
+            p.drag_h = p.win.h
         } else {
-            sch_wm.drag_to(p.shell.desk, p.win, p.win.x, p.win.y, p.drag_x + dx * x as int,
-                           p.drag_y + dy * y as int, drags_outline())
+            nx, ny, nw, nh = sch_wm.resized_by(p.shell.desk, p.win, kind, p.drag_x, p.drag_y, p.drag_w, p.drag_h,
+                                               x as int, y as int)
+            sch_wm.drag_to(p.shell.desk, p.win, nx, ny, nw, nh, drags_outline())
             dragged(p, phase == 2)
         }
     }
@@ -1175,9 +1201,6 @@ settle(p: *Pane) {
     ui.canvas_size(p.over, w, h)
     // what a shaded one holds keeps its size, out of sight
     shaded = sch_wm.is_shaded(p.win)
-    // (the host's window is what is resized of an app alone)
-    still = shaded || is_bare(p.shell, frame_of(p))
-    for part in [p.right, p.bottom, p.corner] { ui.set_hidden(part, if still { 1 } else { 0 }) }
     ui.set_hidden(p.hold, if shaded || has_failed(p) { 1 } else { 0 })
     ui.set_hidden(ui.canvas_widget(p.panel), if shaded || !has_failed(p) { 1 } else { 0 })
     if !shaded {
@@ -1209,10 +1232,7 @@ settle(p: *Pane) {
         }
     }
     margin_is(p as ptr, p.root, p.hold, mx, my, mw, mh)
-    place_edge(p.right, w - EDGE, title_height(), EDGE,
-               imax(1, h - title_height() - 14))
-    place_edge(p.bottom, 32, h - EDGE, imax(1, w - 46), EDGE)
-    place_edge(p.corner, w - 14, h - 14, 14, 14)
+    place_grips(p, t)
     hide_pane(p)
     paint_frame(p)
     repaint(p)
@@ -1225,6 +1245,19 @@ hide_pane(p: *Pane) {
     ui.set_hidden(ui.canvas_widget(p.back), away)
 }
 
+// The strips are where the style in use leaves them room. (The host's window is
+// what is resized of an app alone.)
+place_grips(p: *Pane, title: float) {
+    win = frame_of(p)
+    still = sch_wm.is_shaded(p.win) || win.maximized || is_bare(p.shell, win)
+    here = if still { make([]Region, 0) } else {
+        grips(win.w, win.h, title, look_number("frame-edge"), look_number("frame-corner"), frame_regions(win)) }
+    for (i = 0; i < KINDS.len; i++) {
+        at = region_named(here, KINDS[i])
+        ui.set_hidden(p.grips[i], if at == none { 1 } else { 0 })
+        if at != none { place_edge(p.grips[i], at!.x as int, at!.y as int, at!.w as int, at!.h as int) }
+    }
+}
 place_edge(strip: Widget, x: int, y: int, w: int, h: int) {
     _p = ui.zstack_place(strip, x, y)
     _w = ui.set_width(strip, w)

@@ -16,6 +16,11 @@ schevana_desk() -> (*Desk, *Win, *Win) {
     return (d, clock, repl)
 }
 
+dragged_by(d: *Desk, w: *Win, kind: string, dx: int, dy: int) -> string {
+    x, y, ww, h = resized_by(d, w, kind, 930, 60, 230, 290, dx, dy)
+    return "${x} ${y} ${ww} ${h}"
+}
+
 main() {
     fw = spec.init()
 
@@ -119,6 +124,16 @@ main() {
             spec.assert_true(drag_end(d, clock), "its own is")
             spec.assert_str_eq(box(clock), "520 110 188 80", "the window is in it")
             spec.assert_eq(d.outline_of, 0, "and the outline is gone")
+        }
+        spec.it("moves the sides that it is on, and the others stay") callback {
+            d, clock, _repl = schevana_desk()     // at 930 60, 230 by 290; its least is 188 by 80
+            spec.assert_str_eq(dragged_by(d, clock, "resize-r", 20, 9), "930 60 250 290", "the right")
+            spec.assert_str_eq(dragged_by(d, clock, "resize-l", -20, 9), "910 60 250 290", "the left, further out")
+            spec.assert_str_eq(dragged_by(d, clock, "resize-l", 500, 0), "972 60 188 290", "and in, as far as it may")
+            spec.assert_str_eq(dragged_by(d, clock, "resize-b", 9, 10), "930 60 230 300", "the bottom")
+            spec.assert_str_eq(dragged_by(d, clock, "resize-bl", -20, 10), "910 60 250 300", "a corner, two of them")
+            spec.assert_str_eq(dragged_by(d, clock, "resize-tl", -20, -10), "910 50 250 300", "one at the top")
+            spec.assert_str_eq(dragged_by(d, clock, "resize-tr", 0, -500), "930 28 230 322", "no further up than the desktop")
         }
         spec.it("keeps an outline on the desktop, as it does a window") callback {
             d, clock, _repl = schevana_desk()

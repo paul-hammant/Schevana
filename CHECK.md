@@ -56,7 +56,9 @@ The oracle doesn't cover Springies' and Boids' own random kicks (Schevana draws
 them in an order Scheme leaves open), the icons, the pixels that reach the
 screen, or the apps' own code around the ports, which was looked at.
 
-Only Linux with GTK 4 has been run, and only on a GPU that is software (Mesa's).
+The checks run on Linux with GTK 4 alone, and on a GPU that is software (Mesa's).
+By hand it has been run besides on a real one, by Vulkan, and on a Mac, where the
+paints are drawn by Metal. Windows hasn't been tried.
 
 ## What differs from Schevana
 

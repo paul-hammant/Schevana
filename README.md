@@ -112,10 +112,10 @@ It needs:
   its `ae` on the path.
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
-- GTK 4 on Linux, as
+- On Linux GTK 4, as
   [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/ab90b1a87c234a2356482c563be154440930dc2e/README.md)
-  says.
-  Nothing else has been tried yet.
+  says. On a Mac there is nothing more to have than what Aether wants: it has been
+  run there by hand, and the checks only on Linux. Windows hasn't been tried.
 
 F1 opens the launcher, F11 fills the screen, and F12 saves a picture of it in
 the home folder, or in the one that `SCHEVANA_PICTURES` names. `build/schevana
@@ -125,6 +125,7 @@ any time. The look is kept in `~/.schevana-in-aether`; `SCHEVANA_LOOK` names
 another file, or `none`.
 
 The paints of Rings, Boids 3D and Prism Relay are drawn by the GPU with Vulkan,
+which is Metal on a Mac (`(gpu)` at the REPL says),
 or with OpenGL if the program is started with `--gpu opengl`. `--gpu off` has the
 CPU draw them. None stands in for another: where there is no Vulkan their windows
 say so, and what to start with.

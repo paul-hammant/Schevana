@@ -6,7 +6,7 @@
 #                         screenshots drive over HTTP
 #
 # It needs Aether (ae) on the path, 0.1055.0 or later, and what aether-ui
-# needs: GTK 4 on Linux. tools/deps.sh fetches aether-ui and the rest, once.
+# needs: GTK 4 on Linux, and nothing more on a Mac. tools/deps.sh fetches aether-ui and the rest, once.
 cd "$(dirname "$0")" || exit 1
 out=build/schevana
 driver=

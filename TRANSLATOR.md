@@ -109,6 +109,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_grid`, `sch_grid_view` | GNOME's app grid: its keys and pages, and showing it | yes |
 | `sch_page` | a page that scrolls, by the bar that the style draws | yes |
 | `sch_crew` | a loop shared out among threads | yes |
+| `sch_grips` | the edges and corners by which a window is resized, as its style leaves them | yes |
 | `sch_strip` | the strip under a toy's picture, with the button for its controls | |
 | `sch_tasks` | a task board, and boards written as blocks | yes |
 | `sch_lanes` | where a board's cards lie and a dragged one lands; no UI | yes |

@@ -36,6 +36,15 @@ worst_of_drag(x: int, y: int, id: int, across: string, down: string) -> int {
     return worst
 }
 
+// Drags the middle of a widget so far, in steps.
+drags(id: int, dx: int, dy: int) {
+    x = f(id, "x") + f(id, "w") / 2
+    y = f(id, "y") + f(id, "h") / 2
+    points("mousemove ${x} ${y} sleep 0.2 mousedown 1 sleep 0.15")
+    for (k = 1; k <= 6; k++) { points("mousemove ${x + dx * k / 6} ${y + dy * k / 6} sleep 0.06") }
+    points("mouseup 1 sleep 0.3")
+}
+
 far(n: int) -> int { return if n < 0 { 0 - n } else { n } }
 
 // Whether the window so titled has the keyboard, as the one in front has.
@@ -70,6 +79,34 @@ main() {
             worst = worst_of_drag(f(repl, "x") + wide - 5, f(repl, "y") + f(repl, "h") - 5, repl, "w", "h")
             spec.assert_true(worst <= 2, "never further behind than a step's rounding: ${worst}")
             spec.assert_eq(f(repl, "w"), wide + 160, "and is as wide as it was let go at")
+        }
+        spec.it("grows by its left edge and corner too, and its other sides stay") callback {
+            repl = pane("REPL — /")
+            x = f(repl, "x")
+            right = x + f(repl, "w")
+            high = f(repl, "h")
+            drags(named("Left edge of REPL — /"), -36, 12)
+            spec.assert_eq(f(repl, "x"), x - 36, "the left goes with the pointer")
+            spec.assert_eq(f(repl, "x") + f(repl, "w"), right, "and the right stays")
+            spec.assert_eq(f(repl, "h"), high, "as the height does")
+            drags(named("Left corner of REPL — /"), 36, 24)
+            spec.assert_eq(f(repl, "x"), x, "the corner takes the left back")
+            spec.assert_eq(f(repl, "h"), high + 24, "and the bottom down")
+            spec.assert_eq(uidriver.widget_bool_by_id(named("Top left corner of REPL — /"), "visible"), 0, "there is none at the top")
+        }
+        spec.it("has OPEN LOOK's four corners there, and no edges") callback {
+            run_form("(set-style! 'open-look)")
+            sleep(500)
+            repl = pane("REPL — /")
+            spec.assert_eq(uidriver.widget_bool_by_id(named("Left edge of REPL — /"), "visible"), 0, "no edge")
+            bottom = f(repl, "y") + f(repl, "h")
+            right = f(repl, "x") + f(repl, "w")
+            was = f(repl, "y")
+            drags(named("Top left corner of REPL — /"), 18, 12)
+            spec.assert_eq(f(repl, "y"), was + 12, "the top goes with the pointer")
+            spec.assert_str_eq("${f(repl, "x") + f(repl, "w")} ${f(repl, "y") + f(repl, "h")}", "${right} ${bottom}", "and the other corner stays")
+            run_form("(set-style! 'spine)")
+            sleep(500)
         }
         spec.it("chooses from a drop-down by letting go, where the style says so") callback {
             run_form("(override! 'menu-choose 'release)")

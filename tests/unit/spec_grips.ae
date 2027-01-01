@@ -1,0 +1,57 @@
+// spec_grips: where a window's frame resizes it, and what of that a style's own
+// buttons and title keep.
+import std.spec
+import sch_frame (Region, region_named)
+import sch_grips (*)
+
+says(r: Region?) -> string {
+    return if r == none { "none" } else { "${r!.x as int} ${r!.y as int} ${r!.w as int} ${r!.h as int}" }
+}
+at(kind: string, x: float, y: float, w: float, h: float) -> Region { return Region { kind: kind, x: x, y: y, w: w, h: h } }
+none_() -> Region[] { return make([]Region, 0) }
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a frame's edges") {
+        spec.it("are the left, the right and the bottom, with two corners between them") callback {
+            all = grips(400.0, 300.0, 24.0, 5.0, 14.0, none_())
+            spec.assert_eq(all.len, 5, "five")
+            spec.assert_str_eq(says(region_named(all, "resize-l")), "0 24 5 262", "from under the title down to the corner")
+            spec.assert_str_eq(says(region_named(all, "resize-r")), "395 5 5 281", "nearly from the top")
+            spec.assert_str_eq(says(region_named(all, "resize-b")), "14 295 372 5", "between the corners")
+            spec.assert_str_eq(says(region_named(all, "resize-bl")), "0 286 14 14", "the left one")
+            spec.assert_str_eq(says(region_named(all, "resize-br")), "386 286 14 14", "and the right")
+            spec.assert_str_eq(says(region_named(all, "resize-tl")), "none", "none at the top")
+        }
+        spec.it("leave a style its buttons, and its title") callback {
+            // as Spine has them: three buttons at the top left, a title 5 in
+            own = none_()
+            own.push(at("close", 0.0, 4.0, 28.0, 18.0))
+            own.push(at("minimize", 0.0, 22.0, 28.0, 18.0))
+            own.push(at("maximize", 0.0, 40.0, 28.0, 18.0))
+            own.push(at("title", 5.0, 0.0, 23.0, 286.0))
+            all = grips(400.0, 300.0, 0.0, 5.0, 14.0, own)
+            spec.assert_str_eq(says(region_named(all, "resize-l")), "0 58 5 228", "from under the last button")
+            // as the Windows look: a button up to the right edge
+            own = none_()
+            own.push(at("close", 354.0, 0.0, 46.0, 32.0))
+            spec.assert_str_eq(says(region_named(grips(400.0, 300.0, 32.0, 5.0, 14.0, own), "resize-r")), "395 32 5 254", "under it")
+            // as Genera: a label along the bottom, 4 short of the edge
+            own = none_()
+            own.push(at("title", 14.0, 276.0, 372.0, 20.0))
+            spec.assert_str_eq(says(region_named(grips(400.0, 300.0, 0.0, 5.0, 14.0, own), "resize-b")), "14 296 372 4", "what is left under it")
+            // as Medley: a scroll bar all down the left
+            own = none_()
+            own.push(at("scrollbar", 0.0, 0.0, 16.0, 300.0))
+            spec.assert_str_eq(says(region_named(grips(400.0, 300.0, 0.0, 5.0, 14.0, own), "resize-l")), "none", "nothing where it has it all")
+        }
+        spec.it("are a style's own corners alone, where it has no edges") callback {
+            own = none_()
+            for kind in ["resize-tl", "resize-tr", "resize-br", "resize-bl"] { own.push(at(kind, 0.0, 0.0, 11.0, 11.0)) }
+            all = grips(400.0, 300.0, 24.0, 0.0, 14.0, own)
+            spec.assert_eq(all.len, 4, "OPEN LOOK's four")
+            spec.assert_eq(grips(400.0, 300.0, 24.0, 0.0, 14.0, none_()).len, 0, "and its pop-ups have none")
+        }
+    }
+    return spec.run_summary(fw)
+}

@@ -11,7 +11,7 @@ exports (
     window_count, focus_win, focused, cycle, minimize, restore,
     toggle_maximize, is_visible, move_win, resize_win, least_size, tile, cascade,
     toggle_from_taskbar, by_age, content_size, app_color_index,
-    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, drag_to, drag_end, focus_win_at, bell_box, BELL_MS,
+    set_frame, is_under, is_shaded, shade, unshade, toggle_shade, resized_by, drag_to, drag_end, focus_win_at, bell_box, BELL_MS,
     Box, wants_icon, icon_in_row, icon_by_window, icon_put
 )
 
@@ -403,6 +403,18 @@ bell_box(d: *Desk, how: string, screen_w: int, screen_h: int) -> (int, int, int,
     w = find_win(d, d.focus)
     if how != "window" || w == null || !is_visible(w) { return 0, 0, 0, 0, false }
     return w.x, w.y, w.w, w.h, true
+}
+
+// Where a drag by (dx, dy) of the grip `kind` takes a window that was at (x, y), ww
+// by wh: the sides that it names follow the pointer, the top no further than the
+// desktop's, and the others stay. From (schevana core windows)'s drag-resize!.
+resized_by(d: *Desk, w: *Win, kind: string, x: int, y: int, ww: int, wh: int, dx: int, dy: int) -> (int, int, int, int) {
+    sides = string.substring(kind, 7, string.length(kind))
+    left = string.contains(sides, "l") == 1
+    top = string.contains(sides, "t") == 1
+    nw = imax(d.left + d.right + w.min_w, if string.contains(sides, "r") == 1 { ww + dx } else if left { ww - dx } else { ww })
+    nh = imax(d.top + d.bottom + w.min_h, if string.contains(sides, "b") == 1 { wh + dy } else if top { wh - imax(dy, d.y - y) } else { wh })
+    return if left { x + ww - nw } else { x }, if top { y + wh - nh } else { y }, nw, nh
 }
 
 // A drag takes w there: at once, or, where the style drags an outline, only

@@ -1,6 +1,7 @@
 // spec_windows: the windows, the keys and the menus of the running desktop.
 
 import std.spec
+import std.json
 import std.string
 import std.os
 import std.fs
@@ -517,10 +518,10 @@ main() {
             clock = pane("Clock")
             x = f(clock, "x") + 100
             y = f(clock, "y") + 100
-            body = uidriver.get_body("/window/pick?x=${x}&y=${y}")
-            // a pane's canvas is made after its corner, right behind it
-            face = named("Corner of Clock") + 1
-            spec.assert_contains(body, "\"handle\":${face},", "the clock's face is on top")
+            v, _e = json.parse(uidriver.get_body("/window/pick?x=${x}&y=${y}"))
+            at = uidriver.field_int(v, "handle")
+            while at > 0 && at != clock { at = f(at, "parent") }
+            spec.assert_true(at > 0, "what is on top there is the clock's")
         }
         spec.it("close the window that has the keyboard on Ctrl+Shift+W") callback {
             on_spine("Clock", TITLE, 0, 0)

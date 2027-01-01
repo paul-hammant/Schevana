@@ -1,0 +1,69 @@
+// sch_grips: the parts of a window's frame that resize it: the window-region of
+// (schevana core windows), as boxes. What a style's own regions cover is theirs,
+// its buttons and its title among them; then come the left, right and bottom edges,
+// so wide, and the two corners at the bottom, so long. A style may have corners
+// of its own (resize-tl and so on), and no edges.
+
+exports (grips, KINDS)
+
+import std.string
+import sch_core (*)
+import sch_frame (Region)
+
+// Each names the sides that follow the pointer: l, r, t, b.
+const KINDS[] = ["resize-l", "resize-r", "resize-b", "resize-bl", "resize-br", "resize-tl", "resize-tr"]
+
+is_grip(r: Region) -> bool { return string.starts_with(r.kind, "resize-") == 1 }
+
+// w by h, with a title so high, for a window that may be resized.
+grips(w: float, h: float, title: float, edge: float, corner: float, regions: Region[]) -> Region[] {
+    out = make([]Region, 0)
+    for r in regions { if is_grip(r) { out.push(r) } }
+    if edge <= 0.0 { return out }
+    for r in [beside(Region { kind: "resize-l", x: 0.0, y: title, w: edge, h: h - corner - title }, h, regions),
+            beside(Region { kind: "resize-r", x: w - edge, y: edge, w: edge, h: h - corner - edge }, h, regions),
+            under(Region { kind: "resize-b", x: corner, y: h - edge, w: w - 2.0 * corner, h: edge }, w, regions),
+            Region { kind: "resize-bl", x: 0.0, y: h - corner, w: corner, h: corner },
+            Region { kind: "resize-br", x: w - corner, y: h - corner, w: corner, h: corner }] {
+        if r.w >= 1.0 && r.h >= 1.0 { out.push(r) }
+    }
+    return out
+}
+
+overlap(a: Region, b: Region) -> bool {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+// An edge down a side, as what a style has there leaves it: as thick as is free
+// outside of it, or the longer part above or below.
+beside(edge: Region, h: float, regions: Region[]) -> Region {
+    e = edge
+    for r in regions {
+        if is_grip(r) || !overlap(e, r) { continue }
+        if e.x == 0.0 && r.x >= 2.0 {
+            e.w = r.x
+        } else if e.x > 0.0 && e.x + e.w - (r.x + r.w) >= 2.0 {
+            e.w = e.x + e.w - (r.x + r.w)
+            e.x = r.x + r.w
+        } else if r.y + r.h < h / 2.0 {
+            e.h = e.y + e.h - (r.y + r.h)
+            e.y = r.y + r.h
+        } else { e.h = fmax(0.0, r.y - e.y) }
+    }
+    return e
+}
+// The one along the bottom, the same way.
+under(edge: Region, w: float, regions: Region[]) -> Region {
+    e = edge
+    for r in regions {
+        if is_grip(r) || !overlap(e, r) { continue }
+        if e.y + e.h - (r.y + r.h) >= 2.0 {
+            e.h = e.y + e.h - (r.y + r.h)
+            e.y = r.y + r.h
+        } else if r.x + r.w < w / 2.0 {
+            e.w = e.x + e.w - (r.x + r.w)
+            e.x = r.x + r.w
+        } else { e.w = fmax(0.0, r.x - e.x) }
+    }
+    return e
+}
