@@ -12,6 +12,9 @@ the last commit of [its `main`](https://github.com/paveluv/Schevana) on
 
 - [ ] **OpenGL**: whether it is still wanted, now that the paints are drawn by
   Vulkan if nothing is said.
+- [ ] **Boids 3D's step as a kernel**: it is a pixel shader that paints the next
+  flock, as OpenGL has no kernels. ae3d has them on Vulkan; whether one runs
+  beside a view is to be tried.
 - [ ] **Windows**: it hasn't been tried. A Mac has, by hand: windows, their edges
   and buttons, and the paints by Metal are as they should be, and the checks have
   yet to run there.
