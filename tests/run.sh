@@ -74,7 +74,7 @@ gpu() {
 desktop() {
   ./build.sh --driver >/dev/null || { fail "building schevana"; return; }
   # a desktop of apps that fail
-  ae build tests/trouble.ae $libs --units=auto --null-check -DAETHER_UI_WITH_DRIVER \
+  ae build tests/trouble.ae $libs --units=auto --null-check --stack-check -DAETHER_UI_WITH_DRIVER \
     -o $out/trouble >$out/trouble.log 2>&1 ||
     { cat $out/trouble.log; fail "building trouble"; return; }
   # each drives a desktop of its own
@@ -97,9 +97,7 @@ if [ "$1" = --one ]; then
         $out/$3.port ;;
     unit)
       log=$out/$(basename "$3" .ae).log
-      # (built as the program is, which `ae run` can't be told)
-      ae build "$3" $libs --null-check -o $out/$(basename "$3" .ae) >"$log" 2>&1 &&
-        $out/$(basename "$3" .ae) >"$log" 2>&1
+      ae run "$3" $libs --null-check --stack-check >"$log" 2>&1
       ended=$?
       echo "$(basename "$3" .ae): $(grep -E 'passing|failing' "$log" |
         tr -s ' \n' ' ')"

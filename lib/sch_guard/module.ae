@@ -1,8 +1,8 @@
 // sch_guard: runs a window's code so that a failure in it is that window's and
 // not the program's, as Schevana's safe-call does. What fails is a panic: a bad
-// index, `x!` of none, a call through an empty closure, a null pointer (by ae's
-// --null-check), a panic of its own, or a loop that never ends. Calls that go too
-// deep are made one here (stack.c), on Linux on x86-64.
+// index, `x!` of none, a call through an empty closure, a panic of its own,
+// a loop that never ends, and, as the program is built to say so (--null-check and
+// --stack-check), a null pointer and calls that go too deep.
 //
 // A window's code may have the processor for so long (time_limit), and is ended
 // at its next loop by a panic of std.deadline's, whatever it is inside of.
@@ -14,18 +14,6 @@ exports (run_as, running, when_wrong, is_stopped, start_again, quietly, time_lim
 
 import std.deadline
 import std.string
-
-// (A call of itself that comes last would be made a loop by the C compiler, which
-// uses no stack to run out of.)
-@cflags("-fno-optimize-sibling-calls")
-when target.platform == "linux" && target.arch == "x86_64" {
-    // each function looks at how deep it is as it begins: see stack.c
-    @cflags("-fsplit-stack")
-}
-@source("stack.c")
-extern sch_guard_opens() -> int
-extern sch_guard_closes(were: int)
-@c_callback("sch_fell") fell() { panic("ran out of stack (does it call itself without end?)") }
 
 var limit: long = 2000
 // How long a handler may take, in ms of the processor's: what waits, for a slow
@@ -67,16 +55,15 @@ quietly(does: fn) {
 // How many may be one inside of another: a handler that has itself called has no
 // end either. (std.deadline has room for 8.)
 const DEEPEST: int = 8
+var inside = 0
 
 // Runs does() as who's, unless who has failed: whether it ran to its end.
 run_as(who: @keep ptr, kind: string, does: fn) -> bool {
     if quiet > 0 { return false }
     if who != null && is_stopped(who) { return false }
-    were = sch_guard_opens()
-    if were >= DEEPEST {
-        sch_guard_closes(were)
-        panic("handlers within handlers (does one call itself?)")
-    }
+    were = inside
+    if were >= DEEPEST { panic("handlers within handlers (does one call itself?)") }
+    inside = were + 1
     was = now_running
     now_running = who
     why = ""
@@ -87,7 +74,7 @@ run_as(who: @keep ptr, kind: string, does: fn) -> bool {
         failed = true
         why = if reason == deadline.PASSED { "exceeded its time budget (infinite loop?)" } else { string.copy(reason) }
     }
-    sch_guard_closes(were)
+    inside = were
     now_running = was
     // (the time that is up ends what is quiet too, and what is inside of it)
     quiet = 0

@@ -131,7 +131,7 @@ main() {
                     if i == 0 { log.runs = deeper(1) } else if i == 1 { log.runs = round_again(1) } else { log.said = wordy(1, "a") }
                 })
                 spec.assert_true(!ran, "it didn't get to its end: ${i}")
-                spec.assert_str_eq(log.says, "key: ran out of stack (does it call itself without end?)", "as is said")
+                spec.assert_contains(log.says, "key: stack exhausted in ", "as is said")
                 start_again(one)
             }
         }
@@ -149,9 +149,6 @@ main() {
             spec.assert_contains(log.says, "handlers within handlers", "as is said")
             spec.assert_true(is_stopped(two), "and that window is stopped")
             start_again(two)
-        }
-        spec.it("has no end but the stack's own outside of a guard") callback {
-            spec.assert_eq(down_to(30000), 30000, "deeper than a window's code may go")
         }
     }
     spec.describe(fw, "a null pointer") {

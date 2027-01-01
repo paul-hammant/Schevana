@@ -108,9 +108,8 @@ build/schevana
 
 It needs:
 
-- [Aether](https://github.com/aether-lang-dev/aether) 0.1054.0, with its `ae`
-  on the path. With 0.1055.0 the paints are drawn by Vulkan alone, as ae3d can't
-  read what it quotes yet ([GAPS.md](GAPS.md#ae3d)).
+- [Aether](https://github.com/aether-lang-dev/aether) 0.1055.0 or later, with
+  its `ae` on the path.
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - GTK 4 on Linux, as

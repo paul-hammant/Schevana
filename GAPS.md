@@ -27,10 +27,6 @@ Nothing that is known, as of 0.1055.0.
 `ae3d.gpu` wrote Rings' six paints out in OpenGL's language the first time, and
 what the GPU draws is what the same functions compute here, to one part in 255.
 
-- **It can't read what Aether 0.1055.0 quotes**: "a tree of version 3; ae3d.gpu
-  reads versions 1 and 2", for every quote, whether a cast is in it or not. So
-  does its `main` at `bc9148d`. OpenGL gets no paint, and `tools/paints.sh` can
-  make none for Vulkan. The port stays on 0.1054.0 until it does.
 - **It can't be had by itself.** `ae3d.gpu` and `ae3d.shaderlib` need nothing
   else of the engine, and any program with a `gpuview` could use them, but they
   come with a tree of 226 MB. A package of their own, or a place in Aether's
