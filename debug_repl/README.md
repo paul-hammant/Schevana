@@ -2,7 +2,7 @@
 
 A way to talk to the world from outside, in plain sight: while its window is open a local socket takes Scheme from a debugger or an agent, evaluates it in the world as a process, and answers with one datum; the window shows every request and answer. And what went wrong last at a REPL, and the procedures that were running, the innermost first, each with its variables as they were. A form typed here is evaluated among the variables of the one that is chosen: it reads them, and can set them.
 
-The original is [schevana/apps/debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
+The original is [schevana/apps/debug-repl.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/debug-repl.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/MONITORING.md)).
 
 ![A sum over a list that has a word in it: who was adding, what was left to add, and two questions put to that frame](debug_repl.png)
 

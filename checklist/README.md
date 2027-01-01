@@ -2,7 +2,7 @@
 
 A list of things to do: add one, check it off, show all or a part, remove one, clear the done ones. It is Schevana's example of an app on the host's desktop, a window of GNOME's or a Mac's with nothing of Schevana's around it, and runs that way here too.
 
-The original is [window-demo.ss](https://github.com/paul-hammant/Schevana/blob/upstream/window-demo.ss), on the `upstream` branch.
+The original is [window-demo.ss](https://github.com/paul-hammant/Schevana-port/blob/main/window-demo.ss), on the `main` branch.
 
 ![On the desktop, in the Adwaita style; `./window-demo.sh` runs it alone](checklist.png)
 

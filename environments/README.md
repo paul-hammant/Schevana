@@ -2,7 +2,7 @@
 
 The tree of the REPLs' environments: what each one is, the names it was given and its own. A child is forked here, shared more names, given a REPL, loaded a file of Scheme or dropped. A thread's says how many jobs it has, and can be told to stop them. In `/worklets` live the procedures that `define-worklet` makes, which any thread of a pool runs: `(vat-send! (vat-pool) f '(1 2) show)`; how many threads it has is set here.
 
-The original is [schevana/apps/envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/ENVIRONMENTS.md)).
+The original is [schevana/apps/envs.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/envs.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/ENVIRONMENTS.md)).
 
 ![A sandbox that has Scheme and one name of the world's, `clock`](environments.png)
 

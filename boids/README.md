@@ -2,7 +2,7 @@
 
 Craig Reynolds' flocking simulation: each bird steers by its near ones, by three rules whose strength a slider sets.
 
-The original is [demo/boids.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids.sls), on the `upstream` branch.
+The original is [demo/boids.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids.sls), on the `main` branch.
 
 ![150 birds, four seconds after they were scattered](boids.png)
 

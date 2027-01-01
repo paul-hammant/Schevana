@@ -2,7 +2,7 @@
 
 A flock in space, over water, against an evening sky. In Schevana it is all shaders: a step of the flock, each bird's place on the screen, the birds that each tile holds, and the sky. Here the GPU paints the sky and the birds and steps the flock, and the CPU does the rest.
 
-The original is [demo/boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/SHADERS.md)).
+The original is [demo/boids3d.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids3d.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/SHADERS.md)).
 
 ![A thousand birds, some seconds after they were scattered](boids3d.png)
 

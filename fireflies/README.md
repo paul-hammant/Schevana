@@ -2,7 +2,7 @@
 
 A game: a jar follows the pointer at dusk and catches the fireflies that are lit. A moth cracks the jar, and after three cracks it breaks.
 
-The original is [games/fireflies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/fireflies.sls), on the `upstream` branch.
+The original is [games/fireflies.sls](https://github.com/paul-hammant/Schevana-port/blob/main/games/fireflies.sls), on the `main` branch.
 
 ![Four seconds into the first level](fireflies.png)
 

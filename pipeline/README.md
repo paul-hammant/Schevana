@@ -2,7 +2,7 @@
 
 What the desktop draws, as the list it is. Every shape is a record, and each has a drawer: the wallpaper, a window's frame, what a window draws, a bar. The small screen shows the screen, or who drew each record, each one's kind, how many lie over each part, or what changed since the frame before; a press on it says what may touch that point. The wheel zooms it, a drag moves it, a loupe magnifies the window's own pixels at the pointer, and it pops out to a window of its own. The Tape has a mark for each record, with a lane for its drawer and one for its kind, and Play draws the screen record by record. Five stages go with them: the drawers and their records, what each drawer cost, the course of a tick, the selected record decoded, with its shader if the GPU paints it, and what the program holds. At the bottom is the River, a column for each of the desktop's last ticks.
 
-The original is [schevana/apps/pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
+The original is [schevana/apps/pipeline.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/pipeline.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/MONITORING.md)).
 
 ![The screen by drawer, and the 35 records that may touch a point of the Pipeline's own frame](pipeline.png)
 

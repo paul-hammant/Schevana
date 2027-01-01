@@ -2,7 +2,7 @@
 
 Conway's Game of Life on a grid that is drawn on with the pointer, at up to as many generations a second as it can.
 
-The original is [demo/life.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/life.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/THREADS.md)).
+The original is [demo/life.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/life.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/THREADS.md)).
 
 ![Some fifty generations from a random start](life.png)
 

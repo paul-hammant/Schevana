@@ -2,7 +2,7 @@
 
 Freehand drawing in eight colors. A stroke is plain data: a color, a width and its points.
 
-The original is [demo/sketch.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/sketch.sls), on the `upstream` branch.
+The original is [demo/sketch.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/sketch.sls), on the `main` branch.
 
 ![Three strokes, drawn through the driver](sketch.png)
 

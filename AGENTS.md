@@ -13,7 +13,7 @@
   scenario in the oracle; the desktop's specs are for what only a running
   program shows.
 - Nothing of Schevana's own tree is committed here, and nothing of ours to the
-  `upstream` branch.
+  `main` branch.
 - What the port is built with is fetched, at the commits that `tools/deps.sh`
   names, and never changed in `deps/`: a change to it is made upstream, and the
   commit moved.

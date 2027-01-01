@@ -2,7 +2,7 @@
 
 Masses joined by springs that hang, bounce and can be pulled about: a ball, a tire and a snake.
 
-The original is [demo/springies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/springies.sls), on the `upstream` branch.
+The original is [demo/springies.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/springies.sls), on the `main` branch.
 
 ![The ball: 24 masses and 60 springs](springies.png)
 

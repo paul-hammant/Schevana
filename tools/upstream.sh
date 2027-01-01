@@ -1,6 +1,6 @@
 #!/bin/sh
 # Says where Schevana's own tree is, which the translator reads and the oracle
-# runs. It is this repository's `upstream` branch, at the commit that the ports
+# runs. It is this repository's `main` branch, at the commit that the ports
 # are of, checked out on the first run as a worktree in upstream/, which git
 # ignores. SCHEVANA=/some/checkout uses another.
 set -e

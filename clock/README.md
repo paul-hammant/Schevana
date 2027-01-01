@@ -2,7 +2,7 @@
 
 An analog clock with the time in digits under it. It is painted again as each second begins.
 
-The original is [schevana/apps/clock.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/clock.sls), on the `upstream` branch.
+The original is [schevana/apps/clock.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/clock.sls), on the `main` branch.
 
 ![The Clock in the Spine style, its title up the left side](clock.png)
 

@@ -11,22 +11,23 @@ compared line by line.
 ![Four apps on the desktop: Rings, Tasks, the REPL and Life](desktop.png)
 
 **What was lost:** Schevana can be rewritten while it runs, any part of it, from
-its own REPL, and has no build step. This is compiled: its REPL, a smaller Scheme
+its own REPL, and has no build step. This is built ahead: its REPL, a smaller Scheme
 called [Schaeme](lib/schaeme/README.md), scripts the desktop but can't redefine it,
-and a change to the desktop takes a minute and a half to build.
+and a change to the desktop takes a minute and a half to build. (That is the price
+of leaving Chez, and not of being native, which an app in Chez can be too.)
 
-**What was gained:** one native program, on GTK or a Mac's own toolkit, with no Chez
-or SDL. With a Clock and a REPL open it takes 190 MB where Schevana takes 315, and
-at rest an eighth of the processor's time. (Both on one Linux machine whose GPU is
-software, which the second depends on.) It starts as fast, and is about as big on
-disk. And Aether, aether-ui and ae3d are the better for it, as what it lacked was
-[added there](GAPS.md).
+**What was gained:** one program, on GTK or a Mac's own toolkit, with no Chez or SDL
+to install. With a Clock and a REPL open it takes 190 MB where Schevana takes 315,
+and at rest an eighth of the processor's time. (Both on one Linux machine whose GPU
+is software, which the second depends on.) It starts as fast, and is about as big on
+disk. And Aether, aether-ui and ae3d are the better for it, as what the port lacked
+was added there.
 
 What Schevana is, and what each app is for, is on the
-[`upstream` branch](https://github.com/paul-hammant/Schevana/tree/upstream):
-its [README](https://github.com/paul-hammant/Schevana/blob/upstream/README.md),
-its [guide](https://github.com/paul-hammant/Schevana/tree/upstream/docs) and its
-[demos](https://github.com/paul-hammant/Schevana/tree/upstream/demo). It is by
+[`main` branch](https://github.com/paul-hammant/Schevana-port/tree/main):
+its [README](https://github.com/paul-hammant/Schevana-port/blob/main/README.md),
+its [guide](https://github.com/paul-hammant/Schevana-port/tree/main/docs) and its
+[demos](https://github.com/paul-hammant/Schevana-port/tree/main/demo). It is by
 Pavel Uvarov, in Chez Scheme.
 
 ## The apps
@@ -35,24 +36,24 @@ Pavel Uvarov, in Chez Scheme.
 
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
-| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 31 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
-| [REPL](repl/) | 2 | Schaeme, a Scheme in Aether; a text editor drawn in bitmap fonts, completion | 7,171 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
-| [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
-| [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 29 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
-| [Environments](environments/) | 1 | Sandboxes, namespaces and threads of that Scheme, in a tree | 52 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/envs.sls) |
-| [Pipeline](pipeline/) | 2 | The screen's records by who drew them: played back, asked of a point, costed | 11 specs, driven | [pipeline.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/pipeline.sls) |
-| [Debug REPL](debug_repl/) | 1 | A socket for programs outside; what was running when a form failed, and a form among its variables | 76 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/debug-repl.sls) |
-| [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/clock.sls) |
-| [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 13 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls) |
-| [Boids 3D](boids3d/) | 1 | A flock's shaders, translated; the GPU paints it and its evening sky | 11,246 lines, 13 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids3d.sls) |
-| [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/boids.sls) |
-| [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/life.sls) |
-| [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/springies.sls) |
-| [Sketch](sketch/) | 1 | The desktop's builder and nothing else, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/sketch.sls) |
-| [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,884 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls) |
-| [Checklist](checklist/) | 1 | A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's | 4 specs, driven | [window-demo.ss](https://github.com/paul-hammant/Schevana/blob/upstream/window-demo.ss) |
-| [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/fireflies.sls) |
-| [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it | 5,921 lines, 10 specs | [prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls) |
+| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 31 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/tasks.sls) |
+| [REPL](repl/) | 2 | Schaeme, a Scheme in Aether; a text editor drawn in bitmap fonts, completion | 7,171 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/repl.sls) |
+| [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/settings.sls) |
+| [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 29 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/monitor.sls) |
+| [Environments](environments/) | 1 | Sandboxes, namespaces and threads of that Scheme, in a tree | 52 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/envs.sls) |
+| [Pipeline](pipeline/) | 2 | The screen's records by who drew them: played back, asked of a point, costed | 11 specs, driven | [pipeline.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/pipeline.sls) |
+| [Debug REPL](debug_repl/) | 1 | A socket for programs outside; what was running when a form failed, and a form among its variables | 76 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/debug-repl.sls) |
+| [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/clock.sls) |
+| [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 13 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/rings.sls) |
+| [Boids 3D](boids3d/) | 1 | A flock's shaders, translated; the GPU paints it and its evening sky | 11,246 lines, 13 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids3d.sls) |
+| [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids.sls) |
+| [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/life.sls) |
+| [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/springies.sls) |
+| [Sketch](sketch/) | 1 | The desktop's builder and nothing else, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/sketch.sls) |
+| [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,884 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/widgets.sls) |
+| [Checklist](checklist/) | 1 | A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's | 4 specs, driven | [window-demo.ss](https://github.com/paul-hammant/Schevana-port/blob/main/window-demo.ss) |
+| [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana-port/blob/main/games/fireflies.sls) |
+| [Prism Relay](prism_relay/) | 1 | A puzzle's maker, its solver and the glass's paint, translated; the GPU paints it | 5,921 lines, 10 specs | [prism-relay.sls](https://github.com/paul-hammant/Schevana-port/blob/main/games/prism-relay.sls) |
 
 <!-- so far -->
 
@@ -198,7 +199,7 @@ functions run on the CPU. The *desktop* specs drive the real program with presse
 ## Branches
 
 - `aether-port`: this. Nothing of Schevana's own tree is on it.
-- [`upstream`](https://github.com/paul-hammant/Schevana/tree/upstream):
+- [`main`](https://github.com/paul-hammant/Schevana-port/tree/main):
   Schevana as [its author](https://github.com/paveluv/Schevana) has it. Nothing
   of this port is on it.
 

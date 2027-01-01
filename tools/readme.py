@@ -6,13 +6,13 @@
                               link, and each excerpt of code, which has to be
                               in the file that its line above names
 
-A link to github.com/.../blob/upstream/... is looked up in Schevana's own
+A link to github.com/.../blob/main/... is looked up in Schevana's own
 tree (tools/upstream.sh). An excerpt's "..." stands for what is cut.
 """
 import os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-THEIRS = "https://github.com/paul-hammant/Schevana/%s/upstream/"
+THEIRS = "https://github.com/paul-hammant/Schevana-port/%s/main/"
 
 # the directory, the app's name, what of the port it stands on, the oracle's
 # scenarios for it, the desktop's or unit specs, and the original

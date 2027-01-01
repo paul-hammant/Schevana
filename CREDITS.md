@@ -5,7 +5,7 @@ which is Pavel Uvarov's, under the MIT license ([LICENSE](LICENSE)). What
 Schevana takes from others the port takes with it, under the same terms. This is
 Schevana's own list of it; the paths under `demo/`, `docs/` and `schevana/` are
 on the
-[`upstream` branch](https://github.com/paul-hammant/Schevana/tree/upstream).
+[`main` branch](https://github.com/paul-hammant/Schevana-port/tree/main).
 
 ## Boids and Boids 3D
 

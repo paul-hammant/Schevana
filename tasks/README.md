@@ -2,7 +2,7 @@
 
 A task board: columns by status whose cards are dragged, a list sorted by any column, or a tree of what waits for what. A search, filters, and the chosen task's details with its checklist and due date go with it.
 
-The original is [schevana/apps/tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls), on the `upstream` branch.
+The original is [schevana/apps/tasks.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/tasks.sls), on the `main` branch.
 
 ![The backlog that Schevana's demo has, as a board, in the Spine style](tasks.png)
 

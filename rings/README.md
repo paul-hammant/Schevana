@@ -2,7 +2,7 @@
 
 Six moving paints, each a function of a pixel, run by the GPU: ripples, plasma, a Julia set, metaballs, cells and fire. A key shows one of them alone.
 
-The original is [demo/rings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/rings.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/SHADERS.md)).
+The original is [demo/rings.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/rings.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/SHADERS.md)).
 
 ![All six, each a tile of one view](rings.png)
 

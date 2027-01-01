@@ -2,7 +2,7 @@
 
 A puzzle: turn mirrors and splitters so that one beam lights every crystal and reaches the ring. Its chambers are made from their numbers, and each is solved before it is shown.
 
-The original is [games/prism-relay.sls](https://github.com/paul-hammant/Schevana/blob/upstream/games/prism-relay.sls), on the `upstream` branch.
+The original is [games/prism-relay.sls](https://github.com/paul-hammant/Schevana-port/blob/main/games/prism-relay.sls), on the `main` branch.
 
 ![The first chamber, before its one turn](prism_relay.png)
 

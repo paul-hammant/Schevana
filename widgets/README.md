@@ -2,7 +2,7 @@
 
 Every widget of the kit on one page, each doing something, with a line at the top that says what was done last. It is where a new style is looked at first.
 
-The original is [demo/widgets.sls](https://github.com/paul-hammant/Schevana/blob/upstream/demo/widgets.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/UI.md)).
+The original is [demo/widgets.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/widgets.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/UI.md)).
 
 ![The page in the Adwaita style, light](widgets.png)
 

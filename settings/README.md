@@ -2,7 +2,7 @@
 
 The look of everything: seventeen styles, eighteen palettes, each style's own options, every color, and the text's typefaces and sizes. A change shows at once and is kept for the style it was made in; pinned, it holds in every style that leaves it to you. Your changes can be saved as a style of their own.
 
-The original is [schevana/apps/settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/LOOKS.md)).
+The original is [schevana/apps/settings.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/settings.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/LOOKS.md)).
 
 ![The styles, each in small as its own code draws it](settings.png)
 

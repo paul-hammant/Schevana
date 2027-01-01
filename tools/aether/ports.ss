@@ -569,8 +569,8 @@
            [(backlog-blob) (say "about" "pasted_base64(titles)")]
            [(backlog-file)
             (say "about"
-                 (text (string-append "https://github.com/paul-hammant/Schevana"
-                                      "/blob/upstream/" (cadr v))))]
+                 (text (string-append "https://github.com/paul-hammant/Schevana-port"
+                                      "/blob/main/" (cadr v))))]
            [else (say "about" (text v))])]
         [else (say key (text (format "~a" v)))]))
     (define (task x)

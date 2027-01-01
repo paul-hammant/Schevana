@@ -2,7 +2,7 @@
 
 How the desktop does: its facts, its windows and its processes, each of which can be killed; a bar for each frame with who spent the time, the frames that came late with what made them so, what held the toolkit's own thread, and the platform.
 
-The original is [schevana/apps/monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls), on the `upstream` branch ([guide](https://github.com/paul-hammant/Schevana/blob/upstream/docs/MONITORING.md)).
+The original is [schevana/apps/monitor.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/monitor.sls), on the `main` branch ([guide](https://github.com/paul-hammant/Schevana-port/blob/main/docs/MONITORING.md)).
 
 ![The Overview, with a process that is busy and one that sleeps](monitor.png)
 
