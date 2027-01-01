@@ -14,8 +14,9 @@ From the bottom of the pyramid up:
 - **translator**: the written files are what the translator writes now.
 - **unit**: what is written by hand and needs no window: the window manager, the
   board and where a dragged card lands, the Scheme and its environments, the
-  profiler, the crew of threads, a month, notices, scroll bars, undo, the clock's
+  profiler, the crew of threads, notices, scroll bars, undo, the clock's
   words, recorded shapes, and the file that keeps the look.
+  `linked` is a program in C that has Schaeme as a library.
 - **oracle**: [`tests/oracle.ss`](tests/oracle.ss) runs Schevana's own libraries
   in Chez and prints what they compute and draw; [`tests/trace.ae`](tests/trace.ae)
   does the same with the ports; [`tests/compare.ss`](tests/compare.ss) holds the

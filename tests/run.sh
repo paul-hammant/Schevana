@@ -44,6 +44,18 @@ oracle() {
 
 unit() {
   each unit tests/unit/spec_*.ae || fail unit
+  linked
+}
+
+# Schaeme as a library, in a program that is C.
+linked() {
+  { ae build lib/schaeme/c/scheme.ae --emit=lib --lib lib --export=scheme_open \
+      --export=scheme_eval --null-check --stack-check -o $out/libscheme.so &&
+    cc -Wall -Werror tests/linked.c -o $out/linked -L$out -lscheme \
+      -Wl,-rpath,'$ORIGIN'; } >$out/linked.log 2>&1 ||
+    { cat $out/linked.log; fail "building linked"; return; }
+  echo "linked: $($out/linked)" | tee $out/linked.log
+  grep -q 'passing$' $out/linked.log || fail linked
 }
 
 gpu() {

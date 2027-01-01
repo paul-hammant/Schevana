@@ -32,6 +32,27 @@ What it is for, that calling out to a bigger Scheme isn't:
 - **Its memory is its own.** What a script no longer reaches is freed, and the heap
   has a limit, by how much is in it and not only by how many. A copy of a value, and of a procedure, can go to another thread's.
 
+## From C
+
+It can be a shared library, for a program in C, or in what calls C, as Python does.
+[c/scheme.ae](c/scheme.ae) makes one of two functions, which needs nothing else but
+C's own library:
+
+```bash
+ae build lib/schaeme/c/scheme.ae --emit=lib --lib lib --export=scheme_open --export=scheme_eval -o libscheme.so
+```
+
+```c
+void *s = aether_scheme_open();
+const void *answer = aether_scheme_eval(s, "(define (twice x) (* 2 x)) (twice 21)");
+printf("%.*s\n", (int)aether_string_length(answer), aether_string_data(answer));   // 42
+aether_scheme_string_release(answer);
+```
+
+What is defined stays for the next call, what goes wrong is an answer that begins
+with `error: `, and an endless text is stopped. [tests/linked.c](../../tests/linked.c)
+is a whole program, and a check of this.
+
 ## What it has
 
 [307 of the 334 names of R7RS-small](R7RS.md), and some of R6RS's and Chez's. It is
@@ -57,6 +78,8 @@ not the end of the program that Schaeme is in.
 
 - Complex numbers: `(sqrt -1)` is `+nan.0`.
 - Libraries of one's own (`define-library`), and files.
+- An end: what `scheme_open` or `new_turn` made, some 440 KB, is there until the
+  program ends. So open one and keep it, and not one for each text.
 
 And what it does another way: a hashtable takes `equal?`, `string=?`, `eqv?` or
 `eq?` to tell its keys by, and no procedure of one's own; and a string that is

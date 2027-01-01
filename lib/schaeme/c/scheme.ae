@@ -1,0 +1,34 @@
+// scheme: Schaeme as a shared library, for a program in C or in whatever calls
+// C. See "From C" in ../README.md, and tests/linked.c, which calls it.
+import std.heap
+import schaeme (*)
+
+struct Scheme { me: *Turn, env: *Env }
+
+// How many steps a text may take: an endless one is stopped in a few seconds.
+const MOST_STEPS: int = 20000000
+
+// One to evaluate in. It lasts as long as the program.
+scheme_open() -> ptr {
+    first = new_turn()
+    top = new_env(first, "", null)
+    builtins(first, top)
+    s = heap.new(Scheme)
+    // One on a heap of its own frees as it goes, but doesn't look above it for
+    // what is in use: so it may change nothing there (nest).
+    s.env = nest(first, top, "scheme", false)
+    s.me = turn_apart(first, s.env)
+    stop_after(s.me, MOST_STEPS)
+    return s as ptr
+}
+
+// What text prints, if it does, and on a line of its own what it comes to, or
+// "error: " and why. What it defines is there for the next.
+scheme_eval(scheme: ptr, text: string) -> string {
+    s = scheme as *Scheme
+    out = eval_text(s.me, s.env, text)
+    said = if out.error != "" { "error: ${out.error}" } else { show_val(out.value) }
+    answer = if out.printed != "" { "${out.printed}\n${said}" } else { said }
+    sweep_all(s.me)
+    return answer
+}

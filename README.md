@@ -20,7 +20,8 @@ of leaving Chez, and not of being native, which an app in Chez can be too.)
 to install. With a Clock and a REPL open it takes 190 MB where Schevana takes 315,
 and at rest an eighth of the processor's time. (Both on one Linux machine whose GPU
 is software, which the second depends on.) It starts as fast, and is about as big on
-disk. And Aether, aether-ui and ae3d are the better for it, as what the port lacked
+disk. Schaeme can be [linked into a C program](lib/schaeme/README.md#from-c), as a
+library of 1.4 MB. And Aether, aether-ui and ae3d are the better for it, as what the port lacked
 was added there.
 
 What Schevana is, and what each app is for, is on the
