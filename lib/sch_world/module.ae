@@ -17,6 +17,7 @@ import std.string
 import std.fs
 import ui
 import sch_guard (run_as)
+import sch_gpu (gpu_name)
 import sch_core (*)
 import sch_desktop (*)
 import schaeme (*)
@@ -233,6 +234,8 @@ processes(me: *Turn, e: *Env) {
         keep_going()
         return proc_val(me, p)
     }
+    // what draws the paints: "Metal", "Vulkan", "OpenGL" or "off", or why none does
+    give(me, e, "gpu", 0, 0) callback |me: *Turn, _args: ptr[]| { return str(me, gpu_name()) }
     give(me, e, "procs", 0, 0) callback |me: *Turn, _args: ptr[]| {
         out = make([]ptr, 0)
         for p in procs() { out.push(proc_val(me, p as *Proc) as ptr) }

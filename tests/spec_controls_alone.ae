@@ -3,10 +3,26 @@
 // are in a window over it, which has a frame of Schevana's.
 
 import std.spec
+import std.json
 import uidriver
 import driving (*)
 
 const RULES = "Boids 3D — Rules"
+
+// The last canvas that is inside of a widget: what is drawn over the rest.
+canvas_in(id: int) -> int {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    found = 0
+    for (i = 0; i < json.json_array_size(v); i++) {
+        w = json.json_array_get_raw(v, i)
+        if uidriver.field_str(w, "type") != "canvas" { continue }
+        at = uidriver.field_int(w, "parent")
+        while at > 0 && at != id { at = f(at, "parent") }
+        if at == id { found = uidriver.field_int(w, "id") }
+    }
+    json.json_free(v)
+    return found
+}
 
 main() {
     fw = spec.init()
@@ -42,6 +58,17 @@ main() {
             sleep(400)
             spec.assert_eq(pane(RULES), 0, "they are gone")
             spec.assert_eq(windows_open(), 1, "and the app isn't")
+        }
+        spec.it("has them by the button that says so, too, and puts them away") callback {
+            all = named("Content of Boids 3D")
+            at = "x=${f(all, "w") - 30}&y=${f(all, "h") - 12}"
+            picture = f(canvas_in(all), "canvas")
+            uidriver.post_ok("/canvas/${picture}/click?${at}", "the button")
+            sleep(400)
+            spec.assert_true(pane(RULES) != 0, "they are there")
+            uidriver.post_ok("/canvas/${picture}/click?${at}", "the button")
+            sleep(400)
+            spec.assert_eq(pane(RULES), 0, "and gone")
         }
     }
     return spec.run_summary(fw)

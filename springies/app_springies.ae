@@ -11,6 +11,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_strip (*)
 import springies.springies
 
 struct Toy {
@@ -26,7 +27,8 @@ struct Toy {
     controls: *Pane
 }
 
-const BAR: float = 26.0
+const BAR: float = STRIP
+const CONTROLS: string = "Controls (H)"
 
 field(p: *Pane) -> (float, float) {
     w, h = pane_size(p)
@@ -107,12 +109,7 @@ open(p: *Pane) {
         surface() callback |w: float, h: float| {
             fill_box(0.0, 0.0, w, h - BAR, ink("bg-0"))
             springies.draw(t.particles, t.springs, t.tether, h - BAR)
-            fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
-            draw_text(10.0, h - BAR + 5.0,
-                      springies.status_text(t.model, t.particles, t.springs,
-                                            has_gravity(t), t.frame_ms,
-                                            t.running),
-                      ink("text-faint"), font("ui-small"))
+            draw_strip(w, h, springies.status_text(t.model, t.particles, t.springs, has_gravity(t), t.frame_ms, t.running), CONTROLS)
         }
         each_frame() callback {
             now = os.now_monotonic_ms()
@@ -123,6 +120,11 @@ open(p: *Pane) {
             }
         }
         on_press() callback |x: float, y: float| {
+            w, h = pane_size(p)
+            if on_strip(w, h, CONTROLS, x, y) {
+                press_key(t, "h")
+                return
+            }
             q = world_point(p, x, y)
             i = springies.nearest(t.particles, q, 50.0)
             if i != none { t.tether = springies.pointer_tether(i!, q) }
@@ -137,7 +139,7 @@ open(p: *Pane) {
         on_keys() callback |k: string| { press_key(t, k) }
     }
     choose(t, "ball")
-    // (alone they would cover it: h has them)
+    // (alone they would cover it: the button has them, and h)
     if !is_alone() { open_controls(t) }
     focus_pane(p)
 }

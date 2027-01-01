@@ -22,7 +22,7 @@
 // gpu_failed says why.
 
 exports (
-    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_size, gpu_source, gpu_pixel, gpu_choose, gpu_close, gpu_how, gpu_words, gpu_said, gpu_off, gpu_missing, missing_words, failed_words)
+    gpu_buffer, gpu_pass, pass_run, passes_run, pass_goes_with, GpuView, gpu_here, gpu_view, before_each, gpu_draw, gpu_failed, gpu_widget, gpu_drawn, gpu_size, gpu_source, gpu_pixel, gpu_choose, gpu_close, gpu_how, gpu_name, gpu_words, gpu_said, gpu_off, gpu_missing, missing_words, failed_words)
 
 import std.heap
 import std.os
@@ -95,11 +95,20 @@ missing_words(asked: string, why: string) -> string {
 failed_words(asked: string, why: string) -> string {
     return "${named(asked)} can't draw this${because(why)}.\n${instead_of(asked)}"
 }
-named(asked: string) -> string { return if asked == "opengl" { "OpenGL" } else { "Vulkan" } }
+// (Vulkan is Metal on macOS, and called so)
+named(asked: string) -> string { return if asked == "opengl" { "OpenGL" } else { pn_how_here() } }
 because(why: string) -> string { return if why == "" { "" } else { " (${why})" } }
 instead_of(asked: string) -> string {
     other = if asked == "opengl" { "vulkan" } else { "opengl" }
     return "Start Schevana again with --gpu ${other}, or with --gpu off to draw without the GPU."
+}
+
+// What draws the paints: "Metal", "Vulkan" or "OpenGL", "off" where the GPU isn't to,
+// or why it can't.
+gpu_name() -> string {
+    if gpu_off() { return "off" }
+    missing = gpu_missing()
+    return if missing == "" { named(way()) } else { missing }
 }
 
 // How a view is drawn, for people to read.

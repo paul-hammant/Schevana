@@ -11,6 +11,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_strip (*)
 import flock_rules (*)
 import boids.boids
 
@@ -24,7 +25,8 @@ struct Flock {
     pane: *Pane
 }
 
-const BAR: float = 26.0
+const BAR: float = STRIP
+const CONTROLS: string = "Rules (H)"
 
 field(p: *Pane) -> (float, float) {
     w, h = pane_size(p)
@@ -76,11 +78,7 @@ open(p: *Pane) {
             for (i = 0; i < boids.size(f.birds); i++) {
                 boids.draw_boid(f.birds, i)
             }
-            fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
-            draw_text(10.0, h - BAR + 5.0,
-                      boids.status_text(boids.size(f.birds), f.step_ms,
-                                        f.running),
-                      ink("text-faint"), font("ui-small"))
+            draw_strip(w, h, boids.status_text(boids.size(f.birds), f.step_ms, f.running), CONTROLS)
         }
         each_frame() callback {
             now = os.now_monotonic_ms()
@@ -90,9 +88,13 @@ open(p: *Pane) {
                 repaint(p)
             }
         }
+        on_press() callback |x: float, y: float| {
+            w, h = pane_size(p)
+            if on_strip(w, h, CONTROLS, x, y) { toggle_rules(f) }
+        }
         on_keys() callback |k: string| { key(f, k) }
     }
-    // (alone they would cover it: h has them)
+    // (alone they would cover it: the button has them, and h)
     if !is_alone() { open_rules(f) }
     focus_pane(p)
 }

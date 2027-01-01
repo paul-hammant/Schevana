@@ -797,6 +797,9 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
         p.over = ui.canvas_create(w, h)
     }
     _o = ui.click_through(ui.canvas_widget(p.over), 1)
+    // (by a place and a size, and not held to the window's edges besides: the
+    // two are at odds while it grows, and AppKit drops one)
+    for part in [p.face, p.over] { _pl = ui.zstack_place(ui.canvas_widget(part), 0, 0) }
     ui.set_hidden(ui.canvas_widget(p.panel), 1)
     sch_ears.canvas_on_resize(p.panel) callback |_w: float, _h: float| { paint_wrong(p) }
     sch_ears.canvas_on_click(p.panel) callback |_x: float, _y: float| {
@@ -1939,8 +1942,9 @@ over(d: *Desktop, bar: string, what: string) {
 // The bars' heights are the style's; a style may have no top bar.
 size_bars(d: *Desktop) {
     bar_heights(d)
-    ui.canvas_size(d.top, d.desk.w, imax(1, d.top_h))
-    ui.canvas_size(d.bar, d.desk.w, imax(1, d.bar_h))
+    // (their width is the window's: a fixed one would hold it, on AppKit)
+    _t = ui.set_height(ui.canvas_widget(d.top), imax(1, d.top_h))
+    _b = ui.set_height(ui.canvas_widget(d.bar), imax(1, d.bar_h))
     ui.set_hidden(ui.canvas_widget(d.top), if d.top_h == 0 { 1 } else { 0 })
     ui.set_hidden(ui.canvas_widget(d.bar), if d.bar_h == 0 { 1 } else { 0 })
 }

@@ -15,6 +15,7 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
+import sch_strip (*)
 import sch_crew (*)
 import sch_clock
 import flock_rules (*)
@@ -29,7 +30,8 @@ import sch_paint (*)
 import ae3d.shaderlib (Floats)
 import sch_shade (Held, held, words_held, numbers_held)
 
-const BAR: float = 26.0
+const BAR: float = STRIP
+const CONTROLS: string = "Rules (H)"
 const STEP_MS: float = 15.0
 const COUNT: int = 1000
 const MOST: int = 4096          // that a flock has, as Schevana has it,
@@ -280,21 +282,22 @@ open(p: *Pane) {
         none_ = numbers_held(f.places, make([]float, 1))
         u = paint_under(evening_shader(1, none_, none_, 1, boids3d.tile_most, boids3d.tile, 1, SKY_TOP, SKY_MIDDLE, SKY_LOW, BIRD, 0, 0.0, 1.0, 0.0, 0.0, 0.5)) callback |w: float, h: float| {
             if paints_here(f.under) { draw_field(f, w, h - BAR) }
-            fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
-            draw_text(10.0, h - BAR + 5.0, status_text(f), ink("text-faint"),
-                      font("ui-small"))
+            draw_strip(w, h, status_text(f), CONTROLS)
         }
         f.under = u
         if !paints_here(u) { steering_in(f.steering, u.view) }
         paint_given(u) callback |k: float| { give(f, u, k) }
         each_frame() callback { if !f.on_timer { fly(f) } }
         each(15) callback { if f.on_timer { fly(f) } }
-        on_press() callback |x: float, y: float| { begin_drag(f, x, y) }
+        on_press() callback |x: float, y: float| {
+            w, h = pane_size(p)
+            if on_strip(w, h, CONTROLS, x, y) { toggle_rules(f) } else { begin_drag(f, x, y) }
+        }
         on_move() callback |x: float, y: float| { drag_to(f, x, y) }
         on_release() callback |_x: float, _y: float| { f.dragging = false }
         on_keys() callback |k: string| { key(f, k) }
     }
-    // (alone they would cover it: h has them)
+    // (alone they would cover it: the button has them, and h)
     if !is_alone() { open_rules(f) }
     focus_pane(p)
 }

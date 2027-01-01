@@ -13,6 +13,7 @@ import sch_draw (*)
 import sch_theme
 import sch_desktop (*)
 import sch_kit (*)
+import sch_strip (*)
 import sch_label (*)
 import life.life
 
@@ -42,7 +43,8 @@ struct Grid {
     numbers: ui.Widget
 }
 
-const BAR: float = 26.0
+const BAR: float = STRIP
+const CONTROLS: string = "Controls (H)"
 const FRESH: int = 2
 
 // How often a generation comes, in milliseconds: 0 for one a frame, and -1
@@ -157,10 +159,7 @@ draw(g: *Grid, w: float, h: float) {
             fill_box(ox, (y * g.cell) as float, gw, 1.0, ink("bg-0"))
         }
     }
-    fill_box(0.0, h - BAR, w, BAR, ink("bg-1"))
-    draw_text(10.0, h - BAR + 5.0,
-              life.status_text(g.generation, g.running, g.cols, g.rows, g.rate),
-              ink("text-faint"), font("ui-small"))
+    draw_strip(w, h, life.status_text(g.generation, g.running, g.cols, g.rows, g.rate), CONTROLS)
 }
 
 left_of(g: *Grid, w: float) -> float {
@@ -236,6 +235,11 @@ open(p: *Pane) {
             meter(g)
         }
         on_press() callback |x: float, y: float| {
+            w, h = pane_size(p)
+            if on_strip(w, h, CONTROLS, x, y) {
+                key(g, "h")
+                return
+            }
             g.paint_as = FRESH
             paint_to(g, x, y)
         }
@@ -243,7 +247,8 @@ open(p: *Pane) {
         on_release() callback |_x: float, _y: float| { g.paint_as = -1 }
         on_keys() callback |k: string| { key(g, k) }
     }
-    open_panel(g)
+    // (alone it would cover it: the button has it, and h)
+    if !is_alone() { open_panel(g) }
     focus_pane(p)
 }
 

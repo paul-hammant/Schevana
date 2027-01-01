@@ -5,7 +5,7 @@
 // Vulkan compiles no shader text, so each paint has its SPIR-V in paints_spirv,
 // which tools/paints.sh writes. One whose shader has changed since is refused.
 
-exports (PanelPaint, pn_here, pn_why_not, pn_open, pn_view, pn_run, pn_give, pn_draw, pn_failed, pn_drawn, pn_close, pn_widget, pn_pixel, pn_source, pn_how,
+exports (PanelPaint, pn_here, pn_why_not, pn_open, pn_view, pn_run, pn_give, pn_draw, pn_failed, pn_drawn, pn_close, pn_widget, pn_pixel, pn_source, pn_how, pn_how_here,
          spirv_of)
 
 import std.heap
@@ -89,6 +89,8 @@ pn_give(v: *PanelPaint, name: string, held: @keep Floats) { if v.pass != null { 
 pn_failed(v: *PanelPaint) -> string { return if v.failed != "" { v.failed } else { panel.pass_error(v.pass) } }
 pn_drawn(v: *PanelPaint) -> int { return v.drawn }
 pn_widget(v: *PanelPaint) -> Widget { return panel.widget(v.panel) }
+// What this machine has: "Metal" or "Vulkan".
+pn_how_here() -> string { return panel.how(null) }
 // "Vulkan, frames shared", say, or "Metal".
 pn_how(v: *PanelPaint) -> string { return panel.how(v.panel) }
 // A pixel of the frame last drawn, 0xRRGGBB. (It copies the frame for each: a

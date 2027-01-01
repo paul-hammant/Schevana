@@ -1,0 +1,30 @@
+// sch_strip: the strip under a toy's picture: what it is at, and at its right end
+// a button for the window of its controls, which their key has too.
+
+exports (draw_strip, on_strip, STRIP)
+
+import sch_core (*)
+import sch_draw (*)
+import sch_controls
+
+const STRIP: float = 26.0
+
+// Where the button is in a picture w by h.
+button_at(w: float, h: float, label: string) -> (float, float, float, float) {
+    bw, _bh = sch_controls.button_size(label, "")
+    return (w - bw - 4.0, h - STRIP + 2.0, bw, STRIP - 4.0)
+}
+
+draw_strip(w: float, h: float, says: string, label: string) {
+    x, y, bw, bh = button_at(w, h, label)
+    f = font("ui-small")
+    fill_box(0.0, h - STRIP, w, STRIP, ink("bg-1"))
+    draw_text(10.0, h - STRIP + 5.0, text_fit(says, fmax(0.0, x - 20.0), f), ink("text-faint"), f)
+    sch_controls.draw_button(x, y, bw, bh, make([]string, 0), label, "")
+}
+
+// Whether (px, py) is on the button.
+on_strip(w: float, h: float, label: string, px: float, py: float) -> bool {
+    x, y, bw, bh = button_at(w, h, label)
+    return px >= x && px < x + bw && py >= y && py < y + bh
+}
