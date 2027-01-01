@@ -13,7 +13,8 @@ compared line by line.
 **What was lost:** Schevana can be rewritten while it runs, any part of it, from
 its own REPL, and has no build step. This is built ahead: its REPL, a smaller Scheme
 called [Schaeme](lib/schaeme/README.md), scripts the desktop but can't redefine it,
-and a change to the desktop takes a minute and a half to build. (That is the price
+and a change to the desktop takes a minute and a half to build, or 45 seconds by
+`./build.sh --quick`. (That is the price
 of leaving Chez, and not of being native, which an app in Chez can be too.)
 
 **What was gained:** one program, on GTK or a Mac's own toolkit, with no Chez or SDL
