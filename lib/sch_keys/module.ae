@@ -1,0 +1,59 @@
+// sch_keys: what an app's keys do, each a line, with the name that a button
+// for it has:
+//
+//   ks = keys() {
+//       key("r", "Randomize") callback { shuffle(f) }
+//       key(" ", "Pause") callback { pause(f) }
+//       afterwards() callback { repaint(p) }
+//   }
+//   do_key(ks, "r")          // whether it is one of them
+//   label_of(ks, "r")        // "Randomize (R)"
+//
+// Keys are by Schevana's names, as on_keys has them. It knows no window.
+
+exports (Keys, keys, key, afterwards, do_key, label_of, title_of)
+
+import std.heap
+import std.string
+
+struct Key { name: string, title: string, does: fn }
+struct Keys { all: Key[], after: fn, has_after: bool }
+
+keys() -> ptr {
+    ks = heap.new(Keys)
+    ks.all = make([]Key, 0)
+    return ks as ptr
+}
+
+key(_ctx: ptr, name: string, title: string, does: @keep fn) {
+    ks = _ctx as *Keys
+    ks.all.push(Key { name: name, title: title, does: does })
+}
+
+// What is done after any of them.
+afterwards(_ctx: ptr, does: @keep fn) {
+    ks = _ctx as *Keys
+    ks.after = does
+    ks.has_after = true
+}
+
+do_key(ks: *Keys, name: string) -> bool {
+    for k in ks.all {
+        if k.name == name {
+            call(k.does)
+            if ks.has_after { call(ks.after) }
+            return true
+        }
+    }
+    return false
+}
+
+// A key's title, or "" where there is no such key; and with its name.
+title_of(ks: *Keys, name: string) -> string {
+    for k in ks.all { if k.name == name { return k.title } }
+    return ""
+}
+label_of(ks: *Keys, name: string) -> string {
+    title = title_of(ks, name)
+    return if title == "" { "" } else { "${title} (${if name == " " { "Space" } else { string.to_upper(name) }})" }
+}

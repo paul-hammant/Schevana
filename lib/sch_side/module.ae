@@ -1,0 +1,107 @@
+// sch_side: what toys share beyond their picture: a drawing said by its parts,
+// their keys, and a window beside them for their rules or controls, which a key
+// and a button in the strip under the picture open and close.
+//
+//   content(p) {
+//       drawing() { ... }                       // see sch_parts
+//       answers(ks)                             // see sch_keys
+//   }
+//   s = side(p, "Life — Controls", 410, 220, ks) callback |q: *Pane| {
+//       panel(body(q)) { key_button(ks, "r") }
+//   }
+//   open_side(s)
+
+exports (Side, drawing, answers, key_button, title_button, side, side_closes, open_side, toggle_side, fill_side, side_is_open, strip, strip_pressed)
+
+import std.heap
+import ui
+import sch_desktop (*)
+import sch_kit (press)
+import sch_parts (Parts, parts, draw_parts)
+import sch_keys (Keys, do_key, label_of, title_of)
+import sch_strip (draw_strip, on_strip)
+
+struct Side {
+    of: *Pane
+    title: string
+    w: int
+    h: int
+    keys: *Keys
+    fill: fn
+    closed: fn
+    closes: bool
+    pane: *Pane         // or null while it isn't open
+}
+
+drawing(_ctx: ptr) -> ptr {
+    d = parts() as *Parts
+    surface(_ctx) callback |w: float, h: float| { draw_parts(d, w, h) }
+    return d as ptr
+}
+
+// The window does what its keys say.
+answers(_ctx: ptr, ks: @keep *Keys) {
+    on_keys(_ctx) callback |k: string| { _d = do_key(ks, k) }
+}
+
+key_button(_ctx: ptr, ks: @keep *Keys, name: string) -> ui.Widget {
+    k = name
+    return press(_ctx, label_of(ks, name)) callback { _d = do_key(ks, k) }
+}
+
+// The same, without the key's name.
+title_button(_ctx: ptr, ks: @keep *Keys, name: string) -> ui.Widget {
+    k = name
+    return press(_ctx, title_of(ks, name)) callback { _d = do_key(ks, k) }
+}
+
+// A window beside p, w by h, which fill fills: each time that it opens, when
+// the look changes, and for fill_side.
+side(p: @keep *Pane, title: string, w: int, h: int, ks: @keep *Keys, fill: @keep fn) -> *Side {
+    s = heap.new(Side)
+    s.of = p
+    s.title = title
+    s.w = w
+    s.h = h
+    s.keys = ks
+    s.fill = fill
+    return s
+}
+side_closes(s: *Side, closed: @keep fn) {
+    s.closed = closed
+    s.closes = true
+}
+
+side_is_open(s: *Side) -> bool { return s != null && s.pane != null }
+
+open_side(s: @keep *Side) {
+    q = open_beside(s.of, s.title, s.w, s.h)
+    s.pane = q
+    call(s.fill, q)
+    content(q) {
+        answers(s.keys)
+        on_closed() callback {
+            s.pane = null
+            if s.closes { call(s.closed) }
+        }
+        on_look() callback { fill_side(s) }
+    }
+}
+toggle_side(s: @keep *Side) { if side_is_open(s) { close_pane(s.pane) } else { open_side(s) } }
+
+// It shows things as they are now, if it is open.
+fill_side(s: *Side) {
+    if !side_is_open(s) { return }
+    ui.clear_children(body(s.pane) as ui.Widget)
+    call(s.fill, s.pane)
+}
+
+// The strip under a picture w by h: what the toy is at, and the button, which
+// says what the key h does.
+strip(s: *Side, w: float, h: float, says: string) { draw_strip(w, h, says, label_of(s.keys, "h")) }
+
+// Whether a press was on the strip's button, which has done what it does.
+strip_pressed(s: *Side, x: float, y: float) -> bool {
+    w, h = pane_size(s.of)
+    return on_strip(w, h, label_of(s.keys, "h"), x, y) && do_key(s.keys, "h")
+}

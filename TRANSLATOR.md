@@ -110,7 +110,8 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_page` | a page that scrolls, by the bar that the style draws | yes |
 | `sch_crew` | a loop shared out among threads | yes |
 | `sch_grips` | the edges and corners by which a window is resized, as its style leaves them | yes |
-| `sch_strip` | the strip under a toy's picture, with the button for its controls | |
+| `sch_parts`, `sch_keys` | a picture said by its parts, and what an app's keys do; no UI | yes |
+| `sch_side`, `sch_strip` | a toy's window of rules or controls, and the strip under its picture, with the button for it | |
 | `sch_tasks` | a task board, and boards written as blocks | yes |
 | `sch_lanes` | where a board's cards lie and a dragged one lands; no UI | yes |
 | `sch_boards`, `sch_cards`, `sch_task_board` | the board's parts in the style in use, a task's card, and both as a widget | |

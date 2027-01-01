@@ -1,0 +1,29 @@
+// sch_parts: a drawing said as what it is made of, from the back to the front:
+//
+//   d = parts() {
+//       part() callback |w: float, h: float| { fill_box(0.0, 0.0, w, h, ink("bg-0")) }
+//       birds(flock)            // a part of the app's own: see part
+//   }
+//   draw_parts(d, 400.0, 300.0)
+//
+// It is said once, and each part is drawn anew, as things are then.
+
+exports (Parts, parts, part, draw_parts)
+
+import std.heap
+
+struct Part { draw: fn }
+struct Parts { all: Part[] }
+
+parts() -> ptr {
+    d = heap.new(Parts)
+    d.all = make([]Part, 0)
+    return d as ptr
+}
+
+part(_ctx: ptr, draw: @keep fn) {
+    d = _ctx as *Parts
+    d.all.push(Part { draw: draw })
+}
+
+draw_parts(d: *Parts, w: float, h: float) { for one in d.all { call(one.draw, w, h) } }
