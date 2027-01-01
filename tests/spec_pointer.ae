@@ -127,7 +127,10 @@ main() {
             points("mouseup 1 sleep 0.4")
             spec.assert_eq(named_like("Menu"), 0, "let go, it closes")
             spec.assert_true(named("Filter by Kind: Bug") != 0, "with that one chosen")
-            points("mousemove ${x} ${y} sleep 0.2 click 1 sleep 0.4")
+            // (on a busy machine it is a while before it opens)
+            points("mousemove ${x} ${y} sleep 0.2 click 1")
+            for (k = 0; k < 50 && named_like("Menu") == 0; k++) { sleep(100) }
+            sleep(400)
             spec.assert_true(named_like("Menu") != 0, "a plain click leaves it open")
             press("Escape")
             settle()
