@@ -81,7 +81,7 @@ desktop() {
   each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) \
     vulkan:$((port + 3)) trouble:$((port + 4)) pointer:$((port + 5)) \
     opengl:$((port + 6)) no_vulkan:$((port + 7)) \
-    whole_screen:$((port + 8)) || fail desktop
+    whole_screen:$((port + 8)) controls_alone:$((port + 9)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.
@@ -119,6 +119,7 @@ if [ "$1" = --one ]; then
       without=
       starts="Clock REPL"
       [ $name = host ] && starts="--app Tasks --size 1180x700"
+      [ $name = controls_alone ] && starts='--app Boids\ 3D'
       # (nobody here grants a window the whole screen: what it asks for is told)
       [ $name = whole_screen ] &&
         starts="--app Clock --fullscreen" && without=AETHER_UI_HEADLESS=1

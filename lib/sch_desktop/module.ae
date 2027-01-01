@@ -31,7 +31,7 @@ exports (
     content, surface, surface_over, each, each_frame, on_keys, on_press, on_move,
     on_release, on_closed, on_let_go, on_look, body, pane_size,
     repaint, close_pane, set_title, set_icon, focus_pane, launch, open_beside, open_waited, is_waiting, on_chord,
-    look_changed, ring_bell, alone, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
+    look_changed, ring_bell, alone, is_alone, panes, panes_stacked, pane_title, pane_app, pane_state, app_names,
     app_title, minimize_pane, maximize_pane, move_pane, resize_pane,
     tile_panes, cascade_panes, next_pane, focused_pane, find_pane,
     toggle_launcher, launcher_open, note, frame_ms, process_mb,
@@ -86,6 +86,7 @@ struct App { name: string, title: string, w: int, h: int, open: fn }
 
 struct Desktop {
     desk: *sch_wm.Desk
+    sizing: bool        // it is about to see how big it is
     gave: int           // the window that a press had bring another forward, or 0
     apps: App[]
     panes: ptr[]
@@ -255,9 +256,16 @@ bar_heights(d: *Desktop) {
     d.bar_h = if d.alone { 0 } else { taskbar_height() }
 }
 
+// Whether one app has the desktop to itself.
+is_alone() -> bool { return shell().alone }
+
+// Whether a window has no frame of ours: the one of an app alone, as the host's
+// window is its frame. What belongs to it, a dialog or its controls, has one.
+is_bare(d: *Desktop, win: Frame) -> bool { return d.alone && !win.pop_up }
+
 // How much of a window is its frame.
 insets_of(d: *Desktop, win: Frame) -> (float, float, float, float) {
-    if d.alone { return 0.0, 0.0, 0.0, 0.0 }
+    if is_bare(d, win) { return 0.0, 0.0, 0.0, 0.0 }
     l, t, r, b = frame_insets(win)
     return l, t, r, b
 }
@@ -311,6 +319,8 @@ builder desktop(title: string, w: int, h: int) with new_desktop {
         d.all = root
         _f = ui.fill_width(ui.canvas_widget(d.top))
         _g = ui.fill_width(ui.canvas_widget(d.bar))
+        // (elsewhere than on GTK it is as wide as what is in it)
+        _l = ui.fill_width(d.layer)
         bar_heights(d)
         d.desk = sch_wm.new_desk(0, 0, w, h - d.top_h - d.bar_h, 0)
         size_bars(d)
@@ -339,25 +349,38 @@ begin(d: *Desktop) {
             // no smaller than what it shows can be
             ui.window_min_size(MAIN_WINDOW, p.win.min_w, p.win.min_h)
             maximize_pane(p)
+            // what it opens from now on has a frame
+            measure_frame(d)
         }
     }
     paint_bars(d)
 }
 
+// The desktop is w by h from now on, and its windows with it.
+sized(d: *Desktop, w: int, h: int) {
+    if w == d.desk.w && h == d.desk.h { return }
+    sch_wm.resize_desk(d.desk, 0, 0, w, h)
+    paint_wall(d)
+    for p in d.panes { settle(p as *Pane) }
+}
+
 // The desktop's own events: its size, its bars, its keys and its frames.
 listen(d: *Desktop) {
-    sch_ears.canvas_on_resize(d.wall) callback |w: float, h: float| {
-        sch_wm.resize_desk(d.desk, 0, 0, w as int, h as int)
-        paint_wall(d)
-        for p in d.panes { settle(p as *Pane) }
+    sch_ears.canvas_on_resize(d.wall) callback |_w: float, _h: float| {
+        // (a toolkit may have it another size for a moment while it lays out what
+        // is new: where it ends is what counts, or the windows would be moved)
+        if d.sizing { return }
+        d.sizing = true
+        _t = sch_ears.timer_once(1) callback {
+            d.sizing = false
+            _x, _y, w, h = ui.widget_rect(ui.canvas_widget(d.wall))
+            if !d.alone { sized(d, w, h) }
+        }
     }
     if d.alone {
         // no wallpaper shows there, and the app is as big as the window is
         ui.set_hidden(ui.canvas_widget(d.wall), 1)
-        ui.window_on_resize(MAIN_WINDOW) callback |w: int, h: int| {
-            sch_wm.resize_desk(d.desk, 0, 0, w, h)
-            for p in d.panes { settle(p as *Pane) }
-        }
+        ui.window_on_resize(MAIN_WINDOW) callback |w: int, h: int| { sized(d, w, h) }
     }
     sch_ears.canvas_on_resize(d.top) callback |_w: float, _h: float| { paint_top(d) }
     sch_ears.canvas_on_resize(d.bar) callback |_w: float, _h: float| { paint_bar(d) }
@@ -747,7 +770,7 @@ frame_of(p: *Pane) -> Frame {
 // How much of a new window is its frame, by the style in use.
 measure_frame(d: *Desktop) {
     plain = Frame { mark: "", app: "", title: "", w: 400.0, h: 300.0, maximized: false,
-                    covered: false, pop_up: false, icon: false }
+                    covered: false, pop_up: d.alone && d.panes.len > 0, icon: false }
     l, t, r, b = insets_of(d, plain)
     sch_wm.set_frame(d.desk, l as int, t as int, r as int, b as int)
 }
@@ -783,10 +806,6 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     p.right = edge_strip(p, "ew-resize", 1, 0)
     p.bottom = edge_strip(p, "ns-resize", 0, 1)
     p.corner = edge_strip(p, "nwse-resize", 1, 1)
-    if d.alone {
-        // the host's window is what is resized
-        for strip in [p.right, p.bottom, p.corner] { ui.set_hidden(strip, 1) }
-    }
     wire_frame(p)
     name_pane(p)
     _r = sch_ears.on_click(p.root) callback { if !gave_way(p) { focus_inside(p) } }
@@ -1143,6 +1162,9 @@ settle(p: *Pane) {
     l, t, r, b = insets_of(p.shell, frame_of(p))
     cw = imax(1, w - (l + r) as int)
     ch = imax(1, h - (t + b) as int)
+    // (where it is before how big: until then it is held to the desktop's edges,
+    // and AppKit has the desktop take its size at once)
+    put_pane(p)
     _w = ui.set_width(p.root, w)
     _h = ui.set_height(p.root, h)
     ui.canvas_size(p.back, w + 2 * REACH, h + 2 * REACH)
@@ -1150,7 +1172,9 @@ settle(p: *Pane) {
     ui.canvas_size(p.over, w, h)
     // what a shaded one holds keeps its size, out of sight
     shaded = sch_wm.is_shaded(p.win)
-    for part in [p.right, p.bottom, p.corner] { ui.set_hidden(part, if shaded { 1 } else { 0 }) }
+    // (the host's window is what is resized of an app alone)
+    still = shaded || is_bare(p.shell, frame_of(p))
+    for part in [p.right, p.bottom, p.corner] { ui.set_hidden(part, if still { 1 } else { 0 }) }
     ui.set_hidden(p.hold, if shaded || has_failed(p) { 1 } else { 0 })
     ui.set_hidden(ui.canvas_widget(p.panel), if shaded || !has_failed(p) { 1 } else { 0 })
     if !shaded {
@@ -1182,7 +1206,6 @@ settle(p: *Pane) {
         }
     }
     margin_is(p as ptr, p.root, p.hold, mx, my, mw, mh)
-    put_pane(p)
     place_edge(p.right, w - EDGE, title_height(), EDGE,
                imax(1, h - title_height() - 14))
     place_edge(p.bottom, 32, h - EDGE, imax(1, w - 46), EDGE)
@@ -1200,9 +1223,9 @@ hide_pane(p: *Pane) {
 }
 
 place_edge(strip: Widget, x: int, y: int, w: int, h: int) {
+    _p = ui.zstack_place(strip, x, y)
     _w = ui.set_width(strip, w)
     _h = ui.set_height(strip, h)
-    _p = ui.zstack_place(strip, x, y)
 }
 
 // Shows the windows as the desk has them: their order, which are away, and
@@ -1323,6 +1346,8 @@ still_open(d: *Desktop, p: *Pane) -> bool {
 }
 
 minimize_pane(p: *Pane) {
+    // (there would be no bar to have it back from)
+    if p.shell.alone { return }
     sch_wm.minimize(p.shell.desk, p.win.id)
     show(p.shell)
 }
@@ -1553,7 +1578,7 @@ paint_pane(p: *Pane) {
     // a window's corners may be round, and what it draws is not
     win = frame_of(p)
     l, t, _r, _b = insets_of(p.shell, win)
-    push_clip(-l, -t, win.w, win.h, if p.shell.alone { 0.0 } else { frame_radius(win) })
+    push_clip(-l, -t, win.w, win.h, if is_bare(p.shell, win) { 0.0 } else { frame_radius(win) })
     draws(p)
     pop_frame()
     ui.canvas_redraw(p.canvas)
@@ -1849,7 +1874,7 @@ paint_wall(d: *Desktop) {
 // lies under the content on the canvas behind, and the rest on the one over.
 paint_frame(p: *Pane) {
     win = frame_of(p)
-    if p.shell.alone {
+    if is_bare(p.shell, win) {
         // no frame, but the window's own color under what it shows
         _b = painting(p.back)
         fill_box(REACH as float, REACH as float, win.w, win.h, ink("window-bg"))

@@ -30,7 +30,7 @@ From the bottom of the pyramid up:
   it says so.
 - **desktop**: the real program, driven by presses, drags and keys: two specs,
   each with a desktop of its own, one of an app that runs alone, one of an app
-  with the whole screen, one of apps that fail (`tests/trouble.ae`), one dragged by a real pointer, as the driver's
+  alone with controls in a window besides, one of an app with the whole screen, one of apps that fail (`tests/trouble.ae`), one dragged by a real pointer, as the driver's
   drags aren't measured by the toolkit, and two of the paints, by Vulkan and by
   OpenGL, which want a driver of each (Mesa's software ones will do), and one of
   what is said where there is no Vulkan, side by side. They have a clipboard of

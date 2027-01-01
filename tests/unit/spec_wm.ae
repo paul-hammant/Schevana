@@ -266,6 +266,14 @@ main() {
             resize_win(d, clock, 10, 300)
             spec.assert_str_eq(box(clock), "930 60 124 300", "one side at a time")
         }
+        spec.it("stays where it is while the desktop has no size") callback {
+            d, clock, _repl = schevana_desk()
+            was = box(clock)
+            resize_desk(d, 0, 28, 788, 0)
+            resize_desk(d, 0, 28, 0, 734)
+            spec.assert_str_eq(box(clock), was, "as it was")
+            spec.assert_eq(d.h, 734, "and so is the desktop")
+        }
         spec.it("follows the desktop's size when maximized") callback {
             d, clock, repl = schevana_desk()
             toggle_maximize(d, repl.id)

@@ -1,0 +1,48 @@
+// spec_controls_alone: an app alone that has a window of controls besides:
+// schevana --app "Boids 3D". The app fills the host's window, and its controls
+// are in a window over it, which has a frame of Schevana's.
+
+import std.spec
+import uidriver
+import driving (*)
+
+const RULES = "Boids 3D — Rules"
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(1200)
+
+    spec.describe(fw, "an app alone with controls") {
+        spec.it("begins without them, as they would cover it") callback {
+            spec.assert_eq(windows_open(), 1, "only the app")
+            spec.assert_eq(pane(RULES), 0, "and no rules")
+        }
+        spec.it("has them by h, in a window with a frame") callback {
+            press("h")
+            sleep(400)
+            rules = pane(RULES)
+            held = named("Content of ${RULES}")
+            spec.assert_true(rules != 0, "they are there")
+            spec.assert_true(f(held, "y") >= f(rules, "y") + 20, "under a title")
+            all = pane("Boids 3D")
+            spec.assert_eq(f(named("Content of Boids 3D"), "y"), f(all, "y"), "which the app itself has none of")
+        }
+        spec.it("goes on filling the window, and they stay as they are") callback {
+            wide = f(pane(RULES), "w")
+            uidriver.post_ok("/window/resize?w=1200&h=700", "resize")
+            sleep(500)
+            spec.assert_eq(f(pane("Boids 3D"), "w"), 1200, "the app is as wide as the window")
+            spec.assert_eq(f(named("Content of Boids 3D"), "w"), 1200, "and what it shows")
+            spec.assert_eq(f(pane(RULES), "w"), wide, "the rules are not")
+        }
+        spec.it("has them closed by their own button, and the app goes on") callback {
+            frame = named("Frame of ${RULES}")
+            uidriver.post_ok("/widget/${frame}/drag?x=${f(frame, "w") - 23}&y=23&dx=0&dy=0", "close")
+            sleep(400)
+            spec.assert_eq(pane(RULES), 0, "they are gone")
+            spec.assert_eq(windows_open(), 1, "and the app isn't")
+        }
+    }
+    return spec.run_summary(fw)
+}
