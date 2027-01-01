@@ -49,7 +49,7 @@ import std.io
 import std.os
 import ui
 import sch_ears
-import sch_guard (run_as, running, when_wrong, is_stopped, start_again)
+import sch_guard (run_as, running, doing, when_wrong, is_stopped, start_again)
 import sch_wrong (draw_wrong, wrong_name)
 import ui (Widget, NO_WIDGET, vstack, hstack, zstack, text, btn, spacer, width,
     height, weight, bg_color, corner_radius, window)
@@ -86,6 +86,7 @@ struct App { name: string, title: string, w: int, h: int, open: fn }
 
 struct Desktop {
     desk: *sch_wm.Desk
+    gave: int           // the window that a press had bring another forward, or 0
     apps: App[]
     panes: ptr[]
     layer: Widget
@@ -649,6 +650,7 @@ opens(p: *Pane) {
 }
 
 launch(d: *Desktop, name: string) -> *Pane {
+    gives_way(d, null)
     close_launcher(d)
     for a in d.apps {
         if a.name == name {
@@ -671,6 +673,7 @@ launch(d: *Desktop, name: string) -> *Pane {
 // A second window of p's, to the right of it, which belongs to it.
 open_beside(p: *Pane, title: string, w: int, h: int) -> *Pane {
     d = p.shell
+    gives_way(d, null)
     // (its sizes are for a text of 13 pixels, and a style's may be larger)
     k = fmax(1.0, sch_theme.theme_font_size("ui") / 13.0)
     q = new_pane(d, p.win.app, title, (w * k) as int, (h * k) as int)
@@ -786,7 +789,7 @@ new_pane(d: *Desktop, name: string, title: string, w: int, h: int) -> *Pane {
     }
     wire_frame(p)
     name_pane(p)
-    _r = sch_ears.on_click(p.root) callback { focus_inside(p) }
+    _r = sch_ears.on_click(p.root) callback { if !gave_way(p) { focus_inside(p) } }
     // typing in a window, or a press that a widget of its own takes, brings
     // it forward as a press on it does
     _k = sch_ears.on_focus_change(p.root) callback |inside: int| {
@@ -1219,7 +1222,24 @@ show(d: *Desktop) {
     paint_all(d)
 }
 
-focus_pane(p: *Pane) { focus_pane_at(p, true) }
+focus_pane(p: *Pane) {
+    gives_way(p.shell, p)
+    focus_pane_at(p, true)
+}
+
+// A press reaches what is in a window before it does the window, which comes
+// forward by it as the button goes up. Where it had the window's own code bring
+// another one forward (`to`, or null for a new one), that one stays there.
+gives_way(d: *Desktop, to: *Pane) {
+    who = running()
+    if who == null || who == to as ptr { return }
+    if doing() == "mouse-down" || doing() == "mouse-up" || doing() == "drag" { d.gave = (who as *Pane).win.id }
+}
+gave_way(p: *Pane) -> bool {
+    gave = p.shell.gave == p.win.id
+    p.shell.gave = 0
+    return gave && p.shell.desk.focus != p.win.id
+}
 
 // A press on what the window holds, or typing in it: it has the keys, and
 // comes forward where the style raises on a click.
@@ -1232,6 +1252,7 @@ focus_pane_at(asked: *Pane, raises: bool) {
         p = find_pane(asked.shell, asked.waits_on)
     }
     if p.shell.desk.focus == p.win.id && !launcher_open(p.shell) { return }
+    if p.shell.gave == p.win.id { p.shell.gave = 0 }
     close_launcher(p.shell)
     sch_wm.focus_win_at(p.shell.desk, p.win.id, raises)
     show(p.shell)

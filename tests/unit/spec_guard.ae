@@ -48,6 +48,11 @@ main() {
         spec.it("runs as that window's, and says that it ran") callback {
             spec.assert_true(run_as(one, "key", || { log.ones = running() == one }), "to its end")
             spec.assert_true(log.ones, "as its own")
+            spec.assert_true(run_as(one, "key", || {
+                _r = run_as(two, "draw", || { log.says = doing() })
+                log.says = "${log.says} ${doing()}"
+            }), "one within another")
+            spec.assert_str_eq("${log.says}${doing()}", "draw key", "each at its own, and then at nothing")
             spec.assert_true(running() == null, "and no longer")
         }
         spec.it("fails by itself: the desktop hears where and why") callback {

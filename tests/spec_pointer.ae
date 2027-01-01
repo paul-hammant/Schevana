@@ -38,6 +38,14 @@ worst_of_drag(x: int, y: int, id: int, across: string, down: string) -> int {
 
 far(n: int) -> int { return if n < 0 { 0 - n } else { n } }
 
+// Whether the window so titled has the keyboard, as the one in front has.
+has_keys(title: string) -> bool {
+    at = uidriver.focused_widget()
+    whose = pane(title)
+    while at > 0 && at != whose { at = f(at, "parent") }
+    return at > 0
+}
+
 shut_tasks() {
     on_spine("Tasks", 14, 0, 0)
     settle()
@@ -89,8 +97,27 @@ main() {
             shut_tasks()
             run_form("(override! 'menu-choose)")
         }
+        spec.it("comes forward by a press in Monitor's list, and stays there") callback {
+            launch(["m", "o", "n", "i"])
+            sleep(700)
+            list_ = named("Windows")
+            spec.assert_true(list_ != 0, "its windows are listed")
+            came = false
+            for (k = 1; k <= 3 && !came; k++) {
+                points("mousemove ${f(list_, "x") + 60} ${f(list_, "y") + 8 + 20 * k} sleep 0.2 mousedown 1 sleep 0.2")
+                came = !has_keys("Monitor")
+                points("mouseup 1 sleep 0.4")
+                if came { spec.assert_true(!has_keys("Monitor"), "the button let go, Monitor stays behind it") }
+            }
+            spec.assert_true(came, "one comes as the button goes down")
+            points("mousemove ${f(list_, "x") + 60} ${f(list_, "y") + f(list_, "h") - 10} sleep 0.2 click 1 sleep 0.4")
+            spec.assert_true(has_keys("Monitor"), "a press on Monitor itself brings it back, the first time")
+            on_spine("Monitor", CLOSE, 0, 0)
+        }
         // (the driver's clicks have no pointer to leave what they close)
         spec.it("closes by its button, and the rest go on") callback {
+            // (in front, as another may be over its button)
+            on_spine("REPL — /", TITLE, 0, 0)
             were = windows_open()
             repl = pane("REPL — /")
             points("mousemove ${f(repl, "x") + 13} ${f(repl, "y") + 13} sleep 0.2 click 1")
