@@ -59,6 +59,17 @@ presses_on(label: string) {
     sleep(300)
 }
 
+// Opens the calendar of the task that is chosen, and presses keys in it; Return
+// takes the day, unless they end by leaving it.
+due_by(keys: string[]) {
+    uidriver.focus_widget(named_like("Due: "))
+    press("space")
+    settle()
+    for k in keys { press(k) }
+    if keys[keys.len - 1] != "Escape" { press("Return") }
+    settle()
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -216,6 +227,21 @@ main() {
             press("Return")
             settle()
             spec.assert_true(named("Due: Tomorrow") != 0, "a day on")
+        }
+        spec.it("goes through the calendar by each of its keys") callback {
+            // (by what it comes to, as no day of the year is to be out of the way)
+            due_by(["Home", "Down", "Left", "Left", "Left", "Left", "Left", "Left"])
+            spec.assert_true(named("Due: Tomorrow") != 0, "a week on, and six days back")
+            due_by(["Home", "Up", "Right", "Right", "Right", "Right", "Right", "Right", "Right"])
+            spec.assert_true(named("Due: Today") != 0, "a week back, and seven days on")
+            due_by(["Home", "Page_Down"])
+            spec.assert_eq(named("Due: Today"), 0, "a month on")
+            due_by(["Home"])
+            spec.assert_true(named("Due: Today") != 0, "home again")
+            due_by(["Page_Up"])
+            spec.assert_eq(named("Due: Today"), 0, "a month back")
+            due_by(["Home", "Right", "Escape"])
+            spec.assert_eq(named("Due: Today"), 0, "and Escape leaves it as it was")
         }
     }
 

@@ -19,7 +19,7 @@ import sch_look (look_yes)
 import sch_controls
 import sch_desktop (open_over, close_over, rect_in_layer, over_stack)
 import sch_steps (sheet_size)
-import sch_month (*)
+import ui.month (MONDAY, month_days, month_title, month_key, day_flags)
 import sch_popups
 import sch_popup_words
 import sch_tasks (today)
@@ -256,19 +256,33 @@ press_calendar(c: *Calendar, x: float, y: float) {
     }
     match spot_at(calendar_buttons(c), x, y) {
         0 -> {
-            c.cursor, _k = month_key(c.cursor, "page-up", c.now)
+            c.cursor, _k = month_key(c.cursor, "Page_Up", c.now)
             paint_calendar(c)
         }
         1 -> {
-            c.cursor, _k = month_key(c.cursor, "page-down", c.now)
+            c.cursor, _k = month_key(c.cursor, "Page_Down", c.now)
             paint_calendar(c)
         }
         2 -> { leave(c, c.now) }
         3 -> { leave(c, NO_DAY) }
         _ -> {
             i = day_under(c, x, y)
-            if i >= 0 { leave(c, month_days(c.cursor)[i]) }
+            if i >= 0 { leave(c, month_days(c.cursor, MONDAY)[i]) }
         }
+    }
+}
+
+// A key of the calendar's by the name that aether-ui has for it, as ui.month asks.
+toolkit_key(k: string) -> string {
+    return match k {
+        "left" -> "Left"
+        "right" -> "Right"
+        "up" -> "Up"
+        "down" -> "Down"
+        "page-up" -> "Page_Up"
+        "page-down" -> "Page_Down"
+        "home" -> "Home"
+        _ -> ""
     }
 }
 
@@ -281,7 +295,7 @@ calendar_key(c: *Calendar, k: string) {
         leave(c, c.cursor)
         return
     }
-    to, known = month_key(c.cursor, k, c.now)
+    to, known = month_key(c.cursor, toolkit_key(k), c.now)
     if known {
         c.cursor = to
         paint_calendar(c)
@@ -295,7 +309,7 @@ paint_calendar(c: *Calendar) {
     buttons = calendar_buttons(c)
     draw_spots(buttons, spot_at(buttons, c.at_x, c.at_y), -1, -1)
     g = area(c, "grid")
-    days = month_days(c.cursor)
+    days = month_days(c.cursor, MONDAY)
     hot = day_under(c, c.at_x, c.at_y)
     for (i = 0; i < 42; i++) {
         flags = day_flags(days[i], c.cursor, c.chosen, c.now)

@@ -27,7 +27,7 @@ Pavel Uvarov, in Chez Scheme.
 
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
-| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 37 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
+| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 31 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/tasks.sls) |
 | [REPL](repl/) | 2 | Schaeme, a Scheme in Aether; a text editor drawn in bitmap fonts, completion | 7,171 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 29 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana/blob/upstream/schevana/apps/monitor.sls) |
@@ -113,7 +113,7 @@ It needs:
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - On Linux GTK 4, as
-  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/ab90b1a87c234a2356482c563be154440930dc2e/README.md)
+  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/6049f61cd61565f8158f2719f702c2c3e4c788c6/README.md)
   says. On a Mac there is nothing more to have than what Aether wants: it has been
   run there by hand, and the checks only on Linux. Windows hasn't been tried.
 

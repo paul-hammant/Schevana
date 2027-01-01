@@ -16,8 +16,8 @@ The original is [schevana/apps/tasks.sls](https://github.com/paul-hammant/Scheva
 |---|---|
 | Original | `schevana/apps/tasks.sls` |
 | Port | [`app_tasks.ae`](app_tasks.ae), by hand; the board itself is [`sch_tasks`](../lib/sch_tasks/module.ae) |
-| Stands on | `sch_board`, `sch_cards`, `sch_task_board`, `sch_table`, `sch_dialog`, `sch_month`; the backlog is translated |
-| Checked by | oracle `boards`, `cards`, `tables`; unit `spec_tasks`, `spec_lanes`, `spec_month`; desktop |
+| Stands on | `sch_board`, `sch_cards`, `sch_task_board`, `sch_table`, `sch_dialog`, aether-ui's `ui.month`; the backlog is translated |
+| Checked by | oracle `boards`, `cards`, `tables`; unit `spec_tasks`, `spec_lanes`; desktop |
 
 ## In Scheme, and in Aether
 

@@ -2,7 +2,7 @@
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself:
 Aether's on 2026-12-31 with 0.1055.0, and ae3d's on 2026-12-28 at `f3a22ae`.
-What aether-ui lacks was looked for in its API at `ab90b1a`. What has been fixed
+What aether-ui lacks was looked for in its API at `6049f61`. What has been fixed
 is taken out: the history of this file has it.
 
 ## Aether

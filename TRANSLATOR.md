@@ -123,7 +123,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_long_text` | two texts as long as a task's may be, for the backlog | by `spec_tasks` |
 | `sch_viewer`, `sch_shot` | a picture that is zoomed and moved, and the window's pixels to look into | yes, and oracle `viewer` |
 | `sch_files` | what a file dialog knows with no window: whole paths, a folder's entries in order, where one has been | yes, oracle `files` |
-| `sch_dialog`, `sch_month` | a question over a window, a calendar, and the month it shows | yes |
+| `sch_dialog` | a question over a window, and a calendar, whose month is aether-ui's `ui.month` | |
 | `sch_popups` | dialogs, calendars, tooltips, banners and radio buttons in the style in use | |
 | `sch_records` | a recorded shape read back: what it covers, what lies over a point, how deep | yes |
 | `sch_profile` | whose time each tick was, and which came late: what Monitor tells | yes |
