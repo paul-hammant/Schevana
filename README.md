@@ -11,8 +11,16 @@ compared line by line.
 ![Four apps on the desktop: Rings, Tasks, the REPL and Life](desktop.png)
 
 **What was lost:** Schevana can be rewritten while it runs, any part of it, from
-its own REPL. This is compiled, so its REPL, a smaller Scheme called
-[Schaeme](lib/schaeme/README.md), scripts the desktop but can't redefine it.
+its own REPL, and has no build step. This is compiled: its REPL, a smaller Scheme
+called [Schaeme](lib/schaeme/README.md), scripts the desktop but can't redefine it,
+and a change to the desktop takes a minute and a half to build.
+
+**What was gained:** one native program, on GTK or a Mac's own toolkit, with no Chez
+or SDL. With a Clock and a REPL open it takes 190 MB where Schevana takes 315, and
+at rest an eighth of the processor's time. (Both on one Linux machine whose GPU is
+software, which the second depends on.) It starts as fast, and is about as big on
+disk. And Aether, aether-ui and ae3d are the better for it, as what it lacked was
+[added there](GAPS.md).
 
 What Schevana is, and what each app is for, is on the
 [`upstream` branch](https://github.com/paul-hammant/Schevana/tree/upstream):
