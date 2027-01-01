@@ -11,44 +11,54 @@ The original is [schevana/apps/clock.sls](https://github.com/paul-hammant/Scheva
 | | |
 |---|---|
 | Original | `schevana/apps/clock.sls` |
-| Port | [`app_clock.ae`](app_clock.ae), by hand; the face is translated, [`clock_face.ae`](clock_face.ae) |
+| Port | [`app_clock.ae`](app_clock.ae), by hand, and the face: [`clock_face.ae`](clock_face.ae), of the parts in [`face_parts.ae`](face_parts.ae) |
 | Stands on | `sch_desktop`, `sch_draw`, `sch_clock` |
 | Checked by | oracle `clock`; unit `spec_clock`; desktop |
 
 ## In Scheme, and in Aether
 
-The smallest app, and so the clearest view of how one is made. Schevana gives `open-window` a property list of handlers; the port says the same in a block, where each handler is a line that begins with what it is for.
+The smallest app, and so the clearest view of how one is made. Schevana paints its face in one procedure, from the back to the front. The port says what the face is made of, a line for each part, and each is drawn at whatever time and size there is then.
 
 Schevana's:
 
 **`schevana/apps/clock.sls`**
 
 ```scheme
-      (open-window "Clock"
-        'size '(230 . 260)
-        'min-size '(120 . 140)
-        'open next-second!
-        'close (lambda (win) (set! open? #f))
-        'draw (lambda (win w h) (draw-clock-face shown w h))))))
+        (fill-box 0 0 w h 'bg-1)
+        (fill-glow cx cy (* r 1.6) (alpha 'accent 0.10))
+        (fill-circle cx cy (+ r 8) 'bg-2)
+        (stroke-circle cx cy (+ r 8) 'window-border 2)
+        (do ([i 0 (+ i 1)]) ((= i 60))
+          (let* ([a (* i (/ pi 30))] [major? (= 0 (mod i 5))]
+                 [r1 (if major? (- r 10) (- r 4))])
+            (draw-line (+ cx (* r1 (sin a))) (- cy (* r1 (cos a)))
+                       (+ cx (* r (sin a))) (- cy (* r (cos a)))
+                       (if major? 'text 'text-faint) (if major? 2.5 1))))
+        (hand (* (+ (mod hh 12) (/ mm 60)) (/ pi 6)) (* r 0.52) 'text 5)
+        (hand (* (+ mm (/ ss 60)) (/ pi 30)) (* r 0.78) 'text-dim 3.5)
+        (hand (* ss (/ pi 30)) (* r 0.86) 'red 1.5)
+        (fill-circle cx cy 5 'red)
+        (text-draw-centered 0 (- h digital-h) w digital-h
+                            (format "~2,'0d:~2,'0d:~2,'0d" hh mm ss)
+                            'text-dim 'mono))]))
 ```
 
 The port's:
 
-**`clock/app_clock.ae`**
+**`clock/clock_face.ae`**
 
 ```aether
-    content(p) {
-        surface() callback |w: float, h: float| {
-            clock_face.draw(sch_clock.here().at, w, h)
-        }
-        each(100) callback {
-            now = sch_clock.here().at.second
-            if now != shown {
-                shown = now
-                repaint(p)
-            }
-        }
+clock_face() -> *Face {
+    return face() {
+        dial()
+        for minute in 0..60 { minute_mark(minute) }
+        hour_hand()
+        minute_hand()
+        second_hand()
+        center_pin()
+        digits()
     }
+}
 ```
 
 ## Running it

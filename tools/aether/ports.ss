@@ -21,7 +21,6 @@
 
 ;; The apps that have ports of their own, and where.
 (homes! '(boids . "boids") '(boids3d . "boids3d") '(steering . "boids3d")
-        '(clock_face . "clock")
         '(fireflies . "fireflies") '(life . "life")
         '(prism_relay . "prism_relay") '(prism_glass . "prism_relay")
         '(evening . "boids3d") '(rings . "rings")
@@ -221,17 +220,6 @@
           (fireflies-key! fireflies-state symbol)
           (fireflies-nearest-lit fireflies-state)
           (fireflies-draw-field fireflies-state float float)))
-
-(port! 'clock_face
-  '(from "schevana/apps/clock.sls")
-  '(says "The Clock's face, for a time of day.")
-  '(as (draw-clock-face "draw"))
-  '(clause (draw-clock-face 1))
-  '(extern (date-hour (Moment) plain int "hour_of")
-           (date-minute (Moment) plain int "minute_of")
-           (date-second (Moment) plain int "second_of"))
-  '(imports sch_core sch_draw)
-  '(roots (draw-clock-face Moment float float)))
 
 (port! 'sch_icons
   '(from "schevana/apps/clock.sls" "schevana/apps/repl.sls"

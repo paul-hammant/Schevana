@@ -45,7 +45,7 @@ Pavel Uvarov, in Chez Scheme.
 | [Environments](environments/) | 1 | Sandboxes, namespaces and threads of that Scheme, in a tree | 52 specs, driven | [envs.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/envs.sls) |
 | [Pipeline](pipeline/) | 2 | The screen's records by who drew them: played back, asked of a point, costed | 11 specs, driven | [pipeline.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/pipeline.sls) |
 | [Debug REPL](debug_repl/) | 1 | A socket for programs outside; what was running when a form failed, and a form among its variables | 76 specs, driven | [debug-repl.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/debug-repl.sls) |
-| [Clock](clock/) | 1 | Canvas drawing, translated; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/clock.sls) |
+| [Clock](clock/) | 1 | A face declared part by part, by hand; the local time | 207 lines, 2 specs, driven | [clock.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/clock.sls) |
 | [Rings](rings/) | 1 | Six paints, translated once and run by the GPU, or by a crew of threads | 21,600 lines, 13 specs, driven | [rings.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/rings.sls) |
 | [Boids 3D](boids3d/) | 1 | A flock's shaders, translated; the GPU paints it and its evening sky | 11,246 lines, 13 specs | [boids3d.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids3d.sls) |
 | [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids.sls) |
@@ -96,15 +96,39 @@ writes it out in OpenGL's language, or Vulkan's ([Rings](rings/)).
 
 **The rest is blocks.** What is written by hand is in the style of Aether's
 [closures and builder DSL](https://github.com/aether-lang-dev/aether/blob/v0.1045.0/docs/closures-and-builder-dsl.md): an
-app says what it does in its content's block, a line for each thing.
+app says what it is made of in a block, a line for each thing. (Schevana's
+own are procedures that draw, each thing at its coordinates.)
+
+**`clock/clock_face.ae`**
+
+```aether
+clock_face() -> *Face {
+    return face() {
+        dial()
+        for minute in 0..60 { minute_mark(minute) }
+        hour_hand()
+        minute_hand()
+        second_hand()
+        center_pin()
+        digits()
+    }
+}
+```
+
+Each line is a part that is kept, and drawn at whatever time and size there is then.
+The app puts it in a window:
 
 **`clock/app_clock.ae`**
 
 ```aether
+open(p: *Pane) {
+    least_size(p, 120, 140)
+    face = clock_face()
     content(p) {
-        surface() callback |w: float, h: float| {
-            clock_face.draw(sch_clock.here().at, w, h)
-        }
+        surface() callback |w: float, h: float| { show(face, sch_clock.here().at, w, h) }
+        each_second() callback { repaint(p) }
+    }
+}
 ```
 
 ## Running it

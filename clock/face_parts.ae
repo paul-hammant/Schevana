@@ -1,0 +1,112 @@
+// What a clock's face can be made of, each a line in face's block:
+//
+//   f = face() {
+//       dial()
+//       second_hand()
+//   }
+//   show(f, moment(10, 24, 16), 230.0, 260.0)
+//
+// A part is kept, and drawn anew for each time and size. All of them are drawn
+// as (schevana apps clock) draws them, which the oracle sees to.
+
+exports (Face, face, show, dial, minute_mark, hour_hand, minute_hand, second_hand, center_pin, digits)
+
+import std.heap
+import std.math
+import sch_core (*)
+import sch_draw (*)
+
+// at is the time it shows; the dial is r in radius about (cx, cy), and what is
+// under it, `under` high, is the digits'.
+struct Face {
+    parts: Part[]
+    at: Moment
+    w: float
+    h: float
+    cx: float
+    cy: float
+    r: float
+    under: float
+}
+struct Part { draw: fn }
+
+face() -> ptr {
+    f = heap.new(Face)
+    f.parts = make([]Part, 0)
+    return f as ptr
+}
+
+part(_ctx: ptr, draw: @keep fn) {
+    f = _ctx as *Face
+    f.parts.push(Part { draw: draw })
+}
+
+// Draws it as it is at that time, w by h.
+show(f: *Face, at: Moment, w: float, h: float) {
+    f.at = at
+    f.w = w
+    f.h = h
+    f.under = fmax(34.0, round_even(font_line_height(font("mono")) + 18))
+    size = fmin(w, h - f.under)
+    f.r = fmax(10.0, size / 2 - 16)
+    f.cx = w / 2
+    f.cy = 8 + size / 2
+    for one in f.parts { call(one.draw, f) }
+}
+
+dial(_ctx: ptr) {
+    part(_ctx) callback |f: *Face| {
+        fill_box(0.0, 0.0, f.w, f.h, ink("bg-1"))
+        fill_glow(f.cx, f.cy, f.r * 1.6, faint(ink("accent"), 0.1))
+        fill_circle(f.cx, f.cy, f.r + 8, ink("bg-2"))
+        stroke_circle(f.cx, f.cy, f.r + 8, ink("window-border"), 2.0)
+    }
+}
+
+// The mark of a minute from 0 to 59: of every fifth, an hour's.
+minute_mark(_ctx: ptr, minute: int) {
+    part(_ctx) callback |f: *Face| {
+        angle = minute * (PI / 30)
+        if minute % 5 == 0 { ray(f, angle, f.r - 10, f.r, "text", 2.5) } else {
+            ray(f, angle, f.r - 4, f.r, "text-faint", 1.0)
+        }
+    }
+}
+
+hour_hand(_ctx: ptr) {
+    part(_ctx) callback |f: *Face| {
+        hours = f.at.hour % 12 + f.at.minute as float / 60
+        ray(f, hours * (PI / 6), 0.0, f.r * 0.52, "text", 5.0)
+    }
+}
+
+minute_hand(_ctx: ptr) {
+    part(_ctx) callback |f: *Face| {
+        minutes = f.at.minute + f.at.second as float / 60
+        ray(f, minutes * (PI / 30), 0.0, f.r * 0.78, "text-dim", 3.5)
+    }
+}
+
+second_hand(_ctx: ptr) {
+    part(_ctx) callback |f: *Face| {
+        ray(f, f.at.second * (PI / 30), 0.0, f.r * 0.86, "red", 1.5)
+    }
+}
+
+center_pin(_ctx: ptr) {
+    part(_ctx) callback |f: *Face| { fill_circle(f.cx, f.cy, 5.0, ink("red")) }
+}
+
+digits(_ctx: ptr) {
+    part(_ctx) callback |f: *Face| {
+        time = "${pad2(f.at.hour)}:${pad2(f.at.minute)}:${pad2(f.at.second)}"
+        text_draw_centered(0.0, f.h - f.under, f.w, f.under, time, ink("text-dim"), font("mono"))
+    }
+}
+
+// A line on the way out from the middle, at an angle from twelve o'clock.
+ray(f: *Face, angle: float, from: float, to: float, color: string, width: float) {
+    x = math.sin(angle)
+    y = math.cos(angle)
+    draw_line(f.cx + from * x, f.cy - from * y, f.cx + to * x, f.cy - to * y, ink(color), width)
+}

@@ -31,7 +31,7 @@ APPS = [
      [], ["records", "desktop"], "schevana/apps/pipeline.sls"),
     ("debug_repl", "Debug REPL", "A socket for programs outside; what was running when a form failed, and a form among its variables",
      [], ["wire", "schaeme", "copy", "desktop"], "schevana/apps/debug-repl.sls"),
-    ("clock", "Clock", "Canvas drawing, translated; the local time",
+    ("clock", "Clock", "A face declared part by part, by hand; the local time",
      ["clock"], ["clock", "desktop"], "schevana/apps/clock.sls"),
     ("rings", "Rings", "Six paints, translated once and run by the GPU, or by a crew of threads",
      ["rings"], ["shaders", "crew", "desktop"], "demo/rings.sls"),

@@ -1,25 +1,30 @@
-// app_clock: the Clock, from (schevana apps clock): its face is the
-// translated one, painted again as each second begins.
+// app_clock: the Clock, from (schevana apps clock), painted again as each
+// second begins. clock_face.ae says what its face is made of.
 
 exports (open)
 
 import sch_desktop (*)
 import sch_clock
-import clock.clock_face
+import clock.clock_face (clock_face)
+import clock.face_parts (show)
 
 open(p: *Pane) {
     least_size(p, 120, 140)
-    shown = -1
+    face = clock_face()
     content(p) {
-        surface() callback |w: float, h: float| {
-            clock_face.draw(sch_clock.here().at, w, h)
-        }
-        each(100) callback {
-            now = sch_clock.here().at.second
-            if now != shown {
-                shown = now
-                repaint(p)
-            }
+        surface() callback |w: float, h: float| { show(face, sch_clock.here().at, w, h) }
+        each_second() callback { repaint(p) }
+    }
+}
+
+// As each second of the clock's begins, and not a second after the last.
+each_second(_ctx: @keep ptr, tick: @keep fn) {
+    shown = -1
+    each(_ctx, 100) callback {
+        now = sch_clock.here().at.second
+        if now != shown {
+            shown = now
+            call(tick)
         }
     }
 }
