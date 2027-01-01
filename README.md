@@ -51,7 +51,7 @@ Pavel Uvarov, in Chez Scheme.
 | [Boids](boids/) | 1 | The flock's step, translated; sliders for its rules | 1,210 lines | [boids.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/boids.sls) |
 | [Life](life/) | 1 | Worklets on rows of the grid, translated | 2,011 lines, 3 specs | [life.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/life.sls) |
 | [Springies](springies/) | 1 | Masses, springs and a Runge-Kutta step, translated | 719 lines | [springies.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/springies.sls) |
-| [Sketch](sketch/) | 1 | The desktop's builder and nothing else, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/sketch.sls) |
+| [Sketch](sketch/) | 1 | A picture declared part by part, and its pointer, by hand | looked at | [sketch.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/sketch.sls) |
 | [Widgets](widgets/) | 1 | The whole widget kit on a page, by hand | 8,884 lines, driven | [widgets.sls](https://github.com/paul-hammant/Schevana-port/blob/main/demo/widgets.sls) |
 | [Checklist](checklist/) | 1 | A to-do list of the kit's widgets, alone on the host's desktop or on Schevana's | 4 specs, driven | [window-demo.ss](https://github.com/paul-hammant/Schevana-port/blob/main/window-demo.ss) |
 | [Fireflies](fireflies/) | 1 | A game's rules and its drawing, translated | 3,092 lines | [fireflies.sls](https://github.com/paul-hammant/Schevana-port/blob/main/games/fireflies.sls) |

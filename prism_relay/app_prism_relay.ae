@@ -10,6 +10,9 @@ import std.math
 import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
+import sch_keys (*)
+import sch_parts (*)
+import sch_side (answers)
 import std.os
 import ae3d.gpu
 import prism_relay.glass_shader (glass_shader)
@@ -200,23 +203,6 @@ status(g: *Game) -> string {
 
 dot_gap() -> float { return 0.8 * font_line_height(font("ui-small")) }
 
-// The chambers reached, as dots along the top.
-draw_dots(g: *Game) {
-    small = font_line_height(font("ui-small"))
-    gap = dot_gap()
-    r = 0.2 * small
-    for (k = 0; k <= g.reached; k++) {
-        cx = 14.0 + gap * k + gap / 2.0
-        cy = 9.0 + small / 2.0
-        if k < g.best.len && g.best[k] > 0 {
-            fill_circle(cx, cy, r, ink("accent"))
-        } else {
-            stroke_circle(cx, cy, r, ink("text-dim"), 1.0)
-        }
-        if k == g.chamber { stroke_circle(cx, cy, 1.9 * r, ink("text"), 1.2) }
-    }
-}
-
 draw_glass(g: *Game, b: Bench, phase: float) {
     w = b.cell * g.cols
     h = b.cell * g.rows
@@ -293,44 +279,75 @@ draw_banner(g: *Game, b: Bench) {
               plain)
 }
 
-draw(g: *Game, w: float, h: float, phase: float) {
-    b = layout(g, w, h)
-    small = font("ui-small")
-    plain = font("ui")
-    line = font_line_height(small)
-    here = paints_here(g.under)
-    if here { fill_box(0.0, 0.0, w, h, ink("bg-0")) }
-    draw_dots(g)
-    draw_text(14.0, 11.0 + line, "Chamber ${g.chamber + 1}", ink("text"),
-              font("title"))
-    best = g.best[g.chamber]
-    record = if best > 0 { "par ${g.par}   ·   best ${best}" } else {
-        "par ${g.par}" }
-    draw_text(w - 14.0 - text_width(status(g), small), 9.0, status(g),
-              ink("text"), small)
-    draw_text(w - 14.0 - text_width(record, small), 13.0 + line, record,
-              ink("text-dim"), small)
-    if here { draw_glass(g, b, phase) }
-    if g.solved && g.burst > BANNER_AFTER { draw_banner(g, b) }
-    if g.solved {
-        fill_box(12.0, b.foot, w - 24.0, h - b.foot - 6.0,
-                 blend(ink("bg-0"), ink("accent"), 0.18), 6.0)
-        draw_text(22.0, b.foot + 3.0,
-                  "Click or press Enter for chamber ${g.chamber + 2}",
-                  ink("text"), plain)
-        draw_text(22.0, b.foot + 5.0 + font_line_height(plain),
-                  "R plays it again · [ ] go back to the chambers reached",
-                  ink("text-dim"), small)
-    } else {
-        draw_text(14.0, b.foot + 2.0,
-                  if g.chamber == prism_relay.splitters_from {
-                      "Violet mirrors let light through and turn it."
-                  } else { "Light every crystal, then reach the ring." },
-                  ink("text"), plain)
-        draw_text(14.0, b.foot + 4.0 + font_line_height(plain),
-                  "Click, Space or Enter turns · arrows or Tab select · [ ] chambers · R resets",
-                  ink("text-dim"), small)
+// ---- what is drawn over the GPU's glass, or with it
+
+ground_here(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |w: float, h: float| { if paints_here(g.under) { fill_box(0.0, 0.0, w, h, ink("bg-0")) } }
+}
+
+// The chambers reached, as dots along the top.
+chamber_dots(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |_w: float, _h: float| {
+        small = font_line_height(font("ui-small"))
+        r = 0.2 * small
+        for k in 0..g.reached + 1 {
+            cx = 14.0 + dot_gap() * k + dot_gap() / 2.0
+            cy = 9.0 + small / 2.0
+            if k < g.best.len && g.best[k] > 0 { fill_circle(cx, cy, r, ink("accent")) } else {
+                stroke_circle(cx, cy, r, ink("text-dim"), 1.0)
+            }
+            if k == g.chamber { stroke_circle(cx, cy, 1.9 * r, ink("text"), 1.2) }
+        }
     }
+}
+
+chamber_title(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |_w: float, _h: float| {
+        draw_text(14.0, 11.0 + font_line_height(font("ui-small")), "Chamber ${g.chamber + 1}", ink("text"), font("title"))
+    }
+}
+
+// How it goes, and under it what is to be beaten.
+score(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |w: float, _h: float| {
+        small = font("ui-small")
+        best = g.best[g.chamber]
+        record = if best > 0 { "par ${g.par}   ·   best ${best}" } else { "par ${g.par}" }
+        draw_text(w - 14.0 - text_width(status(g), small), 9.0, status(g), ink("text"), small)
+        draw_text(w - 14.0 - text_width(record, small), 13.0 + font_line_height(small), record, ink("text-dim"), small)
+    }
+}
+
+glass_here(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |w: float, h: float| { if paints_here(g.under) { draw_glass(g, layout(g, w, h), phase_now()) } }
+}
+
+banner(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |w: float, h: float| {
+        if g.solved && g.burst > BANNER_AFTER { draw_banner(g, layout(g, w, h)) }
+    }
+}
+
+// What there is to do now, in two lines at the foot.
+what_to_do(_ctx: ptr, g: @keep *Game) {
+    part(_ctx) callback |w: float, h: float| {
+        foot = layout(g, w, h).foot
+        if g.solved {
+            fill_box(12.0, foot, w - 24.0, h - foot - 6.0, blend(ink("bg-0"), ink("accent"), 0.18), 6.0)
+            two_lines(22.0, foot + 3.0, "Click or press Enter for chamber ${g.chamber + 2}",
+                      "R plays it again · [ ] go back to the chambers reached")
+        } else {
+            two_lines(14.0, foot + 2.0,
+                      if g.chamber == prism_relay.splitters_from { "Violet mirrors let light through and turn it." }
+                      else { "Light every crystal, then reach the ring." },
+                      "Click, Space or Enter turns · arrows or Tab select · [ ] chambers · R resets")
+        }
+    }
+}
+
+two_lines(x: float, y: float, first: string, second: string) {
+    draw_text(x, y, first, ink("text"), font("ui"))
+    draw_text(x, y + 2.0 + font_line_height(font("ui")), second, ink("text-dim"), font("ui-small"))
 }
 
 // ---- input
@@ -360,24 +377,23 @@ select_toward(g: *Game, way: int) {
     if at != none { g.selected = at! }
 }
 
-key(g: *Game, k: string) {
-    match k {
-        "r" -> { go(g, g.chamber) }
-        "return" -> { if g.solved { go_by(g, 1) } else { turn(g, g.selected) } }
-        " " -> { turn(g, g.selected) }
-        "tab" -> {
-            at = prism_relay.next_optic(g.board, g.selected, 1)
-            if at != none && !g.solved { g.selected = at! }
-        }
-        "right" -> { select_toward(g, 0) }
-        "down" -> { select_toward(g, 1) }
-        "left" -> { select_toward(g, 2) }
-        "up" -> { select_toward(g, 3) }
-        "[" -> { go_by(g, -1) }
-        "page-up" -> { go_by(g, -1) }
-        "]" -> { go_by(g, 1) }
-        "page-down" -> { go_by(g, 1) }
-        _ -> { }
+select_next(g: *Game) {
+    at = prism_relay.next_optic(g.board, g.selected, 1)
+    if at != none && !g.solved { g.selected = at! }
+}
+
+game_keys(g: @keep *Game) -> *Keys {
+    return keys() {
+        key("r", "Again") callback { go(g, g.chamber) }
+        key("return", "Turn, or go on") callback { if g.solved { go_by(g, 1) } else { turn(g, g.selected) } }
+        key(" ", "Turn") callback { turn(g, g.selected) }
+        key("tab", "Next mirror") callback { select_next(g) }
+        key("right", "The mirror to the right") callback { select_toward(g, 0) }
+        key("down", "The mirror below") callback { select_toward(g, 1) }
+        key("left", "The mirror to the left") callback { select_toward(g, 2) }
+        key("up", "The mirror above") callback { select_toward(g, 3) }
+        for k in ["[", "page-up"] { key(k, "The chamber before") callback { go_by(g, -1) } }
+        for k in ["]", "page-down"] { key(k, "The chamber after") callback { go_by(g, 1) } }
     }
 }
 
@@ -389,10 +405,19 @@ open(p: *Pane) {
     g.words = held()
     g.sent = held()
     go(g, 0)
+    over = parts() {
+        ground_here(g)
+        chamber_dots(g)
+        chamber_title(g)
+        score(g)
+        glass_here(g)
+        banner(g)
+        what_to_do(g)
+    }
     content(p) {
         cells = words_held(g.sent, g.rays)
         u = paint_under(glass_shader(1, 0, 0, 0, cells, 1, 1, 1.0, -1, -1, 0.0, -1, 0.0, -1.0, 0, 0, -1.0)) callback |w: float, h: float| {
-            draw(g, w, h, phase_now())
+            draw_parts(over, w, h)
         }
         g.under = u
         paint_given(u) callback |k: float| { give(g, u, k) }
@@ -403,6 +428,6 @@ open(p: *Pane) {
         }
         on_press() callback |x: float, y: float| { click(g, p, x, y) }
         on_move() callback |x: float, y: float| { point(g, p, x, y) }
-        on_keys() callback |k: string| { key(g, k) }
+        answers(game_keys(g))
     }
 }

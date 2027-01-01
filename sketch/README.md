@@ -12,28 +12,34 @@ The original is [demo/sketch.sls](https://github.com/paul-hammant/Schevana-port/
 |---|---|
 | Original | `demo/sketch.sls` |
 | Port | [`app_sketch.ae`](app_sketch.ae), by hand |
-| Stands on | `sch_desktop` and `sch_draw` alone |
+| Stands on | `sch_desktop`, `sch_draw`, `sch_side` |
 | Checked by | looked at |
 
 ## In Scheme, and in Aether
 
-All of an app that listens to the pointer. The handlers are the same three; what Scheme keeps in a list that it conses to, Aether pushes on a slice.
+Schevana draws it all in one procedure. The port says what the picture is made of, a line for each part, from the back to the front, and each part is a few lines of its own.
 
 Schevana's:
 
 **`demo/sketch.sls`**
 
 ```scheme
-        'mouse-move (lambda (win x y)
-                      (when current
-                        (set-cdr! (cdr current)
-                                  (cons (cons x y) (cddr current)))
-                        (invalidate! win)))
-        'mouse-up (lambda (win x y button)
-                    (when current
-                      (window-set! win 'strokes (cons current (strokes win)))
-                      (set! current #f)))
-        'key (lambda (win key mods)
+        'draw (lambda (win w h)
+                (fill-box 0 0 w h 'bg-1)
+                (for-each (lambda (s) (draw-polyline (cddr s) (car s) (cadr s)))
+                          (reverse (strokes win)))
+                (when current
+                  (draw-polyline (cddr current) (car current) (cadr current)))
+                (let* ([bar-h (sketch-toolbar-height)] [cy (/ bar-h 2)]
+                       [hint "drag to draw · c clears · 1-9 width"])
+                  (fill-box 0 0 w bar-h 'bg-2)
+                  (let loop ([cs sketch-palette] [x 10])
+                    (unless (null? cs)
+                      (fill-circle (+ x 12) cy 9 (car cs))
+                      (when (eq? (car cs) color)
+                        (stroke-circle (+ x 12) cy 12 'text 1.5))
+                      (loop (cdr cs) (+ x 28))))
+                  (draw-text (max (+ 20 (* 28 (length sketch-palette)))
 ```
 
 The port's:
@@ -41,24 +47,15 @@ The port's:
 **`sketch/app_sketch.ae`**
 
 ```aether
-        on_move() callback |x: float, y: float| {
-            if s.drawing {
-                s.now.push(Pt { x: x, y: y })
-                repaint(p)
-            }
-        }
-...
-        on_release() callback |_x: float, _y: float| {
-            if s.drawing {
-                s.strokes.push(Stroke { color: s.color, width: s.width,
-                                        points: s.now })
-                s.drawing = false
-                repaint(p)
-            }
+        drawing() {
+            paper()
+            strokes(s)
+            stroke_now(s)
+            bar()
+            colors(s)
+            hint()
         }
 ```
-
-(`...` stands for lines left out.)
 
 ## Running it
 

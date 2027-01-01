@@ -43,7 +43,7 @@ APPS = [
      ["life"], ["crew"], "demo/life.sls"),
     ("springies", "Springies", "Masses, springs and a Runge-Kutta step, translated",
      ["springies"], [], "demo/springies.sls"),
-    ("sketch", "Sketch", "The desktop's builder and nothing else, by hand",
+    ("sketch", "Sketch", "A picture declared part by part, and its pointer, by hand",
      [], [], "demo/sketch.sls"),
     ("widgets", "Widgets", "The whole widget kit on a page, by hand",
      ["controls", "popups", "menus"], ["desktop"], "demo/widgets.sls"),
