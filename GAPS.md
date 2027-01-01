@@ -2,7 +2,7 @@
 
 For Aether's, aether-ui's and ae3d's maintainers. Each was tried by itself:
 Aether's on 2026-12-31 with 0.1055.0, and ae3d's on 2026-12-28 at `f3a22ae`.
-What aether-ui lacks was looked for in its API at `6049f61`. What has been fixed
+What aether-ui lacks was looked for in its API at `4dc8144`. What has been fixed
 is taken out: the history of this file has it.
 
 ## Aether
@@ -11,8 +11,8 @@ Nothing that is known, as of 0.1055.0.
 
 ## aether-ui: missing
 
-- A canvas has an accessible name but no text or caret to tell of, so a drawn
-  field can't be read aloud or edited by a screen reader's keys.
+- What is drawn on a canvas can be named for the driver (`canvas_semantics`), but
+  a screen reader isn't told of it, nor of a drawn field's text and caret.
 - A widget's colors can't be turned to their opposites, but by GTK's own style
   rule (`filter: invert(1)`), which `ring_bell` gives it: `canvas_invert_rect` is
   for what the canvas itself has drawn. Elsewhere the bell is a veil.

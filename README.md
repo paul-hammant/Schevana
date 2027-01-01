@@ -124,7 +124,7 @@ It needs:
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - On Linux GTK 4, as
-  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/6049f61cd61565f8158f2719f702c2c3e4c788c6/README.md)
+  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/4dc814490c35a182811b2467bc0aef5117eb52fa/README.md)
   says. On a Mac there is nothing more to have than what Aether wants: it has been
   run there by hand, and the checks only on Linux. Windows hasn't been tried.
 

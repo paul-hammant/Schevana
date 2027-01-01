@@ -31,6 +31,6 @@ get() {
   touch "$dir/.git/complete"
 }
 
-get aether-ui 6049f61cd61565f8158f2719f702c2c3e4c788c6
-get ae2d e4b4d1a21253106ca3a26c5015d6f25d9194bb20 # the commit of aether-ui's submodule
+get aether-ui 4dc814490c35a182811b2467bc0aef5117eb52fa
+get ae2d e0843cdb65f17c30b68e659d9a3aa57c25840157 # the commit of aether-ui's submodule
 get ae3d 87dcf59d7f816dafc765a534ac7631695d4dcda2 src native
