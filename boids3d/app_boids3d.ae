@@ -15,7 +15,10 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
-import sch_strip (*)
+import sch_keys (*)
+import sch_parts (*)
+import sch_side (*)
+import sch_strip (STRIP)
 import sch_crew (*)
 import sch_clock
 import flock_rules (*)
@@ -31,7 +34,6 @@ import ae3d.shaderlib (Floats)
 import sch_shade (Held, held, words_held, numbers_held)
 
 const BAR: float = STRIP
-const CONTROLS: string = "Rules (H)"
 const STEP_MS: float = 15.0
 const COUNT: int = 1000
 const MOST: int = 4096          // that a flock has, as Schevana has it,
@@ -48,7 +50,8 @@ const BIRD: int = 0x17161d
 
 struct Flock {
     pane: *Pane
-    rules_pane: *Pane
+    keys: *Keys
+    rules: *Side
     birds: float[]
     book: *RuleBook
     picture: *Picture
@@ -228,23 +231,6 @@ status_text(f: *Flock) -> string {
     return "${flight.birds_in(f.birds)} birds   ${paused}r random · d defaults · s scatter · h rules · drag to turn · space pause"
 }
 
-toggle_rules(f: *Flock) {
-    if f.rules_pane != null { close_pane(f.rules_pane) } else { open_rules(f) }
-}
-
-key(f: *Flock, k: string) {
-    match k {
-        "r" -> { book_shuffle(f.book) }
-        "d" -> { book_set(f.book, boids3d.default_rules()) }
-        "s" -> { scatter(f) }
-        "h" -> { toggle_rules(f) }
-        " " -> { f.running = !f.running }
-        _ -> { }
-    }
-    changed(f)
-    repaint(f.pane)     // the words under it
-}
-
 begin_drag(f: *Flock, x: float, y: float) {
     f.dragging = true
     f.from_x = x
@@ -263,6 +249,8 @@ drag_to(f: *Flock, x: float, y: float) {
     changed(f)
 }
 
+// ---- the window
+
 open(p: *Pane) {
     f = heap.new(Flock)
     f.pane = p
@@ -278,64 +266,73 @@ open(p: *Pane) {
     f.yaw = 0.6
     f.pitch = -0.17     // from below, the sky behind the flock
     f.bearing = 1.39    // the shore ahead, the sun to the left
+    f.keys = flock_keys(f)
+    f.rules = rules_beside(f)
+    over = parts() {
+        evening_here(f)
+        status(f)
+    }
     content(p) {
         none_ = numbers_held(f.places, make([]float, 1))
         u = paint_under(evening_shader(1, none_, none_, 1, boids3d.tile_most, boids3d.tile, 1, SKY_TOP, SKY_MIDDLE, SKY_LOW, BIRD, 0, 0.0, 1.0, 0.0, 0.0, 0.5)) callback |w: float, h: float| {
-            if paints_here(f.under) { draw_field(f, w, h - BAR) }
-            draw_strip(w, h, status_text(f), CONTROLS)
+            draw_parts(over, w, h)
         }
         f.under = u
         if !paints_here(u) { steering_in(f.steering, u.view) }
         paint_given(u) callback |k: float| { give(f, u, k) }
         each_frame() callback { if !f.on_timer { fly(f) } }
         each(15) callback { if f.on_timer { fly(f) } }
-        on_press() callback |x: float, y: float| {
-            w, h = pane_size(p)
-            if on_strip(w, h, CONTROLS, x, y) { toggle_rules(f) } else { begin_drag(f, x, y) }
-        }
+        on_press() callback |x: float, y: float| { if !strip_pressed(f.rules, x, y) { begin_drag(f, x, y) } }
         on_move() callback |x: float, y: float| { drag_to(f, x, y) }
         on_release() callback |_x: float, _y: float| { f.dragging = false }
-        on_keys() callback |k: string| { key(f, k) }
+        answers(f.keys)
     }
     // (alone they would cover it: the button has them, and h)
-    if !is_alone() { open_rules(f) }
+    if !is_alone() { open_side(f.rules) }
     focus_pane(p)
 }
 
-fill_rules(f: *Flock, q: *Pane) {
-    panel(body(q)) {
-        n = flight.birds_in(f.birds)
-        count = slide("birds", 10.0, most_birds(f) as float, n as float) callback |v: float| {
-            f.birds = flock_of(f.birds, v as int)
-            repaint(f.pane)
+flock_keys(f: @keep *Flock) -> *Keys {
+    return keys() {
+        key("r", "Randomize") callback { book_shuffle(f.book) }
+        key("d", "Defaults") callback { book_set(f.book, boids3d.default_rules()) }
+        key("s", "Scatter") callback { scatter(f) }
+        key("h", "Rules") callback { toggle_side(f.rules) }
+        key(" ", "Pause") callback { f.running = !f.running }
+        afterwards() callback {
+            changed(f)
+            repaint(f.pane)     // the words under it
         }
-        slide_shows(count, "to ${most_birds(f)}")
-        hstack(8) {
-            press("Randomize (R)") callback { key(f, "r") }
-            press("Defaults (D)") callback { key(f, "d") }
-            press("Scatter (S)") callback { key(f, "s") }
-        }
-        switch_row("Fly on while hidden", f.on_timer) callback |on: int| {
-            f.on_timer = on != 0
-        }
-        rule_slides(f.book)
-        faintly("h hides this window · space pauses")
     }
 }
 
-open_rules(f: *Flock) {
-    q = open_beside(f.pane, "Boids 3D — Rules", 380, 684)
-    f.rules_pane = q
-    fill_rules(f, q)
-    content(q) {
-        on_keys() callback |k: string| { key(f, k) }
-        on_closed() callback {
-            f.rules_pane = null
-            book_shut(f.book)
-        }
-        on_look() callback {
-            ui.clear_children(body(q) as ui.Widget)
-            fill_rules(f, q)
+rules_beside(f: @keep *Flock) -> *Side {
+    s = side(f.pane, "Boids 3D — Rules", 380, 684, f.keys) callback |q: *Pane| {
+        panel(body(q)) {
+            most = most_birds(f)
+            count = slide("birds", 10.0, most as float, flight.birds_in(f.birds) as float) callback |v: float| {
+                f.birds = flock_of(f.birds, v as int)
+                repaint(f.pane)
+            }
+            slide_shows(count, "to ${most}")
+            hstack(8) {
+                for k in ["r", "d", "s"] { key_button(f.keys, k) }
+            }
+            switch_row("Fly on while hidden", f.on_timer) callback |on: int| { f.on_timer = on != 0 }
+            rule_slides(f.book)
+            faintly("h hides this window · space pauses")
         }
     }
+    side_closes(s) callback { book_shut(f.book) }
+    return s
+}
+
+// ---- what is drawn over the GPU's paint, or in its place
+
+evening_here(_ctx: ptr, f: @keep *Flock) {
+    part(_ctx) callback |w: float, h: float| { if paints_here(f.under) { draw_field(f, w, h - BAR) } }
+}
+
+status(_ctx: ptr, f: @keep *Flock) {
+    part(_ctx) callback |w: float, h: float| { strip(f.rules, w, h, status_text(f)) }
 }

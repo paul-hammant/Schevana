@@ -11,7 +11,10 @@ import sch_core (*)
 import sch_draw (*)
 import sch_desktop (*)
 import sch_kit (*)
-import sch_strip (*)
+import sch_keys (*)
+import sch_parts (part)
+import sch_side (*)
+import sch_strip (STRIP)
 import springies.springies
 
 struct Toy {
@@ -24,11 +27,11 @@ struct Toy {
     last: long
     frame_ms: float
     pane: *Pane
-    controls: *Pane
+    keys: *Keys
+    controls: *Side
 }
 
 const BAR: float = STRIP
-const CONTROLS: string = "Controls (H)"
 
 field(p: *Pane) -> (float, float) {
     w, h = pane_size(p)
@@ -45,14 +48,14 @@ choose(t: *Toy, name: string) {
     t.springs = m.springs
     t.settings = m.settings
     t.tether = none
-    refresh(t)
+    fill_side(t.controls)
 }
 
 start_over(t: *Toy) {
     kept = t.settings
     choose(t, t.model)
     t.settings = kept
-    refresh(t)
+    fill_side(t.controls)
 }
 
 world_point(p: *Pane, x: float, y: float) -> springies.Vec {
@@ -77,125 +80,120 @@ set(t: *Toy, key: string, v: float) {
     t.settings = plist_set(t.settings, key, v)
 }
 
-press_key(t: *Toy, k: string) {
-    match k {
-        "1" -> { choose(t, "ball") }
-        "2" -> { choose(t, "tire") }
-        "3" -> { choose(t, "snake") }
-        "r" -> { start_over(t) }
-        "k" -> { t.particles = springies.kick(t.particles) }
-        "g" -> {
-            set(t, "gravity?", if has_gravity(t) { 0.0 } else { 1.0 })
-            refresh(t)
-        }
-        " " -> {
-            t.running = !t.running
-            refresh(t)
-        }
-        "h" -> {
-            if t.controls != null { close_pane(t.controls) } else {
-                open_controls(t) }
-        }
-        _ -> { }
+// A frame, if it is time for one.
+run(t: *Toy) {
+    now = os.now_monotonic_ms()
+    if t.running && now - t.last >= springies.step_ms {
+        t.last = now
+        frame(t)
+        repaint(t.pane)
     }
-    repaint(t.pane)
 }
+
+// The pointer takes the mass nearest to it, and lets go of it.
+take(t: *Toy, x: float, y: float) {
+    q = world_point(t.pane, x, y)
+    i = springies.nearest(t.particles, q, 50.0)
+    if i != none { t.tether = springies.pointer_tether(i!, q) }
+}
+pull(t: *Toy, x: float, y: float) {
+    if t.tether != none {
+        t.tether = springies.pointer_tether(t.tether!.particle, world_point(t.pane, x, y))
+    }
+}
+
+// ---- the window
 
 open(p: *Pane) {
     t = heap.new(Toy)
     t.pane = p
     t.running = true
+    t.keys = toy_keys(t)
+    t.controls = controls_beside(t)
     content(p) {
-        surface() callback |w: float, h: float| {
-            fill_box(0.0, 0.0, w, h - BAR, ink("bg-0"))
-            springies.draw(t.particles, t.springs, t.tether, h - BAR)
-            draw_strip(w, h, springies.status_text(t.model, t.particles, t.springs, has_gravity(t), t.frame_ms, t.running), CONTROLS)
+        drawing() {
+            ground_under()
+            toy(t)
+            status(t)
         }
-        each_frame() callback {
-            now = os.now_monotonic_ms()
-            if t.running && now - t.last >= springies.step_ms {
-                t.last = now
-                frame(t)
-                repaint(p)
-            }
-        }
-        on_press() callback |x: float, y: float| {
-            w, h = pane_size(p)
-            if on_strip(w, h, CONTROLS, x, y) {
-                press_key(t, "h")
-                return
-            }
-            q = world_point(p, x, y)
-            i = springies.nearest(t.particles, q, 50.0)
-            if i != none { t.tether = springies.pointer_tether(i!, q) }
-        }
-        on_move() callback |x: float, y: float| {
-            if t.tether != none {
-                t.tether = springies.pointer_tether(t.tether!.particle,
-                                                    world_point(p, x, y))
-            }
-        }
+        answers(t.keys)
+        each_frame() callback { run(t) }
+        on_press() callback |x: float, y: float| { if !strip_pressed(t.controls, x, y) { take(t, x, y) } }
+        on_move() callback |x: float, y: float| { pull(t, x, y) }
         on_release() callback |_x: float, _y: float| { t.tether = none }
-        on_keys() callback |k: string| { press_key(t, k) }
     }
     choose(t, "ball")
     // (alone they would cover it: the button has them, and h)
-    if !is_alone() { open_controls(t) }
+    if !is_alone() { open_side(t.controls) }
     focus_pane(p)
 }
 
-// The controls show the toy as it is, whoever changed it.
-refresh(t: *Toy) {
-    if t.controls == null { return }
-    ui.clear_children(body(t.controls) as ui.Widget)
-    fill_controls(t)
-}
-
-model_button(_ctx: ptr, t: *Toy, label: string, k: string, name: string) {
-    b = press(_ctx, label) callback { press_key(t, k) }
-    _c = chosen(b, t.model == name)
-}
-
-fill_controls(t: *Toy) {
-    panel(body(t.controls)) {
-        hstack(8) {
-            model_button(t, "Ball (1)", "1", "ball")
-            model_button(t, "Tire (2)", "2", "tire")
-            model_button(t, "Snake (3)", "3", "snake")
+toy_keys(t: @keep *Toy) -> *Keys {
+    return keys() {
+        key("1", "Ball") callback { choose(t, "ball") }
+        key("2", "Tire") callback { choose(t, "tire") }
+        key("3", "Snake") callback { choose(t, "snake") }
+        key("r", "Start over") callback { start_over(t) }
+        key("k", "Kick") callback { t.particles = springies.kick(t.particles) }
+        key("g", "Gravity") callback {
+            set(t, "gravity?", if has_gravity(t) { 0.0 } else { 1.0 })
+            fill_side(t.controls)
         }
-        hstack(8) {
-            press("Start over (R)") callback { press_key(t, "r") }
-            press("Kick (K)") callback { press_key(t, "k") }
+        key(" ", "Pause") callback {
+            t.running = !t.running
+            fill_side(t.controls)
         }
-        hstack(16) {
-            switch_row("Gravity (G)", has_gravity(t)) callback |on: int| {
-                set(t, "gravity?", on as float)
-            }
-            switch_row("Pause (Space)", !t.running) callback |on: int| {
-                t.running = on == 0
-            }
-        }
-        dt = plist_ref(t.settings, "time-step")
-        pace = slide("time step", 0.0005, 0.01, dt) callback |v: float| {
-            set(t, "time-step", v)
-        }
-        slide_shows(pace, "to 10 ms")
-        n = plist_ref(t.settings, "steps")
-        steps = slide("steps a frame", 1.0, 16.0, n) callback |v: float| {
-            set(t, "steps", round_even(v))
-        }
-        slide_shows(steps, "to 16")
-        faintly("h hides this window · drag a mass to pull it")
+        key("h", "Controls") callback { toggle_side(t.controls) }
+        afterwards() callback { repaint(t.pane) }
     }
 }
 
-open_controls(t: *Toy) {
-    q = open_beside(t.pane, "Springies — Controls", 410, 250)
-    t.controls = q
-    fill_controls(t)
-    content(q) {
-        on_keys() callback |k: string| { press_key(t, k) }
-        on_closed() callback { t.controls = null }
-        on_look() callback { refresh(t) }
+// The controls show the toy as it is, whoever changed it (fill_side).
+controls_beside(t: @keep *Toy) -> *Side {
+    return side(t.pane, "Springies — Controls", 410, 250, t.keys) callback |q: *Pane| {
+        panel(body(q)) {
+            hstack(8) {
+                model_button(t, "1", "ball")
+                model_button(t, "2", "tire")
+                model_button(t, "3", "snake")
+            }
+            hstack(8) {
+                key_button(t.keys, "r")
+                key_button(t.keys, "k")
+            }
+            hstack(16) {
+                switch_row(label_of(t.keys, "g"), has_gravity(t)) callback |on: int| { set(t, "gravity?", on as float) }
+                switch_row(label_of(t.keys, " "), !t.running) callback |on: int| { t.running = on == 0 }
+            }
+            pace = slide("time step", 0.0005, 0.01, plist_ref(t.settings, "time-step")) callback |v: float| {
+                set(t, "time-step", v)
+            }
+            slide_shows(pace, "to 10 ms")
+            steps = slide("steps a frame", 1.0, 16.0, plist_ref(t.settings, "steps")) callback |v: float| {
+                set(t, "steps", round_even(v))
+            }
+            slide_shows(steps, "to 16")
+            faintly("h hides this window · drag a mass to pull it")
+        }
+    }
+}
+
+model_button(_ctx: ptr, t: *Toy, k: string, name: string) {
+    _c = chosen(key_button(_ctx, t.keys, k), t.model == name)
+}
+
+// ---- what its picture is made of
+
+ground_under(_ctx: ptr) {
+    part(_ctx) callback |w: float, h: float| { fill_box(0.0, 0.0, w, h - BAR, ink("bg-0")) }
+}
+
+toy(_ctx: ptr, t: @keep *Toy) {
+    part(_ctx) callback |_w: float, h: float| { springies.draw(t.particles, t.springs, t.tether, h - BAR) }
+}
+
+status(_ctx: ptr, t: @keep *Toy) {
+    part(_ctx) callback |w: float, h: float| {
+        strip(t.controls, w, h, springies.status_text(t.model, t.particles, t.springs, has_gravity(t), t.frame_ms, t.running))
     }
 }
