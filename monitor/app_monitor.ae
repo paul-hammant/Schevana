@@ -11,8 +11,7 @@ import std.heap
 import std.os
 import std.string
 import ui
-import sch_ears
-import ui (Widget, vstack, hstack, spacer, weight)
+import ui (Widget, NO_WIDGET, vstack, hstack, spacer, weight)
 import sch_charts (Bar, Rule, Part, Series, part, draw_bars, bars_areas, bar_place,
                    draw_lines, draw_sparkline, draw_legend, legend_size)
 import sch_clock
@@ -20,6 +19,7 @@ import sch_core (*)
 import sch_desktop (*)
 import sch_draw (*)
 import sch_kit (*)
+import sch_kit
 import sch_label (*)
 import sch_look
 import sch_palettes
@@ -27,39 +27,31 @@ import sch_proc (*)
 import sch_profile (*)
 import sch_stalls (*)
 import sch_profile
-import sch_table (*)
-import sch_table
-import sch_tables
+import sch_box (*)
+import sch_listing (*)
+import sch_table (Row)
+import sch_tabs (*)
 import sch_theme
 
 struct Watch {
     pane: *Pane
     began: long
-    shows: string
-    tabs: Widget[]
+    tabs: *Tabs
+    buttons: Widget[]
+    shows: int              // which of the tabs
     page: Widget
-    numbers: Widget[]       // the facts' texts, and what they are of
-    facts: string[]
-    table: ptr              // the tab's table, or null
-    procs: ptr              // Overview's processes, and the one that is chosen
-    proc: int
-    proc_about: Widget
-    kill: Widget
-    chart: int              // the Ticks' canvases, or 0
-    lines: int
-    chart_w: float          // and their sizes
-    chart_h: float
-    lines_w: float
-    lines_h: float
-    about: Widget           // what a heading says beside it
+    live: fn[]              // what is done again, twice a second, while its tab shows
+    facts: Fact[]
+    proc: int               // the process that is chosen
     held: long              // the tick that is pressed, or -1
     selected: int           // the row whose share is shown, or 0
     open: int[]             // the consumers that show their phases
     late: long[]
     stalls: Stall[]
+    ticks: *Box             // the bars, while they show
 }
+struct Fact { name: string, says: fn, label: Widget }
 
-const TABS[] = ["Overview", "Ticks", "Flags", "Stalls", "Platform"]
 const SECONDS: int = 5      // over which the consumers are told
 const PHASE_NAMES[] = ["events", "timers", "ticks", "render", "processes"]
 const PHASE_COLORS[] = ["chart-1", "chart-2", "chart-4", "chart-5", "chart-3"]
@@ -70,11 +62,26 @@ open(p: *Pane) {
     w = heap.new(Watch)
     w.pane = p
     w.began = os.now_monotonic_ms()
-    w.shows = "Overview"
     w.held = -1
     w.open = make([]int, 0)
     w.late = make([]long, 0)
     w.stalls = make([]Stall, 0)
+    w.tabs = tabs() {
+        tab("Overview") callback {
+            world(w)
+            windows(w)
+            processes(w)
+        }
+        tab("Ticks") callback {
+            if is_off(w) { return }
+            ticks(w)
+            consumed(w)
+            memory(w)
+        }
+        tab("Flags") callback { if !is_off(w) { flags(w) } }
+        tab("Stalls") callback { stalls(w) }
+        tab("Platform") callback { platform(w) }
+    }
     build(w)
     content(p) {
         each(500) callback { refresh(w) }
@@ -88,12 +95,13 @@ profile_here() -> *Profile { return profile_of(shell()) }
 
 build(w: *Watch) {
     ui.clear_children(body(w.pane) as Widget)
-    w.tabs = make([]Widget, 0)
+    w.buttons = make([]Widget, 0)
     panel(body(w.pane)) {
         hstack(6) {
-            for t in TABS {
-                name = t
-                w.tabs.push(press(t) callback { go_to(w, name) })
+            titles = tab_titles(w.tabs)
+            for i in 0..titles.len {
+                which = i
+                w.buttons.push(press(titles[i]) callback { go_to(w, which) })
             }
             spacer()
             switch_row("Profiling", profile_here().on) callback |on: bool| {
@@ -113,97 +121,60 @@ build(w: *Watch) {
     go_to(w, w.shows)
 }
 
-go_to(w: *Watch, tab: string) {
-    w.shows = tab
-    for (i = 0; i < w.tabs.len; i++) { _c = chosen(w.tabs[i], TABS[i] == tab) }
+go_to(w: *Watch, which: int) {
+    w.shows = which
+    for i in 0..w.buttons.len { _c = chosen(w.buttons[i], i == which) }
     ui.clear_children(w.page)
-    w.table = null
-    w.procs = null
-    w.chart = 0
-    w.numbers = make([]Widget, 0)
-    w.facts = make([]string, 0)
-    match tab {
-        "Overview" -> { build_overview(w) }
-        "Ticks" -> { if profile_here().on { build_ticks(w) } else { build_off(w) } }
-        "Flags" -> { if profile_here().on { build_flags(w) } else { build_off(w) } }
-        "Stalls" -> { build_stalls(w) }
-        _ -> { build_platform(w) }
-    }
+    w.live = make([]fn, 0)
+    w.facts = make([]Fact, 0)
+    w.ticks = null
+    fill_tab(w.tabs, which)
     refresh(w)
 }
 
+while_shown(w: *Watch, does: @keep fn) { w.live.push(does) }
+
 refresh(w: *Watch) {
-    for (i = 0; i < w.facts.len; i++) { label_set(w.numbers[i], fact(w, w.facts[i])) }
-    match w.shows {
-        "Overview" -> {
-            fill_windows(w)
-            fill_procs(w)
-        }
-        "Ticks" -> {
-            if w.chart != 0 {
-                draw_ticks(w)
-                fill_consumers(w)
-                draw_memory(w)
-            }
-        }
-        "Flags" -> { if w.table != null { fill_flags(w) } }
-        "Stalls" -> { if w.table != null { fill_stalls(w) } }
-        _ -> { }
-    }
+    for one in w.facts { label_set(one.label, call(one.says) as string) }
+    for does in w.live { call(does) }
 }
 
-build_off(w: *Watch) {
+// Whether there is nothing to tell, which the page then says.
+is_off(w: *Watch) -> bool {
+    if profile_here().on { return false }
     faintly(w.page as int, "Profiling is off: turn it on to see where the desktop's time goes.")
+    return true
 }
 
 // A group's title, and at the right what there is to say of it.
-group(w: *Watch, title: string, about: string) {
+group(w: *Watch, title: string, about: string) -> Widget {
+    let says_: Widget = NO_WIDGET
     hstack(w.page as int, 8) {
         heading(title)
         spacer()
-        w.about = faintly(about)
+        says_ = faintly(about)
     }
+    return says_
 }
 
-facts_of(w: *Watch, title: string, names: string[]) {
-    group(w, title, "")
-    for (i = 0; i < names.len; i += 2) {
-        hstack(w.page as int, 8) {
-            for (k = i; k < imin(i + 2, names.len); k++) {
-                label = faintly(names[k])
-                label_width(label, 80)
-                value = says("")
-                label_cut(value)
-                label_width(value, 235)
-                w.numbers.push(value)
-                w.facts.push(names[k])
-            }
-        }
-    }
-}
+// ---- facts: two to a line, each with its name
 
-fact(w: *Watch, name: string) -> string {
-    d = shell()
-    pr = profile_here()
-    return match name {
-        "Up" -> span_text((os.now_monotonic_ms() - w.began) / 1000)
-        "Process" -> "${fixed(process_mb(), 1)} MB"
-        "Ticks" -> "${rate_of(pr)} a second"
-        "Screen" -> "${screen_hz()} Hz"
-        "Last tick" -> last_tick(pr)
-        "Apps" -> "${app_names(d).len}"
-        "Style" -> sch_look.look_title(sch_look.look_chosen())
-        "Palette" -> sch_palettes.palette_title(sch_theme.theme_palette())
-        "Profiling" -> if pr.on { "on" } else { "off" }
-        "OS" -> os.platform()
-        "Kernel" -> known(first_line("/proc/sys/kernel/osrelease"))
-        "CPU" -> "${os.cpu_count()} threads"
-        "Toolkit" -> "aether-ui, ${ui.backend_name()}"
-        "Frames" -> "by ${ui.frame_source()}"
-        "Session" -> known(asked("XDG_SESSION_TYPE"))
-        "Desktop" -> known(asked("XDG_CURRENT_DESKTOP"))
-        _ -> ""
-    }
+struct Facts { watch: *Watch, line: Widget, count: int }
+facts(w: @keep *Watch, title: string) -> ptr {
+    _a = group(w, title, "")
+    f = heap.new(Facts)
+    f.watch = w
+    return f as ptr
+}
+fact(_ctx: ptr, name: string, says: @keep fn) {
+    f = _ctx as *Facts
+    if f.count % 2 == 0 { f.line = hstack(f.watch.page as int, 8) }
+    f.count = f.count + 1
+    label_width(faintly(f.line as int, name), 80)
+    value = sch_kit.says(f.line as int, "")
+    label_cut(value)
+    label_width(value, 235)
+    f.watch.facts.push(Fact { name: name, says: says, label: value })
 }
 
 known(s: string) -> string { return if s == "" { "not known here" } else { s } }
@@ -236,85 +207,100 @@ last_tick(pr: *Profile) -> string {
     return "${ns_label(tick_ns(pr, last) - tick_waited(pr, last))} busy"
 }
 
-// A table on the page, whose cells this draws.
-page_table(w: *Watch, is_tree: bool, label: string) -> *Table {
-    t = table(w.page as int, is_tree)
-    w.table = t as ptr
-    ui.style_weight(table_canvas(t), 1)
-    say_table(t, label)
-    return t
-}
-
-write_cell(x: float, y: float, w: float, h: float, s: string, color: string) {
-    f = font("ui")
-    in_ = sch_tables.cell_inset()
-    _e = draw_text(x + in_, y + (h - font_line_height(f)) / 2.0,
-                   text_fit(s, w - 2.0 * in_, f), ink(color), f)
-}
-
-// Columns whose widths are shares of the table's.
-columns_of(t: *Table, keys: string[], titles: string[], shares: float[]) -> Column[] {
-    out = make([]Column, 0)
-    for (i = 0; i < keys.len; i++) {
-        out.push(column(keys[i], titles[i], round_even(shares[i] * t.w)))
-    }
-    return out
-}
-
 // ---- Overview
 
-build_overview(w: *Watch) {
-    facts_of(w, "World", strings(["Up", "Screen", "Process", "Ticks", "Last tick", "Style", "Palette",
-                                  "Apps", "Profiling"]))
-    group(w, "Windows", "")
-    t = page_table(w, false, "Windows")
-    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
-        p = find_pane(shell(), id)
-        if p != null { write_cell(x, y, cw, h, window_cell(p, k), "text") }
+world(w: @keep *Watch) {
+    facts(w, "World") {
+        fact("Up") callback { return span_text((os.now_monotonic_ms() - w.began) / 1000) }
+        fact("Screen") callback { return "${screen_hz()} Hz" }
+        fact("Process") callback { return "${fixed(process_mb(), 1)} MB" }
+        fact("Ticks") callback { return "${rate_of(profile_here())} a second" }
+        fact("Last tick") callback { return last_tick(profile_here()) }
+        fact("Style") callback { return sch_look.look_title(sch_look.look_chosen()) }
+        fact("Palette") callback { return sch_palettes.palette_title(sch_theme.theme_palette()) }
+        fact("Apps") callback { return "${app_names(shell()).len}" }
+        fact("Profiling") callback { return if profile_here().on { "on" } else { "off" } }
     }
-    on_row(t) callback |id: int| {
-        p = find_pane(shell(), id)
-        if p != null { focus_pane(p) }
+}
+
+windows(w: @keep *Watch) {
+    about = group(w, "Windows", "")
+    l = listing(w.page as int, "Windows", 0) {
+        window_col("Id", 0.08) callback |p: *Pane| { return "${pane_id(p)}" }
+        window_col("Title", 0.32) callback |p: *Pane| { return pane_title(p) }
+        window_col("App", 0.17) callback |p: *Pane| { return pane_app(p) }
+        window_col("State", 0.15) callback |p: *Pane| { return pane_state(p) }
+        window_col("Size", 0.14) callback |p: *Pane| {
+            _x, _y, pw, ph = pane_box(p)
+            return "${pw} × ${ph}"
+        }
+        window_col("Position", 0.14) callback |p: *Pane| {
+            x, y, _pw, _ph = pane_box(p)
+            return "${x}, ${y}"
+        }
+        picked() callback |id: int| {
+            p = find_pane(shell(), id)
+            if p != null { focus_pane(p) }
+        }
+        filled() callback |l: *Listing| {
+            d = shell()
+            rows = make([]Row, 0)
+            for q in panes(d) { rows.push(a_row(pane_id(q as *Pane))) }
+            label_set(about, "${rows.len} open · a click focuses one")
+            list_rows(l, rows, d.desk.focus)
+        }
     }
-    on_fit(t) callback { fill_windows(w) }
-    build_procs(w)
+    while_shown(w) callback { refill(l as *Listing) }
+}
+// (a window may close between two fills)
+window_col(_ctx: ptr, title: string, wide: float, says: @keep fn) {
+    col(_ctx, title, wide) callback |id: int| {
+        p = find_pane(shell(), id)
+        return if p == null { "" } else { call(says, p) as string }
+    }
 }
 
 const PROCS_HIGH: int = 110
 
-build_procs(w: *Watch) {
+processes(w: @keep *Watch) {
+    let about: Widget = NO_WIDGET
+    let kill: Widget = NO_WIDGET
     hstack(w.page as int, 8) {
         heading("Processes")
         spacer()
-        w.proc_about = faintly("")
-        w.kill = press("Kill") callback {
+        about = faintly("")
+        kill = press("Kill") callback {
             p = find_proc(w.proc)
             if p != null { proc_kill(p) }
             refresh(w)
         }
     }
-    t = table(w.page as int, false)
-    w.procs = t as ptr
-    ui.style_height(table_canvas(t), PROCS_HIGH)
-    say_table(t, "Processes")
-    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
-        p = find_proc(id)
-        if p != null { write_cell(x, y, cw, h, proc_cell(p, k), "text") }
+    l = listing(w.page as int, "Processes", PROCS_HIGH) {
+        proc_col("Id", 0.08) callback |p: *Proc| { return "${p.id}" }
+        proc_col("Name", 0.46) callback |p: *Proc| { return p.name }
+        proc_col("State", 0.17) callback |p: *Proc| { return proc_state(p) }
+        proc_col("Steps", 0.15) callback |p: *Proc| { return steps_text(proc_steps(p)) }
+        proc_col("Running", 0.14) callback |p: *Proc| { return span_text((os.now_monotonic_ms() - p.began) / 1000) }
+        picked() callback |id: int| {
+            w.proc = id
+            refresh(w)
+        }
+        filled() callback |l: *Listing| {
+            rows = make([]Row, 0)
+            for p in procs() { rows.push(a_row((p as *Proc).id)) }
+            label_set(about, if rows.len == 0 {
+                "none · (spawn \"x\" (lambda () (let l () (l)))) at a REPL is one" } else {
+                "${rows.len} running · a click chooses one" })
+            turn_off(kill, find_proc(w.proc) == null)
+            list_rows(l, rows, w.proc)
+        }
     }
-    on_row(t) callback |id: int| {
-        w.proc = id
-        fill_procs(w)
-    }
-    on_fit(t) callback { fill_procs(w) }
+    while_shown(w) callback { refill(l as *Listing) }
 }
-
-proc_cell(p: *Proc, key: string) -> string {
-    return match key {
-        "id" -> "${p.id}"
-        "name" -> p.name
-        "state" -> proc_state(p)
-        "steps" -> steps_text(proc_steps(p))
-        _ -> span_text((os.now_monotonic_ms() - p.began) / 1000)
+proc_col(_ctx: ptr, title: string, wide: float, says: @keep fn) {
+    col(_ctx, title, wide) callback |id: int| {
+        p = find_proc(id)
+        return if p == null { "" } else { call(says, p) as string }
     }
 }
 
@@ -323,85 +309,56 @@ steps_text(n: long) -> string {
         "${fixed(n as float / 1000000.0, 1)} M" }
 }
 
-fill_procs(w: *Watch) {
-    if w.procs == null { return }
-    t = w.procs as *Table
-    rows = make([]Row, 0)
-    for p in procs() { rows.push(sch_table.row((p as *Proc).id, 0, false, false)) }
-    label_set(w.proc_about, if rows.len == 0 {
-        "none · (spawn \"x\" (lambda () (let l () (l)))) at a REPL is one" } else {
-        "${rows.len} running · a click chooses one" })
-    turn_off(w.kill, find_proc(w.proc) == null)
-    show_rows(t, columns_of(t, strings(["id", "name", "state", "steps", "age"]),
-                            strings(["Id", "Name", "State", "Steps", "Running"]),
-                            floats([0.08, 0.46, 0.17, 0.15, 0.14])), rows, w.proc, "", "")
-}
-
-window_cell(p: *Pane, key: string) -> string {
-    x, y, pw, ph = pane_box(p)
-    return match key {
-        "id" -> "${pane_id(p)}"
-        "title" -> pane_title(p)
-        "app" -> pane_app(p)
-        "state" -> pane_state(p)
-        "size" -> "${pw} × ${ph}"
-        _ -> "${x}, ${y}"
-    }
-}
-
-fill_windows(w: *Watch) {
-    if w.table == null { return }
-    t = w.table as *Table
-    d = shell()
-    rows = make([]Row, 0)
-    for q in panes(d) { rows.push(sch_table.row(pane_id(q as *Pane), 0, false, false)) }
-    label_set(w.about, "${rows.len} open · a click focuses one")
-    show_rows(t, columns_of(t, strings(["id", "title", "app", "state", "size", "position"]),
-                            strings(["Id", "Title", "App", "State", "Size", "Position"]),
-                            floats([0.08, 0.32, 0.17, 0.15, 0.14, 0.14])),
-              rows, d.desk.focus, "", "")
-}
-
 // ---- Ticks
 
-build_ticks(w: *Watch) {
-    group(w, "Ticks", "a bar a tick, flagged if it came late; a click pauses there")
-    w.chart = ui.canvas_create(w.page as int, 600, 120)
-    ui.style_height(ui.canvas_widget(w.chart), 120)
-    ui.a11y_label(ui.canvas_widget(w.chart), "Ticks")
-    sch_ears.canvas_on_resize(w.chart) callback |cw: float, ch: float| {
-        w.chart_w = cw
-        w.chart_h = ch
-        draw_ticks(w)
-    }
-    sch_ears.canvas_on_click(w.chart) callback |x: float, _y: float| {
+ticks(w: @keep *Watch) {
+    _a = group(w, "Ticks", "a bar a tick, flagged if it came late; a click pauses there")
+    w.ticks = box(w.page as int, "Ticks", 120) callback |cw: float, ch: float| { draw_ticks(w, cw, ch) }
+    pressed(w.ticks) callback |x: float, _y: float| {
         w.held = if w.held >= 0 { -1 } else { tick_under(w, x) }
-        draw_ticks(w)
+        box_paint(w.ticks)
     }
-    group(w, "Consumers", "a second's average over the last ${SECONDS} s")
-    t = page_table(w, true, "Consumers")
-    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
-        consumer_cell(w, x, y, cw, h, id, k)
-    }
-    on_row(t) callback |id: int| {
-        w.selected = if w.selected == id { 0 } else { id }
-        refresh(w)
-    }
-    on_twist(t) callback |id: int| {
-        toggle_open(w, subject_of(id))
-        fill_consumers(w)
-    }
-    on_fit(t) callback { fill_consumers(w) }
-    group(w, "Memory", "the process's, a sample a second")
-    w.lines = ui.canvas_create(w.page as int, 600, 70)
-    ui.style_height(ui.canvas_widget(w.lines), 70)
-    ui.a11y_label(ui.canvas_widget(w.lines), "Memory")
-    sch_ears.canvas_on_resize(w.lines) callback |cw: float, ch: float| {
-        w.lines_w = cw
-        w.lines_h = ch
-        draw_memory(w)
-    }
+    while_shown(w) callback { box_paint(w.ticks) }
 }
+
+consumed(w: @keep *Watch) {
+    _a = group(w, "Consumers", "a second's average over the last ${SECONDS} s")
+    l = listing(w.page as int, "Consumers", 0) {
+        drawn_col("Consumer", 0.34) callback |id: int, x: float, y: float, cw: float, h: float| {
+            consumer_name(id, x, y, cw, h)
+        }
+        col("ms/s", 0.12) callback |id: int| { return ms_label(spent(id).rate) }
+        col("avg", 0.12) callback |id: int| { return ms_label(spent(id).average) }
+        col("max", 0.12) callback |id: int| { return ms_label(spent(id).longest) }
+        col("calls/s", 0.12) callback |id: int| {
+            n = spent(id).calls
+            return if n < 99.95 { fixed(n, 1) } else { "${round_even(n) as int}" }
+        }
+        drawn_col("last minute", 0.18) callback |id: int, x: float, y: float, cw: float, h: float| {
+            draw_sparkline(x + 4.0, y + 4.0, cw - 12.0, h - 8.0, id == w.selected,
+                           minute_spent(profile_here(), subject_of(id), phase_of(id)))
+        }
+        picked() callback |id: int| {
+            w.selected = if w.selected == id { 0 } else { id }
+            refresh(w)
+        }
+        unfolded() callback |id: int| {
+            toggle_open(w, subject_of(id))
+            refresh(w)
+        }
+        filled() callback |l: *Listing| { list_rows(l, consumer_rows(w), w.selected) }
+    }
+    while_shown(w) callback { refill(l as *Listing) }
+}
+
+memory(w: @keep *Watch) {
+    _a = group(w, "Memory", "the process's, a sample a second")
+    b = box(w.page as int, "Memory", 70) callback |cw: float, ch: float| { draw_memory(cw, ch) }
+    while_shown(w) callback { box_paint(b) }
+}
+
+// What a row of the consumers' spent, of late.
+spent(id: int) -> Consumer { return measured(profile_here(), subject_of(id), phase_of(id), SECONDS) }
 
 // A row is a subject and one of its phases, or -1 for them all. A process is a
 // subject less than 0: they take the odd numbers.
@@ -458,9 +415,8 @@ bars_shown(w: *Watch, cw: float, ch: float) -> (int, long) {
 }
 
 tick_under(w: *Watch, x: float) -> long {
-    cw = w.chart_w
-    ch = w.chart_h
-    high = ch - legend_height()
+    cw = w.ticks.w
+    high = w.ticks.h - legend_height()
     n, last = bars_shown(w, cw, high)
     plot, _b = bars_areas(0.0, 0.0, cw, high, 1, rules_here())
     for (i = 0; i < n; i++) {
@@ -470,10 +426,7 @@ tick_under(w: *Watch, x: float) -> long {
     return -1
 }
 
-draw_ticks(w: *Watch) {
-    if w.chart == 0 || w.shows != "Ticks" { return }
-    cw = w.chart_w
-    ch = w.chart_h
+draw_ticks(w: *Watch, cw: float, ch: float) {
     if cw < 40.0 { return }
     pr = profile_here()
     high = ch - legend_height()
@@ -485,7 +438,6 @@ draw_ticks(w: *Watch) {
         bars.push(Bar { parts: make([]Part, 0), share: -1.0, marked: false, flagged: false })
     }
     for (i = 0; i < n; i++) { bars.push(bar_of(w, pr, last - (n - 1 - i))) }
-    _p = painting(w.chart)
     draw_bars(0.0, 0.0, cw, high, bars, period_of(screen_hz()) as float / 500.0, rules_here())
     colors = make([]string, 0)
     labels = make([]string, 0)
@@ -500,8 +452,7 @@ draw_ticks(w: *Watch) {
         labels.push(subject_name(subject_of(w.selected)))
     }
     draw_legend(0.0, high + 4.0, cw, legend_height() - 4.0, colors, labels)
-    ui.canvas_redraw(w.chart)
-    if w.held >= 0 { ui.a11y_description(ui.canvas_widget(w.chart), late_text(pr, w.held)) }
+    if w.held >= 0 { ui.a11y_description(box_widget(w.ticks), late_text(pr, w.held)) }
 }
 
 bar_of(w: *Watch, pr: *Profile, seq: long) -> Bar {
@@ -519,94 +470,74 @@ bar_of(w: *Watch, pr: *Profile, seq: long) -> Bar {
                  flagged: is_late(pr, seq, period_of(screen_hz())) }
 }
 
-fill_consumers(w: *Watch) {
-    if w.table == null || w.shows != "Ticks" { return }
-    t = w.table as *Table
+consumer_rows(w: *Watch) -> Row[] {
     pr = profile_here()
     rows = make([]Row, 0)
     for c in consumers(pr, SECONDS) {
         ps = parts_of(pr, c.subject, SECONDS)
-        opened = is_open(w, c.subject)
-        rows.push(sch_table.row(row_of(c.subject, -1), 0, ps.len > 1, opened))
-        if opened && ps.len > 1 {
-            for q in ps { rows.push(sch_table.row(row_of(c.subject, q.phase), 1, false, false)) }
+        opened_ = is_open(w, c.subject)
+        rows.push(tree_row(row_of(c.subject, -1), 0, ps.len > 1, opened_))
+        if opened_ && ps.len > 1 {
+            for q in ps { rows.push(tree_row(row_of(c.subject, q.phase), 1, false, false)) }
         }
     }
-    show_rows(t, columns_of(t, strings(["name", "rate", "avg", "max", "calls", "spark"]),
-                            strings(["Consumer", "ms/s", "avg", "max", "calls/s", "last minute"]),
-                            floats([0.34, 0.12, 0.12, 0.12, 0.12, 0.18])),
-              rows, w.selected, "", "")
+    return rows
 }
 
-consumer_cell(w: *Watch, x: float, y: float, cw: float, h: float, id: int, key: string) {
-    pr = profile_here()
+// A subject's name, faint if it is gone, or that of one of its phases.
+consumer_name(id: int, x: float, y: float, cw: float, h: float) {
     subject = subject_of(id)
     phase = phase_of(id)
-    if key == "name" {
-        if phase >= 0 {
-            write_cell(x, y, cw, h, PHASE_NAMES[phase], "text-dim")
-        } else {
-            gone = if subject < 0 { find_proc(-subject) == null } else {
-                subject != 0 && find_pane(shell(), subject) == null }
-            write_cell(x, y, cw, h, subject_name(subject), if gone { "text-dim" } else { "text" })
-        }
+    if phase >= 0 {
+        write_cell(x, y, cw, h, PHASE_NAMES[phase], "text-dim")
         return
     }
-    if key == "spark" {
-        draw_sparkline(x + 4.0, y + 4.0, cw - 12.0, h - 8.0, id == w.selected,
-                       minute_spent(pr, subject, phase))
-        return
-    }
-    c = measured(pr, subject, phase, SECONDS)
-    write_cell(x, y, cw, h, match key {
-        "rate" -> ms_label(c.rate)
-        "avg" -> ms_label(c.average)
-        "max" -> ms_label(c.longest)
-        _ -> if c.calls < 99.95 { fixed(c.calls, 1) } else { "${round_even(c.calls) as int}" }
-    }, "text")
+    gone = if subject < 0 { find_proc(-subject) == null } else {
+        subject != 0 && find_pane(shell(), subject) == null }
+    write_cell(x, y, cw, h, subject_name(subject), if gone { "text-dim" } else { "text" })
 }
 
-draw_memory(w: *Watch) {
-    if w.lines == 0 || w.shows != "Ticks" { return }
-    cw = w.lines_w
-    ch = w.lines_h
+draw_memory(cw: float, ch: float) {
     if cw < 40.0 { return }
     high = ch - legend_height()
     kept = memory_kept(profile_here())
     now = if kept.len > 0 { " ${fixed(kept[kept.len - 1], 1)} MB" } else { "" }
     series = make([]Series, 0)
     series.push(Series { color: "chart-8", values: kept })
-    _p = painting(w.lines)
     draw_lines(0.0, 0.0, cw, high, series)
     draw_legend(0.0, high + 4.0, cw, legend_height() - 4.0, strings(["chart-8"]),
                 strings(["process${now}"]))
-    ui.canvas_redraw(w.lines)
 }
 
 // ---- Flags
 
 const MOST_FLAGS: int = 200
 
-build_flags(w: *Watch) {
-    group(w, "Flags", "")
-    t = page_table(w, false, "Flags")
-    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
-        if id - 1 < w.late.len { write_cell(x, y, cw, h, flag_cell(w.late[id - 1], k), "text") }
+flags(w: @keep *Watch) {
+    about = group(w, "Flags", "")
+    l = listing(w.page as int, "Flags", 0) {
+        flag_col(w, "When", 0.13) callback |pr: *Profile, seq: long| {
+            return "${fixed((os.now_monotonic_ns() - tick_at(pr, seq)) as float / 1000000000.0, 1)} s ago"
+        }
+        flag_col(w, "Took", 0.11) callback |pr: *Profile, seq: long| { return ns_label(tick_ns(pr, seq)) }
+        flag_col(w, "Why", 0.48) callback |pr: *Profile, seq: long| { return why_text(pr, seq) }
+        flag_col(w, "Ticks about it, ms", 0.28) callback |pr: *Profile, seq: long| { return ticks_about(pr, seq) }
+        filled() callback |l: *Listing| {
+            w.late = late_ticks(profile_here(), period_of(screen_hz()), MOST_FLAGS)
+            n = w.late.len
+            label_set(about, if n == 0 { "no tick has come late in the last minute" } else { "${n} late in the last minute" })
+            list_rows(l, numbered(n), 0)
+        }
     }
-    on_fit(t) callback { fill_flags(w) }
+    while_shown(w) callback { refill(l as *Listing) }
 }
-
-fill_flags(w: *Watch) {
-    if w.shows != "Flags" || w.table == null { return }
-    t = w.table as *Table
-    w.late = late_ticks(profile_here(), period_of(screen_hz()), MOST_FLAGS)
-    rows = make([]Row, 0)
-    for (i = 0; i < w.late.len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
-    label_set(w.about, if rows.len == 0 { "no tick has come late in the last minute" }
-                         else { "${rows.len} late in the last minute" })
-    show_rows(t, columns_of(t, strings(["when", "took", "why", "ticks"]),
-                            strings(["When", "Took", "Why", "Ticks about it, ms"]),
-                            floats([0.13, 0.11, 0.48, 0.28])), rows, 0, "", "")
+// (a tick is forgotten in a minute)
+flag_col(_ctx: ptr, w: @keep *Watch, title: string, wide: float, says: @keep fn) {
+    col(_ctx, title, wide) callback |id: int| {
+        pr = profile_here()
+        seq = if id <= w.late.len { w.late[id - 1] } else { -1 }
+        return if seq < oldest(pr) || seq > newest(pr) { "" } else { call(says, pr, seq) as string }
+    }
 }
 
 // ---- Stalls: what held the toolkit's thread, from its own journal
@@ -614,46 +545,22 @@ fill_flags(w: *Watch) {
 // A tick that came late says who of ours took long. This says what the
 // toolkit knows: its own work is named so, how long and not what.
 
-build_stalls(w: *Watch) {
-    group(w, "Stalls", "")
-    t = page_table(w, false, "What held the thread")
-    on_cell(t) callback |x: float, y: float, cw: float, h: float, id: int, k: string| {
-        if id - 1 < w.stalls.len { write_cell(x, y, cw, h, stall_cell(w.stalls[id - 1], k), "text") }
+stalls(w: @keep *Watch) {
+    about = group(w, "Stalls", "")
+    l = listing(w.page as int, "What held the thread", 0) {
+        col("At", 0.16) callback |id: int| { return "${fixed(w.stalls[id - 1].at_ms / 1000.0, 1)} s in" }
+        col("Took", 0.14) callback |id: int| { return "${fixed(w.stalls[id - 1].ms, 1)} ms" }
+        col("What held the thread", 0.70) callback |id: int| { return stall_says(w.stalls[id - 1]) }
+        filled() callback |l: *Listing| {
+            w.stalls = stalls_of(ui.stalls_json(WATCHED_MS))
+            n = w.stalls.len
+            label_set(about, if ui.stall_watching() == 0 { "the toolkit isn't watching for them" }
+                             else if n == 0 { "nothing has held the toolkit's thread for ${WATCHED_MS} ms" }
+                             else { "the last ${n} that held it for ${WATCHED_MS} ms or more" })
+            list_rows(l, numbered(n), 0)
+        }
     }
-    on_fit(t) callback { fill_stalls(w) }
-}
-
-fill_stalls(w: *Watch) {
-    if w.shows != "Stalls" || w.table == null { return }
-    t = w.table as *Table
-    w.stalls = stalls_of(ui.stalls_json(WATCHED_MS))
-    rows = make([]Row, 0)
-    for (i = 0; i < w.stalls.len; i++) { rows.push(sch_table.row(i + 1, 0, false, false)) }
-    label_set(w.about, if ui.stall_watching() == 0 { "the toolkit isn't watching for them" }
-                         else if rows.len == 0 { "nothing has held the toolkit's thread for ${WATCHED_MS} ms" }
-                         else { "the last ${rows.len} that held it for ${WATCHED_MS} ms or more" })
-    show_rows(t, columns_of(t, strings(["at", "took", "what"]),
-                            strings(["At", "Took", "What held the thread"]),
-                            floats([0.16, 0.14, 0.70])), rows, 0, "", "")
-}
-
-stall_cell(s: Stall, key: string) -> string {
-    return match key {
-        "at" -> "${fixed(s.at_ms / 1000.0, 1)} s in"
-        "took" -> "${fixed(s.ms, 1)} ms"
-        _ -> stall_says(s)
-    }
-}
-
-flag_cell(seq: long, key: string) -> string {
-    pr = profile_here()
-    if seq < oldest(pr) || seq > newest(pr) { return "" }
-    return match key {
-        "when" -> "${fixed((os.now_monotonic_ns() - tick_at(pr, seq)) as float / 1000000000.0, 1)} s ago"
-        "took" -> ns_label(tick_ns(pr, seq))
-        "why" -> why_text(pr, seq)
-        _ -> ticks_about(pr, seq)
-    }
+    while_shown(w) callback { refill(l as *Listing) }
 }
 
 why_text(pr: *Profile, seq: long) -> string {
@@ -678,15 +585,22 @@ ticks_about(pr: *Profile, seq: long) -> string {
 
 // ---- Platform
 
-build_platform(w: *Watch) {
-    facts_of(w, "System", strings(["OS", "Kernel", "CPU"]))
-    facts_of(w, "Window", strings(["Toolkit", "Frames", "Session", "Desktop"]))
+platform(w: @keep *Watch) {
+    facts(w, "System") {
+        fact("OS") callback { return os.platform() }
+        fact("Kernel") callback { return known(first_line("/proc/sys/kernel/osrelease")) }
+        fact("CPU") callback { return "${os.cpu_count()} threads" }
+    }
+    facts(w, "Window") {
+        fact("Toolkit") callback { return "aether-ui, ${ui.backend_name()}" }
+        fact("Frames") callback { return "by ${ui.frame_source()}" }
+        fact("Session") callback { return known(asked("XDG_SESSION_TYPE")) }
+        fact("Desktop") callback { return known(asked("XDG_CURRENT_DESKTOP")) }
+    }
     hstack(w.page as int, 8) {
         press("Copy as a row") callback {
             says_ = "|"
-            for n in ["OS", "Kernel", "CPU", "Toolkit", "Frames", "Session", "Desktop"] {
-                says_ = "${says_} ${fact(w, n)} |"
-            }
+            for one in w.facts { says_ = "${says_} ${call(one.says) as string} |" }
             ui.clipboard_write(says_)
             note(shell(), "This run is on the clipboard", "accent")
         }
