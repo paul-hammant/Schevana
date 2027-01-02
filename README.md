@@ -13,9 +13,9 @@ compared line by line.
 **What was lost:** Schevana can be rewritten while it runs, any part of it, from
 its own REPL, and has no build step. This is built ahead: its REPL, a smaller Scheme
 called [Schaeme](lib/schaeme/README.md), scripts the desktop but can't redefine it,
-and a change to the desktop takes a minute and a half to build, or 45 seconds by
-`./build.sh --quick`. (That is the price
-of leaving Chez, and not of being native, which an app in Chez can be too.)
+and a change to the desktop takes a minute and a quarter to build, or 22 seconds by
+`./build.sh --quick`. (That is the price of leaving Chez, and not of being native,
+which an app in Chez can be too.)
 
 **What was gained:** one program, on GTK or a Mac's own toolkit, with no Chez or SDL
 to install. With a Clock and a REPL open it takes 190 MB where Schevana takes 315,
@@ -160,12 +160,12 @@ build/schevana
 
 It needs:
 
-- [Aether](https://github.com/aether-lang-dev/aether) 0.1061.0 or later, with
+- [Aether](https://github.com/aether-lang-dev/aether) 0.1062.0 or later, with
   its `ae` on the path.
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - On Linux GTK 4, as
-  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/243b42a08bd7e253fd2b0b68d1bfa99e9c02da96/README.md)
+  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/0a8574ca30aa4d70d40d844e942115de16ddb9f3/README.md)
   says. On a Mac there is nothing more to have than what Aether wants: it has been
   run there by hand, and the checks only on Linux. Windows hasn't been tried.
 
