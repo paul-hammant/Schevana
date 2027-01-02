@@ -1,0 +1,45 @@
+// sch_box: a drawing among widgets, as wide as its place and so many points
+// high, or, for 0, as high as its place:
+//
+//   b = box("Memory", 70) callback |w: float, h: float| { draw_lines(...) }
+//   pressed(b) callback |x: float, y: float| { ... }
+//   box_paint(b)            // again, as things are now
+//
+// The label is what a screen reader has for it.
+
+exports (Box, box, pressed, box_paint, box_widget)
+
+import std.heap
+import ui
+import sch_draw (painting)
+import sch_ears
+
+struct Box { cid: int, w: float, h: float, draw: fn }
+
+box(_ctx: ptr, label: string, high: int, draw: @keep fn) -> *Box {
+    b = heap.new(Box)
+    b.draw = draw
+    b.cid = ui.canvas_create(_ctx, 200, if high > 0 { high } else { 200 })
+    if high > 0 { ui.style_height(box_widget(b), high) } else { ui.style_weight(box_widget(b), 1) }
+    ui.a11y_label(box_widget(b), label)
+    sch_ears.canvas_on_resize(b.cid) callback |w: float, h: float| {
+        b.w = w
+        b.h = h
+        box_paint(b)
+    }
+    return b
+}
+
+pressed(b: *Box, does: @keep fn) {
+    sch_ears.canvas_on_click(b.cid) callback |x: float, y: float| { call(does, x, y) }
+}
+
+// (nothing is drawn before it has its place)
+box_paint(b: *Box) {
+    if b == null || b.w <= 0.0 { return }
+    _c = painting(b.cid)
+    call(b.draw, b.w, b.h)
+    ui.canvas_redraw(b.cid)
+}
+
+box_widget(b: *Box) -> ui.Widget { return ui.canvas_widget(b.cid) }

@@ -1,0 +1,35 @@
+// sch_tabs: an app's tabs, each a title and what fills it:
+//
+//   ts = tabs() {
+//       tab("Style") callback { styles(v) }
+//       tab("Fonts") callback { fonts(v) }
+//   }
+//   fill_tab(ts, 1)
+//
+// It knows no window: what shows the titles, and which is chosen, is the app's.
+
+exports (Tabs, tabs, tab, tab_titles, fill_tab)
+
+import std.heap
+
+struct Tab { title: string, fill: fn }
+struct Tabs { all: Tab[] }
+
+tabs() -> ptr {
+    ts = heap.new(Tabs)
+    ts.all = make([]Tab, 0)
+    return ts as ptr
+}
+
+tab(_ctx: ptr, title: string, fill: @keep fn) {
+    ts = _ctx as *Tabs
+    ts.all.push(Tab { title: title, fill: fill })
+}
+
+tab_titles(ts: *Tabs) -> string[] {
+    out = make([]string, 0)
+    for t in ts.all { out.push(t.title) }
+    return out
+}
+
+fill_tab(ts: *Tabs, i: int) { call(ts.all[i].fill) }

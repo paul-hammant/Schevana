@@ -1,0 +1,45 @@
+// spec_listing: how wide a listing's columns are, and an app's tabs.
+import std.spec
+import sch_listing (widths)
+import sch_tabs (*)
+
+says(ws: float[]) -> string {
+    out = ""
+    for w in ws { out = "${out}${w as int} " }
+    return out
+}
+of(a: float, b: float, c: float) -> float[] {
+    out = make([]float, 0)
+    for one in [a, b, c] { out.push(one) }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a listing's columns") {
+        spec.it("are shares of it, or so many points") callback {
+            spec.assert_str_eq(says(widths(of(0.5, 0.25, 70.0), 400.0)), "200 100 70 ", "two shares and points")
+        }
+        spec.it("leave one the rest, for the table to give it") callback {
+            spec.assert_str_eq(says(widths(of(0.0, 70.0, 100.0), 400.0)), "0 70 100 ", "230, less a scroll bar")
+        }
+        spec.it("leave it wide enough to read, in a table too narrow for all") callback {
+            spec.assert_str_eq(says(widths(of(0.0, 170.0, 160.0), 340.0)), "90 170 160 ", "and the last is cut")
+        }
+    }
+    spec.describe(fw, "an app's tabs") {
+        spec.it("have their titles in order, and each fills its own") callback {
+            filled = ints_of()
+            ts = tabs() {
+                tab("One") callback { filled[0] = 1 }
+                tab("Two") callback { filled[0] = 2 }
+            }
+            spec.assert_eq(tab_titles(ts).len, 2, "two")
+            spec.assert_str_eq(tab_titles(ts)[1], "Two", "the second")
+            fill_tab(ts, 1)
+            spec.assert_eq(filled[0], 2, "the second's")
+        }
+    }
+    return spec.run_summary(fw)
+}
+ints_of() -> int[] { return make([]int, 1) }

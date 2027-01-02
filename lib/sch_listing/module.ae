@@ -1,0 +1,159 @@
+// sch_listing: a table (sch_table) said by its columns, a line each: the title,
+// how wide, and what it says of a row, by the row's number.
+//
+//   l = listing("Windows", 0) {
+//       col("Id", 0.08) callback |id: int| { return "${id}" }
+//       col("Title", 0.0) callback |id: int| { return title_of(id) }
+//       picked() callback |id: int| { focus(id) }
+//       filled() callback |l: *Listing| { list_rows(l, numbered(5), 0) }
+//   }
+//   refill(l)               // again, as things are now
+//
+// A width up to 1 is that share of the table, one over it is in points, and the
+// column with 0 takes what the others leave, and LEAST at the least. A listing is so many points high,
+// or, for 0, as high as its place.
+
+exports (Listing, listing, col, faint_col, drawn_col, only_if, picked, opened, unfolded, as_tree, filled,
+         list_rows, refill, numbered, a_row, tree_row, write_cell, listing_table, widths)
+
+import std.heap
+import ui
+import sch_core (*)
+import sch_draw (*)
+import sch_table (Table, Column, Row, table, column, on_cell, on_row, on_open, on_twist, on_fit, show_rows,
+                  table_canvas, say_table)
+import sch_tables (cell_inset)
+
+struct Col {
+    title: string
+    wide: float
+    color: string       // of its text, or "" for one that draws itself
+    does: fn
+    test: fn            // whether it is there, if it isn't always
+    tests: bool
+}
+struct Listing {
+    table: *Table
+    cols: Col[]
+    fill: fn
+    fills: bool
+}
+
+listing(_ctx: ptr, label: string, high: int) -> ptr {
+    l = heap.new(Listing)
+    l.cols = make([]Col, 0)
+    t = table(_ctx, false)
+    l.table = t
+    if high > 0 { ui.style_height(table_canvas(t), high) } else { ui.style_weight(table_canvas(t), 1) }
+    say_table(t, label)
+    on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, key: string| {
+        for i in 0..l.cols.len {
+            if key != "${i}" { continue }
+            c = l.cols[i]
+            if c.color == "" { call(c.does, id, x, y, w, h) } else {
+                write_cell(x, y, w, h, call(c.does, id) as string, c.color)
+            }
+        }
+    }
+    on_fit(t) callback { refill(l) }
+    return l as ptr
+}
+
+// ---- its columns
+
+add(l: *Listing, title: string, wide: float, color: string, does: @keep fn) {
+    l.cols.push(Col { title: title, wide: wide, color: color, does: does, test: || { }, tests: false })
+}
+col(_ctx: ptr, title: string, wide: float, says: @keep fn) { add(_ctx as *Listing, title, wide, "text", says) }
+faint_col(_ctx: ptr, title: string, wide: float, says: @keep fn) { add(_ctx as *Listing, title, wide, "text-dim", says) }
+// One that draws a row's cell: callback |id: int, x: float, y: float, w: float, h: float| { ... }
+drawn_col(_ctx: ptr, title: string, wide: float, draws: @keep fn) { add(_ctx as *Listing, title, wide, "", draws) }
+
+// The column above is there only while this is so.
+only_if(_ctx: ptr, test: @keep fn) {
+    l = _ctx as *Listing
+    l.cols[l.cols.len - 1].test = test
+    l.cols[l.cols.len - 1].tests = true
+}
+
+// ---- what is done to a row
+
+picked(_ctx: ptr, does: @keep fn) { on_row((_ctx as *Listing).table, does) }
+opened(_ctx: ptr, does: @keep fn) { on_open((_ctx as *Listing).table, does) }
+// Its rows are a tree's, and one that has any under it is opened or closed.
+unfolded(_ctx: ptr, does: @keep fn) {
+    as_tree(_ctx)
+    on_twist((_ctx as *Listing).table, does)
+}
+as_tree(_ctx: ptr) {
+    l = _ctx as *Listing
+    l.table.is_tree = true
+}
+
+// ---- its rows
+
+// Who gives it its rows, by list_rows: when its size changes, and for refill.
+filled(_ctx: ptr, fill: @keep fn) {
+    l = _ctx as *Listing
+    l.fill = fill
+    l.fills = true
+}
+refill(l: *Listing) { if l != null && l.fills { call(l.fill, l) } }
+
+const LEAST: float = 90.0
+
+// How wide the columns are in a table w wide, as they are said. The one that
+// takes the rest stays 0, for the table to see to, while there is enough.
+widths(wides_: float[], w: float) -> float[] {
+    out = make([]float, 0)
+    sum = 0.0
+    for one in wides_ {
+        out.push(if one <= 1.0 { round_even(one * w) } else { one })
+        sum = sum + out[out.len - 1]
+    }
+    for i in 0..out.len { if out[i] == 0.0 && w - sum < LEAST { out[i] = LEAST } }
+    return out
+}
+wides(l: *Listing) -> float[] {
+    out = make([]float, 0)
+    for c in l.cols { if is_there(c) { out.push(c.wide) } }
+    return out
+}
+
+is_there(c: Col) -> bool {
+    if !c.tests { return true }
+    let so: bool = call(c.test)
+    return so
+}
+
+list_rows(l: *Listing, rows: Row[], selected: int) {
+    columns = make([]Column, 0)
+    ws = widths(wides(l), l.table.w)
+    at = 0
+    for i in 0..l.cols.len {
+        if !is_there(l.cols[i]) { continue }
+        columns.push(column("${i}", l.cols[i].title, ws[at]))
+        at = at + 1
+    }
+    show_rows(l.table, columns, rows, selected, "", "")
+}
+
+a_row(id: int) -> Row { return tree_row(id, 0, false, false) }
+tree_row(id: int, depth: int, kids: bool, open: bool) -> Row {
+    return Row { id: id, depth: depth, kids: kids, open: open }
+}
+
+// n rows, by the numbers 1 to n.
+numbered(n: int) -> Row[] {
+    out = make([]Row, 0)
+    for i in 0..n { out.push(a_row(i + 1)) }
+    return out
+}
+
+listing_table(l: *Listing) -> *Table { return l.table }
+
+write_cell(x: float, y: float, w: float, h: float, s: string, color: string) {
+    f = font("ui")
+    in_ = cell_inset()
+    _e = draw_text(x + in_, y + (h - font_line_height(f)) / 2.0, text_fit(s, w - 2.0 * in_, f), ink(color), f)
+}
