@@ -131,6 +131,23 @@ open(p: *Pane) {
 }
 ```
 
+The other apps are said the same way: their pictures, and their keys, tabs and tables.
+This is all that Prism Relay draws over the glass, from the back to the front:
+
+**`prism_relay/app_prism_relay.ae`**
+
+```aether
+    over = parts() {
+        ground_here(g)
+        chamber_dots(g)
+        chamber_title(g)
+        score(g)
+        glass_here(g)
+        banner(g)
+        what_to_do(g)
+    }
+```
+
 ## Running it
 
 ```bash
