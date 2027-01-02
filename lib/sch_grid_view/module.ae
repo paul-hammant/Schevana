@@ -15,6 +15,7 @@ import sch_draw (*)
 import sch_frame (Region)
 import sch_grid (*)
 import sch_menu (*)
+import sch_said (grid_says)
 
 struct GridView {
     cid: int
@@ -53,6 +54,10 @@ open_grid(_ctx: ptr, items: Entry[], w: int, h: int, top: int, whole: int,
     }
     sch_ears.canvas_on_click(v.cid) callback |x: float, y: float| { press(v, at(v, x, y)) }
     sch_ears.canvas_on_scroll(v.cid) callback |_dx: float, dy: float| { turn(v, if dy > 0.0 { 1 } else { -1 }) }
+    sch_ears.canvas_says(v.cid) callback |all: ptr| {
+        grid_says(all, entries(v), laid(v, v.grid.page), 0.0 - v.top, v.grid.chosen, v.grid.page, v.grid.typed)
+    }
+    sch_ears.canvas_asked(v.cid) callback |id: string, _a: string, _v: string| { press(v, id) }
     grid_pointer("")
     paint(v)
     return v

@@ -20,7 +20,8 @@ import sch_ears
 import ui (Widget)
 import sch_core (*)
 import sch_draw (*)
-import sch_frame (theme)
+import sch_frame (theme, Region)
+import sch_said (CardSaid, lane_says, number_after)
 import sch_boards
 import sch_controls
 import sch_cards
@@ -93,6 +94,13 @@ task_board(_ctx: ptr, tasks: *Board) -> *TaskBoard {
         if bar_took(b, x, y, "right") { return }
         id = card_under(b, x, y)
         if id != 0 { call(b.menu, id, x, y) }
+    }
+    sch_ears.canvas_says(b.cid) callback |all: ptr| { for i in 0..b.scrolls.len { say_lane(b, i, all) } }
+    sch_ears.canvas_asked(b.cid) callback |id: string, action: string, _v: string| {
+        card = number_after(id, "card ")
+        if card < 0 { call(b.add, string.substring(id, 4, string.length(id))) } else if action == "press" {
+            call(b.choose, card)
+        } else { show_card(b, card) }
     }
     sch_ears.canvas_on_move(b.cid) callback |x: float, y: float| { move(b, x, y) }
     sch_ears.canvas_on_release(b.cid) callback |x: float, y: float| {
@@ -290,6 +298,33 @@ release(b: *TaskBoard, x: float, y: float) {
     if x >= 0.0 && x < b.w && y >= 0.0 && y < b.h {
         l = lane(b, lane_index(b, x), id)
         call(b.drop, id, l.status, before_of(l, slot_at(l, y)))
+    }
+    paint(b)
+}
+
+// ---- what it says
+
+// A column: its cards, by what is on them, and the + in its heading.
+say_lane(b: *TaskBoard, i: int, all: ptr) {
+    l = lane(b, i, 0)
+    now = sch_tasks.today()
+    w = l.w - l.room.left - l.room.right
+    cards = make([]CardSaid, 0)
+    for k in 0..l.ids.len {
+        t = sch_tasks.find_task(b.tasks, l.ids[k])
+        cards.push(CardSaid { id: t.id, words: sch_tasks.card_words(t, now), y: card_top(l, k), h: l.heights[k],
+                              chosen: t.id == b.selected })
+    }
+    ax, ay, aw, ah = add_box(l)
+    lane_says(all, l.status, sch_tasks.status_title(l.status), cards,
+              Region { kind: "", x: l.x, y: l.y + l.room.header, w: l.w, h: l.h - l.room.header },
+              l.x + l.room.left, w, Region { kind: "", x: ax, y: ay, w: aw, h: ah })
+}
+
+show_card(b: *TaskBoard, id: int) {
+    for i in 0..b.scrolls.len {
+        l = lane(b, i, 0)
+        for one in l.ids { if one == id { b.scrolls[i] = reveal(l, id) } }
     }
     paint(b)
 }

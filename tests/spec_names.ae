@@ -1,0 +1,124 @@
+// spec_names: the desktop worked by the names of what is drawn on it, as a
+// screen reader has them: no place on the screen is in here.
+import std.spec
+import std.json
+import std.string
+import uidriver
+import driving (*)
+
+// The canvas and the id of what is drawn whose name has these words in it, of
+// that role; 0 and "" for none.
+drawn_like(role: string, part: string) -> (int, string) {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    defer json.json_free(v)
+    for i in 0..json.json_array_size(v) {
+        cid = uidriver.field_int(json.json_array_get_raw(v, i), "canvas")
+        if cid <= 0 { continue }
+        all, bad = json.parse(uidriver.get_body("/canvas/${cid}/semantics"))
+        if bad != "" { continue }
+        defer json.json_free(all)
+        es = json.json_object_get_raw(all, "entries")
+        for k in 0..json.json_array_size(es) {
+            e = json.json_array_get_raw(es, k)
+            if uidriver.field_str(e, "role") == role && string.contains(uidriver.field_str(e, "name"), part) == 1 {
+                return cid, string.copy(uidriver.field_str(e, "id"))
+            }
+        }
+    }
+    return 0, ""
+}
+press_like(role: string, part: string) {
+    cid, id = drawn_like(role, part)
+    spec.assert_true(cid != 0, "a ${role} with ${part} in its name")
+    spec.assert_eq(uidriver.semantics_do(cid, id, "press", ""), 200, "${part} is pressed")
+    settle()
+}
+press_name(role: string, name: string) {
+    uidriver.press(role, name)
+    settle()
+}
+
+a11y(id: int) -> string { return uidriver.widget_str_field_by_id(id, "a11y_name") }
+
+// What is wrong with what any canvas says: nothing, it is to be.
+wrong() -> string {
+    v, _e = json.parse(uidriver.get_body("/widgets"))
+    defer json.json_free(v)
+    out = ""
+    for i in 0..json.json_array_size(v) {
+        cid = uidriver.field_int(json.json_array_get_raw(v, i), "canvas")
+        if cid <= 0 { continue }
+        says = uidriver.get_body("/canvas/${cid}/semantics")
+        if string.contains(says, "\"errors\":") == 1 && string.contains(says, "\"errors\":[]") == 0 { out = "${out}${cid}: ${says} " }
+    }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    uidriver.wait_server()
+    sleep(900)
+
+    spec.describe(fw, "the desktop, by the names of what is drawn") {
+        spec.it("has a window's buttons") callback {
+            press_name("button", "Maximize Clock")
+            spec.assert_eq(f(pane("Clock"), "w"), 1200, "as wide as the desktop")
+            press_name("button", "Restore Clock")
+            spec.assert_true(f(pane("Clock"), "w") < 1200, "and as it was")
+        }
+        spec.it("has a button in the bar for each window") callback {
+            press_name("button", "Minimize Clock")
+            spec.assert_eq(uidriver.widget_bool_by_id(pane("Clock"), "visible"), 0, "away")
+            press_name("button", "Clock")
+            spec.assert_eq(uidriver.widget_bool_by_id(pane("Clock"), "visible"), 1, "and back")
+        }
+        spec.it("opens an app from the launcher, and its controls") callback {
+            press_name("button", "Apps")
+            press_name("menuitem", "Life")
+            spec.assert_true(pane("Life — Controls") != 0, "with its controls")
+            press_name("button", "Controls (H)")
+            spec.assert_eq(pane("Life — Controls"), 0, "which its strip closes")
+            press_name("button", "Close Life")
+        }
+        spec.it("brings a window forward from Monitor's table") callback {
+            press_name("button", "Apps")
+            press_name("menuitem", "Monitor")
+            spec.assert_str_eq(wrong(), "", "nothing is said wrongly")
+            press_like("row", "REPL — /")
+            n, _cid, _id = uidriver.found("button", "Close REPL — /")
+            spec.assert_eq(n, 1, "it is there once")
+            press_name("button", "Close Monitor")
+        }
+        spec.it("chooses a card, a day for it, and answers a question") callback {
+            press_name("button", "Apps")
+            press_name("menuitem", "Tasks")
+            sleep(500)
+            press_like("listitem", "Theme change takes 67 ms")
+            spec.assert_true(named_like("Board: TASK-16") != 0, "the card")
+            uidriver.focus_widget(named_like("Due: "))
+            press("space")
+            settle()
+            press_name("button", "Today")
+            spec.assert_true(named("Due: Today") != 0, "its day")
+            uidriver.focus_widget(named("Due: Today"))
+            press("space")
+            settle()
+            press_name("button", "Month after")
+            press_like("gridcell", " 15 ")
+            spec.assert_true(named_like("Due: ") != 0 && string.contains(a11y(named_like("Due: ")), " 15") == 1, "a day of the next month")
+            at_control("Delete", 0, 0)
+            spec.assert_str_eq(wrong(), "", "nothing is said wrongly")
+            press_name("button", "Cancel")
+            n, _c, _i = uidriver.found("button", "Cancel")
+            spec.assert_eq(n, 0, "the question is gone")
+            spec.assert_true(named_like("Board: TASK-16") != 0, "and the task isn't")
+        }
+        spec.it("does the same for the system's accessibility") callback {
+            _n, cid, id = uidriver.found("button", "Close Clock")
+            spec.assert_eq(uidriver.semantics_do_by_system(cid, id, "press", ""), 200, "it is heard")
+            settle()
+            spec.assert_eq(pane("Clock"), 0, "and done")
+        }
+    }
+    return spec.run_summary(fw)
+}

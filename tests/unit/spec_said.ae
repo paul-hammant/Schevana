@@ -1,0 +1,119 @@
+// spec_said: what is drawn, as it is said to whoever can't see it.
+import std.spec
+import std.string
+import ui.civildate
+import ui.semantics (*)
+import sch_frame (Region)
+import sch_bars (Shown)
+import sch_menu (Entry, entry, separator)
+import sch_said (*)
+
+box(kind: string, x: float, y: float, w: float, h: float) -> Region { return Region { kind: kind, x: x, y: y, w: w, h: h } }
+nothing() { }
+
+// Each thing said, as role:name, with its states after it; and what is wrong
+// with the list, which is to be nothing.
+words_of(l: *SemList) -> string {
+    out = ""
+    for i in 0..sem_list_all(l) {
+        _listed, _up, _id, role, name, about, _holds = sem_item_words(l, i)
+        out = "${out}${role}:${name}"
+        if about != "" { out = "${out} (${about})" }
+        for k in 0..5 {
+            if sem_item_state(l, i, k) == 1 { out = "${out} ${["focused", "disabled", "selected", "checked", "expanded"][k]}" }
+        }
+        out = "${out}; "
+    }
+    wrong = sem_list_errors(l)
+    return if wrong == "[]" { out } else { "${out} WRONG ${wrong}" }
+}
+does(l: *SemList, id: string, action: string) -> int {
+    status, _why = sem_list_act(l, id, action)
+    return status
+}
+
+entries() -> Entry[] {
+    out = make([]Entry, 0)
+    out.push(entry("Close\tCtrl+Shift+W", "", || { nothing() }))
+    out.push(separator())
+    off = entry("Undo", "", || { nothing() })
+    off.ready = false
+    out.push(off)
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "what is drawn") {
+        spec.it("is a frame's buttons, each with its window's name") callback {
+            l = sem_list_new()
+            areas = make([]Region, 0)
+            for k in ["title", "close", "minimize", "maximize"] { areas.push(box(k, 0.0, 0.0, 10.0, 10.0)) }
+            frame_says(sem_list_root(l), "Clock", areas, true)
+            spec.assert_str_eq(words_of(l), "button:Close Clock; button:Minimize Clock; button:Restore Clock; ", "and no title")
+            spec.assert_eq(does(l, "close", "press"), 200, "which may be pressed")
+        }
+        spec.it("is a bar's launcher, its windows, and what it tells") callback {
+            l = sem_list_new()
+            areas = make([]Region, 0)
+            for k in ["launcher", "#1", "#2"] { areas.push(box(k, 0.0, 0.0, 10.0, 10.0)) }
+            ws = make([]Shown, 0)
+            ws.push(Shown { name: "#1", title: "Clock", app: "", away: true })
+            ws.push(Shown { name: "#2", title: "REPL", app: "", away: false })
+            tells = make([]string, 0)
+            for t in ["60 MB", "", "9:05"] { tells.push(t) }
+            bar_says(sem_list_root(l), areas, ws, "#2", true, tells, 100.0, 20.0)
+            spec.assert_str_eq(words_of(l), "button:Apps expanded; button:Clock (minimized); button:REPL selected; text:60 MB, 9:05; ", "all of it")
+        }
+        spec.it("is a menu's entries, without their keys and the lines between") callback {
+            l = sem_list_new()
+            areas = make([]Region, 0)
+            for k in ["menu", "#0", "separator", "#2"] { areas.push(box(k, 0.0, 0.0, 10.0, 10.0)) }
+            menu_says(sem_list_root(l), entries(), areas, 5.0, 5.0, 0, false, "")
+            spec.assert_str_eq(words_of(l), "menuitem:Close focused; menuitem:Undo disabled; ", "two")
+            spec.assert_eq(does(l, "#2", "press"), 409, "one that can't be chosen isn't")
+        }
+        spec.it("is the rows of a table, and which of them show") callback {
+            l = sem_list_new()
+            lines = make([]Line, 0)
+            lines.push(line(7, "Clock, normal", 0, 20.0, true, false, false))
+            lines.push(line(9, "REPL", 1, 40.0, false, true, false))
+            lines.push(line(11, "Tasks", 2, 60.0, false, false, false))
+            rows_say(sem_list_root(l), "Windows", lines, 3, box("", 0.0, 20.0, 100.0, 40.0), 20.0)
+            spec.assert_str_eq(words_of(l), "scroll:Windows; table:Windows; row:Clock, normal selected; row:REPL; row:Tasks; ", "three")
+            spec.assert_eq(does(l, "row 9", "expand"), 200, "one with others under it opens")
+            spec.assert_eq(does(l, "row 7", "expand"), 409, "and no other")
+            spec.assert_eq(does(l, "row 11", "press"), 409, "one that is scrolled away isn't pressed")
+            spec.assert_eq(does(l, "row 11", "show"), 200, "but scrolled to")
+        }
+        spec.it("is a question and its buttons") callback {
+            l = sem_list_new()
+            at = make([]Region, 0)
+            for _i in 0..2 { at.push(box("", 0.0, 0.0, 10.0, 10.0)) }
+            labels = make([]string, 0)
+            for s in ["Cancel", "Delete"] { labels.push(s) }
+            dialog_says(sem_list_root(l), "Delete it?", "It goes.", at, labels, 1, box("", 0.0, 0.0, 99.0, 99.0))
+            spec.assert_str_eq(words_of(l), "heading:Delete it?; text:It goes.; button:Cancel; button:Delete focused; ", "in order")
+        }
+        spec.it("is a month's days by their whole dates") callback {
+            l = sem_list_new()
+            at = make([]Region, 0)
+            for _i in 0..4 { at.push(box("", 0.0, 0.0, 10.0, 10.0)) }
+            day = civildate.date_of(2026, 12, 24)
+            days = make([]int, 0)
+            days.push(day)
+            days.push(day + 1)
+            month_says(sem_list_root(l), "December 2026", days, day, day + 1, day, at, box("", 0.0, 20.0, 10.0, 10.0))
+            says = words_of(l)
+            spec.assert_true(string.contains(says, "gridcell:Thursday 24 December 2026 (today) focused; gridcell:Friday 25 December 2026 selected; ") == 1, says)
+        }
+    }
+    spec.describe(fw, "a name with a number in it") {
+        spec.it("gives the number, or says there is none") callback {
+            spec.assert_eq(number_after("row 12", "row "), 12, "twelve")
+            spec.assert_eq(number_after("launcher", "#"), -1, "none")
+            spec.assert_eq(number_after("#x", "#"), -1, "nor here")
+        }
+    }
+    return spec.run_summary(fw)
+}

@@ -93,7 +93,8 @@ desktop() {
   each desktop windows:$port apps:$((port + 1)) host:$((port + 2)) \
     vulkan:$((port + 3)) trouble:$((port + 4)) pointer:$((port + 5)) \
     opengl:$((port + 6)) no_vulkan:$((port + 7)) \
-    whole_screen:$((port + 8)) controls_alone:$((port + 9)) || fail desktop
+    whole_screen:$((port + 8)) controls_alone:$((port + 9)) \
+    names:$((port + 10)) || fail desktop
 }
 
 # One name of `each`: these run side by side, so each says one thing.

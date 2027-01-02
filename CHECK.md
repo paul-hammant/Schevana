@@ -36,6 +36,8 @@ From the bottom of the pyramid up:
   OpenGL, which want a driver of each (Mesa's software ones will do), and one of
   what is said where there is no Vulkan, side by side. They have a clipboard of
   their own too, never the machine's.
+  `spec_names` works it by the names of what is drawn, as a screen reader would,
+  with no place on the screen in it.
 
 `tools/readme.py --check` checks these pages: their links, that every excerpt of
 code is in the file it names, and the table on the first page.

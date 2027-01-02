@@ -15,11 +15,10 @@ the last commit of [its `main`](https://github.com/paveluv/Schevana) on
 - [ ] **Boids 3D's step as a kernel**: it is a pixel shader that paints the next
   flock, as OpenGL has no kernels. ae3d has them on Vulkan; whether one runs
   beside a view is to be tried.
-- [ ] **What is drawn, for a screen reader**: a canvas here has a name, and what is
-  drawn on it has none. aether-ui's `canvas_semantics` would tell Linux's screen
-  readers and a Mac's of the bars, the menus, the tables and the cards, and let
-  them be worked from the keyboard; and the desktop's specs could ask for a thing
-  by its name, where now they press at a place.
+- [ ] **The rest of what is drawn, for a screen reader**: windows' buttons, the
+  bars, menus, tables, cards, questions and the calendar have names, by
+  `sch_said`. The REPL's suggestions, Pipeline's tape and its small screen have
+  not, and nobody has listened to it with Orca or VoiceOver yet.
 - [ ] **Windows**: it hasn't been tried. A Mac has, by hand: windows, their edges
   and buttons, and the paints by Metal are as they should be, and the checks have
   yet to run there.

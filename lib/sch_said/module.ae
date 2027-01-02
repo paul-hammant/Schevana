@@ -1,0 +1,244 @@
+// sch_said: what is drawn on a canvas, said for whoever can't see it: a screen
+// reader, the keyboard, and the specs. Each of these says one drawing, by the
+// areas that its style laid out, in the words of ui.semantics:
+//
+//   canvas_says(cid) callback |all: ptr| { frame_says(all, "Clock", areas, false) }
+//   canvas_asked(cid) callback |id: string, action: string, _v: string| { ... }
+//
+// (sch_ears has those two.) It knows no window, and draws nothing.
+
+exports (frame_says, bar_says, menu_says, grid_says, rows_say, Line, line, lane_says, CardSaid, dialog_says, month_says,
+         strip_says, number_after, words_drawn)
+
+import std.string
+import ui.semantics (*)
+import ui.civildate
+import ui.month (date_words_full, day_flags, day_is)
+import sch_core (*)
+import sch_draw (is_recording, record_drawing, recorded, recording_done)
+import sch_frame (Region)
+import sch_bars (Shown)
+import sch_menu (Entry, menu_label_text, is_entry_name)
+import sch_grid (tile_number, is_dot, page_of)
+import sch_records (shapes_of)
+
+// n in a name that is `before` and then a number, or -1: number_after("#12", "#").
+number_after(name: string, before: string) -> int {
+    if string.starts_with(name, before) != 1 { return -1 }
+    n, bad = string.to_int(string.substring(name, string.length(before), string.length(name)))
+    return if bad != "" { -1 } else { n }
+}
+
+in_box(_ctx: ptr, r: Region) { semantics_bounds(_ctx, r.x, r.y, r.w, r.h) }
+
+// A list or a table that scrolls in its room, for what is in it: what has gone
+// out of the room is said not to show.
+in_view(_ctx: ptr, id: string, role: string, name: string, room: Region) -> ptr {
+    view = semantics(_ctx, "view of ${id}", "scroll", name)
+    in_box(view, room)
+    all = semantics(view, id, role, name)
+    in_box(all, room)
+    return all
+}
+
+// ---- a window's frame: its buttons
+
+frame_says(all: ptr, title: string, areas: Region[], is_big: bool) {
+    for r in areas {
+        does = match r.kind {
+            "close" -> "Close"
+            "minimize" -> "Minimize"
+            "maximize" -> if is_big { "Restore" } else { "Maximize" }
+            _ -> ""
+        }
+        if does == "" { continue }
+        semantics(all, r.kind, "button", "${does} ${title}") {
+            in_box(r)
+            semantics_takes("press")
+        }
+    }
+}
+
+// ---- a bar: the launcher, a button for each window, and what it tells
+
+bar_says(all: ptr, areas: Region[], windows: Shown[], focus: string, is_open: bool, tells: string[], w: float, h: float) {
+    for r in areas {
+        if r.kind == "launcher" {
+            semantics(all, r.kind, "button", "Apps") {
+                in_box(r)
+                semantics_state("expanded", if is_open { 1 } else { 0 })
+                semantics_takes("press")
+            }
+        } else if r.kind == "windows" {
+            semantics(all, r.kind, "button", "Next window") {
+                in_box(r)
+                semantics_takes("press")
+            }
+        }
+        for s in windows {
+            if s.name != r.kind { continue }
+            semantics(all, r.kind, "button", s.title) {
+                in_box(r)
+                semantics_state("selected", if s.name == focus { 1 } else { 0 })
+                if s.away { semantics_description("minimized") }
+                semantics_takes("press")
+            }
+        }
+    }
+    if tells.len == 0 { return }
+    says = ""
+    for one in tells { if one != "" { says = "${says}${if says == "" { "" } else { ", " }}${one}" } }
+    semantics(all, "tells", "text", says) { semantics_bounds(0.0, 0.0, w, h) }
+}
+
+// ---- a menu, whose areas are dx, dy from where its canvas has them
+
+menu_says(all: ptr, entries: Entry[], areas: Region[], dx: float, dy: float, chosen: int, filters: bool, typed: string) {
+    if filters { filter_says(all, areas, "filter", typed, dx, dy) }
+    for r in areas {
+        i = if is_entry_name(r.kind) { number_after(r.kind, "#") } else { -1 }
+        if i < 0 || i >= entries.len { continue }
+        semantics(all, r.kind, "menuitem", menu_label_text(entries[i].label)) {
+            semantics_bounds(r.x + dx, r.y + dy, r.w, r.h)
+            semantics_state("focused", if i == chosen { 1 } else { 0 })
+            if !entries[i].ready { semantics_state("disabled", 1) }
+            semantics_takes("press")
+        }
+    }
+}
+
+filter_says(all: ptr, areas: Region[], kind: string, typed: string, dx: float, dy: float) {
+    for r in areas {
+        if r.kind != kind { continue }
+        semantics(all, kind, "textbox", "Type to filter") {
+            semantics_bounds(r.x + dx, r.y + dy, r.w, r.h)
+            semantics_value(typed)
+        }
+    }
+}
+
+// ---- GNOME's grid of apps, and its pages
+
+grid_says(all: ptr, entries: Entry[], areas: Region[], dy: float, chosen: int, page: int, typed: string) {
+    filter_says(all, areas, "search", typed, 0.0, dy)
+    for r in areas {
+        i = tile_number(r.kind)
+        if i >= 0 && i < entries.len {
+            semantics(all, r.kind, "menuitem", menu_label_text(entries[i].label)) {
+                semantics_bounds(r.x, r.y + dy, r.w, r.h)
+                semantics_state("focused", if i == chosen { 1 } else { 0 })
+                semantics_takes("press")
+            }
+        } else if is_dot(r.kind) {
+            semantics(all, r.kind, "button", "Page ${page_of(r.kind) + 1}") {
+                semantics_bounds(r.x, r.y + dy, r.w, r.h)
+                semantics_state("selected", if page_of(r.kind) == page { 1 } else { 0 })
+                semantics_takes("press")
+            }
+        }
+    }
+}
+
+// ---- a table's rows, in the room that they scroll in
+
+// nth is the place among all the rows, of which those near the view are said.
+struct Line { id: int, words: string, nth: int, y: float, chosen: bool, kids: bool, open: bool }
+line(id: int, words: string, nth: int, y: float, chosen: bool, kids: bool, open: bool) -> Line {
+    return Line { id: id, words: words, nth: nth, y: y, chosen: chosen, kids: kids, open: open }
+}
+
+rows_say(all: ptr, name: string, lines: Line[], count: int, room: Region, high: float) {
+    in_view(all, "rows", "table", name, room) {
+        for l in lines {
+            semantics("row ${l.id}", "row", l.words) {
+                semantics_bounds(room.x, l.y, room.w, high)
+                semantics_place(l.nth, count)
+                semantics_state("selected", if l.chosen { 1 } else { 0 })
+                if l.kids { semantics_state("expanded", if l.open { 1 } else { 0 }) }
+                semantics_takes(if !l.kids { "press show" } else if l.open { "press show collapse" } else { "press show expand" })
+            }
+        }
+    }
+}
+
+// ---- a column of the task board
+
+struct CardSaid { id: int, words: string, y: float, h: float, chosen: bool }
+
+lane_says(all: ptr, status: string, title: string, cards: CardSaid[], room: Region, left: float, w: float, add: Region) {
+    semantics(all, "add ${status}", "button", "New task in ${title}") {
+        in_box(add)
+        semantics_takes("press")
+    }
+    in_view(all, "lane ${status}", "list", "${title}, ${cards.len} tasks", room) {
+        for i in 0..cards.len {
+            c = cards[i]
+            semantics("card ${c.id}", "listitem", c.words) {
+                semantics_bounds(left, c.y, w, c.h)
+                semantics_place(i, cards.len)
+                semantics_state("selected", if c.chosen { 1 } else { 0 })
+                semantics_takes("press show")
+            }
+        }
+    }
+}
+
+// ---- a question, and a month
+
+dialog_says(all: ptr, title: string, says: string, buttons: Region[], labels: string[], focus: int, box: Region) {
+    semantics(all, "title", "heading", title) { in_box(box) }
+    if says != "" { semantics(all, "says", "text", says) { in_box(box) } }
+    for i in 0..buttons.len {
+        semantics(all, "button ${i}", "button", labels[i]) {
+            in_box(buttons[i])
+            semantics_state("focused", if i == focus { 1 } else { 0 })
+            semantics_takes("press")
+        }
+    }
+}
+
+month_says(all: ptr, title: string, days: int[], cursor: int, chosen: int, now: int, buttons: Region[], grid: Region) {
+    names = ["Month before", "Month after", "Today", "Clear"]
+    semantics(all, "title", "heading", title) { semantics_bounds(grid.x, buttons[0].y, 7.0 * grid.w, buttons[0].h) }
+    for i in 0..buttons.len {
+        semantics(all, "button ${i}", "button", names[i]) {
+            in_box(buttons[i])
+            semantics_takes("press")
+        }
+    }
+    for i in 0..days.len {
+        flags = day_flags(days[i], cursor, chosen, now)
+        semantics(all, "day ${i}", "gridcell", date_words_full(days[i])) {
+            semantics_bounds(grid.x + grid.w * (i % 7), grid.y + grid.w * (i / 7), grid.w, grid.w)
+            semantics_state("focused", if day_is(flags, "cursor") { 1 } else { 0 })
+            semantics_state("selected", if day_is(flags, "selected") { 1 } else { 0 })
+            if day_is(flags, "today") { semantics_description("today") }
+            semantics_takes("press")
+        }
+    }
+}
+
+// ---- the strip under a toy's picture
+
+strip_says(all: ptr, says: string, label: string, bar: Region, button: Region) {
+    semantics(all, "tells", "text", says) { in_box(bar) }
+    semantics(all, "controls", "button", label) {
+        in_box(button)
+        semantics_takes("press")
+    }
+}
+
+// The words that draw() would draw, with a comma between: what a cell says that
+// its app draws. Nothing is drawn.
+words_drawn(draw: fn) -> string {
+    if is_recording() { return "" }
+    record_drawing()
+    call(draw)
+    got = recorded()
+    recording_done()
+    out = ""
+    for s in shapes_of(got) {
+        if s.words != "" { out = "${out}${if out == "" { "" } else { ", " }}${s.words}" }
+    }
+    return out
+}

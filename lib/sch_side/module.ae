@@ -19,7 +19,10 @@ import sch_desktop (*)
 import sch_kit (press)
 import sch_parts (Parts, parts, draw_parts)
 import sch_keys (Keys, do_key, label_of, title_of)
-import sch_strip (draw_strip, on_strip)
+import sch_strip (draw_strip, on_strip, button_at, STRIP)
+import sch_said (strip_says)
+import sch_frame (Region)
+import sch_ears
 
 struct Side {
     of: *Pane
@@ -31,6 +34,8 @@ struct Side {
     closed: fn
     closes: bool
     pane: *Pane         // or null while it isn't open
+    says: string        // the strip's words, and the canvas that says them
+    said_by: int
 }
 
 drawing(_ctx: ptr) -> ptr {
@@ -65,6 +70,7 @@ side(p: @keep *Pane, title: string, w: int, h: int, ks: @keep *Keys, fill: @keep
     s.h = h
     s.keys = ks
     s.fill = fill
+    s.says = ""
     return s
 }
 side_closes(s: *Side, closed: @keep fn) {
@@ -98,7 +104,20 @@ fill_side(s: *Side) {
 
 // The strip under a picture w by h: what the toy is at, and the button, which
 // says what the key h does.
-strip(s: *Side, w: float, h: float, says: string) { draw_strip(w, h, says, label_of(s.keys, "h")) }
+strip(s: @keep *Side, w: float, h: float, says: string) {
+    draw_strip(w, h, says, label_of(s.keys, "h"))
+    s.says = says
+    cid = surface_id(s.of)
+    if cid == s.said_by { return }
+    s.said_by = cid
+    sch_ears.canvas_says(cid) callback |all: ptr| {
+        pw, ph = pane_size(s.of)
+        x, y, bw, bh = button_at(pw, ph, label_of(s.keys, "h"))
+        strip_says(all, s.says, label_of(s.keys, "h"), Region { kind: "", x: 0.0, y: ph - STRIP, w: pw, h: STRIP },
+                   Region { kind: "", x: x, y: y, w: bw, h: bh })
+    }
+    sch_ears.canvas_asked(cid) callback |_id: string, _a: string, _v: string| { _d = do_key(s.keys, "h") }
+}
 
 // Whether a press was on the strip's button, which has done what it does.
 strip_pressed(s: *Side, x: float, y: float) -> bool {

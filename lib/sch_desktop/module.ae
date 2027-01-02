@@ -69,6 +69,7 @@ import sch_style (*)
 import sch_menu (*)
 import sch_menus (*)
 import sch_picture (picture_folder, picture_path)
+import sch_said (frame_says, bar_says, menu_says, number_after)
 import sch_toasts
 import sch_popups
 import sch_toasts (ToastBox)
@@ -1110,6 +1111,14 @@ is_button(kind: string) -> bool {
 
 wire_frame(p: *Pane) {
     face = ui.canvas_widget(p.face)
+    sch_ears.canvas_says(p.face) callback |all: ptr| {
+        win = frame_of(p)
+        if !is_bare(p.shell, win) { frame_says(all, p.win.title, frame_regions(win), p.win.state == sch_wm.MAXIMIZED) }
+    }
+    sch_ears.canvas_asked(p.face) callback |id: string, _a: string, _v: string| {
+        focus_pane(p)
+        frame_press(p, id)
+    }
     _d = sch_ears.on_drag(face) callback |phase: int, x: float, y: float| {
         if phase == 0 {
             p.pressed = region_at(frame_of(p), x, y)
@@ -1938,17 +1947,18 @@ const HINT: string = "F1 apps  ·  Ctrl+Tab switch  ·  right-click desktop"
 listen_bar(d: *Desktop, bar: string, cid: int) {
     sch_ears.canvas_on_click(cid) callback |x: float, y: float| {
         what = bar_area(d, bar, x, y)
-        if what == "launcher" {
-            toggle_launcher(d)
-            menu_takes_press(d, cid, x, y)
-        } else if what == "windows" {
-            next_pane(d)
-        } else if string.starts_with(what, "#") == 1 {
-            id, _bad = string.to_int(string.substring(what, 1, string.length(what)))
-            sch_wm.toggle_from_taskbar(d.desk, id)
-            show(d)
-        }
+        bar_press(d, what)
+        if what == "launcher" { menu_takes_press(d, cid, x, y) }
     }
+    sch_ears.canvas_says(cid) callback |all: ptr| {
+        high = if bar == "topbar" { d.top_h } else { d.bar_h }
+        if high == 0 { return }
+        areas = bar_areas(d, bar)
+        tells = if bar == "topbar" || d.top_h == 0 { status_line(d) } else { make([]string, 0) }
+        bar_says(all, areas, windows_shown(d), if focused_pane(d) == null { "" } else { "#${d.desk.focus}" },
+                 apps_open(d), tells, d.desk.w as float, high as float)
+    }
+    sch_ears.canvas_asked(cid) callback |id: string, _a: string, _v: string| { bar_press(d, id) }
     opens_menu(d, cid) callback |x: float, y: float| {
         what = bar_area(d, bar, x, y)
         if string.starts_with(what, "#") == 1 {
@@ -1962,6 +1972,19 @@ listen_bar(d: *Desktop, bar: string, cid: int) {
     }
     _h = sch_ears.on_hover(ui.canvas_widget(cid)) callback |inside: int| {
         if inside == 0 { over(d, "", "") }
+    }
+}
+
+// A press on a bar's area.
+bar_press(d: *Desktop, what: string) {
+    id = number_after(what, "#")
+    if what == "launcher" {
+        toggle_launcher(d)
+    } else if what == "windows" {
+        next_pane(d)
+    } else if id >= 0 {
+        sch_wm.toggle_from_taskbar(d.desk, id)
+        show(d)
     }
 }
 
@@ -1983,13 +2006,17 @@ size_bars(d: *Desktop) {
 }
 
 // Tells the bars what they show: the windows, and the strip each is in.
-show_bars(d: *Desktop, h: int) {
+windows_shown(d: *Desktop) -> Shown[] {
     windows = make([]Shown, 0)
     for q in sch_wm.by_age(d.desk) {
         w = q as *sch_wm.Win
         windows.push(Shown { name: "#${w.id}", title: w.title, app: w.icon,
                              away: !sch_wm.is_visible(w) })
     }
+    return windows
+}
+show_bars(d: *Desktop, h: int) {
+    windows = windows_shown(d)
     said = make([]string, 0)
     for x in d.status { said.push(x) }
     focus = if focused_pane(d) == null { "" } else { "#${d.desk.focus}" }
@@ -2005,13 +2032,14 @@ status_line(d: *Desktop) -> string[] {
     return out
 }
 
-bar_area(d: *Desktop, bar: string, x: float, y: float) -> string {
+bar_areas(d: *Desktop, bar: string) -> Region[] {
     top = bar == "topbar"
     h = if top { d.top_h } else { d.bar_h }
     show_bars(d, h)
-    areas = if top { topbar_areas(h as float) } else {
-        taskbar_areas(h as float, HINT) }
-    for a in areas {
+    return if top { topbar_areas(h as float) } else { taskbar_areas(h as float, HINT) }
+}
+bar_area(d: *Desktop, bar: string, x: float, y: float) -> string {
+    for a in bar_areas(d, bar) {
         if x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h {
             return a.kind
         }
@@ -2479,6 +2507,17 @@ show_menu(d: *Desktop, m: Menu, what: string) {
     }
     sch_ears.canvas_on_release(cid) callback |x: float, y: float| { menu_let_go(d, x, y) }
     sch_ears.canvas_on_move(cid) callback |x: float, y: float| { menu_moved(d, x, y) }
+    sch_ears.canvas_says(cid) callback |all: ptr| {
+        if d.launcher != ui.canvas_widget(cid) { return }
+        areas = menu_laid(d)
+        menu_says(all, menu_entries(d.menu), areas, REACH - areas[0].x, REACH - areas[0].y, d.menu.chosen,
+                  d.menu.filters, d.menu.typed)
+    }
+    sch_ears.canvas_asked(cid) callback |id: string, _a: string, _v: string| {
+        if d.launcher != ui.canvas_widget(cid) { return }
+        d.menu.chosen = number_after(id, "#")
+        choose(d)
+    }
     paint_menu(d)
     raise_over(d)
     ui.focus(d.launcher)

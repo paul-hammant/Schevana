@@ -12,7 +12,7 @@
 //   waits_for(b, 12, 10)
 //   place(b, 12, "doing", 9)
 
-exports (
+exports (card_words,
     Task, Check, Board, Filter, new_board, new_task, task, status, kind,
     priority, assignee, tagged, check, checked, about, due_in, waits_for,
     stops_waiting, place, remove, find_task, column, statuses, kinds,
@@ -285,6 +285,18 @@ checks_done(t: *Task) -> int {
     n = 0
     for c in t.checks { if c.done { n = n + 1 } }
     return n
+}
+
+// A card in words, for whoever can't see it: what it is called, and what else
+// it has of its kind, priority, who has it, when it is due, its tags and checks.
+card_words(t: *Task, now: int) -> string {
+    out = "${label_of(t)}, ${title_of(t)}"
+    for one in [t.kind, if t.priority == "" { "" } else { "${t.priority} priority" }, t.assignee] {
+        if one != "" { out = "${out}, ${one}" }
+    }
+    if t.due != NO_DATE { out = "${out}, due ${due_label(t, now)}" }
+    for one in t.tags { out = "${out}, ${one}" }
+    return if t.checks.len == 0 { out } else { "${out}, ${checks_done(t)} of ${t.checks.len} done" }
 }
 
 // The task next to id in its column, by steps down (or up for -1), or null.

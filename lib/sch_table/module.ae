@@ -20,7 +20,8 @@ import sch_ears
 import ui (Widget)
 import sch_core (*)
 import sch_draw (*)
-import sch_frame (theme, region_named)
+import sch_frame (theme, region_named, Region)
+import sch_said (Line, line, rows_say, words_drawn, number_after)
 import sch_look (look_text)
 import sch_outside (works_outside, is_outside)
 import sch_scrollbar (*)
@@ -41,6 +42,7 @@ row(id: int, depth: int, kids: bool, open: bool) -> Row {
 
 struct Table {
     cid: int
+    label: string
     w: float
     h: float
     asked: Column[]     // the columns as they were given, and as they fit
@@ -73,6 +75,7 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
     t.asked = make([]Column, 0)
     t.columns = make([]Column, 0)
     t.rows = make([]Row, 0)
+    t.label = ""
     t.sort_by = ""
     t.sort_dir = ""
     t.w = LEAST as float
@@ -103,6 +106,18 @@ table(_ctx: ptr, is_tree: bool) -> *Table {
         _t = sch_ears.timer_once(1) callback {
             _x, _y, w, _h2 = ui.widget_rect(ui.canvas_widget(t.cid))
             if w > 0 { paint(t) }
+        }
+    }
+    sch_ears.canvas_says(t.cid) callback |all: ptr| { table_says(t, all) }
+    sch_ears.canvas_asked(t.cid) callback |id: string, action: string, _v: string| {
+        row_ = number_after(id, "row ")
+        match action {
+            "press" -> { call(t.choose, row_) }
+            "show" -> {
+                reveal(t, row_)
+                paint(t)
+            }
+            _ -> { call(t.twist, row_) }
         }
     }
     sch_ears.canvas_on_move(t.cid) callback |x: float, y: float| { move(t, x, y) }
@@ -144,7 +159,26 @@ on_row_menu(t: *Table, cb: @keep fn) { t.menu = cb }
 // It has another size: other columns may fit.
 on_fit(t: *Table, cb: @keep fn) { t.fit = cb }
 table_canvas(t: *Table) -> Widget { return ui.canvas_widget(t.cid) }
-say_table(t: *Table, label: string) { ui.a11y_label(table_canvas(t), label) }
+say_table(t: *Table, label: string) {
+    t.label = label
+    ui.a11y_label(table_canvas(t), label)
+}
+
+// Its rows, those in view and a page to either side, by the words in them.
+table_says(t: *Table, all: ptr) {
+    lay(t)
+    page = (t.bar.view / row_height()) as int + 1
+    first = imax(0, (t.bar.top / row_height()) as int - page)
+    lines = make([]Line, 0)
+    for i in first..imin(t.rows.len, first + 3 * page) {
+        r = t.rows[i]
+        // (with room, so that no cell's words are cut)
+        says = words_drawn(|| { draw_cells(t, r, 0.0, 0.0, ROOMY) })
+        lines.push(line(r.id, says, i, header() + i * row_height() - t.bar.top, r.id == t.selected, t.is_tree && r.kids, r.open))
+    }
+    rows_say(all, t.label, lines, t.rows.len, Region { kind: "", x: 0.0, y: header(), w: t.w, h: fmax(1.0, t.h - header()) },
+             row_height())
+}
 
 // Shows these rows under these columns, with one row chosen (or none, for 0)
 // and in view when another is chosen than before.
@@ -157,7 +191,7 @@ show_rows(t: *Table, columns: Column[], rows: Row[], selected: int,
     t.sort_by = sort_by
     t.sort_dir = sort_dir
     lay(t)
-    if selected != was { reveal(t) }
+    if selected != was { reveal(t, t.selected) }
     paint(t)
 }
 
@@ -216,9 +250,10 @@ row_at(t: *Table, x: float, y: float) -> int {
     return if i < t.rows.len { i } else { -1 }
 }
 
-reveal(t: *Table) {
+// Scrolls to a row, no further than it must.
+reveal(t: *Table, id: int) {
     for (i = 0; i < t.rows.len; i++) {
-        if t.rows[i].id == t.selected {
+        if t.rows[i].id == id {
             y = i * row_height()
             if y < t.bar.top { t.bar.top = held_top(t.bar, y) }
             if y + row_height() > t.bar.top + t.bar.view {
@@ -335,6 +370,14 @@ paint_row(t: *Table, r: Row, x: float, y: float, hot: bool) {
     } else {
         sch_tables.draw_row(x, y, t.w - x, h, flags)
     }
+    draw_cells(t, r, x, y, 0.0)
+}
+
+const ROOMY: float = 4000.0
+
+// Each cell, `more` wider than its column.
+draw_cells(t: *Table, r: Row, x: float, y: float, more: float) {
+    h = row_height()
     cx = x
     for (i = 0; i < t.columns.len; i++) {
         c = t.columns[i]
@@ -345,7 +388,7 @@ paint_row(t: *Table, r: Row, x: float, y: float, hot: bool) {
             at_ = a.x
             wide = a.w
         }
-        call(t.cell, at_, y, wide, h, r.id, c.key)
+        call(t.cell, at_, y, wide + more, h, r.id, c.key)
         cx = cx + c.w
     }
 }

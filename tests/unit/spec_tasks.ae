@@ -5,6 +5,7 @@ import std.spec
 import std.string
 import sch_tasks (*)
 import sch_backlog
+import ui.civildate
 
 ids(ts: ptr[]) -> string {
     out = ""
@@ -13,6 +14,11 @@ ids(ts: ptr[]) -> string {
         out = if out == "" { "${id}" } else { "${out} ${id}" }
     }
     return out
+}
+
+the_task(b: *Board, title: string) -> *Task {
+    for s in statuses() { for p in column(b, s) { if (p as *Task).title == title { return p as *Task } } }
+    return null
 }
 
 backlog() -> *Board {
@@ -36,6 +42,15 @@ three() -> *Board {
 
 main() {
     fw = spec.init()
+    spec.describe(fw, "a card in words") {
+        spec.it("has what the card shows, and nothing that it hasn't") callback {
+            b = three()
+            now = civildate.date_of(2026, 12, 24)
+            t = the_task(b, "Build")
+            t.due = now + 1
+            spec.assert_str_eq(card_words(t, now), "${label_of(t)}, Build, ${t.kind}, high priority, Ada, due Tomorrow", "all it has")
+        }
+    }
 
     spec.describe(fw, "Schevana's backlog") {
         spec.it("comes out in Schevana's order, column by column") callback {

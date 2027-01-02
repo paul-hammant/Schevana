@@ -38,7 +38,7 @@ Pavel Uvarov, in Chez Scheme.
 
 | Port | Screenshots | What of the port it uses | Checked | Original |
 |---|---|---|---|---|
-| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 31 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/tasks.sls) |
+| [Tasks](tasks/) | 2 | Board, table and tree on canvases, dialogs, a calendar; its backlog translated | 3,541 lines, 32 specs, driven | [tasks.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/tasks.sls) |
 | [REPL](repl/) | 2 | Schaeme, a Scheme in Aether; a text editor drawn in bitmap fonts, completion | 7,171 lines, 137 specs, driven | [repl.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/repl.sls) |
 | [Settings](settings/) | 3 | Every style in small, a color editor; the options translated | 6,268 lines, 18 specs, driven | [settings.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/settings.sls) |
 | [Monitor](monitor/) | 2 | Charts and a profiler of the desktop's own frames | 702 lines, 29 specs, driven | [monitor.sls](https://github.com/paul-hammant/Schevana-port/blob/main/schevana/apps/monitor.sls) |

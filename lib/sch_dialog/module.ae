@@ -22,6 +22,7 @@ import sch_steps (sheet_size)
 import ui.month (MONDAY, month_days, month_title, month_key, day_flags)
 import sch_popups
 import sch_popup_words
+import sch_said (dialog_says, month_says, number_after)
 import sch_tasks (today)
 
 const NO_DAY: int = -2147483647
@@ -126,8 +127,19 @@ asked(over: Widget, title: string, says: string, labels: string[], danger: int, 
         if i >= 0 && i == was { finish(a, i) } else { paint_asked(a) }
     }
     sch_ears.canvas_on_resize(a.cid) callback |_w: float, _h: float| { paint_asked(a) }
+    sch_ears.canvas_says(a.cid) callback |all: ptr| {
+        dialog_says(all, a.title, a.says, places_of(a.spots), a.labels, a.focus,
+                    Region { kind: "", x: a.x, y: a.y, w: a.w, h: a.h })
+    }
+    sch_ears.canvas_asked(a.cid) callback |id: string, _a: string, _v: string| { finish(a, number_after(id, "button ")) }
     paint_asked(a)
     return a
+}
+
+places_of(spots: Spot[]) -> Region[] {
+    out = make([]Region, 0)
+    for s in spots { out.push(Region { kind: "", x: s.x, y: s.y, w: s.w, h: s.h }) }
+    return out
 }
 
 finish(a: *Asked, i: int) {
@@ -213,6 +225,14 @@ pick_date(under: Widget, day: int, answer: @keep fn) {
         paint_calendar(c)
     }
     sch_ears.canvas_on_click(c.cid) callback |x: float, y: float| { press_calendar(c, x, y) }
+    sch_ears.canvas_says(c.cid) callback |all: ptr| {
+        month_says(all, month_title(c.cursor), month_days(c.cursor, MONDAY), c.cursor, c.chosen, c.now,
+                   places_of(calendar_buttons(c)), area(c, "grid"))
+    }
+    sch_ears.canvas_asked(c.cid) callback |id: string, _a: string, _v: string| {
+        i = number_after(id, "day ")
+        if i >= 0 { leave(c, month_days(c.cursor, MONDAY)[i]) } else { calendar_button(c, number_after(id, "button ")) }
+    }
 }
 
 area(c: *Calendar, name: string) -> Region {
@@ -254,7 +274,13 @@ press_calendar(c: *Calendar, x: float, y: float) {
         close_over()
         return
     }
-    match spot_at(calendar_buttons(c), x, y) {
+    b = spot_at(calendar_buttons(c), x, y)
+    i = day_under(c, x, y)
+    if b >= 0 { calendar_button(c, b) } else if i >= 0 { leave(c, month_days(c.cursor, MONDAY)[i]) }
+}
+
+calendar_button(c: *Calendar, which: int) {
+    match which {
         0 -> {
             c.cursor, _k = month_key(c.cursor, "Page_Up", c.now)
             paint_calendar(c)
@@ -265,10 +291,7 @@ press_calendar(c: *Calendar, x: float, y: float) {
         }
         2 -> { leave(c, c.now) }
         3 -> { leave(c, NO_DAY) }
-        _ -> {
-            i = day_under(c, x, y)
-            if i >= 0 { leave(c, month_days(c.cursor, MONDAY)[i]) }
-        }
+        _ -> { }
     }
 }
 
