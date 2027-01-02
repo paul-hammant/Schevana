@@ -39,6 +39,7 @@ struct Proc {
     // what it gave: all there once it answers
     printed: string
     value: string       // "" for a form with no value
+    things: schaeme.Noted[]     // the program's own among it
     error: string
 }
 
@@ -94,6 +95,7 @@ proc_new(me: *Turn, e: @keep *Env, name: string, text: string, form: @keep *Val,
     p.began = now()
     p.printed = ""
     p.value = ""
+    p.things = make([]schaeme.Noted, 0)
     p.error = ""
     t = schaeme.turn_on(me.heap)
     t.limit = 0
@@ -231,7 +233,7 @@ finish(p: *Proc) {
     r = schaeme.result_of(p.turn)
     p.printed = r.printed
     p.error = r.error
-    if r.error == "" && r.value.kind != schaeme.NOTHING { p.value = schaeme.show_val(r.value) }
+    if r.error == "" && r.value.kind != schaeme.NOTHING { p.value, p.things = schaeme.show_noted(r.value) }
     answer = p.answer
     call(answer, p)
     // its answer is text by now, so what it made can go

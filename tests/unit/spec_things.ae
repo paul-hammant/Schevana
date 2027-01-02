@@ -1,0 +1,77 @@
+// spec_things: what was printed is still the thing that it was printed for.
+import std.spec
+import std.string
+import schaeme (*)
+import sch_menu (Entry)
+import sch_things (*)
+
+var said: string = ""
+
+titles(es: Entry[]) -> string {
+    out = ""
+    for e in es { out = "${out}${if e.line { "-" } else { e.label }}; " }
+    return out
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "a value that is written") {
+        spec.it("says where each of the program's own things is in it") callback {
+            me = new_turn()
+            out = make([]ptr, 0)
+            out.push(object(me, "window 1 Clock", 1) as ptr)
+            out.push(str(me, "λ") as ptr)
+            out.push(object(me, "task TASK-16 todo", 16) as ptr)
+            text, things = show_noted(list_of(me, out))
+            spec.assert_str_eq(text, show_val(list_of(me, out)), "as it is written without")
+            spec.assert_eq(things.len, 2, "two, and not the string")
+            spec.assert_str_eq(string.substring(text, things[1].from, things[1].to), "#<task TASK-16 todo>", "in bytes")
+        }
+        spec.it("has none for what is only data") callback {
+            me = new_turn()
+            _t, things = show_noted(num(me, 42.0, true))
+            spec.assert_eq(things.len, 0, "a number")
+        }
+    }
+    spec.describe(fw, "a thing in a text") {
+        spec.it("is found by a place in it, and by none beside it") callback {
+            all = make([]Thing, 0)
+            all.push(thing_of("window 1 Clock", 1, 10, 20))
+            all.push(thing_of("proc 7 a form", -7, 21, 30))
+            spec.assert_true(thing_at(all, 9) == none && thing_at(all, 20) == none, "none")
+            spec.assert_str_eq(thing_at(all, 10)!.type, "window", "a window")
+            spec.assert_eq(thing_at(all, 25)!.id, 7, "a process by its own number")
+        }
+        spec.it("has a form that is it again") callback {
+            t = thing_of("env /lab", 3, 0, 8)
+            spec.assert_str_eq(form_of(t.type, t.id), "(env 3)", "an environment")
+            spec.assert_str_eq(type_of("label"), "", "and what isn't one has no type")
+        }
+    }
+    spec.describe(fw, "what can be done with one") {
+        spec.it("is its type's, and what was made since comes after") callback {
+            can_do("window") {
+                does("Close") callback |id: int| { said = "closed ${id}" }
+            }
+            can_do("task") { does("Done") callback |id: int| { said = "done ${id}" } }
+            spec.assert_str_eq(learn("window", "Shout", |id: int| { said = "HEY ${id}" }), "", "one that is made")
+            es = entries_for("window", 3)
+            spec.assert_str_eq(titles(es), "Close; -; Shout; ", "a window's, and no task's")
+            act = es[2].act
+            call(act)
+            spec.assert_str_eq(said, "HEY 3", "done to that one")
+            spec.assert_str_eq(titles(learned_for("window", 3)), "Shout; ", "those that were made alone")
+        }
+        spec.it("may be made anew, but not the desktop's own") callback {
+            spec.assert_str_eq(learn("window", "Shout", |id: int| { said = "hey ${id}" }), "", "again")
+            act = learned_for("window", 4)[0].act
+            call(act)
+            spec.assert_str_eq(said, "hey 4", "the later")
+            spec.assert_str_eq(learn("window", "Close", |_id: int| { said = "" }), "Close is the desktop's own", "not that")
+            spec.assert_true(string.starts_with(learn("frog", "Jump", |_id: int| { said = "" }), "no type frog") == 1, "nor of no type")
+            spec.assert_true(unlearn("window", "Shout") && !unlearn("window", "Shout"), "and it goes, once")
+            spec.assert_str_eq(titles(entries_for("window", 1)), "Close; ", "with its line")
+        }
+    }
+    return spec.run_summary(fw)
+}

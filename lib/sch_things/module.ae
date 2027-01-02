@@ -1,0 +1,118 @@
+// sch_things: the things of the desktop that a text may stand for, as Genera's
+// presentations do: a window, a task, a process, an environment. What was printed
+// is still the thing: it can be put in a form, and things can be done with it.
+//
+//   can_do("window") {
+//       does("Bring it forward") callback |id: int| { ... }
+//   }
+//   entries_for("window", 3)         // a menu's, of all that can be done to it
+//   form_of("window", 3)             // "(window 3)", which is it again
+//
+// It knows no window, and nothing of what a command does.
+
+exports (Thing, thing_of, thing_at, type_of, form_of, can_do, does, learn, unlearn, entries_for, learned_for)
+
+import std.heap
+import std.string
+import sch_core (*)
+import sch_menu (Entry, entry, separator)
+
+// One in a text, from and to in bytes.
+struct Thing { type: string, id: int, from: int, to: int }
+
+const TYPES[] = ["window", "task", "process", "environment"]
+
+// What one that is printed as #<text> is, or "" for what isn't one of these.
+type_of(text: string) -> string {
+    cut = string.index_of(text, " ")
+    return match if cut < 0 { text } else { string.substring(text, 0, cut) } {
+        "window" -> "window"
+        "task" -> "task"
+        "proc" -> "process"
+        "env" -> "environment"
+        _ -> ""
+    }
+}
+
+thing_of(text: string, id: int, from: int, to: int) -> Thing {
+    // (a process has its number below 0, so that it is no window's)
+    return Thing { type: type_of(text), id: if id < 0 { -id } else { id }, from: from, to: to }
+}
+
+thing_at(all: Thing[], at: int) -> Thing? {
+    for t in all { if at >= t.from && at < t.to { return t } }
+    return none
+}
+
+// The form that is the thing again, when it is evaluated.
+form_of(type: string, id: int) -> string {
+    // (environment is R7RS's, and another thing)
+    return "(${if type == "environment" { "env" } else { type }} ${id})"
+}
+
+// ---- what can be done with them
+
+struct Deed { type: string, title: string, does: fn, learned: bool }
+var deeds: Deed[] = []
+
+struct Type { name: string }
+can_do(type: string) -> ptr {
+    t = heap.new(Type)
+    t.name = type
+    return t as ptr
+}
+does(_ctx: ptr, title: string, act: @keep fn) {
+    add((_ctx as *Type).name, title, act, false)
+}
+
+// One that somebody has made since, which takes the place of theirs by that
+// title. "", or why not.
+learn(type: string, title: string, act: @keep fn) -> string {
+    if !has_type(type) { return "no type ${type}: there are window, task, process and environment" }
+    if title == "" { return "a command has a title" }
+    for d in deeds { if d.type == type && d.title == title && !d.learned { return "${title} is the desktop's own" } }
+    add(type, title, act, true)
+    return ""
+}
+unlearn(type: string, title: string) -> bool {
+    kept = make([]Deed, 0)
+    for d in deeds { if !(d.learned && d.type == type && d.title == title) { kept.push(d) } }
+    gone = kept.len < deeds.len
+    deeds = kept
+    return gone
+}
+
+has_type(type: string) -> bool {
+    for t in TYPES { if t == type { return true } }
+    return false
+}
+add(type: string, title: string, act: @keep fn, learned: bool) {
+    for i in 0..deeds.len {
+        if deeds[i].type == type && deeds[i].title == title {
+            deeds[i].does = act
+            return
+        }
+    }
+    deeds.push(Deed { type: type, title: title, does: act, learned: learned })
+}
+
+// A menu's entries: what can be done to one, and after a line what was made since.
+entries_for(type: string, id: int) -> Entry[] {
+    out = some_for(type, id, false)
+    made = some_for(type, id, true)
+    if out.len > 0 && made.len > 0 { out.push(separator()) }
+    for e in made { out.push(e) }
+    return out
+}
+// Those that were made alone, for a menu of an app's own.
+learned_for(type: string, id: int) -> Entry[] { return some_for(type, id, true) }
+
+some_for(type: string, id: int, learned: bool) -> Entry[] {
+    out = make([]Entry, 0)
+    for d in deeds {
+        if d.type != type || d.learned != learned { continue }
+        act = d.does
+        out.push(entry(d.title, "", || { call(act, id) }))
+    }
+    return out
+}

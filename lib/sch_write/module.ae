@@ -11,7 +11,7 @@
 
 exports (
     Writing, writing, draws_text, selected_in, put_in, select_all_in,
-    on_written_menu, on_passed, on_written, on_written_key, written, write,
+    on_written_menu, on_written_press, on_passed, on_written, on_written_key, written, write,
     on_entered, written_caret, place_caret, rewrite, color_written, writing_widget,
     writing_label, to_the_end
 )
@@ -37,6 +37,11 @@ struct Writing {
     passed: fn
     passes: bool
     heard: bool
+    menu: fn
+    menus: bool
+    hit: fn
+    hits: bool
+    heard_presses: bool
 }
 
 // Whether the style's text is in a bitmap font, which the toolkit has not.
@@ -130,7 +135,41 @@ on_written_menu(t: *Writing, cb: @keep fn) {
         on_box_menu(t.box, cb)
         return
     }
-    sch_ears.on_secondary_click(t.native) callback |x: float, y: float| { call(cb, x, y) }
+    t.menu = cb
+    t.menus = true
+    hear_presses(t)
+}
+
+// A press as it goes down, by its place in the text in bytes: callback |at: int,
+// button: int|, 1 the left one and 2 the right; 1 for one that is taken.
+on_written_press(t: *Writing, cb: @keep fn) {
+    if t.box != null {
+        on_box_press(t.box, cb)
+        return
+    }
+    t.hit = cb
+    t.hits = true
+    hear_presses(t)
+}
+
+// The toolkit's text has one listener of presses too. It is asked before the
+// toolkit's own menu opens, which the one here is in place of.
+hear_presses(t: *Writing) {
+    if t.heard_presses { return }
+    t.heard_presses = true
+    sch_ears.textarea_on_click(t.native) callback |at: int, clicks: int, button: int| {
+        taken = 0
+        if t.hits && clicks == 1 {
+            let said: int = call(t.hit, at, button)
+            taken = said
+        }
+        if button != 2 || !t.menus { return taken }
+        // under the line that was pressed
+        x, y, high = ui.textarea_point(t.native, at)
+        wx, wy, _w, _h = ui.widget_rect(t.native)
+        call(t.menu, (x - wx) as float, (y + high - wy) as float)
+        return 1
+    }
 }
 
 // What is typed or pasted while a text that is only read has the keyboard.

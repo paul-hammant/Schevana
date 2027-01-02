@@ -156,6 +156,15 @@ main() {
             spec.assert_true(has_keys("Monitor"), "a press on Monitor itself brings it back, the first time")
             on_spine("Monitor", CLOSE, 0, 0)
         }
+        spec.it("opens the REPL's own menu, and not the toolkit's") callback {
+            on_spine("REPL — /", TITLE, 0, 0)
+            text = text_area(1)
+            points("mousemove ${f(text, "x") + 200} ${f(text, "y") + 60} sleep 0.2 click 3")
+            for (k = 0; k < 50 && named_like("Menu") == 0; k++) { sleep(100) }
+            spec.assert_true(named_like("Menu") != 0, "a right click has it")
+            press("Escape")
+            settle()
+        }
         // (the driver's clicks have no pointer to leave what they close)
         spec.it("closes by its button, and the rest go on") callback {
             // (in front, as another may be over its button)

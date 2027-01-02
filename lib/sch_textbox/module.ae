@@ -10,7 +10,7 @@
 
 exports (
     TextBox, text_box, on_box_text, on_box_key, box_text, set_box_text,
-    box_selected, select_box, box_put, on_box_menu, on_box_passed,
+    box_selected, select_box, box_put, on_box_menu, on_box_press, on_box_passed,
     box_caret, set_box_caret, box_replace, set_box_runs, box_widget
 )
 
@@ -62,6 +62,8 @@ struct TextBox {
     keys: bool
     menu: fn            // what a right press opens, in place of its own menu
     menus: bool
+    hit: fn             // a press
+    hits: bool
     passed: fn          // who hears what is typed in a text that is only read
     passes: bool
 }
@@ -103,6 +105,18 @@ on_box_key(b: *TextBox, cb: @keep fn) {
 on_box_menu(b: *TextBox, cb: @keep fn) {
     b.menu = cb
     b.menus = true
+}
+// A press, as it goes down: callback |at: int, button: int|, by its place in
+// bytes, 1 the left one; 1 for one that is taken.
+on_box_press(b: *TextBox, cb: @keep fn) {
+    b.hit = cb
+    b.hits = true
+}
+asks_press(b: *TextBox, i: int, button: int) -> bool {
+    if !b.hits { return false }
+    ask = b.hit
+    let taken: int = call(ask, string.length(part_of(b.e.text, 0, i)), button)
+    return taken != 0
 }
 on_box_passed(b: *TextBox, cb: @keep fn) {
     b.passed = cb
@@ -369,6 +383,7 @@ press(b: *TextBox, x: float, y: float) {
     b.at_x = x
     b.at_y = y
     i = place_at(b, x, y)
+    if b.clicks == 1 && asks_press(b, i, 1) { return }
     if b.clicks == 1 {
         b.e = sch_edit.move_to(b.e, i, (ui.modifiers() & SHIFT) != 0)
         b.selecting = true
@@ -443,6 +458,7 @@ listen(b: *TextBox) {
     }
     sch_ears.canvas_on_right_click(b.cid) callback |x: float, y: float| {
         if bar_took(b, x, y, "right") { return }
+        _p = asks_press(b, place_at(b, x, y), 2)
         if b.menus { call(b.menu, x, y) } else { open_text_menu(b, x, y) }
     }
     sch_ears.canvas_on_move(b.cid) callback |x: float, y: float| { drag(b, x, y) }

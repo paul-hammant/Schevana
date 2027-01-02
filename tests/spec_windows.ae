@@ -34,6 +34,19 @@ colors_at(places: string) -> int[] {
     return out
 }
 
+// Presses a text where the REPL has said it last, with that button. (The driver
+// gives the first of a long text, so the REPL is cleared now and then.)
+press_on(what: string, button: int) {
+    text = said()
+    at = 0 - 1
+    for i in 0..string.length(text) - string.length(what) + 1 {
+        if string.substring(text, i, i + string.length(what)) == what { at = i }
+    }
+    spec.assert_true(at >= 0, "${what} was said")
+    uidriver.post_ok("/widget/${text_area(1)}/text_click?at=${at + 3}&button=${button}", "a press on ${what}")
+    settle()
+}
+
 main() {
     fw = spec.init()
     uidriver.wait_server()
@@ -180,7 +193,7 @@ main() {
         }
         spec.it("has a menu of the style's own") callback {
             on_the_clipboard("(+ 1 1)")
-            uidriver.post_ok("/widget/${named("What was said")}/secondary_click?x=40&y=40", "a right press")
+            uidriver.post_ok("/widget/${named("What was said")}/text_click?at=4&button=2", "a right press")
             settle()
             spec.assert_true(named_like("Menu: ") != 0, "it is open")
             press("Escape")
@@ -189,6 +202,77 @@ main() {
             run_form("(set-style! 'genera)")
             settle()
             copies_and_pastes("genera")
+            run_form("(set-style! 'spine)")
+            settle()
+        }
+    }
+
+    spec.describe(fw, "a thing that was printed") {
+        spec.it("goes into the form by a press, and is that thing again") callback {
+            press("ctrl%2Bl")
+            run_form("(windows)")
+            press_on("#<window 1 Clock>", 1)
+            spec.assert_str_eq(typed(), "(window 1)", "by its number")
+            run_form("(window-title (window 1))")
+            spec.assert_true(string.ends_with(string.trim(said()), "\"Clock\"") == 1, "the same window")
+            run_form("(window 99)")
+            spec.assert_true(string.contains(said(), "there is no window 99") == 1, "one that isn't there is said not to be")
+        }
+        spec.it("has what can be done with it on its right press") callback {
+            press("ctrl%2Bl")
+            run_form("(windows)")
+            press_on("#<window 1 Clock>", 2)
+            uidriver.press("menuitem", "Maximize or restore it")
+            settle()
+            spec.assert_eq(f(pane("Clock"), "w"), 1200, "it is done")
+            press_on("#<window 1 Clock>", 2)
+            uidriver.press("menuitem", "Maximize or restore it")
+            settle()
+            spec.assert_true(f(pane("Clock"), "w") < 1200, "and again")
+        }
+        spec.it("has what somebody made in Scheme too, and so has a window's title") callback {
+            press("ctrl%2Bl")
+            run_form("(window 1)")
+            run_form("(add-command! 'window \"Call it Bob\" (lambda (w) (set-window-title! w \"Bob\")))")
+            press_on("#<window 1 Clock>", 2)
+            uidriver.press("menuitem", "Call it Bob")
+            settle()
+            spec.assert_true(pane("Bob") != 0, "from where it was printed")
+            run_form("(set-window-title! (window 1) \"Clock\")")
+            uidriver.post_ok("/canvas/${f(named("Frame of Clock"), "canvas")}/rightclick?x=14&y=150", "its title")
+            settle()
+            uidriver.press("menuitem", "Call it Bob")
+            settle()
+            spec.assert_true(pane("Bob") != 0, "and from there")
+            run_form("(set-window-title! (window 1) \"Clock\")")
+            press("ctrl%2Bl")
+            run_form("(add-command! 'window \"Close it\" car)")
+            spec.assert_true(string.contains(said(), "Close it is the desktop's own") == 1, "the desktop's stay as they are")
+            run_form("(remove-command! 'window \"Call it Bob\")")
+            run_form("(window 1)")
+            press_on("#<window 1 Clock>", 2)
+            n, _c, _i = uidriver.found("menuitem", "Call it Bob")
+            spec.assert_eq(n, 0, "and it goes")
+            press("Escape")
+        }
+        spec.it("may be what was asked for among the tasks") callback {
+            press("ctrl%2Bl")
+            run_form("(task-ref (car (filter (lambda (t) (equal? (task-ref t 'id) 16)) (tasks-list))) 'priority)")
+            spec.assert_true(string.ends_with(string.trim(said()), "high") == 1, "by what each of them has")
+        }
+        spec.it("is the same in a text that is drawn") callback {
+            run_form("(set-style! 'genera)")
+            settle()
+            press("ctrl%2Bl")
+            run_form("(windows)")
+            // (after an empty line and the form, it is the third)
+            uidriver.post_ok("/canvas/${canvas_named("What was said")}/click?x=60&y=34", "the first window")
+            settle()
+            press("ctrl%2Ba")
+            press("ctrl%2Bc")
+            settle()
+            spec.assert_true(string.starts_with(clipboard(), "(window ") == 1, "in the form: ${clipboard()}")
+            press("BackSpace")
             run_form("(set-style! 'spine)")
             settle()
         }

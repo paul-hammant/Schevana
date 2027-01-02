@@ -17,7 +17,7 @@ The original is [schevana/apps/repl.sls](https://github.com/paul-hammant/Schevan
 | Original | `schevana/apps/repl.sls` |
 | Port | [`app_repl.ae`](app_repl.ae), by hand; the Scheme is [`schaeme`](../lib/schaeme/module.ae), and what it can reach [`sch_world`](../lib/sch_world/module.ae) |
 | Stands on | `schaeme`, `sch_proc`, `sch_vat`, `sch_edit`, `sch_write`, `sch_complete` |
-| Checked by | oracle `edit`, `complete`, `syntax`, `floats`; unit `spec_schaeme`, `spec_complete`, `spec_proc`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
+| Checked by | oracle `edit`, `complete`, `syntax`, `floats`; unit `spec_schaeme`, `spec_things`, `spec_complete`, `spec_proc`, `spec_vat`, `spec_sweep`, `spec_undo`, `spec_env`; desktop |
 
 ## In Scheme, and in Aether
 
@@ -57,6 +57,8 @@ The port's:
 ```bash
 build/schevana REPL
 ```
+
+A window, a task, a process or an environment that was printed is still that one: a press puts it in the form, as `(window 1)`, and a right press has what can be done with it. `(add-command! 'task "Send to review" (lambda (t) (set-task! t 'status 'review)))` adds to that, and to the menu of a card; `(filter (lambda (t) (task-ref t 'late)) (tasks-list))` asks for some of them.
 
 Ctrl+Shift+C copies what is selected, in what was said or in the form; Ctrl+V pastes into the form; Ctrl+L clears; a right press has a menu of them. Ctrl+C stops what runs and what waits.
 

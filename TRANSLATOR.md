@@ -111,6 +111,7 @@ last column says what could serve a program that has nothing to do with Schevana
 | `sch_crew` | a loop shared out among threads | yes |
 | `sch_grips` | the edges and corners by which a window is resized, as its style leaves them | yes |
 | `sch_parts`, `sch_keys` | a picture said by its parts, and what an app's keys do; no UI | yes |
+| `sch_things`, `sch_commands` | the things that printed text stands for, as Genera's presentations; and what can be done with them | the first |
 | `sch_said` | what is drawn, in words for a screen reader, the keyboard and the specs; no UI | yes |
 | `sch_tabs`, `sch_listing`, `sch_box` | an app's tabs, a table said by its columns, and a drawing among widgets | the first, and a listing's widths |
 | `sch_side`, `sch_strip` | a toy's window of rules or controls, and the strip under its picture, with the button for it | |

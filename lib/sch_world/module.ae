@@ -26,6 +26,8 @@ import sch_proc (*)
 import sch_profile (charge, PROCESS)
 import sch_look (look_names, overrides, override_of)
 import sch_tasks
+import sch_things (learn, unlearn)
+import ui.civildate
 import sch_style (change, change_color, drop_colors, reset_style, override, save_style_as, remove_style, hex_color)
 import sch_theme
 import sch_envs
@@ -59,6 +61,7 @@ world() -> *Env {
         looks(me, e)
         tasks(me, e)
         processes(me, e)
+        things(me, e)
         sch_envs.env_words(me, e, || { keep_going() }, |p: *Proc| { told(p) })
         // these touch the desktop, so none goes to a thread's environment
         for (i = own; i < schaeme.own_count(e); i++) { schaeme.own_at(e, i).outside = true }
@@ -510,10 +513,10 @@ mixed(me: *Turn, a: *Val, b: *Val, t: float) -> *Val {
     return whole(me, out)
 }
 
-// The task whose number is the first argument.
+// The task that a value is, or whose number it is.
 task_of(me: *Turn, v: *Val, who: string) -> *sch_tasks.Task {
     t = sch_tasks.find_task(app_tasks.the_tasks(), v.number as int)
-    if v.kind != NUMBER || t == null {
+    if v.kind != NUMBER && !sch_envs.is_a(v, "task") || t == null {
         _f = fail(me, "${who}: no task ${show_val(v)}")
         return null
     }
@@ -572,7 +575,95 @@ set_fields(me: *Turn, t: *sch_tasks.Task, args: ptr[], from: int) -> bool {
     return true
 }
 
+// ---- things by their numbers, as a click on one that was printed writes them,
+// and what somebody has them do besides
+
+// The value of a thing by its type, or null where it is gone.
+thing_val(me: *Turn, type: string, id: int) -> *Val {
+    if type == "window" {
+        p = find_pane(shell(), id)
+        return if p == null { null as *Val } else { window_val(me, p) }
+    }
+    if type == "task" {
+        t = sch_tasks.find_task(app_tasks.the_tasks(), id)
+        return if t == null { null as *Val } else { task_val(me, t) }
+    }
+    if type == "process" {
+        q = find_proc(id)
+        return if q == null { null as *Val } else { proc_val(me, q) }
+    }
+    n = sch_envs.env_by_id(world(), id)
+    return if n == null { null as *Val } else { sch_envs.env_val(me, n) }
+}
+
+things(me: *Turn, e: *Env) {
+    for k in ["window", "task", "process", "environment"] {
+        type = k
+        name = if k == "environment" { "env" } else { k }
+        give(me, e, name, 1, 1) callback |me: *Turn, args: ptr[]| {
+            n = int_of(me, at(args, 0), name)
+            if failed(me) { return null as *Val }
+            v = thing_val(me, type, n)
+            return if v == null { fail(me, "${name}: there is no ${type} ${n}") } else { v }
+        }
+    }
+    // (add-command! 'task "Send to review" (lambda (t) ...)): in the menus of
+    // what is printed, of a card and of a window's title
+    give(me, e, "add-command!", 3, 3) callback |me: *Turn, args: ptr[]| {
+        f = at(args, 2)
+        if !is_procedure(f) { return fail(me, "add-command!: ${show_val(f)} is not a procedure") }
+        type = string.copy(at(args, 0).text)
+        title = string.copy(display_val(at(args, 1)))
+        hold(main_turn().heap, f)
+        why = learn(type, title) callback |id: int| { do_learned(e, type, title, f, id) }
+        return if why == "" { nothing(me) } else { fail(me, "add-command!: ${why}") }
+    }
+    give(me, e, "remove-command!", 2, 2) callback |me: *Turn, args: ptr[]| {
+        return boolean(me, unlearn(at(args, 0).text, display_val(at(args, 1))))
+    }
+}
+// As a process, so that one without an end holds nothing up.
+do_learned(e: *Env, type: string, title: string, f: *Val, id: int) {
+    me = main_turn()
+    v = thing_val(me, type, id)
+    if v == null {
+        note(shell(), "That ${type} is gone", "yellow")
+        return
+    }
+    given = make([]ptr, 0)
+    given.push(v as ptr)
+    p = proc_apply(me, e, title, f, given, 0) callback |p: *Proc| { told(p) }
+    keep_going()
+    proc_turn(p, FIRST_NS)
+}
+
+// What a task has by that name.
+task_field(me: *Turn, t: *sch_tasks.Task, key: string) -> *Val {
+    now = sch_tasks.today()
+    return match key {
+        "id" -> whole(me, t.id)
+        "title" -> str(me, t.title)
+        "description" -> str(me, t.about)
+        "status" -> sym(me, t.status)
+        "kind" -> sym(me, t.kind)
+        "priority" -> sym(me, t.priority)
+        "assignee" -> str(me, t.assignee)
+        "due" -> if t.due == sch_tasks.NO_DATE { boolean(me, false) } else { str(me, civildate.date_string(t.due)) }
+        "late" -> boolean(me, t.due != sch_tasks.NO_DATE && t.due < now && t.status != "done")
+        "tags" -> {
+            out = make([]ptr, 0)
+            for one in t.tags { out.push(str(me, one) as ptr) }
+            list_of(me, out)
+        }
+        _ -> fail(me, "task-ref: a task has no ${key}")
+    }
+}
+
 tasks(me: *Turn, e: *Env) {
+    give(me, e, "task-ref", 2, 2) callback |me: *Turn, args: ptr[]| {
+        t = task_of(me, at(args, 0), "task-ref")
+        return if t == null { null as *Val } else { task_field(me, t, at(args, 1).text) }
+    }
     give(me, e, "tasks-list", 0, 2) callback |me: *Turn, args: ptr[]| {
         out = make([]ptr, 0)
         for p in sch_tasks.board_order(app_tasks.the_tasks()) {

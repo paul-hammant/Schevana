@@ -2,7 +2,7 @@
 // board, a list or a tree of what waits for what, with a search, filters
 // and the chosen task's details. The tasks and their rules are sch_tasks'.
 
-exports (open, the_tasks, tasks_changed)
+exports (open, the_tasks, tasks_changed, show_task)
 
 import std.heap
 import std.string
@@ -28,6 +28,7 @@ import sch_task_board (*)
 import sch_keys (*)
 import sch_side (answers)
 import sch_table (*)
+import sch_things (learned_for)
 import sch_task_cells
 import sch_task_cells (*)
 import sch_scrollbar (bar_width)
@@ -74,6 +75,14 @@ the_tasks() -> *Board {
 // Shows the board as it is now, whoever changed it.
 tasks_changed() {
     if the_view != null { (the_view as *View).stale = true }
+}
+
+// Chooses a task in the window of them, if it is open.
+show_task(id: int) {
+    if the_view == null { return }
+    v = the_view as *View
+    v.filter = sch_tasks.any_filter()
+    select(v, id)
 }
 
 // Room for the four columns, each as narrow as it can be read.
@@ -275,6 +284,9 @@ task_menu(v: *View, row_id: int, canvas: Widget, x: float, y: float) {
     items.push(sch_menu.entry("Duplicate", "", || {
         select(v, sch_tasks.duplicate(v.board, id).id)
     }))
+    made = learned_for("task", id)
+    if made.len > 0 { items.push(sch_menu.separator()) }
+    for e in made { items.push(e) }
     items.push(sch_menu.separator())
     items.push(sch_menu.entry("Delete…", "", || { ask_delete(v, id) }))
     open_menu_over(canvas, x as int, y as int, items)

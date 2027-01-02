@@ -1,0 +1,71 @@
+// sch_commands: what can be done with the things that a REPL prints, a line for
+// each: the desktop's own. Others are made at a REPL, by add-command!.
+
+exports (begin_commands)
+
+import sch_core (*)
+import sch_desktop (*)
+import sch_envs (env_by_id)
+import sch_proc (find_proc, proc_kill)
+import sch_tasks
+import sch_things (can_do, does)
+import sch_world
+import tasks.app_tasks
+
+begin_commands() {
+    can_do("window") {
+        to_window("Bring it forward") callback |p: *Pane| { focus_pane(p) }
+        to_window("Maximize or restore it") callback |p: *Pane| { maximize_pane(p) }
+        to_window("Close it") callback |p: *Pane| { close_pane(p) }
+    }
+    can_do("task") {
+        to_task("Show it in Tasks") callback |t: *sch_tasks.Task| {
+            p = app_open("Tasks")
+            if p != null { app_tasks.show_task(t.id) }
+        }
+        to_task("Mark it done") callback |t: *sch_tasks.Task| {
+            sch_tasks.set_status(app_tasks.the_tasks(), t.id, "done")
+            app_tasks.tasks_changed()
+        }
+    }
+    can_do("process") {
+        does("Stop it") callback |id: int| {
+            p = find_proc(id)
+            if p == null { gone("process") } else { proc_kill(p) }
+        }
+    }
+    can_do("environment") {
+        does("Open a REPL in it") callback |id: int| {
+            e = env_by_id(sch_world.world(), id)
+            if e == null { gone("environment") } else { sch_world.open_repl_in(e) }
+        }
+    }
+}
+
+// What was printed may be of something that is no more.
+gone(type: string) { note(shell(), "That ${type} is gone", "yellow") }
+
+to_window(_ctx: ptr, title: string, act: @keep fn) {
+    does(_ctx, title) callback |id: int| {
+        p = find_pane(shell(), id)
+        if p == null { gone("window") } else { call(act, p) }
+    }
+}
+to_task(_ctx: ptr, title: string, act: @keep fn) {
+    does(_ctx, title) callback |id: int| {
+        t = sch_tasks.find_task(app_tasks.the_tasks(), id)
+        if t == null { gone("task") } else { call(act, t) }
+    }
+}
+
+// The app's window, which is opened if there is none.
+app_open(name: string) -> *Pane {
+    for q in panes(shell()) {
+        p = q as *Pane
+        if pane_title(p) == name {
+            focus_pane(p)
+            return p
+        }
+    }
+    return launch(shell(), name)
+}

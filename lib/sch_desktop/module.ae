@@ -71,6 +71,7 @@ import sch_menus (*)
 import sch_picture (picture_folder, picture_path)
 import sch_said (frame_says, bar_says, menu_says, number_after)
 import sch_toasts
+import sch_things (learned_for)
 import sch_popups
 import sch_toasts (ToastBox)
 import sch_bars (Shown, BarView, see_bars)
@@ -2347,6 +2348,9 @@ open_window_menu(p: *Pane, x: int, y: int) {
         }
         items.push(entry("Minimize\tCtrl+Shift+N", "", || { minimize_pane(p) }))
     }
+    made = learned_for("window", p.win.id)
+    if made.len > 0 { items.push(separator()) }
+    for e in made { items.push(e) }
     items.push(separator())
     items.push(entry("Close\tCtrl+Shift+W", "", || { close_pane(p) }))
     show_menu(d, menu_of(x as float, y as float, items, false), "window")

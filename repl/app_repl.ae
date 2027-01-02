@@ -23,7 +23,8 @@ import sch_write (*)
 import sch_complete
 import sch_syntax
 import schaeme
-import schaeme (Env)
+import schaeme (Env, Noted)
+import sch_things (Thing, thing_of, thing_at, type_of, form_of, entries_for)
 import sch_proc (*)
 import sch_vat (*)
 import sch_world
@@ -38,13 +39,15 @@ struct Session {
     offers: Widget
     text: string
     runs: Run[]
+    things: Thing[]     // those among what was said
+    under: Thing?       // the one that was pressed last, or none
     history: string[]
     waiting: string[]   // the forms that wait for the one that runs
     at: int
 }
 
 const HELLO: string = "Schevana — a world made of Scheme, in Aether.\n"
-const HINTS: string = "Every window, color and task here is a live value. Try:\n   (clock)                         ; an app is a procedure\n   (set-theme! 'accent #xff9e64)   ; recolor the world\n   (set-palette! 'nord)            ; or all of it\n   (map window-title (windows))    ; the windows, as data\nF1 apps · Ctrl+Shift+R a new REPL · (repl 'private) to try things apart\nEnter runs a form · Shift+Enter newline · ↑↓ history\nTab completes by parts (swt: set-window-title!) · Ctrl+L clears · Ctrl+Shift+C copies\n"
+const HINTS: string = "Every window, color and task here is a live value. Try:\n   (clock)                         ; an app is a procedure\n   (set-theme! 'accent #xff9e64)   ; recolor the world\n   (set-palette! 'nord)            ; or all of it\n   (map window-title (windows))    ; the windows, as data\n   (windows)                       ; click one to use it, or right-click\nF1 apps · Ctrl+Shift+R a new REPL · (repl 'private) to try things apart\nEnter runs a form · Shift+Enter newline · ↑↓ history\nTab completes by parts (swt: set-window-title!) · Ctrl+L clears · Ctrl+Shift+C copies\n"
 
 const THREAD_HINTS: string = "A thread runs the forms, one after another, and the window doesn't wait for\nthem. Its environment is its own: it has Scheme, and nothing of the world's.\nEnter sends a form · Ctrl+C stops what runs and what waits\n"
 
@@ -55,6 +58,7 @@ open(p: *Pane) {
     s.env = sch_world.take_env()
     s.text = ""
     s.runs = make([]Run, 0)
+    s.things = make([]Thing, 0)
     s.history = make([]string, 0)
     s.waiting = make([]string, 0)
     set_title(p, "REPL — ${schaeme.env_path(s.env)}")
@@ -101,6 +105,12 @@ build(s: *Session) {
         }
         return 0
     }
+    on_written_press(s.said) callback |at: int, button: int| {
+        s.under = thing_at(s.things, at)
+        if s.under == none || button != 1 { return 0 }
+        use_thing(s, s.under!)
+        return 1
+    }
     on_written_menu(s.said) callback |x: float, y: float| { text_menu(s, s.said, x, y) }
     on_written_menu(s.typed) callback |x: float, y: float| { text_menu(s, s.typed, x, y) }
     on_written_key(s.typed) callback |key: string, mods: int| {
@@ -112,6 +122,15 @@ build(s: *Session) {
     on_written(s.typed) callback |_text: string| { color_typed(s) }
     show(s)
     ui.focus(typed)
+}
+
+// Puts a thing in the form, as what is it again.
+use_thing(s: *Session, t: Thing) {
+    ui.focus(writing_widget(s.typed))
+    text = written(s.typed)
+    at = written_caret(s.typed)
+    gap = if at > 0 && !ends_name(text[at - 1]) || at > 0 && (text[at - 1] == 41 || text[at - 1] == 93) { " " } else { "" }
+    put_in(s.typed, "${gap}${form_of(t.type, t.id)}")
 }
 
 // Copies what is selected: in the text that has the keyboard, or else in the
@@ -127,6 +146,12 @@ copy_selected(s: *Session, first: *Writing) -> bool {
 
 text_menu(s: *Session, of: *Writing, x: float, y: float) {
     items = make([]Entry, 0)
+    if of == s.said && s.under != none {
+        t = s.under!
+        for e in entries_for(t.type, t.id) { items.push(e) }
+        items.push(sch_menu.entry("Put it in the form", "", || { use_thing(s, t) }))
+        items.push(sch_menu.separator())
+    }
     c = sch_menu.entry("Copy\tCtrl+Shift+C", "", || { _c = ui.clipboard_write(selected_in(of)) })
     c.ready = selected_in(of) != ""
     items.push(c)
@@ -145,6 +170,7 @@ text_menu(s: *Session, of: *Writing, x: float, y: float) {
 clear(s: *Session) {
     s.text = ""
     s.runs = make([]Run, 0)
+    s.things = make([]Thing, 0)
     show(s)
 }
 
@@ -224,11 +250,11 @@ evaluate(s: *Session, form: string) {
     if v != null {
         sent = vat_send(v, form, pane_id(s.pane)) callback |j: *Job| {
             if j.error != "" { sch_world.went_wrong_on(v, j.error) }
-            answer(s, j.printed, j.value, j.error)
+            answer(s, j.printed, j.value, j.error, make([]Noted, 0))
             show(s)
             tell_pending(s)
         }
-        if sent == null { answer(s, "", "", "This environment was dropped") }
+        if sent == null { answer(s, "", "", "This environment was dropped", make([]Noted, 0)) }
     } else {
         s.waiting.push(form)
         go_on(s)
@@ -249,7 +275,7 @@ go_on(s: *Session) {
     s.waiting = rest
     _p = sch_world.start(s.env, form, pane_id(s.pane)) callback |p: *Proc| {
         if p.error != "" { sch_world.went_wrong(p) }
-        answer(s, p.printed, p.value, p.error)
+        answer(s, p.printed, p.value, p.error, p.things)
         show(s)
         tell_pending(s)
         // not from in here, where this one isn't over yet
@@ -257,13 +283,27 @@ go_on(s: *Session) {
     }
 }
 
-answer(s: *Session, printed: string, value: string, error: string) {
+answer(s: *Session, printed: string, value: string, error: string, things: Noted[]) {
     if printed != "" { say(s, printed, "text-dim") }
     if error != "" {
         say(s, "${error}\n", "red")
     } else if value != "" {
-        say(s, "${value}\n", "teal")
+        say_value(s, value, things)
     }
+}
+
+// A value: the things in it in another color, as they can be pressed.
+say_value(s: *Session, value: string, things: Noted[]) {
+    start = string.length(s.text)
+    upto = 0
+    for n in things {
+        if type_of(n.text) == "" { continue }
+        say(s, string.substring(value, upto, n.from), "teal")
+        say(s, string.substring(value, n.from, n.to), "accent")
+        s.things.push(thing_of(n.text, n.id, start + n.from, start + n.to))
+        upto = n.to
+    }
+    say(s, "${string.substring(value, upto, string.length(value))}\n", "teal")
 }
 
 // How many of this REPL's forms are processes, or jobs that its thread has yet

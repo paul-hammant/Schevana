@@ -19,7 +19,7 @@
 // README.md says what of Scheme it has, and what it hasn't.
 
 exports (
-    Val, Env, Result, new_env, builtins, give, define, lookup, names_of,
+    Noted, show_noted, Val, Env, Result, new_env, builtins, give, define, lookup, names_of,
     own_names, own_count, own_at, eval_text, is_complete, show_val, display_val, fail, failed,
     num, whole, str, sym, boolean, nothing, nil, cons, list_of, is_null,
     is_pair, is_symbol, is_string, is_number, is_procedure, is_true, items,
@@ -402,13 +402,19 @@ const TOO_DEEP: string = "it is nested too deep"
 // what it has would have no end.
 struct Writer {
     b: ptr
+    size: int           // how much is written
     written: bool
     room: int
     deep: int
     labels: *Table      // those that are written with a label, #0=, and then by
     given: int[]        // it, #0#; and what label each was given, and one more
     labelled: int
+    notes: Noted[]      // the program's own things among it, where somebody asked
+    noting: bool
 }
+// One of the program's own things (object), and where its text is in what was
+// written, in bytes.
+struct Noted { text: string, id: int, from: int, to: int }
 // What is written with labels: nothing, what has itself in it, so that it has an
 // end, or also all that is there twice.
 const NO_LABELS: int = 0
@@ -419,6 +425,11 @@ const MOST_TEXT: int = 1000000
 // As much of it as there is room for, with … after it if it is not all.
 text_within(v: *Val, written: bool, room: int, labels: int) -> string {
     w = heap.new(Writer)
+    out = written_by(w, v, written, room, labels)
+    heap.free(w)
+    return out
+}
+written_by(w: *Writer, v: *Val, written: bool, room: int, labels: int) -> string {
     w.b = strbuilder.new(32)
     w.written = written
     w.room = room
@@ -428,12 +439,12 @@ text_within(v: *Val, written: bool, room: int, labels: int) -> string {
     out = strbuilder.finish(w.b)
     if w.room < 0 { out = "${out}…" }
     if w.labels != null { heap.free(w.labels) }
-    heap.free(w)
     return out
 }
 put(w: *Writer, s: string) {
     if w.room < 0 { return }
     w.room = w.room - string.length(s)
+    w.size = w.size + string.length(s)
     _n = strbuilder.append(w.b, s)
 }
 // What in v is inside of itself, or, for ALL_SHARED, there more than once; or
@@ -493,7 +504,9 @@ write_val(w: *Writer, v: *Val) {
         return
     }
     if v.kind != PAIR && v.kind != VECTOR && v.kind != VALUES {
+        from = w.size
         put(w, atom_text(v, w.written))
+        if w.noting && v.kind == OBJECT { w.notes.push(Noted { text: v.text, id: v.number as int, from: from, to: w.size }) }
         return
     }
     if w.deep >= DEEPEST_DATA {
@@ -696,6 +709,16 @@ vector(me: *Turn, xs: ptr[]) -> *Val {
 
 
 show_val(v: *Val) -> string { return text_of_val(v, true) }
+// The same, with the program's own things that are in it.
+show_noted(v: *Val) -> (string, Noted[]) {
+    w = heap.new(Writer)
+    w.notes = make([]Noted, 0)
+    w.noting = true
+    out = written_by(w, v, true, MOST_TEXT, CIRCLES)
+    notes = w.notes
+    heap.free(w)
+    return (out, notes)
+}
 display_val(v: *Val) -> string { return text_of_val(v, false) }
 
 // ---- what goes wrong, and how far a run may go

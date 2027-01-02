@@ -28,6 +28,20 @@ the last commit of [its `main`](https://github.com/paveluv/Schevana) on
   [`tools/upstream.sh`](tools/upstream.sh) does, and the translator and the oracle
   say what has changed.
 
+## Towards Genera
+
+What a REPL prints is still the window, task, process or environment that it was
+printed for: a press puts it in the form, and a right press has what can be done
+with it, and what somebody made by `add-command!`. What could follow:
+
+- [ ] The same for what is drawn elsewhere: a card, a row of Monitor's, a button in
+  the bar.
+- [ ] A command that asks for what it wants, while everything on the screen that is
+  one lights up to be pressed.
+- [ ] Commands in Aether, loaded while the desktop runs. A source of ten lines was
+  built by `ae build --emit=lib --quick` and opened by `std.dl` in an eighth of a
+  second, and its command worked on the program's own value.
+
 ## Schaeme: the Scheme, as a thing of its own
 
 [`schaeme`](lib/schaeme/) is the REPL's Scheme: an interpreter in Aether, on its
