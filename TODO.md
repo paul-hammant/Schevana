@@ -40,7 +40,10 @@ with it, and what somebody made by `add-command!`. What could follow:
   one lights up to be pressed.
 - [ ] Commands in Aether, loaded while the desktop runs. A source of ten lines was
   built by `ae build --emit=lib --quick` and opened by `std.dl` in an eighth of a
-  second, and its command worked on the program's own value.
+  second. It is handed the closures that it may call, and those are the running
+  program's own; files, the network and other programs are refused it where it is
+  built. It is native code in the same process all the same, so what loads it
+  builds it too, from a source that somebody here trusts.
 
 ## Schaeme: the Scheme, as a thing of its own
 
