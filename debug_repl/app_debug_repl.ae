@@ -183,14 +183,13 @@ build_frames(_ctx: ptr, l: *Look) {
     vars = sch_world.last_trace_with()
     for (i = 0; i < names.len; i++) {
         n = i
-        r = hstack(_ctx, 8)
-        b = press(r as int, "${i}") callback { choose(l, n) }
-        ui.a11y_label(b, "Frame ${i}: ${names[i]}")
-        l.rows.push(b)
-        who = mono(r as int, names[i])
-        label_width(who, 170)
-        with = says(r as int, vars[i])
-        label_cut(with)
+        hstack(_ctx, 8) {
+            b = press("${i}") callback { choose(l, n) }
+            ui.a11y_label(b, "Frame ${i}: ${names[i]}")
+            l.rows.push(b)
+            label_width(mono(names[i]), 170)
+            label_cut(says(vars[i]))
+        }
     }
 }
 

@@ -25,6 +25,8 @@ import sch_menu
 import sch_menu (Entry)
 import sch_backlog
 import sch_task_board (*)
+import sch_keys (*)
+import sch_side (answers)
 import sch_table (*)
 import sch_task_cells
 import sch_task_cells (*)
@@ -102,7 +104,7 @@ open(p: *Pane) {
                 show(v)
             }
         }
-        on_keys() callback |k: string| { key(v, k) }
+        answers(task_keys(v))
         on_closed() callback { the_view = null }
         on_look() callback {
             ui.clear_children(body(p) as Widget)
@@ -426,24 +428,28 @@ show_side(v: *View) {
 }
 
 show_help(v: *View) {
-    side = v.side as int
-    _h = heading(side, "No task selected")
-    _s = faintly(side, "Click a card, or use the arrow keys.")
-    keys = ["n", "/", "v", "↑ ↓ ← →", "Shift+arrows", "Enter", "Delete", "Esc"]
-    does = ["New task", "Search", "Board, List or Tree", "Move the selection",
-            "Move the task", "Edit the title", "Delete the task",
-            "Leave the task"]
-    for (i = 0; i < 8; i++) {
-        hstack(side, 8) {
-            k = mono(keys[i])
-            label_width(k, 96)
-            _d = says(does[i])
-        }
+    inside(v.side) {
+        heading("No task selected")
+        faintly("Click a card, or use the arrow keys.")
+        help_line("n", "New task")
+        help_line("/", "Search")
+        help_line("v", "Board, List or Tree")
+        help_line("↑ ↓ ← →", "Move the selection")
+        help_line("Shift+arrows", "Move the task")
+        help_line("Enter", "Edit the title")
+        help_line("Delete", "Delete the task")
+        help_line("Esc", "Leave the task")
+        faintly("FROM A REPL")
+        mono("(add-task! \"Fix the menu\")")
+        mono("(set-task! 12 'status 'review)")
+        mono("(move-task! 12 'done)")
     }
-    _r = faintly(side, "FROM A REPL")
-    _a = mono(side, "(add-task! \"Fix the menu\")")
-    _b = mono(side, "(set-task! 12 'status 'review)")
-    _c = mono(side, "(move-task! 12 'done)")
+}
+help_line(_ctx: ptr, keys_: string, does: string) {
+    hstack(_ctx, 8) {
+        label_width(mono(keys_), 96)
+        says(does)
+    }
 }
 
 ask_delete(v: *View, id: int) {
@@ -632,39 +638,39 @@ down(v: *View, t: *Task, by: int) {
     }
 }
 
-key(v: *View, k: string) {
-    t = sch_tasks.find_task(v.board, v.selected)
-    if k == "n" {
-        add(v, "todo")
-        return
-    }
-    if k == "/" {
-        ui.focus(v.search)
-        return
-    }
-    if k == "v" {
-        v.shows = if v.shows == "Board" { "List" } else if v.shows == "List" {
-            "Tree" } else { "Board" }
-        v.stale = true
-        return
-    }
-    if t == null {
-        all = shown(v)
-        if all.len > 0 && (k == "down" || k == "right") {
-            step_to(v, all[0] as *Task)
+task_keys(v: @keep *View) -> *Keys {
+    return keys() {
+        key("n", "New task") callback { add(v, "todo") }
+        key("/", "Search") callback { ui.focus(v.search) }
+        key("v", "Board, List or Tree") callback {
+            v.shows = if v.shows == "Board" { "List" } else if v.shows == "List" { "Tree" } else { "Board" }
+            v.stale = true
         }
-        return
+        for k in ["down", "right"] {
+            which = k
+            key(k, "The next task") callback {
+                t = the_one(v)
+                if t == null { first_one(v) } else if which == "down" { down(v, t, 1) } else { across(v, t, 1) }
+            }
+        }
+        of_one(v, "up", "The task above") callback |t: *Task| { down(v, t, -1) }
+        of_one(v, "left", "The task to the left") callback |t: *Task| { across(v, t, -1) }
+        of_one(v, "return", "Edit the title") callback |_t: *Task| { ui.focus(v.title) }
+        of_one(v, "delete", "Delete the task") callback |t: *Task| { ask_delete(v, t.id) }
+        of_one(v, "escape", "Leave the task") callback |_t: *Task| { select(v, 0) }
     }
-    match k {
-        "escape" -> { select(v, 0) }
-        "down" -> { down(v, t, 1) }
-        "up" -> { down(v, t, -1) }
-        "right" -> { across(v, t, 1) }
-        "left" -> { across(v, t, -1) }
-        "return" -> { ui.focus(v.title) }
-        "delete" -> { ask_delete(v, t.id) }
-        _ -> { }
+}
+// A key that is of use while a task is selected.
+of_one(_ctx: ptr, v: @keep *View, name: string, title: string, does: @keep fn) {
+    key(_ctx, name, title) callback {
+        t = the_one(v)
+        if t != null { call(does, t) }
     }
+}
+the_one(v: *View) -> *Task { return sch_tasks.find_task(v.board, v.selected) }
+first_one(v: *View) {
+    all = shown(v)
+    if all.len > 0 { step_to(v, all[0] as *Task) }
 }
 
 has_number(xs: int[], n: int) -> bool {

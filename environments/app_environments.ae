@@ -11,7 +11,7 @@ import std.string
 import std.path
 import ui
 import sch_ears
-import ui (Widget, vstack, hstack, weight, spacer)
+import ui (Widget, vstack, hstack, weight, width, spacer)
 import sch_core (*)
 import sch_desktop (*)
 import sch_dialog (ask)
@@ -24,8 +24,8 @@ import schaeme
 import schaeme (Env, Val)
 import sch_menu
 import sch_menu (Entry)
-import sch_table (*)
-import sch_table
+import sch_listing (*)
+import sch_table (Row, say_table)
 import sch_tables
 import sch_vat (*)
 import sch_envs
@@ -40,8 +40,8 @@ struct Look {
     name: string        // the next fork's
     folder: string      // where the last file to load was picked
     chosen: string      // the name that is selected
-    tree: ptr           // the tables
-    table: ptr
+    tree: *Listing      // the tables
+    table: *Listing
     title: Widget
     says: Widget
     forget: Widget
@@ -130,9 +130,10 @@ build(l: *Look) {
         }
         hstack(12) {
             weight(1)
-            side = vstack(0)
-            ui.style_width(side, 230)
-            build_tree(l, side as int)
+            vstack(0) {
+                width(230)
+                l.tree = tree(l)
+            }
             vstack(6) {
                 weight(1)
                 l.title = heading(schaeme.env_path(l.env))
@@ -178,18 +179,7 @@ build(l: *Look) {
                         refresh(l)
                     }
                 }
-                n = table(false)
-                l.table = n as ptr
-                ui.style_weight(table_canvas(n), 1)
-                on_cell(n) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
-                    if id <= l.names.len { cell(x, y, w, h, name_cell(l, l.names[id - 1], k),
-                                                if k == "name" { "text" } else { "text-dim" }) }
-                }
-                on_row(n) callback |id: int| {
-                    l.chosen = l.names[id - 1]
-                    refresh(l)
-                }
-                on_fit(n) callback { fill_names(l) }
+                l.table = names(l)
                 l.says = faintly("")
             }
         }
@@ -198,32 +188,67 @@ build(l: *Look) {
     refresh(l)
 }
 
-build_tree(l: *Look, _ctx: ptr) {
-    t = table(_ctx, true)
-    l.tree = t as ptr
-    ui.style_weight(table_canvas(t), 1)
-    on_cell(t) callback |x: float, y: float, w: float, h: float, id: int, k: string| {
-        e = sch_envs.env_by_id(sch_world.world(), id)
-        if e == null { return }
-        if k != "name" {
-            cell(x, y, w, h, if at_work(e) { "…" } else { "${schaeme.own_names(e).len}" }, "text-dim")
-            return
+// The environments, each under its parent.
+tree(_ctx: ptr, l: @keep *Look) -> *Listing {
+    return listing(_ctx, "Environments", 0) {
+        drawn_col("Environment", 0.0) callback |id: int, x: float, y: float, w: float, h: float| {
+            e = the_env(id)
+            if e == null { return }
+            g = ui_glyph_size()
+            draw_env_icon(x + sch_tables.cell_inset(), y + (h - g) / 2.0, g, make([]string, 0), e.kind)
+            write_cell(x + g + 8.0, y, w - g - 8.0, h, env_title(e), "text")
         }
-        g = ui_glyph_size()
-        in_ = sch_tables.cell_inset()
-        draw_env_icon(x + in_, y + (h - g) / 2.0, g, make([]string, 0), e.kind)
-        cell(x + g + 8.0, y, w - g - 8.0, h, env_title(e), "text")
+        faint_col("Own", 60.0) callback |id: int| {
+            e = the_env(id)
+            return if e == null { "" } else if at_work(e) { "…" } else { "${schaeme.own_names(e).len}" }
+        }
+        as_tree()
+        picked() callback |id: int| {
+            e = the_env(id)
+            if e != null { show_env(l, e) }
+        }
+        opened() callback |id: int| {
+            e = the_env(id)
+            if e != null { sch_world.open_repl_in(e) }
+        }
+        filled() callback |t: *Listing| {
+            list_rows(t, tree_rows(sch_world.world(), 0), l.env.id)
+            say_table(listing_table(t), "Environments: ${schaeme.env_path(l.env)}")
+        }
     }
-    on_row(t) callback |id: int| {
-        e = sch_envs.env_by_id(sch_world.world(), id)
-        if e != null { show_env(l, e) }
-    }
-    on_open(t) callback |id: int| {
-        e = sch_envs.env_by_id(sch_world.world(), id)
-        if e != null { sch_world.open_repl_in(e) }
-    }
-    on_fit(t) callback { fill_tree(l) }
 }
+the_env(id: int) -> *Env { return sch_envs.env_by_id(sch_world.world(), id) }
+
+// The names of the one that is chosen: its own with their values, or those that
+// are shared with it, with what each is above it.
+names(_ctx: ptr, l: @keep *Look) -> *Listing {
+    return listing(_ctx, "Names", 0) {
+        col("Name", 0.32) callback |id: int| { return name_at(l, id) }
+        faint_col("Is", 0.32) callback |id: int| {
+            return if at_work(l.env) { "…" } else {
+                "${schaeme.env_path(l.env.parent)} ${schaeme.shared_from(l.env, name_at(l, id))}" }
+        }
+        only_if() callback { return l.shows == "shared" }
+        faint_col("Kind", 0.2) callback |id: int| {
+            if at_work(l.env) { return "…" }
+            v = value_at(l, id)
+            return if v == null { "gone" } else { schaeme.kind_name(v) }
+        }
+        faint_col("Value", 0.48) callback |id: int| {
+            if at_work(l.env) { return "…" }
+            v = value_at(l, id)
+            return if v == null { "" } else { schaeme.show_val(v) }
+        }
+        only_if() callback { return l.shows == "own" }
+        picked() callback |id: int| {
+            l.chosen = name_at(l, id)
+            refresh(l)
+        }
+        filled() callback |t: *Listing| { fill_names(l, t) }
+    }
+}
+name_at(l: *Look, id: int) -> string { return if id <= l.names.len { l.names[id - 1] } else { "" } }
+value_at(l: *Look, id: int) -> *Val { return schaeme.lookup(sch_world.main_turn(), l.env, name_at(l, id)) }
 
 forks_text(kinds: string) -> string {
     return if kinds == "" { "It forks nothing" } else {
@@ -257,27 +282,9 @@ jobs_text(n: int) -> string {
         "Its thread has ${n} jobs" }
 }
 
-cell(x: float, y: float, w: float, h: float, s: string, color: string) {
-    f = font("ui")
-    in_ = sch_tables.cell_inset()
-    _e = draw_text(x + in_, y + (h - font_line_height(f)) / 2.0, text_fit(s, w - 2.0 * in_, f),
-                   ink(color), f)
-}
-
-name_cell(l: *Look, name: string, key: string) -> string {
-    if at_work(l.env) { return if key == "name" { name } else { "…" } }
-    v = schaeme.lookup(sch_world.main_turn(), l.env, name)
-    return match key {
-        "name" -> name
-        "from" -> "${schaeme.env_path(l.env.parent)} ${schaeme.shared_from(l.env, name)}"
-        "kind" -> if v == null { "gone" } else { schaeme.kind_name(v) }
-        _ -> if v == null { "" } else { schaeme.show_val(v) }
-    }
-}
-
 refresh(l: *Look) {
-    fill_tree(l)
-    fill_names(l)
+    refill(l.tree)
+    refill(l.table)
     v = vat_of(l.env)
     if v != null {
         n = jobs_of(v).len
@@ -291,43 +298,23 @@ refresh(l: *Look) {
     turn_off(l.forget, l.shows != "own" || !is_made(l, l.chosen))
 }
 
-fill_tree(l: *Look) {
-    if l.tree == null { return }
-    t = l.tree as *Table
-    columns = make([]Column, 0)
-    columns.push(column("name", "Environment", t.w - 60.0))
-    columns.push(column("own", "Own", 60.0))
-    show_rows(t, columns, tree_rows(sch_world.world(), 0), l.env.id, "", "")
-    say_table(t, "Environments: ${schaeme.env_path(l.env)}")
-}
-
 tree_rows(e: *Env, depth: int) -> Row[] {
     out = make([]Row, 0)
-    out.push(sch_table.row(e.id, depth, schaeme.children_of(e).len > 0, true))
+    out.push(tree_row(e.id, depth, schaeme.children_of(e).len > 0, true))
     for c in schaeme.children_of(e) {
         for r in tree_rows(c as *Env, depth + 1) { out.push(r) }
     }
     return out
 }
 
-fill_names(l: *Look) {
-    if l.table == null { return }
-    t = l.table as *Table
+fill_names(l: *Look, t: *Listing) {
     // while its thread has them, those that were seen last
     if !at_work(l.env) { l.names = names_shown(l) }
-    rows = make([]Row, 0)
+    n = l.names.len
     at = 0
-    for (i = 0; i < l.names.len; i++) {
-        rows.push(sch_table.row(i + 1, 0, false, false))
-        if l.names[i] == l.chosen { at = i + 1 }
-    }
-    columns = make([]Column, 0)
-    columns.push(column("name", "Name", round_even(0.32 * t.w)))
-    if l.shows == "shared" { columns.push(column("from", "Is", round_even(0.32 * t.w))) }
-    columns.push(column("kind", "Kind", round_even(0.2 * t.w)))
-    if l.shows == "own" { columns.push(column("value", "Value", round_even(0.48 * t.w))) }
-    show_rows(t, columns, rows, at, "", "")
-    label_set(l.says, if rows.len == 1 { "1 name" } else if rows.len > 1 { "${rows.len} names" } else if l.find != "" {
+    for i in 0..n { if l.names[i] == l.chosen { at = i + 1 } }
+    list_rows(t, numbered(n), at)
+    label_set(l.says, if n == 1 { "1 name" } else if n > 1 { "${n} names" } else if l.find != "" {
         "None has “${l.find}” in it" } else if l.shows == "own" {
         "Nothing of its own yet: (define x 1) at its REPL" } else { "Nothing is shared with it" })
 }
