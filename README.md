@@ -160,12 +160,12 @@ build/schevana
 
 It needs:
 
-- [Aether](https://github.com/aether-lang-dev/aether) 0.1055.0 or later, with
+- [Aether](https://github.com/aether-lang-dev/aether) 0.1061.0 or later, with
   its `ae` on the path.
 - git, with which the first build fetches aether-ui, ae2d and ae3d into `deps/`,
   at the commits that [`tools/deps.sh`](tools/deps.sh) names.
 - On Linux GTK 4, as
-  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/4dc814490c35a182811b2467bc0aef5117eb52fa/README.md)
+  [aether-ui's README](https://github.com/aether-lang-dev/aether-ui/blob/243b42a08bd7e253fd2b0b68d1bfa99e9c02da96/README.md)
   says. On a Mac there is nothing more to have than what Aether wants: it has been
   run there by hand, and the checks only on Linux. Windows hasn't been tried.
 

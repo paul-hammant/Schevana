@@ -3,12 +3,21 @@
 For the maintainers of Aether, aether-ui and ae3d. What has been fixed is taken
 out: the history of this file has it.
 
-**Aether**, as of 0.1057.0, and **ae3d**, as of `87dcf59`: nothing that is known.
+**ae3d**, as of `87dcf59`: nothing that is known.
 
-**aether-ui**, by its API at `4dc8144`:
+**Aether**, as of 0.1061.0:
 
-- A screen reader isn't told of what is drawn on a canvas, nor of a drawn field's
-  text and caret. (`canvas_semantics` tells the driver.)
+- In a module, a name that is imported by name loses to an earlier star that has
+  it too: `import p (*)`, then `import q (who)`, and `who()` is `p`'s, with no
+  error. In the main file it is `q`'s. Two imports by name of one name are no error
+  anywhere: the first wins.
+- A program of many closures is slow to write out as C: 12 of 16 seconds here, as
+  the whole program is searched again for each.
+
+**aether-ui**, by its API at `243b42a`:
+
+- A screen reader on GTK isn't told of what is drawn on a canvas, as it is on a
+  Mac; nor anywhere of a drawn field's text and caret.
 - A widget's colors can't be turned to their opposites, but by GTK's own style
   rule. So the bell that does so is a veil elsewhere.
 - An app can't make a `gpuview`'s OpenGL the one in use, to delete what it made
