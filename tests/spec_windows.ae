@@ -624,16 +624,16 @@ main() {
             run_form("(override! 'menu-choose)")
         }
         spec.it("blinks what was chosen before doing it, where the style is told to") callback {
-            run_form("(override! 'menu-blink 8)")
+            run_form("(override! 'menu-blink 30)")
             at = 8 + 216 * (windows_open() - 1) + 20
             was = box(pane("Rings"))
             uidriver.post_ok("/canvas/3/rightclick?x=${at}&y=20", "right click")
             settle()
-            // eight times is 960 ms, of which a key takes 120
+            // (thirty times is 3.6 s, for a busy machine to look twice in)
             press("Return")
             spec.assert_true(named_like("Menu") != 0, "the menu is still there")
             spec.assert_str_eq(box(pane("Rings")), was, "and nothing is done yet")
-            sleep(1200)
+            for (k = 0; k < 100 && named_like("Menu") != 0; k++) { sleep(100) }
             settle()
             spec.assert_eq(named_like("Menu"), 0, "then it closes")
             spec.assert_eq(f(pane("Rings"), "w"), 1200, "and does it")

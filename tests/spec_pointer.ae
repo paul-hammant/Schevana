@@ -130,8 +130,10 @@ main() {
             // (on a busy machine it is a while before it opens)
             points("mousemove ${x} ${y} sleep 0.2 click 1")
             for (k = 0; k < 50 && named_like("Menu") == 0; k++) { sleep(100) }
+            at_first = named_like("Menu")
             sleep(400)
-            spec.assert_true(named_like("Menu") != 0, "a plain click leaves it open")
+            there = named_like("Filter by Kind")
+            spec.assert_true(named_like("Menu") != 0, "a plain click leaves it open (a click at ${x}, ${y}; the menu at first ${at_first}; the filter at ${f(there, "x")}, ${f(there, "y")})")
             press("Escape")
             settle()
             shut_tasks()
