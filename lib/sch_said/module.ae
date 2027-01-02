@@ -8,7 +8,7 @@
 // (sch_ears has those two.) It knows no window, and draws nothing.
 
 exports (frame_says, bar_says, menu_says, grid_says, rows_say, Line, line, lane_says, CardSaid, dialog_says, month_says,
-         strip_says, number_after, words_drawn)
+         strip_says, suggestions_say, slider_says, stepped, picture_says, number_after, words_drawn)
 
 import std.string
 import ui.semantics (*)
@@ -225,6 +225,52 @@ strip_says(all: ptr, says: string, label: string, bar: Region, button: Region) {
     semantics(all, "controls", "button", label) {
         in_box(button)
         semantics_takes("press")
+    }
+}
+
+// ---- what a field's text may become
+
+// Each `high` high, from (x, y) down.
+suggestions_say(all: ptr, shown: string[], at: int, x: float, y: float, w: float, high: float) {
+    for i in 0..shown.len {
+        semantics(all, "suggestion ${i}", "menuitem", shown[i]) {
+            semantics_bounds(x, y + high * i, w, high)
+            semantics_state("focused", if i == at { 1 } else { 0 })
+            semantics_takes("press")
+        }
+    }
+}
+
+// ---- something that has a place from low to high, and what it is there
+
+slider_says(all: ptr, name: string, says: string, low: int, high: int, now: int, w: float, h: float) {
+    semantics(all, "slider", "slider", name) {
+        semantics_bounds(0.0, 0.0, w, h)
+        semantics_value(says)
+        semantics_range(low as float, high as float, now as float, 1.0)
+        semantics_state("disabled", if high <= low { 1 } else { 0 })
+        semantics_takes("increase decrease set_value")
+    }
+}
+
+// Where what was asked of it has it go.
+stepped(action: string, value: string, low: int, high: int, now: int) -> int {
+    to = match action {
+        "increase" -> now + 1
+        "decrease" -> now - 1
+        _ -> number_or(value, now)
+    }
+    return imax(low, imin(high, to))
+}
+number_or(s: string, other: int) -> int {
+    n, bad = string.to_int(s)
+    return if bad != "" { other } else { n }
+}
+
+picture_says(all: ptr, name: string, says: string, w: float, h: float) {
+    semantics(all, "picture", "image", name) {
+        semantics_bounds(0.0, 0.0, w, h)
+        semantics_description(says)
     }
 }
 

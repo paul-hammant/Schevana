@@ -16,6 +16,7 @@ import sch_desktop (float_canvas, float_place, float_ends, rect_in_layer, screen
 import sch_draw (font, font_line_height, painting, push_shift, pop_frame)
 import sch_kit (field_on_key, field_on_text, field_text, field_box, field_set, RING)
 import sch_popups
+import sch_said (suggestions_say, number_after)
 import sch_suggestions (*)
 
 // How far its canvas reaches past it, for its shadow.
@@ -131,6 +132,14 @@ shows(l: *Listing) {
         sch_ears.canvas_on_click(l.cid) callback |x: float, y: float| {
             i = row_at(l, x, y)
             if i >= 0 { picks(l, l.s.shown[i]) }
+        }
+        sch_ears.canvas_says(l.cid) callback |all: ptr| {
+            _x, _y, w, _h = box_of(l)
+            suggestions_say(all, l.s.shown, l.s.at, (REACH + PAD) as float, (REACH + PAD) as float, w - 2.0 * PAD, row_height())
+        }
+        sch_ears.canvas_asked(l.cid) callback |id: string, _a: string, _v: string| {
+            i = number_after(id, "suggestion ")
+            if i >= 0 && i < l.s.shown.len { picks(l, l.s.shown[i]) }
         }
         sch_ears.canvas_on_move(l.cid) callback |x: float, y: float| {
             i = row_at(l, x, y)

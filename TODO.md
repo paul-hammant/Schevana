@@ -15,10 +15,9 @@ the last commit of [its `main`](https://github.com/paveluv/Schevana) on
 - [ ] **Boids 3D's step as a kernel**: it is a pixel shader that paints the next
   flock, as OpenGL has no kernels. ae3d has them on Vulkan; whether one runs
   beside a view is to be tried.
-- [ ] **The rest of what is drawn, for a screen reader**: windows' buttons, the
-  bars, menus, tables, cards, questions and the calendar have names, by
-  `sch_said`. The REPL's suggestions, Pipeline's tape and its small screen have
-  not, and nobody has listened to it with Orca or VoiceOver yet.
+- [ ] **The desktop by ear**: what is drawn has names, by `sch_said`, and nobody has
+  listened to it with Orca or VoiceOver yet. What a text that is drawn has in it,
+  and its caret, can't be told (see [GAPS.md](GAPS.md)).
 - [ ] **Windows**: it hasn't been tried. A Mac has, by hand: windows, their edges
   and buttons, and the paints by Metal are as they should be, and the checks have
   yet to run there.

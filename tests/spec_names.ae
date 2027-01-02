@@ -3,6 +3,7 @@
 import std.spec
 import std.json
 import std.string
+import std.url
 import uidriver
 import driving (*)
 
@@ -36,6 +37,17 @@ press_like(role: string, part: string) {
 press_name(role: string, name: string) {
     uidriver.press(role, name)
     settle()
+}
+
+// Has a slider step, or go to a value.
+step(name: string, action: string, value: string) {
+    _n, cid, id = uidriver.found("slider", name)
+    spec.assert_eq(uidriver.semantics_do(cid, id, action, value), 200, "${name}: ${action} ${value}")
+    settle()
+}
+drawn_count(role: string) -> int {
+    n, _c, _i = uidriver.found(role, "")
+    return n
 }
 
 a11y(id: int) -> string { return uidriver.widget_str_field_by_id(id, "a11y_name") }
@@ -112,6 +124,39 @@ main() {
             n, _c, _i = uidriver.found("button", "Cancel")
             spec.assert_eq(n, 0, "the question is gone")
             spec.assert_true(named_like("Board: TASK-16") != 0, "and the task isn't")
+        }
+        spec.it("takes a name that the REPL offers, and who a field suggests") callback {
+            id = text_area(0)
+            uidriver.focus_widget(id)
+            uidriver.post_ok("/widget/${id}/set_text?v=${url.encode("(set-palette! '")}", "a form is begun")
+            press("End")
+            press("Tab")
+            settle()
+            press_name("menuitem", "nord")
+            spec.assert_str_eq(typed(), "(set-palette! 'nord", "the REPL's")
+            uidriver.focus_widget(named("Nobody"))
+            press("ctrl%2Ba")
+            press("p")
+            settle()
+            press_name("menuitem", "Pavel")
+            spec.assert_eq(drawn_count("menuitem"), 0, "the field's, which closes")
+        }
+        spec.it("steps Pipeline's tape, and holds its river") callback {
+            press_name("button", "Apps")
+            press_name("menuitem", "Pipeline")
+            sleep(500)
+            step("Records drawn", "set_value", "5")
+            spec.assert_true(shown_like("5 of "), "five are drawn")
+            step("Records drawn", "increase", "")
+            spec.assert_true(shown_like("6 of "), "and one more")
+            step("Tick", "decrease", "")
+            spec.assert_true(shown_like("the River is held"), "at the tick before the last")
+            step("Tick", "set_value", "0")
+            spec.assert_true(!shown_like("the River is held"), "and let go")
+            n, _c, _i = uidriver.found("image", "The screen")
+            spec.assert_eq(n, 1, "and its picture has a name")
+            spec.assert_str_eq(wrong(), "", "nothing is said wrongly")
+            press_name("button", "Close Pipeline")
         }
         spec.it("does the same for the system's accessibility") callback {
             _n, cid, id = uidriver.found("button", "Close Clock")

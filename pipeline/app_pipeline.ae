@@ -47,6 +47,7 @@ import sch_proc (procs)
 import sch_world
 import sch_profile
 import sch_records (*)
+import sch_said (slider_says, stepped, picture_says)
 import sch_viewer
 import pipeline.small_screen (*)
 import sch_box (*)
@@ -252,11 +253,53 @@ build(t: *Tape) {
         show(t)
     }
     pressed(t.tape) callback |x: float, _y: float| { play_to(t, x) }
+    say_tape(t)
+    say_river(t)
     _d = sch_ears.on_drag(box_widget(t.tape)) callback |phase: int, x: float, _y: float| {
         if phase == 1 { play_to(t, x) }
     }
     fill_tab(t.stages, t.stage)
     take(t)
+}
+
+// ---- what its drawings say, to whoever can't see them
+
+// The Tape is a slider: how many of the records are drawn, and the last of them.
+say_tape(t: @keep *Tape) {
+    sch_ears.canvas_says(t.tape.cid) callback |all: ptr| {
+        k = drawn_now(t)
+        last = if k > 0 && k <= t.shapes.len { ": ${t.shapes[k - 1].kind} ${told(t.shapes[k - 1])}, by ${t.names[t.who[k - 1]]}" } else { "" }
+        slider_says(all, "Records drawn", "${k} of ${t.records.len}${last}", 0, t.records.len, k, t.tape.w, t.tape.h)
+    }
+    sch_ears.canvas_asked(t.tape.cid) callback |_id: string, action: string, value: string| {
+        t.playing = false
+        draw_upto(t, stepped(action, value, 0, t.records.len, drawn_now(t)))
+    }
+}
+
+// So is the River: how many ticks back it is held, or 0 while it flows.
+say_river(t: @keep *Tape) {
+    sch_ears.canvas_says(t.river.cid) callback |all: ptr| {
+        p = profile_of(shell())
+        seq = shown_tick(t)
+        late = if sch_profile.is_late(p, seq, sch_profile.period_of(screen_hz())) { ", late" } else { "" }
+        took = if seq < sch_profile.oldest(p) { "no tick is over yet" } else { "${sch_profile.ns_label(sch_profile.tick_ns(p, seq))}${late}" }
+        slider_says(all, "Tick", if t.tick < 0 { "the last: ${took}" } else { "held: ${took}" }, 0 - ticks_back(t), 0,
+                    held_at(t), t.river.w, t.river.h)
+    }
+    sch_ears.canvas_asked(t.river.cid) callback |_id: string, action: string, value: string| {
+        to = stepped(action, value, 0 - ticks_back(t), 0, held_at(t))
+        t.tick = if to == 0 { -1 } else { sch_profile.newest(profile_of(shell())) + to }
+        show(t)
+    }
+}
+// How many ticks before the last the River shows, and which it is held at.
+ticks_back(t: *Tape) -> int {
+    p = profile_of(shell())
+    return imax(0, imin((t.river.w / COLUMN) as int - 1, (sch_profile.newest(p) - sch_profile.oldest(p)) as int))
+}
+held_at(t: *Tape) -> int {
+    return if t.tick < 0 { 0 } else { (shown_tick(t) - sch_profile.newest(profile_of(shell()))) as int }
 }
 
 // ---- the stages
@@ -544,6 +587,11 @@ show_screen(t: *Tape, _ctx: int, w: int, h: int, alone_: bool) {
     }, |px: float, py: float| { ask_at(t, px, py) }, |px: int, py: int| { return top_at(t, px, py) }, |bar: int| {
         if !alone_ { press(bar, "Pop out") callback { pop_out(t) } }
     })
+    s = t.small
+    sch_ears.canvas_says(s.cid) callback |all: ptr| {
+        what = if t.chosen >= 0 && t.chosen < t.shapes.len { "record ${t.chosen + 1} is marked: ${told(t.shapes[t.chosen])}" } else { "" }
+        picture_says(all, ["The screen", "The screen, by drawer", "The screen, by kind", "The screen, as heat", "The screen, by what changed"][t.mode], what, s.w, s.h)
+    }
 }
 
 // The small screen in a window of its own, over the Pipeline's; it is back once
